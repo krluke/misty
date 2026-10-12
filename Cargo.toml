@@ -1,0 +1,23 @@
+[package]
+name = "nexus-compositor"
+version = "0.1.0"
+edition = "2021"
+description = "Nexus Compositor (仮称) - Web-Driven, Visual-Art Wayland Compositor"
+license = "MIT"
+
+[[bin]]
+name = "nexus-compositor"
+path = "src/main.rs"
+
+[dependencies]
+# Phase 1: winitバックエンドでのネスト動作に絞る。
+# default-featuresを切ることで libudev/libseat等のビルドを一旦回避し、
+# Phase 5 (実機DRM) で backend_drm / backend_udev 等を足す方針。
+smithay = { version = "0.7", default-features = false, features = [
+  "backend_winit",
+  "desktop",
+  "wayland_frontend",
+] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+anyhow = "1"

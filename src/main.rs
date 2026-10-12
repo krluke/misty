@@ -1,0 +1,471 @@
+//! Nexus Compositor (仮称) - Phase 1: 最小Waylandコンポジタ (winit nested)
+//!
+//! 実行:
+//!   nix develop
+//!   cargo run
+//! 別ターミナル:
+//!   WAYLAND_DISPLAY=wayland-nexus-0 alacritty
+
+use std::{
+    ffi::OsString,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use smithay::{
+    backend::{
+        renderer::{
+            element::{AsRenderElements, Element, RenderElement},
+            gles::GlesRenderer,
+        },
+        winit::{self, WinitEvent},
+    },
+    desktop::{Space, Window},
+    input::{
+        Seat, SeatHandler, SeatState,
+        keyboard::{FilterResult, XkbConfig},
+        pointer::PointerHandle,
+    },
+    output::{Mode, Output, PhysicalProperties, Subpixel},
+    reexports::{
+        calloop::{EventLoop, LoopHandle},
+        wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_server::{
+            Client, Display, DisplayHandle,
+            backend::{ClientData, ClientId, DisconnectReason},
+            protocol::{wl_buffer::WlBuffer, wl_seat::WlSeat, wl_surface::WlSurface},
+        },
+    },
+    utils::{Clock, Logical, Monotonic, Point, Rectangle, Scale, Serial, Transform, SERIAL_COUNTER},
+    wayland::{
+        buffer::BufferHandler,
+        compositor::{CompositorClientState, CompositorHandler, CompositorState},
+        output::{OutputHandler, OutputManagerState},
+        selection::{
+            SelectionHandler,
+            data_device::{
+                ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
+            },
+        },
+        shell::xdg::{
+            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+        },
+        shm::{ShmHandler, ShmState},
+        socket::ListeningSocketSource,
+    },
+};
+
+struct NexusState {
+    display_handle: DisplayHandle,
+    space: Space<Window>,
+    #[allow(dead_code)]
+    loop_handle: LoopHandle<'static, NexusState>,
+    clock: Clock<Monotonic>,
+    compositor_state: CompositorState,
+    xdg_shell_state: XdgShellState,
+    shm_state: ShmState,
+    #[allow(dead_code)]
+    output_manager_state: OutputManagerState,
+    seat_state: SeatState<NexusState>,
+    data_device_state: DataDeviceState,
+    seat: Seat<NexusState>,
+    pointer: PointerHandle<NexusState>,
+    running: Arc<AtomicBool>,
+    #[allow(dead_code)]
+    socket_name: OsString,
+}
+
+impl NexusState {
+    fn new(display_handle: DisplayHandle, loop_handle: LoopHandle<'static, NexusState>) -> Self {
+        let mut seat_state = SeatState::new();
+        // new_wl_seat = Seat作成 + wl_seatグローバル広告 (new_seatだけだとglobalが出ない)
+        let mut seat = seat_state.new_wl_seat(&display_handle, "nexus-seat-0");
+        let _keyboard = seat
+            .add_keyboard(XkbConfig::default(), 200, 25)
+            .expect("keyboard init");
+        let pointer = seat.add_pointer();
+
+        Self {
+            display_handle: display_handle.clone(),
+            space: Space::default(),
+            loop_handle,
+            clock: Clock::new(),
+            compositor_state: CompositorState::new::<Self>(&display_handle),
+            xdg_shell_state: XdgShellState::new::<Self>(&display_handle),
+            shm_state: ShmState::new::<Self>(&display_handle, vec![]),
+            output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(
+                &display_handle,
+            ),
+            seat_state,
+            data_device_state: DataDeviceState::new::<Self>(&display_handle),
+            seat,
+            pointer,
+            running: Arc::new(AtomicBool::new(true)),
+            socket_name: OsString::new(),
+        }
+    }
+}
+
+// --- Wayland handlers ---
+
+struct ClientState {
+    compositor_state: CompositorClientState,
+}
+impl ClientData for ClientState {
+    fn initialized(&self, _client_id: ClientId) {}
+    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+}
+
+impl CompositorHandler for NexusState {
+    fn compositor_state(&mut self) -> &mut CompositorState {
+        &mut self.compositor_state
+    }
+    fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        &client.get_data::<ClientState>().unwrap().compositor_state
+    }
+    fn commit(&mut self, _surface: &WlSurface) {}
+}
+
+impl BufferHandler for NexusState {
+    fn buffer_destroyed(&mut self, _buffer: &WlBuffer) {}
+}
+
+impl ShmHandler for NexusState {
+    fn shm_state(&self) -> &ShmState {
+        &self.shm_state
+    }
+}
+
+impl XdgShellHandler for NexusState {
+    fn xdg_shell_state(&mut self) -> &mut XdgShellState {
+        &mut self.xdg_shell_state
+    }
+    fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        let window = Window::new_wayland_window(surface.clone());
+        surface.with_pending_state(|state| {
+            state.states.set(xdg_toplevel::State::Activated);
+        });
+        surface.send_configure();
+        let mut loc = Point::<i32, Logical>::from((100, 100));
+        if let Some(output) = self.space.outputs().next().cloned() {
+            if let Some(mode) = output.current_mode() {
+                loc = Point::from((
+                    (mode.size.w - 800).max(0) / 2,
+                    (mode.size.h - 600).max(0) / 2,
+                ));
+            }
+        }
+        self.space.map_element(window, loc, false);
+        tracing::info!("new toplevel mapped at {:?}", loc);
+    }
+    fn new_popup(&mut self, _surface: PopupSurface, _positioner: PositionerState) {}
+    fn grab(&mut self, _surface: PopupSurface, _seat: WlSeat, _serial: Serial) {}
+    fn reposition_request(
+        &mut self,
+        surface: PopupSurface,
+        _positioner: PositionerState,
+        token: u32,
+    ) {
+        surface.send_repositioned(token);
+    }
+}
+
+impl SeatHandler for NexusState {
+    type KeyboardFocus = WlSurface;
+    type PointerFocus = WlSurface;
+    type TouchFocus = WlSurface;
+    fn seat_state(&mut self) -> &mut SeatState<NexusState> {
+        &mut self.seat_state
+    }
+    fn focus_changed(&mut self, _seat: &Seat<Self>, _focused: Option<&Self::KeyboardFocus>) {}
+    fn cursor_image(
+        &mut self,
+        _seat: &Seat<Self>,
+        _image: smithay::input::pointer::CursorImageStatus,
+    ) {
+    }
+}
+
+impl DataDeviceHandler for NexusState {
+    fn data_device_state(&self) -> &DataDeviceState {
+        &self.data_device_state
+    }
+}
+impl SelectionHandler for NexusState {
+    type SelectionUserData = ();
+}
+impl ClientDndGrabHandler for NexusState {}
+impl ServerDndGrabHandler for NexusState {}
+impl OutputHandler for NexusState {}
+
+use smithay::{
+    delegate_compositor, delegate_data_device, delegate_output, delegate_seat, delegate_shm,
+    delegate_xdg_shell,
+};
+delegate_compositor!(NexusState);
+delegate_shm!(NexusState);
+delegate_xdg_shell!(NexusState);
+delegate_seat!(NexusState);
+delegate_data_device!(NexusState);
+delegate_output!(NexusState);
+
+// --- input ---
+
+fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
+    use smithay::backend::input::{
+        AbsolutePositionEvent, Event, InputEvent, KeyState, KeyboardKeyEvent, PointerButtonEvent,
+    };
+
+    match event {
+        WinitEvent::Resized { size, .. } => {
+            if let Some(output) = state.space.outputs().next().cloned() {
+                let mode = Mode {
+                    size,
+                    refresh: 60_000,
+                };
+                output.change_current_state(Some(mode), None, None, None);
+                output.set_preferred(mode);
+            }
+        }
+        WinitEvent::Input(event) => match event {
+            InputEvent::Keyboard { event, .. } => {
+                let serial = SERIAL_COUNTER.next_serial();
+                let time = Event::time(&event) as u32;
+                if let Some(keyboard) = state.seat.get_keyboard() {
+                    let _ = keyboard.input::<(), _>(
+                        state,
+                        event.key_code(),
+                        event.state(),
+                        serial,
+                        time,
+                        |_, _, _| FilterResult::Forward,
+                    );
+                }
+                // Esc (evdev keycode 1) で終了
+                if event.state() == KeyState::Pressed && event.key_code().raw() == 1 {
+                    tracing::info!("Escape pressed, shutting down");
+                    state.running.store(false, Ordering::SeqCst);
+                }
+            }
+            InputEvent::PointerMotionAbsolute { event, .. } => {
+                let serial = SERIAL_COUNTER.next_serial();
+                let time = Event::time(&event) as u32;
+                // winitのグローバル座標をそのままlogical座標として扱う (scale=1想定)
+                let location = Point::<f64, Logical>::from((event.x(), event.y()));
+                let pointer = state.pointer.clone();
+                pointer.motion(
+                    state,
+                    None,
+                    &smithay::input::pointer::MotionEvent {
+                        location,
+                        serial,
+                        time,
+                    },
+                );
+                pointer.frame(state);
+            }
+            InputEvent::PointerButton { event, .. } => {
+                let serial = SERIAL_COUNTER.next_serial();
+                let time = Event::time(&event) as u32;
+                let pointer = state.pointer.clone();
+                pointer.button(
+                    state,
+                    &smithay::input::pointer::ButtonEvent {
+                        button: event.button_code(),
+                        state: event.state(),
+                        serial,
+                        time,
+                    },
+                );
+                pointer.frame(state);
+            }
+            // Phase 1ではスクロール/ジェスチャーは無視
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+// --- render ---
+
+fn render(
+    state: &mut NexusState,
+    backend: &mut smithay::backend::winit::WinitGraphicsBackend<GlesRenderer>,
+    output: &Output,
+) -> anyhow::Result<()> {
+    use smithay::backend::renderer::{Frame, Renderer};
+    use smithay::utils::{Physical, Size};
+
+    let size: Size<i32, Physical> = backend.window_size();
+    let scale = Scale::from(output.current_scale().fractional_scale());
+    let transform = output.current_transform();
+
+    {
+        let (renderer, mut framebuffer) = backend
+            .bind()
+            .map_err(|e| anyhow::anyhow!("bind: {e:?}"))?;
+
+        // 先にエレメントを集める (rendererの可変借用が必要なためrender()の前に行う)
+        let mut elements: Vec<
+            smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement<
+                GlesRenderer,
+            >,
+        > = Vec::new();
+        for window in state.space.elements().cloned().collect::<Vec<_>>() {
+            let Some(loc) = state.space.element_location(&window) else {
+                continue;
+            };
+            let phys = loc.to_physical_precise_round(scale);
+            elements.extend(window.render_elements(renderer, phys, scale, 1.0));
+        }
+
+        let mut frame = renderer
+            .render(&mut framebuffer, size, transform)
+            .map_err(|e| anyhow::anyhow!("render start: {e:?}"))?;
+
+        let full = Rectangle::from_size(size);
+        frame
+            .clear([0.05, 0.06, 0.12, 1.0].into(), &[full])
+            .map_err(|e| anyhow::anyhow!("clear: {e:?}"))?;
+
+        for elem in elements.iter() {
+            let geom = elem.geometry(scale);
+            elem.draw(&mut frame, elem.src(), geom, &[full], &[])
+                .map_err(|e| anyhow::anyhow!("draw: {e:?}"))?;
+        }
+
+        let sync = frame
+            .finish()
+            .map_err(|e| anyhow::anyhow!("finish: {e:?}"))?;
+        let _ = renderer.wait(&sync);
+    } // renderer / framebuffer の借用をここで終わらせる
+    backend
+        .submit(None)
+        .map_err(|e| anyhow::anyhow!("submit: {e:?}"))?;
+
+    // frameコールバック
+    let time = state.clock.now();
+    for window in state.space.elements().cloned().collect::<Vec<_>>() {
+        window.send_frame(output, time, None, |_, _| Some(output.clone()));
+    }
+
+    Ok(())
+}
+
+// --- main ---
+
+fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt::init();
+
+    let mut event_loop: EventLoop<NexusState> =
+        EventLoop::try_new().map_err(|e| anyhow::anyhow!("eventloop: {e:?}"))?;
+    let mut display: Display<NexusState> =
+        Display::new().map_err(|e| anyhow::anyhow!("display: {e:?}"))?;
+    let display_handle = display.handle();
+
+    let socket = ListeningSocketSource::with_name("wayland-nexus-0")
+        .map_err(|e| anyhow::anyhow!("socket: {e:?}"))?;
+    let socket_name = socket.socket_name().to_os_string();
+
+    let (mut backend, mut winit_events) =
+        winit::init::<GlesRenderer>().map_err(|e| anyhow::anyhow!("winit init: {e:?}"))?;
+    tracing::info!("winit size: {:?}", backend.window_size());
+
+    let mode = Mode {
+        size: backend.window_size(),
+        refresh: 60_000,
+    };
+    let output = Output::new(
+        "nexus-winit-0".to_string(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Nexus".into(),
+            model: "Winit".into(),
+        },
+    );
+    let _global = output.create_global::<NexusState>(&display_handle);
+    output.change_current_state(Some(mode), Some(Transform::Normal), None, Some((0, 0).into()));
+    output.set_preferred(mode);
+
+    let mut state = NexusState::new(display_handle.clone(), event_loop.handle());
+    state.socket_name = socket_name.clone();
+    state.space.map_output(&output, (0, 0));
+
+    event_loop.handle().insert_source(socket, |stream, _, s| {
+        s.display_handle
+            .insert_client(
+                stream,
+                Arc::new(ClientState {
+                    compositor_state: CompositorClientState::default(),
+                }),
+            )
+            .unwrap();
+    })?;
+
+    tracing::info!("==============================================");
+    tracing::info!(" Nexus Compositor Phase 1 起動");
+    tracing::info!(" WAYLAND_DISPLAY={:?}", socket_name);
+    tracing::info!(" 例: WAYLAND_DISPLAY={:?} alacritty", socket_name);
+    tracing::info!(" Escで終了");
+    tracing::info!("==============================================");
+
+    let mut consecutive_render_errors: u32 = 0;
+    let mut last_render_error_log =
+        std::time::Instant::now() - Duration::from_secs(10);
+    // 連続失敗が続く間は描画リトライを間引く (EGLスパム防止)
+    let mut render_suspended_until = std::time::Instant::now();
+
+    while state.running.load(Ordering::SeqCst) {
+        winit_events.dispatch_new_events(|event| match event {
+            WinitEvent::CloseRequested => {
+                state.running.store(false, Ordering::SeqCst);
+            }
+            other => process_winit_event(&mut state, other),
+        });
+
+        event_loop.dispatch(Some(Duration::from_millis(1)), &mut state)?;
+        display.dispatch_clients(&mut state)?;
+        display.flush_clients()?;
+        state.space.refresh();
+
+        let output = state.space.outputs().next().cloned().unwrap();
+        // 描画サスペンド中はプロトコル処理だけ回してスキップ
+        if std::time::Instant::now() >= render_suspended_until {
+            if let Err(e) = render(&mut state, &mut backend, &output) {
+                consecutive_render_errors = consecutive_render_errors.saturating_add(1);
+                // 同じエラーを毎フレーム出さない (2秒に1回だけ要約)
+                if last_render_error_log.elapsed() >= Duration::from_secs(2) {
+                    tracing::warn!(
+                        "render failing ({} consecutive): {e:?} — protocol side keeps running",
+                        consecutive_render_errors
+                    );
+                    last_render_error_log = std::time::Instant::now();
+                }
+                if consecutive_render_errors >= 10 {
+                    // 恒常的失敗とみなし、リトライを2秒間隔に間引く
+                    render_suspended_until =
+                        std::time::Instant::now() + Duration::from_secs(2);
+                } else {
+                    // ドライバを60fpsでビジーループさせないためのバックオフ
+                    std::thread::sleep(Duration::from_millis(
+                        (consecutive_render_errors.min(20) * 25) as u64,
+                    ));
+                }
+            } else if consecutive_render_errors > 0 {
+                tracing::info!(
+                    "render recovered after {} failures",
+                    consecutive_render_errors
+                );
+                consecutive_render_errors = 0;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(16));
+    }
+
+    tracing::info!("Nexus Compositor 終了");
+    Ok(())
+}

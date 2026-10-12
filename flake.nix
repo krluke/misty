@@ -1,0 +1,70 @@
+{
+  description = "Nexus Compositor (仮称) - Web-Driven Wayland Compositor dev env";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    flake-utils.url = "github:numtide/flake-utils";
+  };
+
+  outputs = { self, nixpkgs, flake-utils }:
+    flake-utils.lib.eachDefaultSystem (system:
+      let
+        pkgs = import nixpkgs { inherit system; };
+      in {
+        devShells.default = pkgs.mkShell {
+          name = "nexus-compositor";
+
+          buildInputs = with pkgs; [
+            # Rust toolchain
+            rustc
+            cargo
+            rust-analyzer
+            rustfmt
+            clippy
+
+            # Build essentials
+            pkg-config
+
+            # Wayland / Smithay (winit backend + 将来のDRM/udev用)
+            wayland
+            wayland-protocols
+            wayland-scanner
+            libxkbcommon
+            libGL
+            mesa          # libEGL / libGLESv2 / GBM
+            libdrm
+            seatd
+            systemd       # libudev
+            libinput
+            pixman
+            vulkan-loader
+
+            # Nestedテスト用コンポジタ + デバッグ用クライアント
+            weston
+            alacritty
+            foot
+            wayland-utils # wayland-info, wayland-scanner等
+          ];
+
+          shellHook = ''
+            export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:${pkgs.lib.makeLibraryPath [
+              pkgs.wayland
+              pkgs.libxkbcommon
+              pkgs.libGL
+              pkgs.mesa
+              pkgs.libdrm
+              pkgs.systemd
+              pkgs.seatd
+              pkgs.libinput
+              pkgs.pixman
+              pkgs.vulkan-loader
+            ]}"
+            echo "=== Nexus Compositor devShell ==="
+            echo "  rustc $(rustc --version 2>/dev/null || echo missing)"
+            echo "  cargo $(cargo --version 2>/dev/null || echo missing)"
+            echo "  Nested test: cargo run  (親Wayland上でwinitウィンドウが開きます)"
+            echo "  WAYLAND_DISPLAY=$WAYLAND_DISPLAY  DISPLAY=$DISPLAY"
+          '';
+        };
+      });
+}
