@@ -44,6 +44,9 @@
             alacritty
             foot
             wayland-utils # wayland-info, wayland-scanner等
+
+            # GitHub
+            gh
           ];
 
           shellHook = ''
