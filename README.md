@@ -118,6 +118,11 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
   - xdg_popup対応: 追跡・配置・grab・破棄掃除 (描画はWindow側が自動包含)
   - data-deviceフォーカス追従: キーボードフォーカス変更時にcopy/paste対象を更新
   - `wp_fractional_scale_manager_v1` / `wp_viewporter` グローバル広告
+- [x] Phase 2.4: 残りprotocol埋め
+  - `xdg_activation_v1` (要求→フォーカス移動)、primary selection、
+    single-pixel-buffer、toplevel-icon、system-bell
+  - 検証: wayland-infoで16グローバル、footの警告が1件
+    (server-side cursorのみ残存) に減少、回帰OK
   - 検証: 新globalsの広告確認、foot回帰OK。popupの目視確認は未了
     (firefoxの右クリックメニュー等で試すこと)
   - 解決順: `$NEXUS_CONFIG` > `./nexus.js` > `~/.config/nexus/compositor.js`

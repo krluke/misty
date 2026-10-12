@@ -57,13 +57,18 @@ use smithay::{
                 ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
                 set_data_device_focus,
             },
+            primary_selection::{PrimarySelectionHandler, PrimarySelectionState},
         },
         shell::xdg::{
             PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
         },
         shm::{ShmHandler, ShmState},
+        single_pixel_buffer::SinglePixelBufferState,
         socket::ListeningSocketSource,
         viewporter::ViewporterState,
+        xdg_activation::{XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData},
+        xdg_system_bell::{XdgSystemBellHandler, XdgSystemBellState},
+        xdg_toplevel_icon::{XdgToplevelIconHandler, XdgToplevelIconManager},
     },
 };
 
@@ -85,6 +90,14 @@ struct NexusState {
     fractional_scale_state: FractionalScaleManagerState,
     #[allow(dead_code)]
     viewporter_state: ViewporterState,
+    activation_state: XdgActivationState,
+    primary_selection_state: PrimarySelectionState,
+    #[allow(dead_code)]
+    single_pixel_state: SinglePixelBufferState,
+    #[allow(dead_code)]
+    toplevel_icon_manager: XdgToplevelIconManager,
+    #[allow(dead_code)]
+    system_bell_state: XdgSystemBellState,
     #[allow(dead_code)]
     output_manager_state: OutputManagerState,
     seat_state: SeatState<NexusState>,
@@ -134,6 +147,11 @@ impl NexusState {
             popups: PopupManager::default(),
             fractional_scale_state: FractionalScaleManagerState::new::<Self>(&display_handle),
             viewporter_state: ViewporterState::new::<Self>(&display_handle),
+            activation_state: XdgActivationState::new::<Self>(&display_handle),
+            primary_selection_state: PrimarySelectionState::new::<Self>(&display_handle),
+            single_pixel_state: SinglePixelBufferState::new::<Self>(&display_handle),
+            toplevel_icon_manager: XdgToplevelIconManager::new::<Self>(&display_handle),
+            system_bell_state: XdgSystemBellState::new::<Self>(&display_handle),
             output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(
                 &display_handle,
             ),
@@ -331,14 +349,58 @@ impl DataDeviceHandler for NexusState {
 impl SelectionHandler for NexusState {
     type SelectionUserData = ();
 }
+impl PrimarySelectionHandler for NexusState {
+    fn primary_selection_state(&self) -> &PrimarySelectionState {
+        &self.primary_selection_state
+    }
+}
 impl FractionalScaleHandler for NexusState {}
+impl XdgToplevelIconHandler for NexusState {}
+impl XdgSystemBellHandler for NexusState {
+    fn ring(&mut self, surface: Option<WlSurface>) {
+        tracing::info!("system bell rang (surface present: {})", surface.is_some());
+    }
+}
+impl XdgActivationHandler for NexusState {
+    fn activation_state(&mut self) -> &mut XdgActivationState {
+        &mut self.activation_state
+    }
+
+    fn request_activation(
+        &mut self,
+        _token: XdgActivationToken,
+        _token_data: XdgActivationTokenData,
+        surface: WlSurface,
+    ) {
+        // 要求されたsurfaceを持つウィンドウを探してフォーカスする
+        let win = self
+            .space
+            .elements()
+            .find(|w| {
+                w.toplevel()
+                    .map(|t| t.wl_surface() == &surface)
+                    .unwrap_or(false)
+            })
+            .cloned();
+        match win {
+            Some(win) => {
+                tracing::info!("activation requested, focusing window");
+                activate_window(self, &win);
+                set_keyboard_focus(self, Some(surface));
+            }
+            None => tracing::warn!("activation requested for unknown surface"),
+        }
+    }
+}
 impl ClientDndGrabHandler for NexusState {}
 impl ServerDndGrabHandler for NexusState {}
 impl OutputHandler for NexusState {}
 
 use smithay::{
     delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_fractional_scale,
-    delegate_output, delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_shell,
+    delegate_output, delegate_primary_selection, delegate_seat, delegate_shm,
+    delegate_single_pixel_buffer, delegate_viewporter, delegate_xdg_activation,
+    delegate_xdg_shell, delegate_xdg_system_bell, delegate_xdg_toplevel_icon,
 };
 delegate_compositor!(NexusState);
 delegate_shm!(NexusState);
@@ -349,6 +411,11 @@ delegate_data_device!(NexusState);
 delegate_output!(NexusState);
 delegate_fractional_scale!(NexusState);
 delegate_viewporter!(NexusState);
+delegate_primary_selection!(NexusState);
+delegate_single_pixel_buffer!(NexusState);
+delegate_xdg_activation!(NexusState);
+delegate_xdg_system_bell!(NexusState);
+delegate_xdg_toplevel_icon!(NexusState);
 
 // --- input ---
 
