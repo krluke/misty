@@ -73,6 +73,8 @@ struct NexusState {
     data_device_state: DataDeviceState,
     seat: Seat<NexusState>,
     pointer: PointerHandle<NexusState>,
+    /// winitのボタンイベントは座標を持たないため、直近のmotion位置を保持
+    pointer_pos: Point<f64, Logical>,
     running: Arc<AtomicBool>,
     #[allow(dead_code)]
     socket_name: OsString,
@@ -103,6 +105,7 @@ impl NexusState {
             data_device_state: DataDeviceState::new::<Self>(&display_handle),
             seat,
             pointer,
+            pointer_pos: Point::from((0.0, 0.0)),
             running: Arc::new(AtomicBool::new(true)),
             socket_name: OsString::new(),
         }
@@ -158,8 +161,14 @@ impl XdgShellHandler for NexusState {
                 ));
             }
         }
-        self.space.map_element(window, loc, false);
+        self.space.map_element(window.clone(), loc, false);
         tracing::info!("new toplevel mapped at {:?}", loc);
+        // 新規ウィンドウにフォーカスを移す
+        activate_window(self, &window);
+        let serial = SERIAL_COUNTER.next_serial();
+        if let Some(kb) = self.seat.get_keyboard() {
+            kb.set_focus(self, Some(surface.wl_surface().clone()), serial);
+        }
     }
     fn new_popup(&mut self, _surface: PopupSurface, _positioner: PositionerState) {}
     fn grab(&mut self, _surface: PopupSurface, _seat: WlSeat, _serial: Serial) {}
@@ -214,9 +223,34 @@ delegate_output!(NexusState);
 
 // --- input ---
 
+/// カーソル位置にあるtoplevelの (surface, surface内相対座標) を返す。
+///  inputリージョン外 (透明部分など) ではNoneになる。
+fn surface_under(
+    space: &Space<Window>,
+    pos: Point<f64, Logical>,
+) -> Option<(WlSurface, Point<f64, Logical>)> {
+    let (window, render_loc) = space.element_under(pos)?;
+    let surface = window.toplevel()?.wl_surface().clone();
+    Some((surface, pos - render_loc.to_f64()))
+}
+
+/// 指定ウィンドウだけをActivatedにし、他をDeactivatedにして最前面化する。
+/// 変化があったウィンドウにはconfigureを送り直す。
+fn activate_window(state: &mut NexusState, window: &Window) {
+    for other in state.space.elements().cloned().collect::<Vec<_>>() {
+        if other.set_activated(&other == window) {
+            if let Some(tl) = other.toplevel() {
+                tl.send_configure();
+            }
+        }
+    }
+    state.space.raise_element(window, true);
+}
+
 fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
     use smithay::backend::input::{
-        AbsolutePositionEvent, Event, InputEvent, KeyState, KeyboardKeyEvent, PointerButtonEvent,
+        AbsolutePositionEvent, ButtonState, Event, InputEvent, KeyState, KeyboardKeyEvent,
+        PointerButtonEvent,
     };
 
     match event {
@@ -255,10 +289,13 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                 let time = Event::time(&event) as u32;
                 // winitのグローバル座標をそのままlogical座標として扱う (scale=1想定)
                 let location = Point::<f64, Logical>::from((event.x(), event.y()));
+                state.pointer_pos = location;
+                // カーソル下のsurfaceにpointer enter/leaveを流す
+                let focus = surface_under(&state.space, location);
                 let pointer = state.pointer.clone();
                 pointer.motion(
                     state,
-                    None,
+                    focus,
                     &smithay::input::pointer::MotionEvent {
                         location,
                         serial,
@@ -270,6 +307,30 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
             InputEvent::PointerButton { event, .. } => {
                 let serial = SERIAL_COUNTER.next_serial();
                 let time = Event::time(&event) as u32;
+                // press時に click-to-focus: activate + 最前面化 + キーボードフォーカス
+                if event.state() == ButtonState::Pressed {
+                    let pos = state.pointer_pos;
+                    let clicked =
+                        state.space.element_under(pos).map(|(w, _)| w.clone());
+                    match clicked {
+                        Some(window) => {
+                            activate_window(state, &window);
+                            if let Some(surface) =
+                                window.toplevel().map(|t| t.wl_surface().clone())
+                            {
+                                if let Some(kb) = state.seat.get_keyboard() {
+                                    kb.set_focus(state, Some(surface), serial);
+                                }
+                            }
+                        }
+                        None => {
+                            // 背景クリック: キーボードフォーカスを外す
+                            if let Some(kb) = state.seat.get_keyboard() {
+                                kb.set_focus(state, None, serial);
+                            }
+                        }
+                    }
+                }
                 let pointer = state.pointer.clone();
                 pointer.button(
                     state,

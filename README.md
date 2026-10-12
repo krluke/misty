@@ -56,7 +56,9 @@ winitバックエンドのEGLウィンドウサーフェス作成が親環境で
 ## ロードマップ
 
 - [x] Phase 1: Smithay最小コンポジタ + flake.nix (winit nested)
-- [ ] Phase 1.1: キーボードフォーカス/ウィンドウ操作の整理、タイル配置の土台
+- [x] Phase 1.1: フォーカス管理 (pointer enter/leave、click-to-focus、activate+raise、新規ウィンドウのフォーカス獲得)
+  - 検証: `foot` がtoplevelを開き `new toplevel mapped` + panicなしを確認
+  - 既知の不足 (footが警告する未実装protocol): primary selection、xdg-activation、fractional scaling、server-side cursor
 - [ ] Phase 2: JSランタイム統合 (V8 / deno_core ブリッジ)
 - [ ] Phase 3: Web UI・レイアウト連動 (タスクバー、CSS Gridタイリング)
 - [ ] Phase 4: アニメーション・GLSLエフェクト
