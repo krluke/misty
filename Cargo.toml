@@ -31,3 +31,5 @@ tracing-subscriber = "0.3"
 anyhow = "1"
 # presentation-timeのクロックID用
 libc = "0.2"
+# cursor-shape: 名前付きカーソルのテーマ読み込み用
+xcursor = "0.3"

@@ -148,26 +148,30 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
   - relative-pointer (move delta送信)、idle-inhibit、presentation-time、
     content-type、alpha-modifier、commit-timing、fifo、
     foreign-toplevel-list (タスクバー用)、xdg-dialog
-  - 検証: wayland-infoで25グローバル、foot警告は1件
-    (cursor-shapeのみ) に減少
-  - 検証: wayland-infoで16グローバル、footの警告が1件
-    (server-side cursorのみ残存) に減少、回帰OK
-  - 検証: 新globalsの広告確認、foot回帰OK。popupの目視確認は未了
-    (firefoxの右クリックメニュー等で試すこと)
-  - 解決順: `$NEXUS_CONFIG` > `./nexus.js` > `~/.config/nexus/compositor.js`
-    (無ければ組み込みデフォルト)。Super/Ctrl+Alt+Rで再読み込み
-  - レイアウト契約: `__nexus_on_layout(windows, output)` が `[{id,x,y,w,h}]`
-    を返すとそれで配置。未定義・失敗時はRust内蔵グリッドにフォールバック
-  - `Nexus.windows()` → `[{id,x,y,w,h,active}]`、`Nexus.output()` → `{w,h}`
-  - 検証: フルスクリーンスタック設定で `layout applied (js)` を確認
-- [ ] Phase 2.3 以降 (非同期op・タイマ駆動、要tokio統合)
+- [x] Phase 2.8: cursor-shape + テーマカーソル描画
+  - `wp_cursor_shape_manager_v1` 広告 (v2)。クライアントのshape要求は
+    `CursorImageStatus::Named` に自動マッピング
+  - XCURSORテーマ (`$XCURSOR_THEME`/`$XCURSOR_SIZE`) からアイコンを
+    読み、テクスチャ化してキャッシュ (`src/cursor.rs`)。
+    アニメは先頭フレームのみ (簡易実装)
+  - `NexusRenderElement` enum で surface/texture 要素を統合
+  - 検証: wayland-infoで26グローバル、foot警告 0件、回帰OK
+
 - [ ] Phase 3: Web UI (タスクバー等の実制作)
 - [ ] Phase 4: アニメーション・GLSLエフェクト
 - [ ] Phase 5: 実機NixOSデプロイ (DRM/udev/libseatバックエンド追加)
 
 ### 既知の不足 (footが警告する未実装protocol)
 
-- cursor-shape (名前付きカーソルのテーマ描画が必要なため別枠)
+- なし (警告0件まで解消)
+
+### JS設定ファイルの詳細 (Phase 2.2)
+
+- 解決順: `$NEXUS_CONFIG` > `./nexus.js` > `~/.config/nexus/compositor.js`
+- Super/Ctrl+Alt+R で再読み込み
+- レイアウト契約: `__nexus_on_layout(windows, output)` が `[{id,x,y,w,h}]`
+  を返すとそれで配置。未定義・失敗時はRust内蔵グリッドにフォールバック
+- `Nexus.windows()` → `[{id,x,y,w,h,active}]`、`Nexus.output()` → `{w,h}`
 
 ### Phase 5に向けた拡張ポイント
 

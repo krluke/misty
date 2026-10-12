@@ -17,14 +17,19 @@ use std::{
 };
 
 mod js;
+mod cursor;
 
 use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
         renderer::{
             ImportDma, ImportEgl,
-            element::{AsRenderElements, Element, RenderElement},
-            gles::GlesRenderer,
+            element::{
+                AsRenderElements, Element, Kind, RenderElement,
+                surface::WaylandSurfaceRenderElement,
+                texture::TextureRenderElement,
+            },
+            gles::{GlesRenderer, GlesTexture},
         },
         winit::{self, WinitEvent},
     },
@@ -32,7 +37,7 @@ use smithay::{
     input::{
         Seat, SeatHandler, SeatState,
         keyboard::{FilterResult, XkbConfig},
-        pointer::{CursorImageAttributes, CursorImageStatus, PointerHandle, RelativeMotionEvent},
+        pointer::{CursorIcon, CursorImageAttributes, CursorImageStatus, PointerHandle, RelativeMotionEvent},
     },
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
@@ -59,6 +64,7 @@ use smithay::{
             CompositorClientState, CompositorHandler, CompositorState, with_states,
         },
         content_type::ContentTypeState,
+        cursor_shape::CursorShapeManagerState,
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         fifo::FifoManagerState,
         foreign_toplevel_list::{ForeignToplevelHandle, ForeignToplevelListHandler, ForeignToplevelListState},
@@ -91,7 +97,32 @@ use smithay::{
     wayland::seat::WaylandFocus,
 };
 
-/// 描画機能のON/OFF。JSの `Nexus.configure({...})` で変更できる。
+/// 描画要素のまとめ。ウィンドウ/カーソルの異種 texture を同一配列で扱う。
+#[allow(clippy::large_enum_variant)]
+enum NexusRenderElement {
+    Surface(WaylandSurfaceRenderElement<GlesRenderer>),
+    Cursor(TextureRenderElement<GlesTexture>),
+}
+
+impl NexusRenderElement {
+    fn draw(
+        &self,
+        frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
+        region: Rectangle<i32, smithay::utils::Physical>,
+    ) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+        let scale = Scale::from(1.0_f64);
+        match self {
+            Self::Surface(e) => {
+                let geom = e.geometry(scale);
+                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, &[region], &[])
+            }
+            Self::Cursor(e) => {
+                let geom = e.geometry(scale);
+                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, &[region], &[])
+            }
+        }
+    }
+}
 /// フィールドはOptionにせず省略時は現状維持とする
 /// (未知キーは無視されるため将来の拡張と互換)。
 #[derive(Debug, Clone, Copy)]
@@ -150,6 +181,8 @@ struct NexusState {
     #[allow(dead_code)]
     content_type_state: ContentTypeState,
     #[allow(dead_code)]
+    cursor_shape_state: CursorShapeManagerState,
+    #[allow(dead_code)]
     alpha_modifier_state: AlphaModifierState,
     #[allow(dead_code)]
     commit_timing_state: CommitTimingManagerState,
@@ -181,6 +214,8 @@ struct NexusState {
     cursor_status: CursorImageStatus,
     /// 描画機能のトグル群 (JSのNexus.configureで変更可能)
     render_flags: RenderFlags,
+    /// 名前付きカーソルのテーマ/テクスチャキャッシュ
+    cursor_theme: cursor::CursorThemeCache,
     /// 診断用: commit総数
     commits: u64,
     /// 診断用: 前回の (windows, elements, commits)
@@ -249,6 +284,7 @@ impl NexusState {
             idle_inhibit_state: IdleInhibitManagerState::new::<Self>(&display_handle),
             inhibitors: std::collections::HashSet::new(),
             content_type_state: ContentTypeState::new::<Self>(&display_handle),
+            cursor_shape_state: CursorShapeManagerState::new::<Self>(&display_handle),
             alpha_modifier_state: AlphaModifierState::new::<Self>(&display_handle),
             commit_timing_state: CommitTimingManagerState::new::<Self>(&display_handle),
             fifo_state: FifoManagerState::new::<Self>(&display_handle),
@@ -270,6 +306,7 @@ impl NexusState {
             layout_dirty: true,
             cursor_status: CursorImageStatus::default_named(),
             render_flags: RenderFlags::enabled(),
+            cursor_theme: cursor::CursorThemeCache::new(),
             commits: 0,
             last_frame_stats: None,
             running: Arc::new(AtomicBool::new(true)),
@@ -489,6 +526,7 @@ impl IdleInhibitHandler for NexusState {
     }
 }
 impl XdgToplevelIconHandler for NexusState {}
+impl smithay::wayland::tablet_manager::TabletSeatHandler for NexusState {}
 impl XdgDialogHandler for NexusState {
     fn modal_changed(&mut self, _toplevel: ToplevelSurface, is_modal: bool) {
         tracing::info!("dialog modal changed: {is_modal}");
@@ -540,7 +578,8 @@ use smithay::{
     delegate_output, delegate_primary_selection, delegate_seat, delegate_shm,
     delegate_single_pixel_buffer, delegate_viewporter, delegate_xdg_activation,
     delegate_xdg_dialog, delegate_xdg_shell, delegate_xdg_system_bell, delegate_xdg_toplevel_icon,
-    delegate_relative_pointer, delegate_content_type, delegate_idle_inhibit, delegate_presentation,
+    delegate_cursor_shape, delegate_relative_pointer, delegate_content_type, delegate_idle_inhibit,
+    delegate_presentation,
 };
 delegate_compositor!(NexusState);
 delegate_shm!(NexusState);
@@ -565,6 +604,7 @@ delegate_alpha_modifier!(NexusState);
 delegate_commit_timing!(NexusState);
 delegate_fifo!(NexusState);
 delegate_foreign_toplevel_list!(NexusState);
+delegate_cursor_shape!(NexusState);
 
 // --- input ---
 
@@ -1026,8 +1066,12 @@ fn render(
     let scale = Scale::from(output.current_scale().fractional_scale());
     let transform = output.current_transform();
 
-    // クライアントカーソル面のスナップショット (無効・死亡時は描かない)
-    let mut cursor_draw: Option<(WlSurface, Point<i32, Physical>)> = None;
+    // カーソルの描画先 (クライアント面 or 名前付きテーマ)
+    enum CursorDraw {
+        ClientSurface(WlSurface, Point<i32, Physical>),
+        Named(CursorIcon, Point<i32, Physical>),
+    }
+    let mut cursor_draw: Option<CursorDraw> = None;
     if state.render_flags.draw_cursor {
         // 死亡カーソル面は破棄して既定に戻す
         if let CursorImageStatus::Surface(surface) = &state.cursor_status {
@@ -1035,16 +1079,26 @@ fn render(
                 state.cursor_status = CursorImageStatus::default_named();
             }
         }
-        if let CursorImageStatus::Surface(surface) = state.cursor_status.clone() {
-            let hotspot = with_states(&surface, |states| {
-                states
-                    .data_map
-                    .get::<Mutex<CursorImageAttributes>>()
-                    .map(|attrs| attrs.lock().unwrap().hotspot)
-            })
-            .unwrap_or_else(|| (0, 0).into());
-            let pos = (state.pointer_pos - hotspot.to_f64()).to_physical_precise_round(scale);
-            cursor_draw = Some((surface, pos));
+        match state.cursor_status.clone() {
+            CursorImageStatus::Surface(surface) => {
+                let hotspot = with_states(&surface, |states| {
+                    states
+                        .data_map
+                        .get::<Mutex<CursorImageAttributes>>()
+                        .map(|attrs| attrs.lock().unwrap().hotspot)
+                })
+                .unwrap_or_else(|| (0, 0).into());
+                let pos =
+                    (state.pointer_pos - hotspot.to_f64()).to_physical_precise_round(scale);
+                cursor_draw = Some(CursorDraw::ClientSurface(surface, pos));
+            }
+            CursorImageStatus::Named(icon) => {
+                // hotspotはtexture解決時に判明するため位置は描画側で補正する。
+                // ここではポインタ位置のみ渡す。
+                let pos = state.pointer_pos.to_physical_precise_round(scale);
+                cursor_draw = Some(CursorDraw::Named(icon, pos));
+            }
+            CursorImageStatus::Hidden => {}
         }
     }
 
@@ -1054,25 +1108,47 @@ fn render(
             .map_err(|e| RenderError::Other(anyhow::anyhow!("bind: {e:?}")))?;
 
         // 先にエレメントを集める (rendererの可変借用が必要なためrender()の前に行う)
-        let mut elements: Vec<
-            smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement<
-                GlesRenderer,
-            >,
-        > = Vec::new();
+        let mut elements: Vec<NexusRenderElement> = Vec::new();
         for window in state.space.elements().cloned().collect::<Vec<_>>() {
             let Some(loc) = state.space.element_location(&window) else {
                 continue;
             };
             let phys = loc.to_physical_precise_round(scale);
-            elements.extend(window.render_elements(renderer, phys, scale, 1.0));
+            elements.extend(
+                window
+                    .render_elements(renderer, phys, scale, 1.0)
+                    .into_iter()
+                    .map(NexusRenderElement::Surface),
+            );
         }
 
-        // クライアントカーソル面 (最前面)
-        if let Some((surface, pos)) = &cursor_draw {
-            elements.extend(
-                smithay::desktop::space::SurfaceTree::from_surface(surface)
-                    .render_elements(renderer, *pos, scale, 1.0),
-            );
+        // カーソル (最前面)
+        match &cursor_draw {
+            Some(CursorDraw::ClientSurface(surface, pos)) => {
+                elements.extend(
+                    smithay::desktop::space::SurfaceTree::from_surface(surface)
+                        .render_elements(renderer, *pos, scale, 1.0)
+                        .into_iter()
+                        .map(NexusRenderElement::Surface),
+                );
+            }
+            Some(CursorDraw::Named(icon, pos)) => {
+                let scale_u32 = output.current_scale().integer_scale().max(1) as u32;
+                let (buffer, hotspot) =
+                    state.cursor_theme.get_or_load(renderer, icon.name(), scale_u32);
+                let pos = *pos - hotspot;
+                elements.push(NexusRenderElement::Cursor(
+                    TextureRenderElement::from_texture_buffer(
+                        pos.to_f64(),
+                        buffer,
+                        None,
+                        None,
+                        None,
+                        Kind::Cursor,
+                    ),
+                ));
+            }
+            None => {}
         }
 
         // 診断: ウィンドウ数・描画要素数・commit数に変化があれば記録
@@ -1101,8 +1177,7 @@ fn render(
             .map_err(|e| RenderError::Other(anyhow::anyhow!("clear: {e:?}")))?;
 
         for elem in elements.iter() {
-            let geom = elem.geometry(scale);
-            elem.draw(&mut frame, elem.src(), geom, &[full], &[])
+            elem.draw(&mut frame, full)
                 .map_err(|e| RenderError::Other(anyhow::anyhow!("draw: {e:?}")))?;
         }
 
