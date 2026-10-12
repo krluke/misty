@@ -84,6 +84,10 @@ struct NexusState {
     pointer_pos: Point<f64, Logical>,
     /// click-to-focusやSuper+J/Kで操作対象にするウィンドウ
     active_window: Option<Window>,
+    /// 診断用: commit総数
+    commits: u64,
+    /// 診断用: 前回の (windows, elements, commits)
+    last_frame_stats: Option<(usize, usize, u64)>,
     running: Arc<AtomicBool>,
     #[allow(dead_code)]
     socket_name: OsString,
@@ -118,6 +122,8 @@ impl NexusState {
             pointer,
             pointer_pos: Point::from((0.0, 0.0)),
             active_window: None,
+            commits: 0,
+            last_frame_stats: None,
             running: Arc::new(AtomicBool::new(true)),
             socket_name: OsString::new(),
         }
@@ -141,7 +147,12 @@ impl CompositorHandler for NexusState {
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
         &client.get_data::<ClientState>().unwrap().compositor_state
     }
-    fn commit(&mut self, _surface: &WlSurface) {}
+    fn commit(&mut self, surface: &WlSurface) {
+        // 必須: バッファをRendererSurfaceStateに取り込まないと
+        // render_elementsが表面を黙ってスキップし続ける (真っ暗の原因)。
+        smithay::backend::renderer::utils::on_commit_buffer_handler::<NexusState>(surface);
+        self.commits += 1;
+    }
 }
 
 impl BufferHandler for NexusState {
@@ -583,6 +594,22 @@ fn render(
             };
             let phys = loc.to_physical_precise_round(scale);
             elements.extend(window.render_elements(renderer, phys, scale, 1.0));
+        }
+
+        // 診断: ウィンドウ数・描画要素数・commit数に変化があれば記録
+        let stats = (
+            state.space.elements().count(),
+            elements.len(),
+            state.commits,
+        );
+        if state.last_frame_stats != Some(stats) {
+            state.last_frame_stats = Some(stats);
+            tracing::info!(
+                "render stats: {} window(s), {} element(s), {} commit(s)",
+                stats.0,
+                stats.1,
+                stats.2
+            );
         }
 
         let mut frame = renderer
