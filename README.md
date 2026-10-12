@@ -114,6 +114,12 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
   - JSは `Nexus.spawn / Nexus.windows / Nexus.closeActive / Nexus.focus / Nexus.on` を使う
   - 検証: `NEXUS_JS_TEST=1 cargo run` でJS→foot起動→toplevel→JS通知の往復を確認
 - [x] Phase 2.2: JS設定ファイル + JS主導レイアウト基盤
+- [x] Phase 2.3: 基盤固め (開発者が自由に実装できる土台)
+  - xdg_popup対応: 追跡・配置・grab・破棄掃除 (描画はWindow側が自動包含)
+  - data-deviceフォーカス追従: キーボードフォーカス変更時にcopy/paste対象を更新
+  - `wp_fractional_scale_manager_v1` / `wp_viewporter` グローバル広告
+  - 検証: 新globalsの広告確認、foot回帰OK。popupの目視確認は未了
+    (firefoxの右クリックメニュー等で試すこと)
   - 解決順: `$NEXUS_CONFIG` > `./nexus.js` > `~/.config/nexus/compositor.js`
     (無ければ組み込みデフォルト)。Super/Ctrl+Alt+Rで再読み込み
   - レイアウト契約: `__nexus_on_layout(windows, output)` が `[{id,x,y,w,h}]`

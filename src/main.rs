@@ -28,7 +28,7 @@ use smithay::{
         },
         winit::{self, WinitEvent},
     },
-    desktop::{Space, Window},
+    desktop::{PopupKind, PopupManager, Space, Window, find_popup_root_surface},
     input::{
         Seat, SeatHandler, SeatState,
         keyboard::{FilterResult, XkbConfig},
@@ -39,7 +39,7 @@ use smithay::{
         calloop::{EventLoop, LoopHandle},
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
-            Client, Display, DisplayHandle,
+            Client, Display, DisplayHandle, Resource,
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::{wl_buffer::WlBuffer, wl_seat::WlSeat, wl_surface::WlSurface},
         },
@@ -49,11 +49,13 @@ use smithay::{
         buffer::BufferHandler,
         compositor::{CompositorClientState, CompositorHandler, CompositorState},
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
+        fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState},
         output::{OutputHandler, OutputManagerState},
         selection::{
             SelectionHandler,
             data_device::{
                 ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
+                set_data_device_focus,
             },
         },
         shell::xdg::{
@@ -61,6 +63,7 @@ use smithay::{
         },
         shm::{ShmHandler, ShmState},
         socket::ListeningSocketSource,
+        viewporter::ViewporterState,
     },
 };
 
@@ -77,6 +80,11 @@ struct NexusState {
     /// Dropされるとzwp_linux_dmabuf_v1グローバルが消えるため保持する
     #[allow(dead_code)]
     dmabuf_global: Option<DmabufGlobal>,
+    popups: PopupManager,
+    #[allow(dead_code)]
+    fractional_scale_state: FractionalScaleManagerState,
+    #[allow(dead_code)]
+    viewporter_state: ViewporterState,
     #[allow(dead_code)]
     output_manager_state: OutputManagerState,
     seat_state: SeatState<NexusState>,
@@ -123,6 +131,9 @@ impl NexusState {
             shm_state: ShmState::new::<Self>(&display_handle, vec![]),
             dmabuf_state: DmabufState::new(),
             dmabuf_global: None,
+            popups: PopupManager::default(),
+            fractional_scale_state: FractionalScaleManagerState::new::<Self>(&display_handle),
+            viewporter_state: ViewporterState::new::<Self>(&display_handle),
             output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(
                 &display_handle,
             ),
@@ -165,6 +176,7 @@ impl CompositorHandler for NexusState {
         // 必須: バッファをRendererSurfaceStateに取り込まないと
         // render_elementsが表面を黙ってスキップし続ける (真っ暗の原因)。
         smithay::backend::renderer::utils::on_commit_buffer_handler::<NexusState>(surface);
+        self.popups.commit(surface);
         self.commits += 1;
     }
 }
@@ -223,19 +235,48 @@ impl XdgShellHandler for NexusState {
         js::emit_window_opened(wid);
         // 新規ウィンドウにフォーカスを移す
         activate_window(self, &window);
-        let serial = SERIAL_COUNTER.next_serial();
-        if let Some(kb) = self.seat.get_keyboard() {
-            kb.set_focus(self, Some(surface.wl_surface().clone()), serial);
+        set_keyboard_focus(self, Some(surface.wl_surface().clone()));
+    }
+    fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
+        surface.with_pending_state(|state| {
+            state.geometry = positioner.get_geometry();
+            state.positioner = positioner;
+        });
+        if let Err(e) = surface.send_configure() {
+            tracing::warn!("popup initial configure failed: {e:?}");
+            return;
+        }
+        if let Err(e) = self.popups.track_popup(PopupKind::Xdg(surface)) {
+            tracing::warn!("popup track failed: {e:?}");
         }
     }
-    fn new_popup(&mut self, _surface: PopupSurface, _positioner: PositionerState) {}
-    fn grab(&mut self, _surface: PopupSurface, _seat: WlSeat, _serial: Serial) {}
+    fn grab(&mut self, surface: PopupSurface, seat: WlSeat, serial: Serial) {
+        let kind = PopupKind::Xdg(surface);
+        let Ok(root) = find_popup_root_surface(&kind) else {
+            tracing::warn!("popup grab: no root surface");
+            return;
+        };
+        let Some(seat) = Seat::<NexusState>::from_resource(&seat) else {
+            tracing::warn!("popup grab: unknown seat");
+            return;
+        };
+        if let Err(e) = self.popups.grab_popup(root, kind, &seat, serial) {
+            tracing::warn!("popup grab failed: {e:?}");
+        }
+    }
     fn reposition_request(
         &mut self,
         surface: PopupSurface,
-        _positioner: PositionerState,
+        positioner: PositionerState,
         token: u32,
     ) {
+        surface.with_pending_state(|state| {
+            state.geometry = positioner.get_geometry();
+            state.positioner = positioner;
+        });
+        if let Err(e) = surface.send_configure() {
+            tracing::warn!("popup reposition configure failed: {e:?}");
+        }
         surface.send_repositioned(token);
     }
 
@@ -290,13 +331,14 @@ impl DataDeviceHandler for NexusState {
 impl SelectionHandler for NexusState {
     type SelectionUserData = ();
 }
+impl FractionalScaleHandler for NexusState {}
 impl ClientDndGrabHandler for NexusState {}
 impl ServerDndGrabHandler for NexusState {}
 impl OutputHandler for NexusState {}
 
 use smithay::{
-    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_output, delegate_seat,
-    delegate_shm, delegate_xdg_shell,
+    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_fractional_scale,
+    delegate_output, delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_shell,
 };
 delegate_compositor!(NexusState);
 delegate_shm!(NexusState);
@@ -305,6 +347,8 @@ delegate_xdg_shell!(NexusState);
 delegate_seat!(NexusState);
 delegate_data_device!(NexusState);
 delegate_output!(NexusState);
+delegate_fractional_scale!(NexusState);
+delegate_viewporter!(NexusState);
 
 // --- input ---
 
@@ -514,6 +558,16 @@ fn close_active(state: &mut NexusState) {
     }
 }
 
+/// キーボードフォーカスを変更し、data-device (copy/paste) のフォーカスも追従させる。
+fn set_keyboard_focus(state: &mut NexusState, focus: Option<WlSurface>) {
+    let serial = SERIAL_COUNTER.next_serial();
+    if let Some(kb) = state.seat.get_keyboard() {
+        kb.set_focus(state, focus.clone(), serial);
+    }
+    let client = focus.and_then(|s| state.display_handle.get_client(s.id()).ok());
+    set_data_device_focus(&state.display_handle, &state.seat, client);
+}
+
 /// JSブリッジ用: ID指定でフォーカスする。
 fn focus_window_by_id(state: &mut NexusState, id: u32) {
     let Some((win, surface)) = window_by_id(state, id) else {
@@ -521,10 +575,7 @@ fn focus_window_by_id(state: &mut NexusState, id: u32) {
         return;
     };
     activate_window(state, &win);
-    let serial = SERIAL_COUNTER.next_serial();
-    if let Some(kb) = state.seat.get_keyboard() {
-        kb.set_focus(state, Some(surface), serial);
-    }
+    set_keyboard_focus(state, Some(surface));
 }
 
 /// フォーカスを前後に巡回する (Super+J/K用)。
@@ -541,13 +592,8 @@ fn cycle_focus(state: &mut NexusState, dir: i32) {
     let next = ((cur as i32 + dir).rem_euclid(wins.len() as i32)) as usize;
     let win = wins[next].clone();
     activate_window(state, &win);
-    let serial = SERIAL_COUNTER.next_serial();
-    if let (Some(surf), Some(kb)) = (
-        win.toplevel().map(|t| t.wl_surface().clone()),
-        state.seat.get_keyboard(),
-    ) {
-        kb.set_focus(state, Some(surf), serial);
-    }
+    let surf = win.toplevel().map(|t| t.wl_surface().clone());
+    set_keyboard_focus(state, surf);
 }
 
 fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
@@ -676,19 +722,13 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                     match clicked {
                         Some(window) => {
                             activate_window(state, &window);
-                            if let Some(surface) =
-                                window.toplevel().map(|t| t.wl_surface().clone())
-                            {
-                                if let Some(kb) = state.seat.get_keyboard() {
-                                    kb.set_focus(state, Some(surface), serial);
-                                }
-                            }
+                            let surface =
+                                window.toplevel().map(|t| t.wl_surface().clone());
+                            set_keyboard_focus(state, surface);
                         }
                         None => {
                             // 背景クリック: キーボードフォーカスを外す
-                            if let Some(kb) = state.seat.get_keyboard() {
-                                kb.set_focus(state, None, serial);
-                            }
+                            set_keyboard_focus(state, None);
                         }
                     }
                 }
@@ -926,6 +966,7 @@ fn main() -> anyhow::Result<()> {
         display.dispatch_clients(&mut state)?;
         display.flush_clients()?;
         state.space.refresh();
+        state.popups.cleanup();
 
         // Phase 2: JSブリッジの駆動 (JS→Rust要求の適用 + Rust→JSイベント配送)
         // ReloadConfigはpump内部で処理されるためここには来ない
