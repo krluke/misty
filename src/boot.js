@@ -33,6 +33,11 @@
     configure(obj) {
       return ops.op_nexus_configure(JSON.stringify(obj ?? {}));
     },
+    // 非同期タイマ (ms)。Promiseを返す。
+    // 例: await Nexus.sleep(100)
+    sleep(ms) {
+      return ops.op_nexus_sleep(ms | 0);
+    },
     on(type, cb) {
       if (typeof cb !== "function") throw new TypeError("callback must be a function");
       (handlers[type] ||= []).push(cb);

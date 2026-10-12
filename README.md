@@ -138,6 +138,12 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
   - SHMカーソル面の追跡・ホットスポット・最前面描画、描画中は親カーソルを隠す
   - `Nexus.configure({cursor})` でON/OFF (第1号、将来の描画機能も同方式)
   - 検証: トグル往復・foot回帰OK。実カーソル表示は実機で要目視
+- [x] Phase 2.6: 非同期op・タイマ駆動 (tokio current-thread統合)
+  - メインループ内で `run_event_loop` を2ms予算ポーリング (止めない設計)
+  - `Nexus.sleep(ms)` op (`#[op2(async(deferred), fast)]`)
+  - 注意: deno_core 0.412はasync opを呼び出し時に即時pollするため、
+    全スクリプト実行はtokioリアクタ内 (`exec` 経由) で行う
+  - 検証: `NEXUS_JS_TEST=1` で sleep(150)→spawn→通知の非同期往復を確認
   - 検証: wayland-infoで16グローバル、footの警告が1件
     (server-side cursorのみ残存) に減少、回帰OK
   - 検証: 新globalsの広告確認、foot回帰OK。popupの目視確認は未了

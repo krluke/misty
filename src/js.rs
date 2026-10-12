@@ -128,6 +128,14 @@ fn op_nexus_configure(#[string] json: String) -> bool {
     true
 }
 
+/// 非同期タイマop。`Nexus.sleep(ms)` の実体。
+/// tokioタイマで待つだけの最小実装 (setTimeout等の土台)。
+/// deferred: ポーリング駆動 (pump内のrun_event_loop) で進行する。
+#[op2(async(deferred), fast)]
+async fn op_nexus_sleep(millis: u32) {
+    tokio::time::sleep(std::time::Duration::from_millis(millis as u64)).await;
+}
+
 extension!(
     nexus_ext,
     ops = [
@@ -139,6 +147,7 @@ extension!(
         op_nexus_focus,
         op_nexus_layout_result,
         op_nexus_configure,
+        op_nexus_sleep,
     ]
 );
 
@@ -205,14 +214,16 @@ pub fn config_path() -> Option<PathBuf> {
     None
 }
 
-fn run_config_code(runtime: &mut deno_core::JsRuntime, name: &'static str, code: String) {
+fn run_config_code(js: &mut NexusJs, name: &'static str, code: String) {
     // 購読の重複登録を避けるため、設定実行前にリセットする
-    if let Err(e) = runtime.execute_script("nexus:reset-handlers", "__nexus_reset_handlers();") {
-        tracing::warn!("JS handler reset failed: {e:?}");
+    if js
+        .exec("nexus:reset-handlers", "__nexus_reset_handlers();".to_string())
+        .is_err()
+    {
         return;
     }
-    match runtime.execute_script(name, code) {
-        Ok(_) => tracing::info!("JS config loaded ({name})"),
+    match js.exec(name, code) {
+        Ok(()) => tracing::info!("JS config loaded ({name})"),
         Err(e) => tracing::warn!("JS config failed ({name}): {e:?}"),
     }
 }
@@ -223,32 +234,51 @@ fn run_config_code(runtime: &mut deno_core::JsRuntime, name: &'static str, code:
 
 pub struct NexusJs {
     runtime: Option<deno_core::JsRuntime>,
+    /// 非同期op駆動用。current-threadのみ (メインスレッド専用)。
+    tokio_rt: Option<tokio::runtime::Runtime>,
 }
 
 impl NexusJs {
     pub fn new() -> Self {
-        let mut runtime = deno_core::JsRuntime::new(deno_core::RuntimeOptions {
+        let disabled = Self {
+            runtime: None,
+            tokio_rt: None,
+        };
+        let tokio_rt = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => rt,
+            Err(e) => {
+                tracing::warn!("tokio runtime unavailable, JS async disabled: {e}");
+                return disabled;
+            }
+        };
+        let runtime = deno_core::JsRuntime::new(deno_core::RuntimeOptions {
             extensions: vec![nexus_ext::init()],
             ..Default::default()
         });
+        let mut this = Self {
+            runtime: Some(runtime),
+            tokio_rt: Some(tokio_rt),
+        };
 
         let boot = include_str!("boot.js").to_string();
-        match runtime.execute_script("nexus:boot", boot) {
-            Ok(_) => {
-                tracing::info!("JS runtime booted (deno_core)");
-                let mut this = Self {
-                    runtime: Some(runtime),
-                };
+        match this.exec("nexus:boot", boot) {
+            Ok(()) => {
+                tracing::info!("JS runtime booted (deno_core, async enabled)");
                 this.load_config_file();
                 // 往復テスト用: NEXUS_JS_TEST=1 のときJSからfootを起動する
                 if std::env::var_os("NEXUS_JS_TEST").is_some() {
-                    let test = r#"Nexus.spawn("foot"); console.log("[nexus:js] test spawn requested");"#.to_string();
-                    if let Err(e) = this
-                        .runtime
-                        .as_mut()
-                        .expect("enabled")
-                        .execute_script("nexus:test", test)
-                    {
+                    let test = r#"
+                        (async () => {
+                            await Nexus.sleep(150);
+                            Nexus.spawn("foot");
+                            console.log("[nexus:js] test spawn requested (after sleep)");
+                        })();
+                    "#
+                    .to_string();
+                    if let Err(e) = this.exec("nexus:test", test) {
                         tracing::warn!("JS test script failed: {e:?}");
                     }
                 }
@@ -256,7 +286,7 @@ impl NexusJs {
             }
             Err(e) => {
                 tracing::warn!("JS boot failed, continuing without JS: {e:?}");
-                Self { runtime: None }
+                disabled
             }
         }
     }
@@ -265,19 +295,36 @@ impl NexusJs {
         self.runtime.is_some()
     }
 
+    /// スクリプト実行の唯一の窓口。必ずtokioリアクタ内で実行する。
+    /// (deno_core 0.412のopドライバはasync opを呼び出し時に即時pollするため、
+    ///  リアクタ無しではop_nexus_sleep等のfuture生成時にpanicする)
+    fn exec(&mut self, name: &'static str, code: String) -> anyhow::Result<()> {
+        let run = |runtime: &mut deno_core::JsRuntime| {
+            runtime
+                .execute_script(name, code)
+                .map(|_| ())
+                .map_err(|e| anyhow::anyhow!("{e:?}"))
+        };
+        match (self.runtime.as_mut(), self.tokio_rt.as_ref()) {
+            (Some(runtime), Some(rt)) => rt.block_on(async { run(runtime) }),
+            (Some(runtime), None) => run(runtime),
+            (None, _) => Err(anyhow::anyhow!("JS runtime disabled")),
+        }
+    }
+
     /// 設定ファイルを(再)読み込みする。
     pub fn load_config_file(&mut self) {
-        let Some(runtime) = self.runtime.as_mut() else {
+        if self.runtime.is_none() {
             return;
-        };
+        }
         match config_path() {
             Some(path) => match std::fs::read_to_string(&path) {
-                Ok(code) => run_config_code(runtime, "nexus:config", code),
+                Ok(code) => run_config_code(self, "nexus:config", code),
                 Err(e) => tracing::warn!("JS config read failed ({path:?}): {e}"),
             },
             None => {
                 tracing::info!("no JS config file, using built-in default");
-                run_config_code(runtime, "nexus:default-config", DEFAULT_CONFIG.to_string());
+                run_config_code(self, "nexus:default-config", DEFAULT_CONFIG.to_string());
             }
         }
     }
@@ -290,11 +337,13 @@ impl NexusJs {
     /// JSのレイアウト関数に配置計算を依頼する。
     /// 設定が未定義・失敗時はNone (呼び出し側がRustグリッドにフォールバック)。
     pub fn request_layout(&mut self, windows_json: &str, output_json: &str) -> Option<String> {
-        let runtime = self.runtime.as_mut()?;
+        if self.runtime.is_none() {
+            return None;
+        }
         // 前回の残骸を捨てる
         take_layout_result();
         let code = format!("__nexus_request_layout({windows_json},{output_json});");
-        if let Err(e) = runtime.execute_script("nexus:layout", code) {
+        if let Err(e) = self.exec("nexus:layout", code) {
             tracing::warn!("JS layout call failed: {e:?}");
             return None;
         }
@@ -304,6 +353,7 @@ impl NexusJs {
     /// メインループから毎イテレーション呼ぶ。
     /// - JS→Rustリクエストを適用 (呼び出し側がcompositor操作を行う)
     /// - Rust→JSイベントを配送
+    /// - 非同期op (タイマ等) を最大2msの予算で駆動する
     pub fn pump(&mut self, apply: impl FnOnce(Vec<JsRequest>)) {
         if self.runtime.is_none() {
             return;
@@ -333,14 +383,20 @@ impl NexusJs {
         if !events.is_empty() {
             let payload = serde_json::to_string(&events).unwrap_or_else(|_| "[]".into());
             let code = format!("__nexus_dispatch({payload});");
-            if let Err(e) = self
-                .runtime
-                .as_mut()
-                .expect("enabled")
-                .execute_script("nexus:dispatch", code)
-            {
+            if let Err(e) = self.exec("nexus:dispatch", code) {
                 tracing::warn!("JS dispatch failed: {e:?}");
             }
+        }
+        // 3. 非同期駆動: 保留中のPromise/タイマを進める。
+        // 完了待ちではなく予算付きポーリングのため、compositorを止めない。
+        if let (Some(runtime), Some(rt)) = (self.runtime.as_mut(), self.tokio_rt.as_ref()) {
+            rt.block_on(async {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_millis(2),
+                    runtime.run_event_loop(Default::default()),
+                )
+                .await;
+            });
         }
     }
 }
