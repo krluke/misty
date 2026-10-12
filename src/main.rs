@@ -416,12 +416,15 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
         }
         WinitEvent::Input(event) => match event {
             InputEvent::Keyboard { event, .. } => {
-                // evdevキーコード (Super+T/Q/J/K/Enterでコンポジタ操作)
-                const KEY_ENTER: u32 = 28;
-                const KEY_Q: u32 = 16;
-                const KEY_T: u32 = 20;
-                const KEY_J: u32 = 36;
-                const KEY_K: u32 = 37;
+                // winitのscancodeはevdev値、smithayが+8してXKBコードになる。
+                // よってここではXKBコード (= evdev + 8) で比較する。
+                // 実測: T=28, J=44, K=45, Q=24, Enter=36, Esc=9
+                const KEY_ENTER: u32 = 36;
+                const KEY_Q: u32 = 24;
+                const KEY_T: u32 = 28;
+                const KEY_J: u32 = 44;
+                const KEY_K: u32 = 45;
+                const KEY_ESC: u32 = 9;
                 let code = event.key_code().raw();
                 let is_press = event.state() == KeyState::Pressed;
                 // ネスト時は親コンポジタがSuper系を横取りするため、
@@ -476,8 +479,8 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                         |_, _, _| FilterResult::Forward,
                     );
                 }
-                // Esc (evdev keycode 1) で終了
-                if event.state() == KeyState::Pressed && event.key_code().raw() == 1 {
+                // Esc (XKB keycode 9) で終了
+                if event.state() == KeyState::Pressed && event.key_code().raw() == KEY_ESC {
                     tracing::info!("Escape pressed, shutting down");
                     state.running.store(false, Ordering::SeqCst);
                 }
