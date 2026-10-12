@@ -27,6 +27,18 @@ WAYLAND_DISPLAY=wayland-nexus-0 alacritty
 WAYLAND_DISPLAY=wayland-nexus-0 foot
 ```
 
+## キーバインド (Superキー)
+
+| キー | 動作 |
+|---|---|
+| Super+T | footを起動 |
+| Super+Enter | alacrittyを起動 |
+| Super+Q | 操作中ウィンドウを閉じる |
+| Super+J / Super+K | フォーカスを次 / 前へ巡回 |
+| Esc | コンポジタ終了 |
+
+ウィンドウはグリッドタイリングで自動配置される (1枚→全画面、2枚→左右、4枚→2x2…)。
+
 ## 動作確認
 
 ```bash
@@ -69,6 +81,8 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 
 - [x] Phase 1: Smithay最小コンポジタ + flake.nix (winit nested)
 - [x] Phase 1.1: フォーカス管理 (pointer enter/leave、click-to-focus、activate+raise、新規ウィンドウのフォーカス獲得)
+- [x] Phase 1.2: グリッドタイリング + キーバインド (Super+T/Q/J/K/Enter) + toplevel破棄処理
+  - 検証: foot×2で `1x1 → 2x1` 配置、終了時にunmap＋再配置、panicなしを確認
   - 検証: `foot` がtoplevelを開き `new toplevel mapped` + panicなしを確認
   - 既知の不足 (footが警告する未実装protocol): primary selection、xdg-activation、fractional scaling、server-side cursor
 - [ ] Phase 2: JSランタイム統合 (V8 / deno_core ブリッジ)

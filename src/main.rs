@@ -75,6 +75,8 @@ struct NexusState {
     pointer: PointerHandle<NexusState>,
     /// winitのボタンイベントは座標を持たないため、直近のmotion位置を保持
     pointer_pos: Point<f64, Logical>,
+    /// click-to-focusやSuper+J/Kで操作対象にするウィンドウ
+    active_window: Option<Window>,
     running: Arc<AtomicBool>,
     #[allow(dead_code)]
     socket_name: OsString,
@@ -106,6 +108,7 @@ impl NexusState {
             seat,
             pointer,
             pointer_pos: Point::from((0.0, 0.0)),
+            active_window: None,
             running: Arc::new(AtomicBool::new(true)),
             socket_name: OsString::new(),
         }
@@ -152,17 +155,11 @@ impl XdgShellHandler for NexusState {
             state.states.set(xdg_toplevel::State::Activated);
         });
         surface.send_configure();
-        let mut loc = Point::<i32, Logical>::from((100, 100));
-        if let Some(output) = self.space.outputs().next().cloned() {
-            if let Some(mode) = output.current_mode() {
-                loc = Point::from((
-                    (mode.size.w - 800).max(0) / 2,
-                    (mode.size.h - 600).max(0) / 2,
-                ));
-            }
-        }
-        self.space.map_element(window.clone(), loc, false);
-        tracing::info!("new toplevel mapped at {:?}", loc);
+        // 仮配置 (relayoutで正規位置・サイズに直す)
+        self.space
+            .map_element(window.clone(), Point::<i32, Logical>::from((100, 100)), false);
+        tracing::info!("new toplevel mapped");
+        relayout(self);
         // 新規ウィンドウにフォーカスを移す
         activate_window(self, &window);
         let serial = SERIAL_COUNTER.next_serial();
@@ -179,6 +176,28 @@ impl XdgShellHandler for NexusState {
         token: u32,
     ) {
         surface.send_repositioned(token);
+    }
+
+    fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        let dead = surface.wl_surface().clone();
+        let gone: Vec<Window> = self
+            .space
+            .elements()
+            .filter(|w| {
+                w.toplevel()
+                    .map(|t| t.wl_surface() == &dead)
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
+        for w in gone {
+            self.space.unmap_elem(&w);
+            if self.active_window.as_ref() == Some(&w) {
+                self.active_window = None;
+            }
+            tracing::info!("toplevel destroyed, unmapped");
+        }
+        relayout(self);
     }
 }
 
@@ -245,6 +264,94 @@ fn activate_window(state: &mut NexusState, window: &Window) {
         }
     }
     state.space.raise_element(window, true);
+    state.active_window = Some(window.clone());
+}
+
+/// グリッドタイリング: 全ウィンドウを等セルに並べ、サイズをconfigureする。
+/// map/unmap/出力リサイズ時に呼ぶ。
+fn relayout(state: &mut NexusState) {
+    const GAP: i32 = 8;
+    let Some(output) = state.space.outputs().next().cloned() else {
+        return;
+    };
+    let Some(mode) = output.current_mode() else {
+        return;
+    };
+    let windows: Vec<Window> = state.space.elements().cloned().collect();
+    let n = windows.len();
+    if n == 0 {
+        return;
+    }
+    let cols = (n as f64).sqrt().ceil() as i32;
+    let rows = ((n as i32 + cols - 1) / cols).max(1);
+    let cell_w = ((mode.size.w - GAP * (cols + 1)) / cols).max(100);
+    let cell_h = ((mode.size.h - GAP * (rows + 1)) / rows).max(100);
+    for (i, win) in windows.iter().enumerate() {
+        let col = i as i32 % cols;
+        let row = i as i32 / cols;
+        let loc = Point::<i32, Logical>::from((
+            GAP + col * (cell_w + GAP),
+            GAP + row * (cell_h + GAP),
+        ));
+        // 位置が変わったものだけ動かす (z-orderの無駄な攪拌を避ける)
+        if state.space.element_location(win) != Some(loc) {
+            state.space.map_element(win.clone(), loc, false);
+        }
+        if let Some(tl) = win.toplevel() {
+            tl.with_pending_state(|s| {
+                s.size = Some((cell_w, cell_h).into());
+            });
+            tl.send_configure();
+        }
+    }
+    tracing::info!("relayout: {n} window(s) in {cols}x{rows} grid");
+}
+
+/// WAYLAND_DISPLAYを差してクライアントを起動する (Super+T / Super+Enter用)。
+fn spawn_client(state: &NexusState, cmd: &str) {
+    match std::process::Command::new(cmd)
+        .env("WAYLAND_DISPLAY", &state.socket_name)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(_) => tracing::info!("spawned {cmd}"),
+        Err(e) => tracing::warn!("spawn {cmd} failed: {e}"),
+    }
+}
+
+/// 操作対象ウィンドウを閉じる (Super+Q用)。
+fn close_active(state: &mut NexusState) {
+    if let Some(win) = state.active_window.clone() {
+        if let Some(tl) = win.toplevel() {
+            tl.send_close();
+            tracing::info!("close requested");
+        }
+    }
+}
+
+/// フォーカスを前後に巡回する (Super+J/K用)。
+fn cycle_focus(state: &mut NexusState, dir: i32) {
+    let wins: Vec<Window> = state.space.elements().cloned().collect();
+    if wins.is_empty() {
+        return;
+    }
+    let cur = state
+        .active_window
+        .as_ref()
+        .and_then(|a| wins.iter().position(|w| w == a))
+        .unwrap_or(0);
+    let next = ((cur as i32 + dir).rem_euclid(wins.len() as i32)) as usize;
+    let win = wins[next].clone();
+    activate_window(state, &win);
+    let serial = SERIAL_COUNTER.next_serial();
+    if let (Some(surf), Some(kb)) = (
+        win.toplevel().map(|t| t.wl_surface().clone()),
+        state.seat.get_keyboard(),
+    ) {
+        kb.set_focus(state, Some(surf), serial);
+    }
 }
 
 fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
@@ -263,9 +370,52 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                 output.change_current_state(Some(mode), None, None, None);
                 output.set_preferred(mode);
             }
+            relayout(state);
         }
         WinitEvent::Input(event) => match event {
             InputEvent::Keyboard { event, .. } => {
+                // evdevキーコード (Super+T/Q/J/K/Enterでコンポジタ操作)
+                const KEY_ENTER: u32 = 28;
+                const KEY_Q: u32 = 16;
+                const KEY_T: u32 = 20;
+                const KEY_J: u32 = 36;
+                const KEY_K: u32 = 37;
+                let code = event.key_code().raw();
+                let is_press = event.state() == KeyState::Pressed;
+                let logo = state
+                    .seat
+                    .get_keyboard()
+                    .map(|kb| kb.modifier_state().logo)
+                    .unwrap_or(false);
+                // Super+? はクライアントに転送せずコンポジタが横取りする
+                if logo && is_press {
+                    let handled = match code {
+                        KEY_T => {
+                            spawn_client(state, "foot");
+                            true
+                        }
+                        KEY_ENTER => {
+                            spawn_client(state, "alacritty");
+                            true
+                        }
+                        KEY_Q => {
+                            close_active(state);
+                            true
+                        }
+                        KEY_J => {
+                            cycle_focus(state, 1);
+                            true
+                        }
+                        KEY_K => {
+                            cycle_focus(state, -1);
+                            true
+                        }
+                        _ => false,
+                    };
+                    if handled {
+                        return;
+                    }
+                }
                 let serial = SERIAL_COUNTER.next_serial();
                 let time = Event::time(&event) as u32;
                 if let Some(keyboard) = state.seat.get_keyboard() {
