@@ -14,9 +14,13 @@
     spawn(cmd) {
       return ops.op_nexus_spawn(String(cmd));
     },
-    // [{ id }] を返す
+    // [{ id, x, y, w, h, active }] を返す
     windows() {
       return JSON.parse(ops.op_nexus_windows());
+    },
+    // { w, h } を返す
+    output() {
+      return JSON.parse(ops.op_nexus_output());
     },
     closeActive() {
       return ops.op_nexus_close_active();
@@ -30,7 +34,7 @@
     },
   };
 
-  // Rust側からイベント配列を受けて配送する。Rustが毎ループの必要時のみ呼ぶ。
+  // Rust側からイベント配列を受けて配送する。Rustが必要時のみ呼ぶ。
   globalThis.__nexus_dispatch = (events) => {
     for (const e of events) {
       const list = handlers[e.type] || [];
@@ -44,6 +48,25 @@
     }
   };
 
+  // 設定リロード時に購読を作り直すためのリセット
+  // (設定ファイル側のon()登録はこの後に再実行される)
+  globalThis.__nexus_reset_handlers = () => {
+    for (const k of Object.keys(handlers)) delete handlers[k];
+  };
+
+  // Rust側からのレイアウト要求を受け、設定の__nexus_on_layoutがあれば
+  // 結果をop経由で返す。なければ何も返さない (Rustが内蔵グリッドにフォールバック)。
+  globalThis.__nexus_request_layout = (windows, output) => {
+    if (typeof globalThis.__nexus_on_layout === "function") {
+      try {
+        const r = globalThis.__nexus_on_layout(windows, output);
+        Deno.core.ops.op_nexus_layout_result(JSON.stringify(r ?? null));
+      } catch (err) {
+        Nexus.log("layout error: " + err);
+      }
+    }
+  };
+
   globalThis.console = {
     log(...args) {
       Nexus.log(args.map(String).join(" "));
@@ -52,10 +75,6 @@
       Nexus.log("[error] " + args.map(String).join(" "));
     },
   };
-
-  // デフォルトの控えめな購読例 (Phase 3で本格的なUI/レイアウトに育てる)
-  Nexus.on("window-opened", (e) => console.log(`[nexus:js] window opened: id=${e.id}`));
-  Nexus.on("window-closed", (e) => console.log(`[nexus:js] window closed: id=${e.id}`));
 
   console.log("[nexus:js] boot ok");
 })();

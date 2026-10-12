@@ -90,6 +90,10 @@ struct NexusState {
     /// JSブリッジ用ウィンドウID: 採番カウンタと surface→id 対応
     next_window_id: u32,
     window_ids: HashMap<WlSurface, u32>,
+    /// 最後に適用した配置サイズ surface→(w,h) (JSスナップショット用)
+    window_sizes: HashMap<WlSurface, (i32, i32)>,
+    /// trueなら次回pump後にレイアウト再計算する
+    layout_dirty: bool,
     /// 診断用: commit総数
     commits: u64,
     /// 診断用: 前回の (windows, elements, commits)
@@ -130,6 +134,8 @@ impl NexusState {
             active_window: None,
             next_window_id: 1,
             window_ids: HashMap::new(),
+            window_sizes: HashMap::new(),
+            layout_dirty: true,
             commits: 0,
             last_frame_stats: None,
             running: Arc::new(AtomicBool::new(true)),
@@ -204,11 +210,11 @@ impl XdgShellHandler for NexusState {
             state.states.set(xdg_toplevel::State::Activated);
         });
         surface.send_configure();
-        // 仮配置 (relayoutで正規位置・サイズに直す)
+        // 仮配置 (次回layout_stepで正規位置・サイズに直す)
         self.space
             .map_element(window.clone(), Point::<i32, Logical>::from((100, 100)), false);
         tracing::info!("new toplevel mapped");
-        relayout(self);
+        self.layout_dirty = true;
         // JSブリッジに通知するためIDを採番
         let wid = self.next_window_id;
         self.next_window_id += 1;
@@ -238,6 +244,7 @@ impl XdgShellHandler for NexusState {
         if let Some(wid) = self.window_ids.remove(&dead) {
             js::emit_window_closed(wid);
         }
+        self.window_sizes.remove(&dead);
         let gone: Vec<Window> = self
             .space
             .elements()
@@ -255,7 +262,7 @@ impl XdgShellHandler for NexusState {
             }
             tracing::info!("toplevel destroyed, unmapped");
         }
-        relayout(self);
+        self.layout_dirty = true;
     }
 }
 
@@ -326,44 +333,161 @@ fn activate_window(state: &mut NexusState, window: &Window) {
     state.active_window = Some(window.clone());
 }
 
-/// グリッドタイリング: 全ウィンドウを等セルに並べ、サイズをconfigureする。
-/// map/unmap/出力リサイズ時に呼ぶ。
-fn relayout(state: &mut NexusState) {
+/// ID指定で (Window, WlSurface) を解決する。無ければNone。
+fn window_by_id(state: &NexusState, id: u32) -> Option<(Window, WlSurface)> {
+    let surface = state
+        .window_ids
+        .iter()
+        .find_map(|(s, i)| (*i == id).then(|| s.clone()))?;
+    let win = state
+        .space
+        .elements()
+        .find(|w| {
+            w.toplevel()
+                .map(|t| t.wl_surface() == &surface)
+                .unwrap_or(false)
+        })
+        .cloned()?;
+    Some((win, surface))
+}
+
+/// 内蔵グリッド配置を計算する (JS未定義時のフォールバック)。
+/// 位置・サイズの決定のみ行い、適用は apply_placements が行う。
+fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
     const GAP: i32 = 8;
     let Some(output) = state.space.outputs().next().cloned() else {
-        return;
+        return vec![];
     };
     let Some(mode) = output.current_mode() else {
-        return;
+        return vec![];
     };
-    let windows: Vec<Window> = state.space.elements().cloned().collect();
-    let n = windows.len();
+    let ids: Vec<u32> = {
+        let mut ids: Vec<u32> = state.window_ids.values().copied().collect();
+        ids.sort_unstable();
+        ids
+    };
+    let n = ids.len();
     if n == 0 {
-        return;
+        return vec![];
     }
     let cols = (n as f64).sqrt().ceil() as i32;
     let rows = ((n as i32 + cols - 1) / cols).max(1);
     let cell_w = ((mode.size.w - GAP * (cols + 1)) / cols).max(100);
     let cell_h = ((mode.size.h - GAP * (rows + 1)) / rows).max(100);
-    for (i, win) in windows.iter().enumerate() {
-        let col = i as i32 % cols;
-        let row = i as i32 / cols;
-        let loc = Point::<i32, Logical>::from((
-            GAP + col * (cell_w + GAP),
-            GAP + row * (cell_h + GAP),
-        ));
-        // 位置が変わったものだけ動かす (z-orderの無駄な攪拌を避ける)
-        if state.space.element_location(win) != Some(loc) {
+    ids.into_iter()
+        .enumerate()
+        .map(|(i, id)| {
+            let col = i as i32 % cols;
+            let row = i as i32 / cols;
+            js::Placement {
+                id,
+                x: GAP + col * (cell_w + GAP),
+                y: GAP + row * (cell_h + GAP),
+                w: cell_w,
+                h: cell_h,
+            }
+        })
+        .collect()
+}
+
+/// 配置を適用する: 移動 + サイズconfigure + スナップショット更新。
+/// 不正な値はスキップし、含まれないウィンドウには触らない。
+fn apply_placements(state: &mut NexusState, placements: Vec<js::Placement>, source: &str) {
+    let mut applied = 0;
+    for p in placements {
+        if p.w < 1 || p.h < 1 {
+            tracing::warn!("layout: skipping invalid placement (id={}): {p:?}", p.id);
+            continue;
+        }
+        let x = p.x.max(0);
+        let y = p.y.max(0);
+        let Some((win, surface)) = window_by_id(state, p.id) else {
+            tracing::warn!("layout: unknown window id={}", p.id);
+            continue;
+        };
+        let loc = Point::<i32, Logical>::from((x, y));
+        if state.space.element_location(&win) != Some(loc) {
             state.space.map_element(win.clone(), loc, false);
         }
         if let Some(tl) = win.toplevel() {
             tl.with_pending_state(|s| {
-                s.size = Some((cell_w, cell_h).into());
+                s.size = Some((p.w, p.h).into());
             });
             tl.send_configure();
         }
+        state.window_sizes.insert(surface, (p.w, p.h));
+        applied += 1;
     }
-    tracing::info!("relayout: {n} window(s) in {cols}x{rows} grid");
+    // スナップショット更新 (JSのwindows()/output()が読む)
+    let active_surface = state
+        .active_window
+        .as_ref()
+        .and_then(|w| w.toplevel().map(|t| t.wl_surface().clone()));
+    let geoms: Vec<js::WindowGeom> = state
+        .space
+        .elements()
+        .cloned()
+        .filter_map(|w| {
+            let surface = w.toplevel()?.wl_surface().clone();
+            let id = *state.window_ids.get(&surface)?;
+            let loc = state.space.element_location(&w)?;
+            let (gw, gh) = state.window_sizes.get(&surface).copied().unwrap_or((0, 0));
+            Some(js::WindowGeom {
+                id,
+                x: loc.x,
+                y: loc.y,
+                w: gw,
+                h: gh,
+                active: active_surface.as_ref() == Some(&surface),
+            })
+        })
+        .collect();
+    let out_wh = state
+        .space
+        .outputs()
+        .next()
+        .and_then(|o| o.current_mode())
+        .map(|m| (m.size.w, m.size.h))
+        .unwrap_or((0, 0));
+    js::set_snapshot(geoms, out_wh);
+    tracing::info!("layout applied ({source}): {applied} window(s)");
+}
+
+/// レイアウトが必要なら実行する。JS設定があればJSに計算させ、
+/// 未定義・失敗時は内蔵グリッドにフォールバックする。
+fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
+    if !state.layout_dirty {
+        return;
+    }
+    state.layout_dirty = false;
+    if state.space.elements().count() == 0 {
+        js::set_snapshot(vec![], (0, 0));
+        return;
+    }
+    // JSへの入力: [{id}] と {w,h}
+    let mut ids: Vec<u32> = state.window_ids.values().copied().collect();
+    ids.sort_unstable();
+    let wins: Vec<serde_json::Value> = ids.iter().map(|id| serde_json::json!({ "id": id })).collect();
+    let wins_json = serde_json::to_string(&wins).unwrap_or_else(|_| "[]".into());
+    let out_json = state
+        .space
+        .outputs()
+        .next()
+        .and_then(|o| o.current_mode())
+        .map(|m| format!(r#"{{"w":{},"h":{}}}"#, m.size.w, m.size.h))
+        .unwrap_or_else(|| r#"{"w":0,"h":0}"#.into());
+    let placements = js
+        .request_layout(&wins_json, &out_json)
+        .and_then(|s| {
+            serde_json::from_str::<Vec<js::Placement>>(&s)
+                .map_err(|e| {
+                    tracing::warn!("layout: invalid JSON from JS, using grid: {e}");
+                })
+                .ok()
+        })
+        .map(|v| (v, "js"))
+        .unwrap_or_else(|| (compute_rust_grid(state), "rust-grid"));
+    apply_placements(state, placements.0, placements.1);
 }
 
 /// WAYLAND_DISPLAYを差してクライアントを起動する (Super+T / Super+Enter用)。
@@ -392,21 +516,8 @@ fn close_active(state: &mut NexusState) {
 
 /// JSブリッジ用: ID指定でフォーカスする。
 fn focus_window_by_id(state: &mut NexusState, id: u32) {
-    let surface = state
-        .window_ids
-        .iter()
-        .find_map(|(s, i)| (*i == id).then(|| s.clone()));
-    let Some(surface) = surface else {
+    let Some((win, surface)) = window_by_id(state, id) else {
         tracing::warn!("focus: unknown window id={id}");
-        return;
-    };
-    let win = state
-        .space
-        .elements()
-        .cloned()
-        .find(|w| w.toplevel().map(|t| t.wl_surface() == &surface).unwrap_or(false));
-    let Some(win) = win else {
-        tracing::warn!("focus: window id={id} already gone");
         return;
     };
     activate_window(state, &win);
@@ -455,18 +566,20 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                 output.change_current_state(Some(mode), None, None, None);
                 output.set_preferred(mode);
             }
-            relayout(state);
+            // 出力サイズが変わったので次回レイアウトし直す
+            state.layout_dirty = true;
         }
         WinitEvent::Input(event) => match event {
             InputEvent::Keyboard { event, .. } => {
                 // winitのscancodeはevdev値、smithayが+8してXKBコードになる。
                 // よってここではXKBコード (= evdev + 8) で比較する。
-                // 実測: T=28, J=44, K=45, Q=24, Enter=36, Esc=9
+                // 実測: T=28, J=44, K=45, Q=24, Enter=36, R=27, Esc=9
                 const KEY_ENTER: u32 = 36;
                 const KEY_Q: u32 = 24;
                 const KEY_T: u32 = 28;
                 const KEY_J: u32 = 44;
                 const KEY_K: u32 = 45;
+                const KEY_R: u32 = 27;
                 const KEY_ESC: u32 = 9;
                 let code = event.key_code().raw();
                 let is_press = event.state() == KeyState::Pressed;
@@ -502,6 +615,10 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                         }
                         KEY_K => {
                             cycle_focus(state, -1);
+                            true
+                        }
+                        KEY_R => {
+                            js::request_reload();
                             true
                         }
                         _ => false,
@@ -811,15 +928,20 @@ fn main() -> anyhow::Result<()> {
         state.space.refresh();
 
         // Phase 2: JSブリッジの駆動 (JS→Rust要求の適用 + Rust→JSイベント配送)
+        // ReloadConfigはpump内部で処理されるためここには来ない
         js.pump(|requests| {
             for req in requests {
                 match req {
                     js::JsRequest::Spawn(cmd) => spawn_client(&state, &cmd),
                     js::JsRequest::CloseActive => close_active(&mut state),
                     js::JsRequest::Focus(id) => focus_window_by_id(&mut state, id),
+                    js::JsRequest::ReloadConfig => {}
                 }
             }
         });
+
+        // Phase 2.2: レイアウトが必要ならJS (なければ内蔵グリッド) で配置する
+        layout_step(&mut state, &mut js);
 
         let output = state.space.outputs().next().cloned().unwrap();
         // 描画サスペンド中はプロトコル処理だけ回してスキップ

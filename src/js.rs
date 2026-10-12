@@ -2,16 +2,24 @@
 //!
 //! 方針 (基盤成功の定義):
 //! - V8を同一プロセス・同一スレッドに埋め込み、起動スクリプトを実行できる
-//! - JS→Rust: 同期op経由のリクエスト (spawn/windows/close/focus/log)
-//! - Rust→JS: ウィンドウ開閉イベントの配送
+//! - JS→Rust: 同期op経由のリクエスト (spawn/windows/output/close/focus/log)
+//! - Rust→JS: ウィンドウ開閉イベントの配送 + レイアウト要求への応答
 //! - 非同期op・タイマ・モジュールローダはPhase 2.x以降 (要tokio駆動)
 //!
 //! スレッド: JsRuntimeは!Sendのため、生成・実行ともメインスレッドのみ。
 
-use std::sync::{LazyLock, Mutex};
+use std::{
+    path::PathBuf,
+    sync::{LazyLock, Mutex},
+};
 
 use deno_core::{extension, op2};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+// ---------------------------------------------------------------------------
+// 共有型
+// ---------------------------------------------------------------------------
 
 /// JS→Rustへの操作リクエスト。メインループが回収して適用する。
 #[derive(Debug)]
@@ -19,17 +27,42 @@ pub enum JsRequest {
     Spawn(String),
     CloseActive,
     Focus(u32),
+    ReloadConfig,
+}
+
+/// JSに公開するウィンドウの幾何情報スナップショット1件。
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct WindowGeom {
+    pub id: u32,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub active: bool,
+}
+
+/// JSがレイアウト応答で返す配置1件。
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct Placement {
+    pub id: u32,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
 }
 
 /// Rust→JSのイベントとJS→Rustのリクエストを運ぶ共有ブリッジ。
 /// OpStateを介さずstaticで共有する (単一スレッド運用のためMutexで十分)。
-/// window_idsは「JSに見せるウィンドウID集合」
-/// (op_nexus_windows() が返す一覧の実体)。
 #[derive(Debug, Default)]
 struct JsBridge {
     requests: Vec<JsRequest>,
     events: Vec<Value>,
-    window_ids: std::collections::BTreeSet<u32>,
+    /// op_nexus_windows() が返す一覧の実体 (compositorが更新)
+    window_geoms: Vec<WindowGeom>,
+    /// op_nexus_output() が返す出力サイズ (compositorが更新)
+    output_wh: (i32, i32),
+    /// __nexus_request_layout応答の一時置き場
+    layout_result: Option<String>,
 }
 
 static BRIDGE: LazyLock<Mutex<JsBridge>> = LazyLock::new(|| Mutex::new(JsBridge::default()));
@@ -56,8 +89,15 @@ fn op_nexus_spawn(#[string] cmd: String) -> bool {
 #[op2]
 #[string]
 fn op_nexus_windows() -> String {
-    let ids: Vec<u32> = bridge().window_ids.iter().copied().collect();
-    serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into())
+    let geoms = bridge().window_geoms.clone();
+    serde_json::to_string(&geoms).unwrap_or_else(|_| "[]".into())
+}
+
+#[op2]
+#[string]
+fn op_nexus_output() -> String {
+    let (w, h) = bridge().output_wh;
+    serde_json::to_string(&json!({ "w": w, "h": h })).unwrap_or_else(|_| "{}".into())
 }
 
 #[op2(fast)]
@@ -72,27 +112,41 @@ fn op_nexus_focus(id: u32) -> bool {
     true
 }
 
+/// __nexus_request_layout (boot.js) が結果を返すためのop。
+#[op2(fast)]
+fn op_nexus_layout_result(#[string] json: String) {
+    bridge().layout_result = Some(json);
+}
+
 extension!(
     nexus_ext,
     ops = [
         op_nexus_log,
         op_nexus_spawn,
         op_nexus_windows,
+        op_nexus_output,
         op_nexus_close_active,
         op_nexus_focus,
+        op_nexus_layout_result,
     ]
 );
 
 // ---------------------------------------------------------------------------
-// イベント送出 (Rust側から呼ぶ)
+// Rust側から呼ぶブリッジ操作
 // ---------------------------------------------------------------------------
 
-pub fn register_window(id: u32) {
-    bridge().window_ids.insert(id);
+pub fn request_reload() {
+    bridge().requests.push(JsRequest::ReloadConfig);
 }
 
-pub fn unregister_window(id: u32) {
-    bridge().window_ids.remove(&id);
+pub fn set_snapshot(geoms: Vec<WindowGeom>, output_wh: (i32, i32)) {
+    let mut b = bridge();
+    b.window_geoms = geoms;
+    b.output_wh = output_wh;
+}
+
+pub fn take_layout_result() -> Option<String> {
+    bridge().layout_result.take()
 }
 
 pub fn emit(event: Value) {
@@ -100,13 +154,56 @@ pub fn emit(event: Value) {
 }
 
 pub fn emit_window_opened(id: u32) {
-    register_window(id);
     emit(json!({ "type": "window-opened", "id": id }));
 }
 
 pub fn emit_window_closed(id: u32) {
-    unregister_window(id);
     emit(json!({ "type": "window-closed", "id": id }));
+}
+
+// ---------------------------------------------------------------------------
+// 設定ファイル
+// ---------------------------------------------------------------------------
+
+/// 組み込みデフォルト設定 (設定ファイルが無い場合に実行)。
+/// 購読例のみ。レイアウト関数は定義しないためRust内蔵グリッドが使われる。
+const DEFAULT_CONFIG: &str = r#"
+Nexus.on("window-opened", (e) => console.log(`[nexus:js] window opened: id=${e.id}`));
+Nexus.on("window-closed", (e) => console.log(`[nexus:js] window closed: id=${e.id}`));
+"#;
+
+/// 設定ファイルの解決順: $NEXUS_CONFIG > ./nexus.js > ~/.config/nexus/compositor.js
+pub fn config_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("NEXUS_CONFIG") {
+        let p = PathBuf::from(p);
+        if p.is_file() {
+            return Some(p);
+        }
+        tracing::warn!("NEXUS_CONFIG={p:?} not found, ignoring");
+    }
+    let cwd = PathBuf::from("./nexus.js");
+    if cwd.is_file() {
+        return Some(cwd);
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let p = PathBuf::from(home).join(".config/nexus/compositor.js");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn run_config_code(runtime: &mut deno_core::JsRuntime, name: &'static str, code: String) {
+    // 購読の重複登録を避けるため、設定実行前にリセットする
+    if let Err(e) = runtime.execute_script("nexus:reset-handlers", "__nexus_reset_handlers();") {
+        tracing::warn!("JS handler reset failed: {e:?}");
+        return;
+    }
+    match runtime.execute_script(name, code) {
+        Ok(_) => tracing::info!("JS config loaded ({name})"),
+        Err(e) => tracing::warn!("JS config failed ({name}): {e:?}"),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -128,16 +225,23 @@ impl NexusJs {
         match runtime.execute_script("nexus:boot", boot) {
             Ok(_) => {
                 tracing::info!("JS runtime booted (deno_core)");
+                let mut this = Self {
+                    runtime: Some(runtime),
+                };
+                this.load_config_file();
                 // 往復テスト用: NEXUS_JS_TEST=1 のときJSからfootを起動する
                 if std::env::var_os("NEXUS_JS_TEST").is_some() {
                     let test = r#"Nexus.spawn("foot"); console.log("[nexus:js] test spawn requested");"#.to_string();
-                    if let Err(e) = runtime.execute_script("nexus:test", test) {
+                    if let Err(e) = this
+                        .runtime
+                        .as_mut()
+                        .expect("enabled")
+                        .execute_script("nexus:test", test)
+                    {
                         tracing::warn!("JS test script failed: {e:?}");
                     }
                 }
-                Self {
-                    runtime: Some(runtime),
-                }
+                this
             }
             Err(e) => {
                 tracing::warn!("JS boot failed, continuing without JS: {e:?}");
@@ -150,24 +254,80 @@ impl NexusJs {
         self.runtime.is_some()
     }
 
+    /// 設定ファイルを(再)読み込みする。
+    pub fn load_config_file(&mut self) {
+        let Some(runtime) = self.runtime.as_mut() else {
+            return;
+        };
+        match config_path() {
+            Some(path) => match std::fs::read_to_string(&path) {
+                Ok(code) => run_config_code(runtime, "nexus:config", code),
+                Err(e) => tracing::warn!("JS config read failed ({path:?}): {e}"),
+            },
+            None => {
+                tracing::info!("no JS config file, using built-in default");
+                run_config_code(runtime, "nexus:default-config", DEFAULT_CONFIG.to_string());
+            }
+        }
+    }
+
+    pub fn reload_config(&mut self) {
+        tracing::info!("reloading JS config");
+        self.load_config_file();
+    }
+
+    /// JSのレイアウト関数に配置計算を依頼する。
+    /// 設定が未定義・失敗時はNone (呼び出し側がRustグリッドにフォールバック)。
+    pub fn request_layout(&mut self, windows_json: &str, output_json: &str) -> Option<String> {
+        let runtime = self.runtime.as_mut()?;
+        // 前回の残骸を捨てる
+        take_layout_result();
+        let code = format!("__nexus_request_layout({windows_json},{output_json});");
+        if let Err(e) = runtime.execute_script("nexus:layout", code) {
+            tracing::warn!("JS layout call failed: {e:?}");
+            return None;
+        }
+        take_layout_result()
+    }
+
     /// メインループから毎イテレーション呼ぶ。
     /// - JS→Rustリクエストを適用 (呼び出し側がcompositor操作を行う)
     /// - Rust→JSイベントを配送
     pub fn pump(&mut self, apply: impl FnOnce(Vec<JsRequest>)) {
-        let Some(runtime) = self.runtime.as_mut() else {
+        if self.runtime.is_none() {
             return;
-        };
-        // 1. JS→Rust
+        }
+        // 1. JS→Rust (リロードはランタイム所有者が直接処理する)
         let requests = std::mem::take(&mut bridge().requests);
-        if !requests.is_empty() {
-            apply(requests);
+        let mut reload = false;
+        let rest: Vec<JsRequest> = requests
+            .into_iter()
+            .filter(|r| {
+                if matches!(r, JsRequest::ReloadConfig) {
+                    reload = true;
+                    false
+                } else {
+                    true
+                }
+            })
+            .collect();
+        if reload {
+            self.reload_config();
+        }
+        if !rest.is_empty() {
+            apply(rest);
         }
         // 2. Rust→JS
         let events = std::mem::take(&mut bridge().events);
         if !events.is_empty() {
             let payload = serde_json::to_string(&events).unwrap_or_else(|_| "[]".into());
             let code = format!("__nexus_dispatch({payload});");
-            if let Err(e) = runtime.execute_script("nexus:dispatch", code) {
+            if let Err(e) = self
+                .runtime
+                .as_mut()
+                .expect("enabled")
+                .execute_script("nexus:dispatch", code)
+            {
                 tracing::warn!("JS dispatch failed: {e:?}");
             }
         }

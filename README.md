@@ -35,6 +35,7 @@ WAYLAND_DISPLAY=wayland-nexus-0 foot
 | Super+Enter / Ctrl+Alt+Enter | alacrittyを起動 |
 | Super+Q / Ctrl+Alt+Q | 操作中ウィンドウを閉じる |
 | Super+J/K / Ctrl+Alt+J/K | フォーカスを次 / 前へ巡回 |
+| Super+R / Ctrl+Alt+R | JS設定ファイルを再読み込み |
 | Esc | コンポジタ終了 |
 
 > ネスト実行時は親コンポジタ (niri等) がSuper系を横取りするため、
@@ -43,6 +44,21 @@ WAYLAND_DISPLAY=wayland-nexus-0 foot
 > 実機直起動 (Phase 5) ではSuper系がそのまま使える。
 
 ウィンドウはグリッドタイリングで自動配置される (1枚→全画面、2枚→左右、4枚→2x2…)。
+設定ファイルで `__nexus_on_layout` を定義するとJSが配置を決める。
+
+## JS設定ファイルの例 (`~/.config/nexus/compositor.js`)
+
+```js
+// 全ウィンドウをフルスクリーンに積む
+globalThis.__nexus_on_layout = (windows, output) => {
+  return windows.map((w) => ({ id: w.id, x: 0, y: 0, w: output.w, h: output.h }));
+};
+
+Nexus.on("window-opened", (e) => {
+  const ws = Nexus.windows();
+  console.log(`opened id=${e.id}, now ${ws.length} window(s)`);
+});
+```
 
 ## 動作確認
 
@@ -97,13 +113,21 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
     window-opened/closedイベント配送。非同期opはPhase 2.x (要tokio駆動)
   - JSは `Nexus.spawn / Nexus.windows / Nexus.closeActive / Nexus.focus / Nexus.on` を使う
   - 検証: `NEXUS_JS_TEST=1 cargo run` でJS→foot起動→toplevel→JS通知の往復を確認
-  - 検証: foot×2で `1x1 → 2x1` 配置、終了時にunmap＋再配置、panicなしを確認
-  - 検証: `foot` がtoplevelを開き `new toplevel mapped` + panicなしを確認
-  - 既知の不足 (footが警告する未実装protocol): primary selection、xdg-activation、fractional scaling、server-side cursor
-- [ ] Phase 2: JSランタイム統合 (V8 / deno_core ブリッジ)
-- [ ] Phase 3: Web UI・レイアウト連動 (タスクバー、CSS Gridタイリング)
+- [x] Phase 2.2: JS設定ファイル + JS主導レイアウト基盤
+  - 解決順: `$NEXUS_CONFIG` > `./nexus.js` > `~/.config/nexus/compositor.js`
+    (無ければ組み込みデフォルト)。Super/Ctrl+Alt+Rで再読み込み
+  - レイアウト契約: `__nexus_on_layout(windows, output)` が `[{id,x,y,w,h}]`
+    を返すとそれで配置。未定義・失敗時はRust内蔵グリッドにフォールバック
+  - `Nexus.windows()` → `[{id,x,y,w,h,active}]`、`Nexus.output()` → `{w,h}`
+  - 検証: フルスクリーンスタック設定で `layout applied (js)` を確認
+- [ ] Phase 2.3 以降 (非同期op・タイマ駆動、要tokio統合)
+- [ ] Phase 3: Web UI (タスクバー等の実制作)
 - [ ] Phase 4: アニメーション・GLSLエフェクト
 - [ ] Phase 5: 実機NixOSデプロイ (DRM/udev/libseatバックエンド追加)
+
+### 既知の不足 (footが警告する未実装protocol)
+
+- primary selection、xdg-activation、fractional scaling、server-side cursor
 
 ### Phase 5に向けた拡張ポイント
 
