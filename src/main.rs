@@ -435,6 +435,8 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                 let hotkey_mod = mods.logo || (mods.ctrl && mods.alt);
                 // Super+? / Ctrl+Alt+? はクライアントに転送せずコンポジタが横取りする
                 if hotkey_mod && is_press {
+                    // 診断用: 修飾キー付きの押下はコードを記録する (低頻度)
+                    tracing::info!("hotkey candidate: code={code}");
                     let handled = match code {
                         KEY_T => {
                             spawn_client(state, "foot");
