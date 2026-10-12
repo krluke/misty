@@ -31,6 +31,7 @@
             wayland-scanner
             libxkbcommon
             libGL
+            libglvnd       # EGL/GLヘッダ (use_system_lib用)
             mesa          # libEGL / libGLESv2 / GBM
             libdrm
             seatd

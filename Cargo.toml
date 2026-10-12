@@ -17,6 +17,8 @@ smithay = { version = "0.7", default-features = false, features = [
   "backend_winit",
   "desktop",
   "wayland_frontend",
+  # dmabuf (GPUクライアント対応) のためシステムlibwaylandにリンクする
+  "use_system_lib",
 ] }
 tracing = "0.1"
 tracing-subscriber = "0.3"

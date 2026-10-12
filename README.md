@@ -87,6 +87,9 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 - [x] Phase 1: Smithay最小コンポジタ + flake.nix (winit nested)
 - [x] Phase 1.1: フォーカス管理 (pointer enter/leave、click-to-focus、activate+raise、新規ウィンドウのフォーカス獲得)
 - [x] Phase 1.2: グリッドタイリング + キーバインド (Super+T/Q/J/K/Enter) + toplevel破棄処理
+- [x] Phase 1.3: dmabuf対応 (`zwp_linux_dmabuf_v1` v3広告 + `bind_wl_display`)
+  - GPUクライアント (alacritty等) がバッファを確保できるように
+  - 検証: wayland-infoでdmabufグローバル確認、alacrittyがtoplevelを開くことを確認
   - 検証: foot×2で `1x1 → 2x1` 配置、終了時にunmap＋再配置、panicなしを確認
   - 検証: `foot` がtoplevelを開き `new toplevel mapped` + panicなしを確認
   - 既知の不足 (footが警告する未実装protocol): primary selection、xdg-activation、fractional scaling、server-side cursor

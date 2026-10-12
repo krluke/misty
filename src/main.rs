@@ -17,7 +17,9 @@ use std::{
 
 use smithay::{
     backend::{
+        allocator::dmabuf::Dmabuf,
         renderer::{
+            ImportDma, ImportEgl,
             element::{AsRenderElements, Element, RenderElement},
             gles::GlesRenderer,
         },
@@ -43,6 +45,7 @@ use smithay::{
     wayland::{
         buffer::BufferHandler,
         compositor::{CompositorClientState, CompositorHandler, CompositorState},
+        dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         output::{OutputHandler, OutputManagerState},
         selection::{
             SelectionHandler,
@@ -67,6 +70,10 @@ struct NexusState {
     compositor_state: CompositorState,
     xdg_shell_state: XdgShellState,
     shm_state: ShmState,
+    dmabuf_state: DmabufState,
+    /// Dropされるとzwp_linux_dmabuf_v1グローバルが消えるため保持する
+    #[allow(dead_code)]
+    dmabuf_global: Option<DmabufGlobal>,
     #[allow(dead_code)]
     output_manager_state: OutputManagerState,
     seat_state: SeatState<NexusState>,
@@ -100,6 +107,8 @@ impl NexusState {
             compositor_state: CompositorState::new::<Self>(&display_handle),
             xdg_shell_state: XdgShellState::new::<Self>(&display_handle),
             shm_state: ShmState::new::<Self>(&display_handle, vec![]),
+            dmabuf_state: DmabufState::new(),
+            dmabuf_global: None,
             output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(
                 &display_handle,
             ),
@@ -137,6 +146,27 @@ impl CompositorHandler for NexusState {
 
 impl BufferHandler for NexusState {
     fn buffer_destroyed(&mut self, _buffer: &WlBuffer) {}
+}
+
+impl DmabufHandler for NexusState {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf_state
+    }
+
+    fn dmabuf_imported(
+        &mut self,
+        _global: &DmabufGlobal,
+        _dmabuf: Dmabuf,
+        notifier: ImportNotifier,
+    ) {
+        // Phase 1.3時点では事前importせず成功扱いにし、
+        // 実際のimportは描画時 (render_elements) に行う。
+        // TODO: backendのrendererで事前importして可否を正しく通知する
+        // (要: backendをstate保持に再設計)。
+        if notifier.successful::<NexusState>().is_err() {
+            tracing::warn!("dmabuf import notify failed (client gone?)");
+        }
+    }
 }
 
 impl ShmHandler for NexusState {
@@ -230,11 +260,12 @@ impl ServerDndGrabHandler for NexusState {}
 impl OutputHandler for NexusState {}
 
 use smithay::{
-    delegate_compositor, delegate_data_device, delegate_output, delegate_seat, delegate_shm,
-    delegate_xdg_shell,
+    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_output, delegate_seat,
+    delegate_shm, delegate_xdg_shell,
 };
 delegate_compositor!(NexusState);
 delegate_shm!(NexusState);
+delegate_dmabuf!(NexusState);
 delegate_xdg_shell!(NexusState);
 delegate_seat!(NexusState);
 delegate_data_device!(NexusState);
@@ -639,6 +670,19 @@ fn main() -> anyhow::Result<()> {
     let mut state = NexusState::new(display_handle.clone(), event_loop.handle());
     state.socket_name = socket_name.clone();
     state.space.map_output(&output, (0, 0));
+
+    // GPUクライアント (alacritty等) のため、EGLをWayland displayにbindし、
+    // zwp_linux_dmabuf_v1グローバルを広告する (dmabuf v3)。
+    match backend.renderer().bind_wl_display(&display_handle) {
+        Ok(_) => tracing::info!("EGL hardware-acceleration enabled (bind_wl_display)"),
+        Err(e) => tracing::warn!("bind_wl_display failed, GPU clients may not work: {e:?}"),
+    }
+    let dmabuf_global = state.dmabuf_state.create_global::<NexusState>(
+        &display_handle,
+        backend.renderer().dmabuf_formats(),
+    );
+    tracing::info!("zwp_linux_dmabuf_v1 advertised");
+    state.dmabuf_global = Some(dmabuf_global);
 
     event_loop.handle().insert_source(socket, |stream, _, s| {
         s.display_handle
