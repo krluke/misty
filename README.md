@@ -30,28 +30,40 @@ WAYLAND_DISPLAY=wayland-nexus-0 foot
 ## 動作確認
 
 ```bash
-# プロトコル側の検証 (描画なしでも応答するはず)
+nix develop
+cargo run
+# niri上に紺色のウィンドウが出れば描画OK
+```
+
+```bash
+# プロトコル側の検証
 WAYLAND_DISPLAY=wayland-nexus-0 wayland-info
 # wl_compositor / xdg_wm_base / wl_shm / wl_seat(nexus-seat-0) /
 # wl_output(nexus-winit-0) / wl_data_device_manager が出ればOK
+
+# 実クライアントの検証
+WAYLAND_DISPLAY=wayland-nexus-0 foot
+# `new toplevel mapped` がログに出ればOK
 ```
 
 ## トラブルシューティング
 
-### `EGLCreateSurface(BadAlloc)` / `BAD_SURFACE` が出る
+### `EGLCreateSurface(BadAlloc)` / `BAD_SURFACE` が毎フレーム出る (解決済み)
 
-winitバックエンドのEGLウィンドウサーフェス作成が親環境で失敗している状態。
-切り分け済みの知見:
+原因: `render()` 内で `frame.finish()` 後に呼んでいた `renderer.wait(&sync)`。
+`wait()` 内部の `make_current()` (サーフェスなし) がEGLウィンドウサーフェスの
+状態を壊し、直後の `eglSwapBuffers` が `BAD_SURFACE` になる。
+smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴んだまま
+`EGL_BAD_ALLOC` を返すため永久に復帰しない楔状態だった
+(上流anvilのwinitバックエンドは `wait()` を呼んでいない)。
 
-- GPU実機・ソフトウェアGL (`LIBGL_ALWAYS_SOFTWARE=1`)・westonネストのいずれでも再現 → 親コンポジタ (niri等) 固有ではなく、この環境での smithay winitバックエンドとMesa EGLの組み合わせの問題
-- weston自体は同環境でEGLウィンドウを正常に開ける
-- コンポジタのプロトコル側 (ソケット/xdg-shell/seat) は `wayland-info` で応答確認済みのため、Waylandクライアントの接続・列挙は可能。描画プレゼンテーションのみ失敗している
+対策: `wait()` を呼ばず、`finish()` の返す `SyncPoint` は破棄する。
+単一GLESバックエンドではswapが暗黙同期を提供するため問題ない。
 
-対策:
-
-- 本コードは描画失敗時にログを2秒に1回へ間引き＋リトライを2秒間隔に落とすバックオフ済みのため、放置してもCPUを食い潰さない
-- 実機セッション (Display Manager直起動や別GPU環境) で再試行する
-- 根本解決の候補: smithay/winitのバージョン更新、DRMバックエンド (Phase 5) への移行でwinit経由をやめる
+切り分けで否定済みの仮説 (参考):
+- 10bitカラーフォーマット (`color_bits: 30`) — 無罪。anvilも同設定で動作する
+- GPUドライバ / ソフトウェアGL / 親コンポジタ (niri・weston) — いずれでも再現した
+- `submit()` のdamage引数 (`None` vs `Some`) — 無関係
 
 ## ロードマップ
 

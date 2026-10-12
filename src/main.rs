@@ -352,11 +352,28 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
 
 // --- render ---
 
+/// render()の失敗理由。ContextLostはバックエンド再作成で回復する可能性がある。
+enum RenderError {
+    /// EGLコンテキスト/サーフェス喪失 (再作成で回復する可能性あり)
+    ContextLost(anyhow::Error),
+    /// その他 (bind/draw等のプログラミング由来エラー)
+    Other(anyhow::Error),
+}
+
+impl std::fmt::Debug for RenderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RenderError::ContextLost(e) => write!(f, "ContextLost({e:?})"),
+            RenderError::Other(e) => write!(f, "Other({e:?})"),
+        }
+    }
+}
+
 fn render(
     state: &mut NexusState,
     backend: &mut smithay::backend::winit::WinitGraphicsBackend<GlesRenderer>,
     output: &Output,
-) -> anyhow::Result<()> {
+) -> Result<(), RenderError> {
     use smithay::backend::renderer::{Frame, Renderer};
     use smithay::utils::{Physical, Size};
 
@@ -367,7 +384,7 @@ fn render(
     {
         let (renderer, mut framebuffer) = backend
             .bind()
-            .map_err(|e| anyhow::anyhow!("bind: {e:?}"))?;
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("bind: {e:?}")))?;
 
         // 先にエレメントを集める (rendererの可変借用が必要なためrender()の前に行う)
         let mut elements: Vec<
@@ -385,27 +402,40 @@ fn render(
 
         let mut frame = renderer
             .render(&mut framebuffer, size, transform)
-            .map_err(|e| anyhow::anyhow!("render start: {e:?}"))?;
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("render start: {e:?}")))?;
 
         let full = Rectangle::from_size(size);
         frame
             .clear([0.05, 0.06, 0.12, 1.0].into(), &[full])
-            .map_err(|e| anyhow::anyhow!("clear: {e:?}"))?;
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("clear: {e:?}")))?;
 
         for elem in elements.iter() {
             let geom = elem.geometry(scale);
             elem.draw(&mut frame, elem.src(), geom, &[full], &[])
-                .map_err(|e| anyhow::anyhow!("draw: {e:?}"))?;
+                .map_err(|e| RenderError::Other(anyhow::anyhow!("draw: {e:?}")))?;
         }
 
-        let sync = frame
+        // finish()の返すSyncPointは単一バックエンドでは不要なので破棄する
+        // (swapが暗黙同期を提供する)
+        let _syncpoint = frame
             .finish()
-            .map_err(|e| anyhow::anyhow!("finish: {e:?}"))?;
-        let _ = renderer.wait(&sync);
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("finish: {e:?}")))?;
+        // NOTE: renderer.wait()は呼ばない。単一GLESバックエンドではswapが
+        // 暗黙同期を提供し、wait()内のmake_currentがサーフェス状態を壊して
+        // 以降のswapをBAD_SURFACEにする (radeonsi+Mesaで確認)。
+        // anvilのwinitバックエンドもwait()していない。
     } // renderer / framebuffer の借用をここで終わらせる
-    backend
-        .submit(None)
-        .map_err(|e| anyhow::anyhow!("submit: {e:?}"))?;
+    // anvil同様に全画面damage付きでsubmitする (submit(None)との差異切り分け)
+    let full_damage = [Rectangle::from_size(size)];
+    match backend.submit(Some(&full_damage)) {
+        Ok(()) => {}
+        Err(smithay::backend::SwapBuffersError::ContextLost(e)) => {
+            return Err(RenderError::ContextLost(anyhow::anyhow!("submit: {e}")));
+        }
+        Err(e) => {
+            return Err(RenderError::Other(anyhow::anyhow!("submit: {e:?}")));
+        }
+    }
 
     // frameコールバック
     let time = state.clock.now();
@@ -496,32 +526,41 @@ fn main() -> anyhow::Result<()> {
         let output = state.space.outputs().next().cloned().unwrap();
         // 描画サスペンド中はプロトコル処理だけ回してスキップ
         if std::time::Instant::now() >= render_suspended_until {
-            if let Err(e) = render(&mut state, &mut backend, &output) {
-                consecutive_render_errors = consecutive_render_errors.saturating_add(1);
-                // 同じエラーを毎フレーム出さない (2秒に1回だけ要約)
-                if last_render_error_log.elapsed() >= Duration::from_secs(2) {
-                    tracing::warn!(
-                        "render failing ({} consecutive): {e:?} — protocol side keeps running",
-                        consecutive_render_errors
-                    );
-                    last_render_error_log = std::time::Instant::now();
+            match render(&mut state, &mut backend, &output) {
+                Ok(()) => {
+                    if consecutive_render_errors > 0 {
+                        tracing::info!(
+                            "render recovered after {} failures",
+                            consecutive_render_errors
+                        );
+                        consecutive_render_errors = 0;
+                    }
                 }
-                if consecutive_render_errors >= 10 {
-                    // 恒常的失敗とみなし、リトライを2秒間隔に間引く
-                    render_suspended_until =
-                        std::time::Instant::now() + Duration::from_secs(2);
-                } else {
-                    // ドライバを60fpsでビジーループさせないためのバックオフ
-                    std::thread::sleep(Duration::from_millis(
-                        (consecutive_render_errors.min(20) * 25) as u64,
-                    ));
+                Err(e) => {
+                    consecutive_render_errors = consecutive_render_errors.saturating_add(1);
+                    // 同じエラーを毎フレーム出さない (2秒に1回だけ要約)
+                    if last_render_error_log.elapsed() >= Duration::from_secs(2) {
+                        tracing::warn!(
+                            "render failing ({} consecutive): {e:?} — protocol side keeps running",
+                            consecutive_render_errors
+                        );
+                        last_render_error_log = std::time::Instant::now();
+                    }
+                    // ContextLostは復帰不能として扱い、リトライを間引く。
+                    // (winitバックエンドの再作成はwinit 0.30の単一EventLoop制約で
+                    //  同一プロセス内では不可能なため試みない)
+                    let _context_lost = matches!(e, RenderError::ContextLost(_));
+                    if consecutive_render_errors >= 10 {
+                        // 恒常的失敗とみなし、リトライを2秒間隔に間引く
+                        render_suspended_until =
+                            std::time::Instant::now() + Duration::from_secs(2);
+                    } else {
+                        // ドライバを60fpsでビジーループさせないためのバックオフ
+                        std::thread::sleep(Duration::from_millis(
+                            (consecutive_render_errors.min(20) * 25) as u64,
+                        ));
+                    }
                 }
-            } else if consecutive_render_errors > 0 {
-                tracing::info!(
-                    "render recovered after {} failures",
-                    consecutive_render_errors
-                );
-                consecutive_render_errors = 0;
             }
         }
         std::thread::sleep(Duration::from_millis(16));
