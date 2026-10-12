@@ -28,6 +28,11 @@
     focus(id) {
       return ops.op_nexus_focus(Number(id) | 0);
     },
+    // 描画機能などのON/OFF。例: Nexus.configure({ cursor: false })
+    // 省略したキーは現状維持、未知のキーは無視される。
+    configure(obj) {
+      return ops.op_nexus_configure(JSON.stringify(obj ?? {}));
+    },
     on(type, cb) {
       if (typeof cb !== "function") throw new TypeError("callback must be a function");
       (handlers[type] ||= []).push(cb);

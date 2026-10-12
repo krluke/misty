@@ -60,6 +60,19 @@ Nexus.on("window-opened", (e) => {
 });
 ```
 
+## 描画機能のトグル (`Nexus.configure`)
+
+描画に直接関わる機能は設定ファイルからON/OFFできる
+(省略時は現状維持、未知キーは無視＝将来互換):
+
+```js
+Nexus.configure({ cursor: false }); // クライアントカーソルを描かず親カーソル表示
+```
+
+| キー | 既定 | 説明 |
+|---|---|---|
+| `cursor` | true | クライアントのカーソル面を描画する |
+
 ## 動作確認
 
 ```bash
@@ -121,6 +134,10 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 - [x] Phase 2.4: 残りprotocol埋め
   - `xdg_activation_v1` (要求→フォーカス移動)、primary selection、
     single-pixel-buffer、toplevel-icon、system-bell
+- [x] Phase 2.5: クライアントカーソル描画 + 描画トグル機構
+  - SHMカーソル面の追跡・ホットスポット・最前面描画、描画中は親カーソルを隠す
+  - `Nexus.configure({cursor})` でON/OFF (第1号、将来の描画機能も同方式)
+  - 検証: トグル往復・foot回帰OK。実カーソル表示は実機で要目視
   - 検証: wayland-infoで16グローバル、footの警告が1件
     (server-side cursorのみ残存) に減少、回帰OK
   - 検証: 新globalsの広告確認、foot回帰OK。popupの目視確認は未了

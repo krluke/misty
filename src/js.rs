@@ -28,6 +28,8 @@ pub enum JsRequest {
     CloseActive,
     Focus(u32),
     ReloadConfig,
+    /// `Nexus.configure({...})` のJSONペイロード
+    Configure(String),
 }
 
 /// JSに公開するウィンドウの幾何情報スナップショット1件。
@@ -118,6 +120,14 @@ fn op_nexus_layout_result(#[string] json: String) {
     bridge().layout_result = Some(json);
 }
 
+/// `Nexus.configure({...})` を受け取り、そのままRust側へ渡す。
+/// 解釈はcompositor側 (将来のキーと互換のため未知キーは無視)。
+#[op2(fast)]
+fn op_nexus_configure(#[string] json: String) -> bool {
+    bridge().requests.push(JsRequest::Configure(json));
+    true
+}
+
 extension!(
     nexus_ext,
     ops = [
@@ -128,6 +138,7 @@ extension!(
         op_nexus_close_active,
         op_nexus_focus,
         op_nexus_layout_result,
+        op_nexus_configure,
     ]
 );
 

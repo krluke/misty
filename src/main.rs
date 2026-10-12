@@ -10,7 +10,7 @@ use std::{
     collections::HashMap,
     ffi::OsString,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -32,7 +32,7 @@ use smithay::{
     input::{
         Seat, SeatHandler, SeatState,
         keyboard::{FilterResult, XkbConfig},
-        pointer::PointerHandle,
+        pointer::{CursorImageAttributes, CursorImageStatus, PointerHandle},
     },
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
@@ -44,10 +44,15 @@ use smithay::{
             protocol::{wl_buffer::WlBuffer, wl_seat::WlSeat, wl_surface::WlSurface},
         },
     },
-    utils::{Clock, Logical, Monotonic, Point, Rectangle, Scale, Serial, Transform, SERIAL_COUNTER},
+    utils::{
+        Clock, IsAlive, Logical, Monotonic, Point, Rectangle, Scale, Serial, Transform,
+        SERIAL_COUNTER,
+    },
     wayland::{
         buffer::BufferHandler,
-        compositor::{CompositorClientState, CompositorHandler, CompositorState},
+        compositor::{
+            CompositorClientState, CompositorHandler, CompositorState, with_states,
+        },
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState},
         output::{OutputHandler, OutputManagerState},
@@ -71,6 +76,27 @@ use smithay::{
         xdg_toplevel_icon::{XdgToplevelIconHandler, XdgToplevelIconManager},
     },
 };
+
+/// 描画機能のON/OFF。JSの `Nexus.configure({...})` で変更できる。
+/// フィールドはOptionにせず省略時は現状維持とする
+/// (未知キーは無視されるため将来の拡張と互換)。
+#[derive(Debug, Clone, Copy)]
+struct RenderFlags {
+    /// クライアントカーソル面を描画する。falseなら親カーソルを表示する。
+    draw_cursor: bool,
+}
+
+impl RenderFlags {
+    fn enabled() -> Self {
+        Self { draw_cursor: true }
+    }
+}
+
+/// `Nexus.configure()` が受け付けるJSONの形。省略可フィールドのみ。
+#[derive(Debug, Default, serde::Deserialize)]
+struct RenderConfigJson {
+    cursor: Option<bool>,
+}
 
 struct NexusState {
     display_handle: DisplayHandle,
@@ -115,6 +141,10 @@ struct NexusState {
     window_sizes: HashMap<WlSurface, (i32, i32)>,
     /// trueなら次回pump後にレイアウト再計算する
     layout_dirty: bool,
+    /// クライアントが要求するカーソル画像 (None相当はdefault_named)
+    cursor_status: CursorImageStatus,
+    /// 描画機能のトグル群 (JSのNexus.configureで変更可能)
+    render_flags: RenderFlags,
     /// 診断用: commit総数
     commits: u64,
     /// 診断用: 前回の (windows, elements, commits)
@@ -165,6 +195,8 @@ impl NexusState {
             window_ids: HashMap::new(),
             window_sizes: HashMap::new(),
             layout_dirty: true,
+            cursor_status: CursorImageStatus::default_named(),
+            render_flags: RenderFlags::enabled(),
             commits: 0,
             last_frame_stats: None,
             running: Arc::new(AtomicBool::new(true)),
@@ -333,11 +365,8 @@ impl SeatHandler for NexusState {
         &mut self.seat_state
     }
     fn focus_changed(&mut self, _seat: &Seat<Self>, _focused: Option<&Self::KeyboardFocus>) {}
-    fn cursor_image(
-        &mut self,
-        _seat: &Seat<Self>,
-        _image: smithay::input::pointer::CursorImageStatus,
-    ) {
+    fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        self.cursor_status = image;
     }
 }
 
@@ -645,6 +674,22 @@ fn focus_window_by_id(state: &mut NexusState, id: u32) {
     set_keyboard_focus(state, Some(surface));
 }
 
+/// JSの `Nexus.configure({...})` を描画フラグに反映する。省略時は現状維持。
+fn apply_render_config(state: &mut NexusState, json: &str) {
+    match serde_json::from_str::<RenderConfigJson>(json) {
+        Ok(cfg) => {
+            if let Some(draw_cursor) = cfg.cursor {
+                state.render_flags.draw_cursor = draw_cursor;
+            }
+            tracing::info!(
+                "render config applied: draw_cursor={}",
+                state.render_flags.draw_cursor
+            );
+        }
+        Err(e) => tracing::warn!("render config: invalid JSON, ignored: {e}"),
+    }
+}
+
 /// フォーカスを前後に巡回する (Super+J/K用)。
 fn cycle_focus(state: &mut NexusState, dir: i32) {
     let wins: Vec<Window> = state.space.elements().cloned().collect();
@@ -849,6 +894,28 @@ fn render(
     let scale = Scale::from(output.current_scale().fractional_scale());
     let transform = output.current_transform();
 
+    // クライアントカーソル面のスナップショット (無効・死亡時は描かない)
+    let mut cursor_draw: Option<(WlSurface, Point<i32, Physical>)> = None;
+    if state.render_flags.draw_cursor {
+        // 死亡カーソル面は破棄して既定に戻す
+        if let CursorImageStatus::Surface(surface) = &state.cursor_status {
+            if !surface.alive() {
+                state.cursor_status = CursorImageStatus::default_named();
+            }
+        }
+        if let CursorImageStatus::Surface(surface) = state.cursor_status.clone() {
+            let hotspot = with_states(&surface, |states| {
+                states
+                    .data_map
+                    .get::<Mutex<CursorImageAttributes>>()
+                    .map(|attrs| attrs.lock().unwrap().hotspot)
+            })
+            .unwrap_or_else(|| (0, 0).into());
+            let pos = (state.pointer_pos - hotspot.to_f64()).to_physical_precise_round(scale);
+            cursor_draw = Some((surface, pos));
+        }
+    }
+
     {
         let (renderer, mut framebuffer) = backend
             .bind()
@@ -866,6 +933,14 @@ fn render(
             };
             let phys = loc.to_physical_precise_round(scale);
             elements.extend(window.render_elements(renderer, phys, scale, 1.0));
+        }
+
+        // クライアントカーソル面 (最前面)
+        if let Some((surface, pos)) = &cursor_draw {
+            elements.extend(
+                smithay::desktop::space::SurfaceTree::from_surface(surface)
+                    .render_elements(renderer, *pos, scale, 1.0),
+            );
         }
 
         // 診断: ウィンドウ数・描画要素数・commit数に変化があれば記録
@@ -926,6 +1001,9 @@ fn render(
     for window in state.space.elements().cloned().collect::<Vec<_>>() {
         window.send_frame(output, time, None, |_, _| Some(output.clone()));
     }
+
+    // クライアントカーソル描画中は親カーソルを隠し、そうでなければ表示する
+    backend.window().set_cursor_visible(cursor_draw.is_none());
 
     Ok(())
 }
@@ -1043,6 +1121,7 @@ fn main() -> anyhow::Result<()> {
                     js::JsRequest::Spawn(cmd) => spawn_client(&state, &cmd),
                     js::JsRequest::CloseActive => close_active(&mut state),
                     js::JsRequest::Focus(id) => focus_window_by_id(&mut state, id),
+                    js::JsRequest::Configure(json) => apply_render_config(&mut state, &json),
                     js::JsRequest::ReloadConfig => {}
                 }
             }
