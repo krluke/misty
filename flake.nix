@@ -21,6 +21,7 @@
             rust-analyzer
             rustfmt
             clippy
+            python3 # deno_core内蔵V8のビルドスクリプト用
 
             # Build essentials
             pkg-config

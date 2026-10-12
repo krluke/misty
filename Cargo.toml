@@ -20,6 +20,10 @@ smithay = { version = "0.7", default-features = false, features = [
   # dmabuf (GPUクライアント対応) のためシステムlibwaylandにリンクする
   "use_system_lib",
 ] }
+# Phase 2: JSランタイム (V8埋め込み)。UIロジックをJSで記述する。
+deno_core = "0.412"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tracing = "0.1"
 tracing-subscriber = "0.3"
 anyhow = "1"

@@ -7,6 +7,7 @@
 //!   WAYLAND_DISPLAY=wayland-nexus-0 alacritty
 
 use std::{
+    collections::HashMap,
     ffi::OsString,
     sync::{
         Arc,
@@ -14,6 +15,8 @@ use std::{
     },
     time::Duration,
 };
+
+mod js;
 
 use smithay::{
     backend::{
@@ -84,6 +87,9 @@ struct NexusState {
     pointer_pos: Point<f64, Logical>,
     /// click-to-focusやSuper+J/Kで操作対象にするウィンドウ
     active_window: Option<Window>,
+    /// JSブリッジ用ウィンドウID: 採番カウンタと surface→id 対応
+    next_window_id: u32,
+    window_ids: HashMap<WlSurface, u32>,
     /// 診断用: commit総数
     commits: u64,
     /// 診断用: 前回の (windows, elements, commits)
@@ -122,6 +128,8 @@ impl NexusState {
             pointer,
             pointer_pos: Point::from((0.0, 0.0)),
             active_window: None,
+            next_window_id: 1,
+            window_ids: HashMap::new(),
             commits: 0,
             last_frame_stats: None,
             running: Arc::new(AtomicBool::new(true)),
@@ -201,6 +209,12 @@ impl XdgShellHandler for NexusState {
             .map_element(window.clone(), Point::<i32, Logical>::from((100, 100)), false);
         tracing::info!("new toplevel mapped");
         relayout(self);
+        // JSブリッジに通知するためIDを採番
+        let wid = self.next_window_id;
+        self.next_window_id += 1;
+        self.window_ids
+            .insert(surface.wl_surface().clone(), wid);
+        js::emit_window_opened(wid);
         // 新規ウィンドウにフォーカスを移す
         activate_window(self, &window);
         let serial = SERIAL_COUNTER.next_serial();
@@ -221,6 +235,9 @@ impl XdgShellHandler for NexusState {
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let dead = surface.wl_surface().clone();
+        if let Some(wid) = self.window_ids.remove(&dead) {
+            js::emit_window_closed(wid);
+        }
         let gone: Vec<Window> = self
             .space
             .elements()
@@ -370,6 +387,32 @@ fn close_active(state: &mut NexusState) {
             tl.send_close();
             tracing::info!("close requested");
         }
+    }
+}
+
+/// JSブリッジ用: ID指定でフォーカスする。
+fn focus_window_by_id(state: &mut NexusState, id: u32) {
+    let surface = state
+        .window_ids
+        .iter()
+        .find_map(|(s, i)| (*i == id).then(|| s.clone()));
+    let Some(surface) = surface else {
+        tracing::warn!("focus: unknown window id={id}");
+        return;
+    };
+    let win = state
+        .space
+        .elements()
+        .cloned()
+        .find(|w| w.toplevel().map(|t| t.wl_surface() == &surface).unwrap_or(false));
+    let Some(win) = win else {
+        tracing::warn!("focus: window id={id} already gone");
+        return;
+    };
+    activate_window(state, &win);
+    let serial = SERIAL_COUNTER.next_serial();
+    if let Some(kb) = state.seat.get_keyboard() {
+        kb.set_focus(state, Some(surface), serial);
     }
 }
 
@@ -742,6 +785,12 @@ fn main() -> anyhow::Result<()> {
     tracing::info!(" Escで終了");
     tracing::info!("==============================================");
 
+    // Phase 2: JSランタイム起動 (失敗してもコンポジタは継続)
+    let mut js = js::NexusJs::new();
+    if !js.is_enabled() {
+        tracing::warn!("running without JS runtime");
+    }
+
     let mut consecutive_render_errors: u32 = 0;
     let mut last_render_error_log =
         std::time::Instant::now() - Duration::from_secs(10);
@@ -760,6 +809,17 @@ fn main() -> anyhow::Result<()> {
         display.dispatch_clients(&mut state)?;
         display.flush_clients()?;
         state.space.refresh();
+
+        // Phase 2: JSブリッジの駆動 (JS→Rust要求の適用 + Rust→JSイベント配送)
+        js.pump(|requests| {
+            for req in requests {
+                match req {
+                    js::JsRequest::Spawn(cmd) => spawn_client(&state, &cmd),
+                    js::JsRequest::CloseActive => close_active(&mut state),
+                    js::JsRequest::Focus(id) => focus_window_by_id(&mut state, id),
+                }
+            }
+        });
 
         let output = state.space.outputs().next().cloned().unwrap();
         // 描画サスペンド中はプロトコル処理だけ回してスキップ

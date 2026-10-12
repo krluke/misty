@@ -92,6 +92,11 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 - [x] Phase 1.4: クライアント描画修正 (`on_commit_buffer_handler` の呼び忘れ)
   - `commit()` でバッファを取り込んでおらず、全クライアントが透明スキップされていた
   - 検証: footで `9 element(s)` の描画要素を確認
+- [x] Phase 2.1: JSランタイム基盤 (deno_core 0.412埋め込み)
+  - `src/js.rs` + `src/boot.js`: 同期op (`log/spawn/windows/closeActive/focus`) と
+    window-opened/closedイベント配送。非同期opはPhase 2.x (要tokio駆動)
+  - JSは `Nexus.spawn / Nexus.windows / Nexus.closeActive / Nexus.focus / Nexus.on` を使う
+  - 検証: `NEXUS_JS_TEST=1 cargo run` でJS→foot起動→toplevel→JS通知の往復を確認
   - 検証: foot×2で `1x1 → 2x1` 配置、終了時にunmap＋再配置、panicなしを確認
   - 検証: `foot` がtoplevelを開き `new toplevel mapped` + panicなしを確認
   - 既知の不足 (footが警告する未実装protocol): primary selection、xdg-activation、fractional scaling、server-side cursor
