@@ -691,7 +691,15 @@ fn main() -> anyhow::Result<()> {
         },
     );
     let _global = output.create_global::<NexusState>(&display_handle);
-    output.change_current_state(Some(mode), Some(Transform::Normal), None, Some((0, 0).into()));
+    // winitバックエンドではGL描画がY反転するため、anvil同様Flipped180で補正する
+    // (Normalのままだと全ウィンドウが上下逆さまに表示される)。
+    // ポインタ座標系には影響しない。
+    output.change_current_state(
+        Some(mode),
+        Some(Transform::Flipped180),
+        None,
+        Some((0, 0).into()),
+    );
     output.set_preferred(mode);
 
     let mut state = NexusState::new(display_handle.clone(), event_loop.handle());
