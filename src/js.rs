@@ -337,9 +337,7 @@ impl NexusJs {
     /// JSのレイアウト関数に配置計算を依頼する。
     /// 設定が未定義・失敗時はNone (呼び出し側がRustグリッドにフォールバック)。
     pub fn request_layout(&mut self, windows_json: &str, output_json: &str) -> Option<String> {
-        if self.runtime.is_none() {
-            return None;
-        }
+        self.runtime.as_ref()?;
         // 前回の残骸を捨てる
         take_layout_result();
         let code = format!("__nexus_request_layout({windows_json},{output_json});");

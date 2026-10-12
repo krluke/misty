@@ -144,6 +144,12 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
   - 注意: deno_core 0.412はasync opを呼び出し時に即時pollするため、
     全スクリプト実行はtokioリアクタ内 (`exec` 経由) で行う
   - 検証: `NEXUS_JS_TEST=1` で sleep(150)→spawn→通知の非同期往復を確認
+- [x] Phase 2.7: ニッチprotocol群
+  - relative-pointer (move delta送信)、idle-inhibit、presentation-time、
+    content-type、alpha-modifier、commit-timing、fifo、
+    foreign-toplevel-list (タスクバー用)、xdg-dialog
+  - 検証: wayland-infoで25グローバル、foot警告は1件
+    (cursor-shapeのみ) に減少
   - 検証: wayland-infoで16グローバル、footの警告が1件
     (server-side cursorのみ残存) に減少、回帰OK
   - 検証: 新globalsの広告確認、foot回帰OK。popupの目視確認は未了
@@ -161,7 +167,7 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 
 ### 既知の不足 (footが警告する未実装protocol)
 
-- primary selection、xdg-activation、fractional scaling、server-side cursor
+- cursor-shape (名前付きカーソルのテーマ描画が必要なため別枠)
 
 ### Phase 5に向けた拡張ポイント
 

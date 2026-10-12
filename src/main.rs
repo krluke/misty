@@ -32,12 +32,15 @@ use smithay::{
     input::{
         Seat, SeatHandler, SeatState,
         keyboard::{FilterResult, XkbConfig},
-        pointer::{CursorImageAttributes, CursorImageStatus, PointerHandle},
+        pointer::{CursorImageAttributes, CursorImageStatus, PointerHandle, RelativeMotionEvent},
     },
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
         calloop::{EventLoop, LoopHandle},
-        wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_protocols::{
+            wp::presentation_time::server::wp_presentation_feedback,
+            xdg::shell::server::xdg_toplevel,
+        },
         wayland_server::{
             Client, Display, DisplayHandle, Resource,
             backend::{ClientData, ClientId, DisconnectReason},
@@ -49,13 +52,21 @@ use smithay::{
         SERIAL_COUNTER,
     },
     wayland::{
+        alpha_modifier::AlphaModifierState,
         buffer::BufferHandler,
+        commit_timing::CommitTimingManagerState,
         compositor::{
             CompositorClientState, CompositorHandler, CompositorState, with_states,
         },
+        content_type::ContentTypeState,
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
+        fifo::FifoManagerState,
+        foreign_toplevel_list::{ForeignToplevelHandle, ForeignToplevelListHandler, ForeignToplevelListState},
         fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState},
+        idle_inhibit::{IdleInhibitHandler, IdleInhibitManagerState},
         output::{OutputHandler, OutputManagerState},
+        presentation::{PresentationFeedbackCachedState, PresentationState, Refresh},
+        relative_pointer::RelativePointerManagerState,
         selection::{
             SelectionHandler,
             data_device::{
@@ -66,6 +77,8 @@ use smithay::{
         },
         shell::xdg::{
             PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+            XdgToplevelSurfaceData,
+            dialog::{XdgDialogHandler, XdgDialogState},
         },
         shm::{ShmHandler, ShmState},
         single_pixel_buffer::SinglePixelBufferState,
@@ -75,6 +88,7 @@ use smithay::{
         xdg_system_bell::{XdgSystemBellHandler, XdgSystemBellState},
         xdg_toplevel_icon::{XdgToplevelIconHandler, XdgToplevelIconManager},
     },
+    wayland::seat::WaylandFocus,
 };
 
 /// 描画機能のON/OFF。JSの `Nexus.configure({...})` で変更できる。
@@ -125,6 +139,28 @@ struct NexusState {
     #[allow(dead_code)]
     system_bell_state: XdgSystemBellState,
     #[allow(dead_code)]
+    presentation_state: PresentationState,
+    presentation_seq: u64,
+    #[allow(dead_code)]
+    relative_pointer_state: RelativePointerManagerState,
+    #[allow(dead_code)]
+    idle_inhibit_state: IdleInhibitManagerState,
+    /// idle-inhibit中のsurface (自らはアイドルしないが追跡は正確に行う)
+    inhibitors: std::collections::HashSet<WlSurface>,
+    #[allow(dead_code)]
+    content_type_state: ContentTypeState,
+    #[allow(dead_code)]
+    alpha_modifier_state: AlphaModifierState,
+    #[allow(dead_code)]
+    commit_timing_state: CommitTimingManagerState,
+    #[allow(dead_code)]
+    fifo_state: FifoManagerState,
+    foreign_toplevel_state: ForeignToplevelListState,
+    /// wid→foreign handle (破棄時にremoveする)
+    foreign_handles: HashMap<u32, ForeignToplevelHandle>,
+    #[allow(dead_code)]
+    dialog_state: XdgDialogState,
+    #[allow(dead_code)]
     output_manager_state: OutputManagerState,
     seat_state: SeatState<NexusState>,
     data_device_state: DataDeviceState,
@@ -155,6 +191,28 @@ struct NexusState {
 }
 
 impl NexusState {
+    /// foreign-toplevel-listにtitle/app_idの最新値を反映する。
+    fn sync_foreign_info(&mut self, surface: &ToplevelSurface) {
+        let (title, app_id) = with_states(surface.wl_surface(), |states| {
+            states
+                .data_map
+                .get::<XdgToplevelSurfaceData>()
+                .map(|d| {
+                    let data = d.lock().unwrap();
+                    (
+                        data.title.clone().unwrap_or_default(),
+                        data.app_id.clone().unwrap_or_default(),
+                    )
+                })
+                .unwrap_or_default()
+        });
+        let wid = self.window_ids.get(surface.wl_surface()).copied();
+        if let Some(handle) = wid.and_then(|id| self.foreign_handles.get(&id)) {
+            handle.send_title(&title);
+            handle.send_app_id(&app_id);
+        }
+    }
+
     fn new(display_handle: DisplayHandle, loop_handle: LoopHandle<'static, NexusState>) -> Self {
         let mut seat_state = SeatState::new();
         // new_wl_seat = Seat作成 + wl_seatグローバル広告 (new_seatだけだとglobalが出ない)
@@ -182,6 +240,21 @@ impl NexusState {
             single_pixel_state: SinglePixelBufferState::new::<Self>(&display_handle),
             toplevel_icon_manager: XdgToplevelIconManager::new::<Self>(&display_handle),
             system_bell_state: XdgSystemBellState::new::<Self>(&display_handle),
+            presentation_state: PresentationState::new::<Self>(
+                &display_handle,
+                libc::CLOCK_MONOTONIC as u32,
+            ),
+            presentation_seq: 0,
+            relative_pointer_state: RelativePointerManagerState::new::<Self>(&display_handle),
+            idle_inhibit_state: IdleInhibitManagerState::new::<Self>(&display_handle),
+            inhibitors: std::collections::HashSet::new(),
+            content_type_state: ContentTypeState::new::<Self>(&display_handle),
+            alpha_modifier_state: AlphaModifierState::new::<Self>(&display_handle),
+            commit_timing_state: CommitTimingManagerState::new::<Self>(&display_handle),
+            fifo_state: FifoManagerState::new::<Self>(&display_handle),
+            foreign_toplevel_state: ForeignToplevelListState::new::<Self>(&display_handle),
+            foreign_handles: HashMap::new(),
+            dialog_state: XdgDialogState::new::<Self>(&display_handle),
             output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(
                 &display_handle,
             ),
@@ -283,6 +356,12 @@ impl XdgShellHandler for NexusState {
         self.window_ids
             .insert(surface.wl_surface().clone(), wid);
         js::emit_window_opened(wid);
+        // タスクバー等のためのforeign-toplevel登録
+        // (title/app_idは設定後にapp_id_changed/title_changed経由で反映)
+        let handle = self
+            .foreign_toplevel_state
+            .new_toplevel::<NexusState>("", "");
+        self.foreign_handles.insert(wid, handle);
         // 新規ウィンドウにフォーカスを移す
         activate_window(self, &window);
         set_keyboard_focus(self, Some(surface.wl_surface().clone()));
@@ -334,6 +413,9 @@ impl XdgShellHandler for NexusState {
         let dead = surface.wl_surface().clone();
         if let Some(wid) = self.window_ids.remove(&dead) {
             js::emit_window_closed(wid);
+            if let Some(handle) = self.foreign_handles.remove(&wid) {
+                self.foreign_toplevel_state.remove_toplevel(&handle);
+            }
         }
         self.window_sizes.remove(&dead);
         let gone: Vec<Window> = self
@@ -354,6 +436,14 @@ impl XdgShellHandler for NexusState {
             tracing::info!("toplevel destroyed, unmapped");
         }
         self.layout_dirty = true;
+    }
+
+    fn app_id_changed(&mut self, surface: ToplevelSurface) {
+        self.sync_foreign_info(&surface);
+    }
+
+    fn title_changed(&mut self, surface: ToplevelSurface) {
+        self.sync_foreign_info(&surface);
     }
 }
 
@@ -384,7 +474,26 @@ impl PrimarySelectionHandler for NexusState {
     }
 }
 impl FractionalScaleHandler for NexusState {}
+impl ForeignToplevelListHandler for NexusState {
+    fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {
+        &mut self.foreign_toplevel_state
+    }
+}
+impl IdleInhibitHandler for NexusState {
+    fn inhibit(&mut self, surface: WlSurface) {
+        tracing::info!("idle inhibited by a surface");
+        self.inhibitors.insert(surface);
+    }
+    fn uninhibit(&mut self, surface: WlSurface) {
+        self.inhibitors.remove(&surface);
+    }
+}
 impl XdgToplevelIconHandler for NexusState {}
+impl XdgDialogHandler for NexusState {
+    fn modal_changed(&mut self, _toplevel: ToplevelSurface, is_modal: bool) {
+        tracing::info!("dialog modal changed: {is_modal}");
+    }
+}
 impl XdgSystemBellHandler for NexusState {
     fn ring(&mut self, surface: Option<WlSurface>) {
         tracing::info!("system bell rang (surface present: {})", surface.is_some());
@@ -426,10 +535,12 @@ impl ServerDndGrabHandler for NexusState {}
 impl OutputHandler for NexusState {}
 
 use smithay::{
-    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_fractional_scale,
+    delegate_alpha_modifier, delegate_commit_timing, delegate_compositor, delegate_data_device,
+    delegate_dmabuf, delegate_fifo, delegate_foreign_toplevel_list, delegate_fractional_scale,
     delegate_output, delegate_primary_selection, delegate_seat, delegate_shm,
     delegate_single_pixel_buffer, delegate_viewporter, delegate_xdg_activation,
-    delegate_xdg_shell, delegate_xdg_system_bell, delegate_xdg_toplevel_icon,
+    delegate_xdg_dialog, delegate_xdg_shell, delegate_xdg_system_bell, delegate_xdg_toplevel_icon,
+    delegate_relative_pointer, delegate_content_type, delegate_idle_inhibit, delegate_presentation,
 };
 delegate_compositor!(NexusState);
 delegate_shm!(NexusState);
@@ -445,6 +556,15 @@ delegate_single_pixel_buffer!(NexusState);
 delegate_xdg_activation!(NexusState);
 delegate_xdg_system_bell!(NexusState);
 delegate_xdg_toplevel_icon!(NexusState);
+delegate_xdg_dialog!(NexusState);
+delegate_presentation!(NexusState);
+delegate_relative_pointer!(NexusState);
+delegate_idle_inhibit!(NexusState);
+delegate_content_type!(NexusState);
+delegate_alpha_modifier!(NexusState);
+delegate_commit_timing!(NexusState);
+delegate_fifo!(NexusState);
+delegate_foreign_toplevel_list!(NexusState);
 
 // --- input ---
 
@@ -808,17 +928,29 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                 let time = Event::time(&event) as u32;
                 // winitのグローバル座標をそのままlogical座標として扱う (scale=1想定)
                 let location = Point::<f64, Logical>::from((event.x(), event.y()));
+                // relative-pointer用に移動量を算出 (更新前の位置との差)
+                let delta = location - state.pointer_pos;
                 state.pointer_pos = location;
                 // カーソル下のsurfaceにpointer enter/leaveを流す
                 let focus = surface_under(&state.space, location);
                 let pointer = state.pointer.clone();
                 pointer.motion(
                     state,
-                    focus,
+                    focus.clone(),
                     &smithay::input::pointer::MotionEvent {
                         location,
                         serial,
                         time,
+                    },
+                );
+                // relative-pointer利用クライアント (ゲーム等) に移動量を流す
+                pointer.relative_motion(
+                    state,
+                    focus,
+                    &RelativeMotionEvent {
+                        delta,
+                        delta_unaccel: delta,
+                        utime: state.clock.now().as_micros(),
                     },
                 );
                 pointer.frame(state);
@@ -1001,6 +1133,37 @@ fn render(
     for window in state.space.elements().cloned().collect::<Vec<_>>() {
         window.send_frame(output, time, None, |_, _| Some(output.clone()));
     }
+
+    // presentation-time: 描画した面に feedback を返す
+    let time = state.clock.now();
+    let refresh = output
+        .current_mode()
+        .map(|mode| Refresh::Fixed(Duration::from_secs_f64(1_000f64 / mode.refresh as f64)))
+        .unwrap_or(Refresh::Unknown);
+    for window in state.space.elements().cloned().collect::<Vec<_>>() {
+        let mut feeds = Vec::new();
+        if let Some(surface) = window.wl_surface() {
+            let mut collect = |surface: &WlSurface| {
+                with_states(surface, |states| {
+                    feeds.append(
+                        &mut states
+                            .cached_state
+                            .get::<PresentationFeedbackCachedState>()
+                            .current()
+                            .callbacks,
+                    );
+                })
+            };
+            collect(&surface);
+            for (popup, _) in PopupManager::popups_for_surface(&surface) {
+                collect(popup.wl_surface());
+            }
+        }
+        for feedback in feeds {
+            feedback.presented(output, time, refresh, state.presentation_seq, wp_presentation_feedback::Kind::Vsync);
+        }
+    }
+    state.presentation_seq += 1;
 
     // クライアントカーソル描画中は親カーソルを隠し、そうでなければ表示する
     backend.window().set_cursor_visible(cursor_draw.is_none());
