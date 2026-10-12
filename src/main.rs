@@ -382,13 +382,17 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                 const KEY_K: u32 = 37;
                 let code = event.key_code().raw();
                 let is_press = event.state() == KeyState::Pressed;
-                let logo = state
+                // ネスト時は親コンポジタがSuper系を横取りするため、
+                // Super または Ctrl+Alt のどちらでも発火する。
+                // (niriデフォルトはCtrl+Alt+T/Q/J/K/Enterを使っていない)
+                let mods = state
                     .seat
                     .get_keyboard()
-                    .map(|kb| kb.modifier_state().logo)
-                    .unwrap_or(false);
-                // Super+? はクライアントに転送せずコンポジタが横取りする
-                if logo && is_press {
+                    .map(|kb| kb.modifier_state())
+                    .unwrap_or_default();
+                let hotkey_mod = mods.logo || (mods.ctrl && mods.alt);
+                // Super+? / Ctrl+Alt+? はクライアントに転送せずコンポジタが横取りする
+                if hotkey_mod && is_press {
                     let handled = match code {
                         KEY_T => {
                             spawn_client(state, "foot");

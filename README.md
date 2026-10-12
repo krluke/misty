@@ -27,15 +27,20 @@ WAYLAND_DISPLAY=wayland-nexus-0 alacritty
 WAYLAND_DISPLAY=wayland-nexus-0 foot
 ```
 
-## キーバインド (Superキー)
+## キーバインド (Super または Ctrl+Alt)
 
 | キー | 動作 |
 |---|---|
-| Super+T | footを起動 |
-| Super+Enter | alacrittyを起動 |
-| Super+Q | 操作中ウィンドウを閉じる |
-| Super+J / Super+K | フォーカスを次 / 前へ巡回 |
+| Super+T / Ctrl+Alt+T | footを起動 |
+| Super+Enter / Ctrl+Alt+Enter | alacrittyを起動 |
+| Super+Q / Ctrl+Alt+Q | 操作中ウィンドウを閉じる |
+| Super+J/K / Ctrl+Alt+J/K | フォーカスを次 / 前へ巡回 |
 | Esc | コンポジタ終了 |
+
+> ネスト実行時は親コンポジタ (niri等) がSuper系を横取りするため、
+> Nexusウィンドウにフォーカスを当てて **Ctrl+Alt+?** を使う。
+> (niriデフォルトはCtrl+Alt+T/Q/J/K/Enterを使っていないため素通しされる)
+> 実機直起動 (Phase 5) ではSuper系がそのまま使える。
 
 ウィンドウはグリッドタイリングで自動配置される (1枚→全画面、2枚→左右、4枚→2x2…)。
 
