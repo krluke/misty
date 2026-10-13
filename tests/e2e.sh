@@ -98,9 +98,13 @@ ver=$(curl -sf --max-time 5 "$BASE/api/version" 2>/dev/null)
 api=$(echo "$ver" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("api",""))' 2>/dev/null)
 if [ "$api" = "1" ]; then pass "version (api=1)"; else fail "version ($ver)"; fi
 caps=$(curl -sf --max-time 5 "$BASE/api/capabilities" 2>/dev/null)
-for c in windows spawn apps theme stats; do
+for c in windows spawn apps theme stats animations effects; do
     if echo "$caps" | grep -q "\"$c\""; then pass "capability ($c)"; else fail "capability ($c)"; fi
 done
+outs=$(curl -sf --max-time 5 "$BASE/api/outputs" 2>/dev/null)
+nw=$(echo "$outs" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d))' 2>/dev/null)
+ww=$(echo "$outs" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0].get("w",0) if d else 0)' 2>/dev/null)
+if [ -n "$nw" ] && [ "$nw" -ge 1 ] 2>/dev/null && [ -n "$ww" ] && [ "$ww" -gt 0 ] 2>/dev/null; then pass "outputs ($nw output(s), w=$ww)"; else fail "outputs ($outs)"; fi
 apps=$(curl -sf --max-time 5 "$BASE/api/apps" 2>/dev/null)
 napps=$(echo "$apps" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
 if [ -n "$napps" ] && [ "$napps" -ge 1 ] 2>/dev/null; then pass "apps.list ($napps apps)"; else fail "apps.list ($napps)"; fi

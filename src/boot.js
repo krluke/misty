@@ -31,6 +31,9 @@
     output() {
       return JSON.parse(ops.op_nexus_output());
     },
+    outputs() {
+      return JSON.parse(ops.op_nexus_outputs());
+    },
     // -- 非同期操作 --
     spawn(cmd) {
       return immediate(ops.op_nexus_spawn(String(cmd)));
@@ -140,13 +143,29 @@
 
   // Rust側からのレイアウト要求を受け、設定の__nexus_on_layoutがあれば
   // 結果をop経由で返す。なければ何も返さない (Rustが内蔵グリッドにフォールバック)。
-  globalThis.__nexus_request_layout = (windows, output) => {
+  // 第3引数は出力一覧 (マルチ出力足場。単一時は1件)。
+  globalThis.__nexus_request_layout = (windows, output, outputs) => {
     if (typeof globalThis.__nexus_on_layout === "function") {
       try {
-        const r = globalThis.__nexus_on_layout(windows, output);
+        const r = globalThis.__nexus_on_layout(windows, output, outputs);
         Deno.core.ops.op_nexus_layout_result(JSON.stringify(r ?? null));
       } catch (err) {
         Nexus.log("layout error: " + err);
+      }
+    }
+  };
+
+  // Rust側からの個別トランジション問い合わせを受け、設定の
+  // __nexus_on_transition(kind, win)があれば結果をop経由で返す。
+  // kindは "open" | "move"。返値は {duration,easing,fade,slide} (省略可)。
+  // 未定義・null時はRustが全体設定を使う。
+  globalThis.__nexus_request_transition = (kind, win) => {
+    if (typeof globalThis.__nexus_on_transition === "function") {
+      try {
+        const r = globalThis.__nexus_on_transition(kind, win);
+        Deno.core.ops.op_nexus_transition_result(JSON.stringify(r ?? null));
+      } catch (err) {
+        Nexus.log("transition error: " + err);
       }
     }
   };

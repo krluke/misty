@@ -22,11 +22,13 @@ Nexus.log(level, ...args);   // Rust側ログに流す (levelは将来用。現�
 ## 1. ウィンドウ
 
 ```js
-Nexus.windows();             // [{id,x,y,w,h,active,title,appId,pid,cmd}] (同期)
-await Nexus.focus(id);
+Nexus.windows();             // [{id,x,y,w,h,active,title,appId,pid,cmd,maximized,fullscreen,hidden,output}] (同期)
+Nexus.output();              // {w,h} (主出力。同期)
+Nexus.outputs();             // [{name,x,y,w,h}] (同期。マルチ出力足場)
+await Nexus.focus(id);       // 除外中(hidden)の窓は復帰させて当てる
 await Nexus.closeActive();
 Nexus.on("window-opened", e => {});   // {id,title,appId,pid,cmd}
-Nexus.on("window-updated", e => {});  // {id,title,appId}
+Nexus.on("window-updated", e => {});  // {id,title,appId,maximized,fullscreen}
 Nexus.on("window-closed", e => {});   // {id}
 ```
 
@@ -74,16 +76,22 @@ v1は静的既定値を返す。実検出 (gsettings等) は将来拡張。
 await Nexus.spawn("foot");
 ```
 
-## Nexus.windows() -> [{id,x,y,w,h,active,title,appId,pid,cmd}]
+## Nexus.windows() -> [{id,x,y,w,h,active,title,appId,pid,cmd,maximized,fullscreen,hidden,output}]
 
 直近スナップショットの配列。`x/y/w/h` は論理座標・サイズ。
 `title`/`appId` はxdg-shell由来 (未設定時は空文字)。
 `pid` はWaylandクライアントのプロセスID (取得失敗時0)、
 `cmd` は `/proc/pid/exe` の basename (失敗時空文字)。
+`maximized`/`fullscreen` はクライアント要求状態、`hidden` は除外中、
+`output` は所属出力名 (単一時は主出力名)。
 
 ## Nexus.output() -> {w,h}
 
-出力の論理サイズ。
+主出力の論理サイズ。
+
+## Nexus.outputs() -> [{name,x,y,w,h}]
+
+出力一覧 (マルチ出力足場。現状は単一)。レイアウト第3引数と同内容。
 
 ## Nexus.closeActive() / Nexus.focus(id) -> Promise<bool>
 
@@ -189,17 +197,65 @@ Nexus.setKeybinds([
 - 不正エントリは警告して捨てる。表が空でない間はRust内蔵表は使われない
   (Esc終了は安全のため常時有効)
 
-## __nexus_on_layout(windows, output) -> [{id,x,y,w,h}] | null
+## __nexus_on_layout(windows, output, outputs) -> [{id,x,y,w,h,hidden?,z?,output?}] | null
 
 設定がこの関数を定義するとレイアウト計算を担当する。
-引数は `[{id,x,y,w,h,active,title,appId}]` と `{w,h}` (付加情報は追加のみで旧設定と互換)。
+引数は `[{id,x,y,w,h,active,title,appId,maximized,fullscreen,output}]` と
+`{w,h}` と `[{name,x,y,w,h}]` (付加は追加のみで旧設定と互換)。
 返値は配置配列。不正・例外・未定義時はRust内蔵グリッドにフォールバックする。
+
+配置の拡張フィールド:
+
+| フィールド | 既定 | 説明 |
+|---|---|---|
+| `hidden` | false | trueで除外 (spaceから外して保持。復帰はfalse指定か`focus`で) |
+| `z` | — | 数値昇順に重ねる (指定がある場合のみ。フォーカスは不変) |
+| `output` | 主出力 | 所属出力名。不明名は警告して主出力扱い |
 
 ```js
 globalThis.__nexus_on_layout = (windows, output) => {
   return windows.map((w) => ({ id: w.id, x: 0, y: 0, w: output.w, h: output.h }));
 };
+
+// 例: フルスクリーン窓はそのまま、非アクティブを除外、zで重ね順指定
+globalThis.__nexus_on_layout = (windows, output) => {
+  return windows.map((w, i) => ({
+    id: w.id, x: 0, y: 0, w: output.w, h: output.h,
+    hidden: !w.active && windows.length > 2,
+    z: w.active ? 1 : 0,
+  }));
+};
 ```
+
+含まれない窓には触らない (除外と同等扱いではない。明示除外は`hidden:true`)。
+
+## __nexus_on_transition(kind, win) -> {duration?,easing?,fade?,slide?} | null
+
+個別トランジション指定。`kind`は`"open"`|`"move"`、`win`は
+`{id,x,y,w,h,title,appId}` (目標値)。返値の省略項目は全体設定
+(`Nexus.configure({animations})`) にフォールバック。未定義・null・例外時は
+全体設定を使う。
+
+```js
+globalThis.__nexus_on_transition = (kind, win) => {
+  if (kind === "open") return { duration: 350, easing: "cubic-out", fade: true };
+  if (/firefox/i.test(win.appId || "")) return { duration: 120, fade: false };
+  return null;
+};
+```
+
+## Nexus.configure({layout})
+
+内蔵グリッド用の配置ポリシー (JS主導レイアウトは自前で解釈する)。
+
+```js
+Nexus.configure({ layout: { gap: 12, margin: 16 } });
+```
+
+| キー | 既定 | 説明 |
+|---|---|---|
+| `gap` | 8 | グリッド間隔px (0-128) |
+| `margin` | 0 | 出力余白px (0-512。最大化窓にも適用) |
 
 ## HTTPブリッジ (`http://127.0.0.1:3939/`, `$NEXUS_BRIDGE_PORT`で変更可)
 
@@ -207,6 +263,7 @@ globalThis.__nexus_on_layout = (windows, output) => {
 |---|---|---|
 | GET | `/api/windows` | `Nexus.windows()` と同内容 |
 | GET | `/api/output` | `Nexus.output()` と同内容 |
+| GET | `/api/outputs` | `Nexus.outputs()` と同内容 |
 | GET | `/api/version` | `{api, compositor}` |
 | GET | `/api/capabilities` | 機能一覧 |
 | GET | `/api/apps` | `Nexus.apps.list()` と同内容 |

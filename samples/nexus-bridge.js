@@ -11,7 +11,7 @@
 
   const BASE = `${location.protocol}//${location.host}`;
   const handlers = {};
-  const cache = { windows: [], output: { w: 0, h: 0 } };
+  const cache = { windows: [], output: { w: 0, h: 0 }, outputs: [] };
 
   async function refreshWindows() {
     try {
@@ -28,6 +28,15 @@
       if (r.ok) cache.output = await r.json();
     } catch (err) {
       /* 同上 */
+    }
+    try {
+      const r = await fetch(`${BASE}/api/outputs`);
+      if (r.ok) cache.outputs = await r.json();
+    } catch (err) {
+      /* 同上 */
+    }
+    if (!cache.outputs.length && cache.output.w) {
+      cache.outputs = [{ name: "nexus-winit-0", x: 0, y: 0, ...cache.output }];
     }
   }
 
@@ -107,6 +116,9 @@
     },
     output() {
       return { ...cache.output };
+    },
+    outputs() {
+      return cache.outputs.map((o) => ({ ...o }));
     },
     spawn(cmd) {
       post("/api/spawn", { cmd: String(cmd) });

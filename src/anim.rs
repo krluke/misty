@@ -78,7 +78,35 @@ pub struct AnimConfigJson {
     pub reduce_motion: Option<bool>,
 }
 
+/// `__nexus_on_transition(kind, win)` の返値形。すべて省略可で全体設定にフォールバック。
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct TransitionSpec {
+    #[serde(rename = "duration")]
+    pub duration_ms: Option<u64>,
+    pub easing: Option<String>,
+    pub fade: Option<bool>,
+    pub slide: Option<bool>,
+}
+
 impl AnimConfig {
+    /// 個別指定を全体設定に重ねた実効設定を作る。
+    pub fn with_override(&self, spec: &TransitionSpec) -> AnimConfig {
+        let mut out = *self;
+        if let Some(v) = spec.duration_ms {
+            out.duration_ms = v.min(2000);
+        }
+        if let Some(e) = &spec.easing {
+            out.easing = Easing::parse(e);
+        }
+        if let Some(v) = spec.fade {
+            out.fade = v;
+        }
+        if let Some(v) = spec.slide {
+            out.slide = v;
+        }
+        out
+    }
+
     pub fn apply_json(&mut self, j: &AnimConfigJson) {
         if let Some(v) = j.enabled {
             self.enabled = v;
@@ -256,6 +284,24 @@ mod tests {
         cfg.enabled = false;
         m.start(1, (0, 0), (100, 100), true, &cfg, Instant::now());
         assert_eq!(m.len(), 0);
+    }
+
+    #[test]
+    fn override_spec() {
+        let cfg = AnimConfig::default();
+        let spec: super::TransitionSpec =
+            serde_json::from_str(r#"{"duration":100,"easing":"linear","fade":false}"#)
+                .expect("parse");
+        let eff = cfg.with_override(&spec);
+        assert_eq!(eff.duration_ms, 100);
+        assert_eq!(eff.easing, Easing::Linear);
+        assert!(!eff.fade);
+        assert_eq!(eff.slide, cfg.slide);
+        // 空指定は全体設定のまま
+        let empty: super::TransitionSpec =
+            serde_json::from_str(r#"{"unknown":1}"#).expect("parse");
+        let eff2 = cfg.with_override(&empty);
+        assert_eq!(eff2.duration_ms, cfg.duration_ms);
     }
 
     #[test]

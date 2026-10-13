@@ -53,7 +53,9 @@ use smithay::{
         wayland_server::{
             Client, Display, DisplayHandle, Resource,
             backend::{ClientData, ClientId, DisconnectReason},
-            protocol::{wl_buffer::WlBuffer, wl_seat::WlSeat, wl_surface::WlSurface},
+            protocol::{
+                wl_buffer::WlBuffer, wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface,
+            },
         },
     },
     utils::{
@@ -153,6 +155,35 @@ struct RenderConfigJson {
     overlay: Option<bool>,
     animations: Option<anim::AnimConfigJson>,
     effects: Option<effects::EffectsConfigJson>,
+    layout: Option<LayoutPolicyJson>,
+}
+
+/// 配置ポリシー (内蔵グリッド用。JS主導レイアウトは自前で解釈する)。
+#[derive(Debug, Clone, Copy)]
+struct LayoutPolicy {
+    gap: i32,
+    margin: i32,
+}
+
+impl Default for LayoutPolicy {
+    fn default() -> Self {
+        Self { gap: 8, margin: 0 }
+    }
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct LayoutPolicyJson {
+    gap: Option<i32>,
+    margin: Option<i32>,
+}
+
+/// 破棄フェードアウト中の窓 (unmapを遅延する)。
+#[derive(Clone)]
+struct ClosingWindow {
+    window: Window,
+    surface: WlSurface,
+    start: std::time::Instant,
+    duration_ms: u64,
 }
 
 struct NexusState {
@@ -253,6 +284,14 @@ struct NexusState {
     /// Phase 4.2: エフェクト設定とテクスチャキャッシュ
     effects: effects::EffectsCache,
     effects_config: effects::EffectsConfig,
+    /// 配置ポリシー (gap・余白。`Nexus.configure({layout})`で変更可)
+    layout_policy: LayoutPolicy,
+    /// 除外中 (hidden) の窓: id→(Window, 最終x, 最終y)
+    hidden_windows: HashMap<u32, (Window, i32, i32)>,
+    /// 破棄フェードアウト中 (描画後にunmapする)
+    closing: Vec<ClosingWindow>,
+    /// toplevel状態変化検出用キャッシュ surface→(maximized,fullscreen)
+    window_states: HashMap<WlSurface, (bool, bool)>,
     running: Arc<AtomicBool>,
     #[allow(dead_code)]
     socket_name: OsString,
@@ -319,8 +358,41 @@ impl NexusState {
         }
         // JS側にも更新通知 (title/app_idが確定するのは大抵このタイミング)
         if let Some(wid) = wid {
-            js::emit_window_updated(wid, &title, &app_id);
+            let (max, full) = toplevel_states(surface);
+            js::emit_window_updated(wid, &title, &app_id, max, full);
         }
+    }
+
+    /// 出力一覧をJS/HTTPブリッジ用に収集する (マルチ出力足場)。
+    fn output_infos(&self) -> Vec<js::OutputInfo> {
+        self
+            .space
+            .outputs()
+            .cloned()
+            .map(|o| {
+                let (w, h) = o
+                    .current_mode()
+                    .map(|m| (m.size.w, m.size.h))
+                    .unwrap_or((0, 0));
+                let (x, y) = self
+                    .space
+                    .output_geometry(&o)
+                    .map(|g| (g.loc.x, g.loc.y))
+                    .unwrap_or((0, 0));
+                js::OutputInfo {
+                    name: o.name(),
+                    x,
+                    y,
+                    w,
+                    h,
+                }
+            })
+            .collect()
+    }
+
+    /// closing中 (破棄フェードアウト中) かを判定する。
+    fn is_closing(&self, surface: &WlSurface) -> bool {
+        self.closing.iter().any(|c| &c.surface == surface)
     }
 
     fn new(display_handle: DisplayHandle, loop_handle: LoopHandle<'static, NexusState>) -> Self {
@@ -397,6 +469,10 @@ impl NexusState {
             anim_config: anim::AnimConfig::default(),
             effects: effects::EffectsCache::new(),
             effects_config: effects::EffectsConfig::default(),
+            layout_policy: LayoutPolicy::default(),
+            hidden_windows: HashMap::new(),
+            closing: Vec::new(),
+            window_states: HashMap::new(),
             running: Arc::new(AtomicBool::new(true)),
             socket_name: OsString::new(),
         }
@@ -541,15 +617,18 @@ impl XdgShellHandler for NexusState {
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let dead = surface.wl_surface().clone();
-        if let Some(wid) = self.window_ids.remove(&dead) {
+        let wid = self.window_ids.remove(&dead);
+        if let Some(wid) = wid {
             js::emit_window_closed(wid);
             self.anim.remove(wid);
+            self.hidden_windows.remove(&wid);
             if let Some(handle) = self.foreign_handles.remove(&wid) {
                 self.foreign_toplevel_state.remove_toplevel(&handle);
             }
         }
         self.window_sizes.remove(&dead);
         self.window_procs.remove(&dead);
+        self.window_states.remove(&dead);
         let gone: Vec<Window> = self
             .space
             .elements()
@@ -560,12 +639,44 @@ impl XdgShellHandler for NexusState {
             })
             .cloned()
             .collect();
+        // 破棄フェードアウト: アニメ有効時はunmapを遅延し、render側で減衰描画する
+        let fade_ms = if self.anim_config.enabled {
+            self.anim_config.duration_ms
+        } else {
+            0
+        };
         for w in gone {
-            self.space.unmap_elem(&w);
-            if self.active_window.as_ref() == Some(&w) {
-                self.active_window = None;
+            let was_active = self.active_window.as_ref() == Some(&w);
+            if fade_ms > 0 {
+                self.closing.push(ClosingWindow {
+                    window: w.clone(),
+                    surface: dead.clone(),
+                    start: std::time::Instant::now(),
+                    duration_ms: fade_ms,
+                });
+                tracing::info!("toplevel destroyed, closing fade started");
+            } else {
+                self.space.unmap_elem(&w);
+                tracing::info!("toplevel destroyed, unmapped");
             }
-            tracing::info!("toplevel destroyed, unmapped");
+            if was_active {
+                self.active_window = None;
+                // 次の可視窓へフォーカスを移す
+                let next = self
+                    .space
+                    .elements()
+                    .cloned()
+                    .find(|cand| {
+                        cand.toplevel().map(|t| !self.is_closing(t.wl_surface())).unwrap_or(false)
+                    });
+                if let Some(next) = next {
+                    let surf = next.toplevel().map(|t| t.wl_surface().clone());
+                    activate_window(self, &next);
+                    set_keyboard_focus(self, surf);
+                } else {
+                    set_keyboard_focus(self, None);
+                }
+            }
         }
         self.layout_dirty = true;
         self.overlay_dirty = true;
@@ -577,6 +688,54 @@ impl XdgShellHandler for NexusState {
 
     fn title_changed(&mut self, surface: ToplevelSurface) {
         self.sync_foreign_info(&surface);
+    }
+
+    /// クライアントの最大化要求: 状態を立てて出力大にconfigureし直す。
+    /// 実配置は次回layout (JSはmaximizedフラグを見て決める) で確定する。
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        let (w, h) = active_output(self)
+            .and_then(|o| o.current_mode())
+            .map(|m| (m.size.w - self.layout_policy.margin * 2, m.size.h - self.layout_policy.margin * 2))
+            .unwrap_or((800, 600));
+        surface.with_pending_state(|s| {
+            s.states.set(xdg_toplevel::State::Maximized);
+            s.size = Some((w.max(1), h.max(1)).into());
+        });
+        surface.send_configure();
+        self.layout_dirty = true;
+        tracing::info!("maximize requested, configured {w}x{h}");
+    }
+
+    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        surface.with_pending_state(|s| {
+            s.states.unset(xdg_toplevel::State::Maximized);
+        });
+        surface.send_configure();
+        self.layout_dirty = true;
+        tracing::info!("unmaximize requested");
+    }
+
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<WlOutput>) {
+        let (w, h) = active_output(self)
+            .and_then(|o| o.current_mode())
+            .map(|m| (m.size.w, m.size.h))
+            .unwrap_or((800, 600));
+        surface.with_pending_state(|s| {
+            s.states.set(xdg_toplevel::State::Fullscreen);
+            s.size = Some((w.max(1), h.max(1)).into());
+        });
+        surface.send_configure();
+        self.layout_dirty = true;
+        tracing::info!("fullscreen requested, configured {w}x{h}");
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        surface.with_pending_state(|s| {
+            s.states.unset(xdg_toplevel::State::Fullscreen);
+        });
+        surface.send_configure();
+        self.layout_dirty = true;
+        tracing::info!("unfullscreen requested");
     }
 }
 
@@ -729,6 +888,15 @@ fn activate_window(state: &mut NexusState, window: &Window) {
     state.active_window = Some(window.clone());
 }
 
+/// toplevelの最大化/フルスクリーン状態を読む (コミット済み)。
+fn toplevel_states(tl: &ToplevelSurface) -> (bool, bool) {
+    let cur = tl.current_state();
+    (
+        cur.states.contains(xdg_toplevel::State::Maximized),
+        cur.states.contains(xdg_toplevel::State::Fullscreen),
+    )
+}
+
 /// ID指定で (Window, WlSurface) を解決する。無ければNone。
 fn window_by_id(state: &NexusState, id: u32) -> Option<(Window, WlSurface)> {
     let surface = state
@@ -755,97 +923,115 @@ fn active_output(state: &NexusState) -> Option<Output> {
 /// 内蔵グリッド配置を計算する (JS未定義時のフォールバック)。
 /// 位置・サイズの決定のみ行い、適用は apply_placements が行う。
 fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
-    const GAP: i32 = 8;
+    let gap = state.layout_policy.gap.max(0);
+    let margin = state.layout_policy.margin.max(0);
     let Some(output) = active_output(state) else {
         return vec![];
     };
     let Some(mode) = output.current_mode() else {
         return vec![];
     };
-    let ids: Vec<u32> = {
-        let mut ids: Vec<u32> = state.window_ids.values().copied().collect();
+    let (ow, oh) = (mode.size.w, mode.size.h);
+    let mut out = Vec::new();
+    // フルスクリーン窓は出力全体を専有する
+    let mut ids: Vec<u32> = {
+        let mut ids: Vec<u32> = state
+            .window_ids
+            .values()
+            .copied()
+            .filter(|id| !state.hidden_windows.contains_key(id))
+            .collect();
         ids.sort_unstable();
         ids
     };
-    let n = ids.len();
+    // フルスクリーン窓を先に確定し、残りをグリッド配置する
+    let mut tiled = Vec::new();
+    for id in ids.drain(..) {
+        let full = window_by_id(state, id)
+            .map(|(w, _)| w.toplevel().map(|t| toplevel_states(&t).1).unwrap_or(false))
+            .unwrap_or(false);
+        if full {
+            out.push(js::Placement {
+                id,
+                x: 0,
+                y: 0,
+                w: ow,
+                h: oh,
+                hidden: false,
+                z: None,
+                output: None,
+            });
+        } else {
+            tiled.push(id);
+        }
+    }
+    let n = tiled.len();
     if n == 0 {
-        return vec![];
+        return out;
+    }
+    // 最大化窓は余白のみ残して出力大に、残りはグリッドに
+    let mut grid_ids = Vec::new();
+    for id in tiled {
+        let (max, _) = window_by_id(state, id)
+            .map(|(w, _)| w.toplevel().map(|t| toplevel_states(&t)).unwrap_or((false, false)))
+            .unwrap_or((false, false));
+        if max {
+            out.push(js::Placement {
+                id,
+                x: margin,
+                y: margin,
+                w: (ow - margin * 2).max(100),
+                h: (oh - margin * 2).max(100),
+                hidden: false,
+                z: None,
+                output: None,
+            });
+        } else {
+            grid_ids.push(id);
+        }
+    }
+    let n = grid_ids.len();
+    if n == 0 {
+        return out;
     }
     let cols = (n as f64).sqrt().ceil() as i32;
     let rows = ((n as i32 + cols - 1) / cols).max(1);
-    let cell_w = ((mode.size.w - GAP * (cols + 1)) / cols).max(100);
-    let cell_h = ((mode.size.h - GAP * (rows + 1)) / rows).max(100);
-    ids.into_iter()
-        .enumerate()
-        .map(|(i, id)| {
-            let col = i as i32 % cols;
-            let row = i as i32 / cols;
-            js::Placement {
-                id,
-                x: GAP + col * (cell_w + GAP),
-                y: GAP + row * (cell_h + GAP),
-                w: cell_w,
-                h: cell_h,
-            }
-        })
-        .collect()
+    let aw = (ow - margin * 2).max(200);
+    let ah = (oh - margin * 2).max(200);
+    let cell_w = ((aw - gap * (cols + 1)) / cols).max(100);
+    let cell_h = ((ah - gap * (rows + 1)) / rows).max(100);
+    out.extend(grid_ids.into_iter().enumerate().map(|(i, id)| {
+        let col = i as i32 % cols;
+        let row = i as i32 / cols;
+        js::Placement {
+            id,
+            x: margin + gap + col * (cell_w + gap),
+            y: margin + gap + row * (cell_h + gap),
+            w: cell_w,
+            h: cell_h,
+            hidden: false,
+            z: None,
+            output: None,
+        }
+    }));
+    out
 }
 
-/// 配置を適用する: 移動 + サイズconfigure + スナップショット更新。
-/// 不正な値はスキップし、含まれないウィンドウには触らない。
-fn apply_placements(state: &mut NexusState, placements: Vec<js::Placement>, source: &str) {
-    let mut applied = 0;
-    for p in placements {
-        if p.w < 1 || p.h < 1 {
-            tracing::warn!("layout: skipping invalid placement (id={}): {p:?}", p.id);
-            continue;
-        }
-        let x = p.x.max(0);
-        let y = p.y.max(0);
-        let Some((win, surface)) = window_by_id(state, p.id) else {
-            tracing::warn!("layout: unknown window id={}", p.id);
-            continue;
-        };
-        let loc = Point::<i32, Logical>::from((x, y));
-        let is_new = !state.window_sizes.contains_key(&surface);
-        let from = state
-            .space
-            .element_location(&win)
-            .map(|l| (l.x, l.y))
-            .unwrap_or((x, y));
-        if state.space.element_location(&win) != Some(loc) {
-            state.space.map_element(win.clone(), loc, false);
-        }
-        // Phase 4: 目標配置へのトランジションを登録 (spaceは最終位置を保持し、
-        // 描画側で補間位置を使う)
-        let now = std::time::Instant::now();
-        state
-            .anim
-            .start(p.id, from, (x, y), is_new, &state.anim_config, now);
-        // サイズ変化時のみconfigureを送る (毎レイアウト送信はクライアント負荷になる)
-        let size_changed = state.window_sizes.get(&surface).copied() != Some((p.w, p.h));
-        if size_changed {
-            if let Some(tl) = win.toplevel() {
-                tl.with_pending_state(|s| {
-                    s.size = Some((p.w, p.h).into());
-                });
-                tl.send_configure();
-            }
-            state.window_sizes.insert(surface.clone(), (p.w, p.h));
-        }
-        applied += 1;
-    }
-    // スナップショット更新 (JSのwindows()/output()が読む)
+/// スナップショット (JSのwindows()/outputs()・HTTPが読む) を作り直す。
+/// 可視窓 + 除外中(hidden)窓を含み、closing中は含まない。
+/// toplevel状態の変化があれば`window-updated`も配送する。
+fn refresh_snapshot(state: &mut NexusState) {
     let active_surface = state
         .active_window
         .as_ref()
         .and_then(|w| w.toplevel().map(|t| t.wl_surface().clone()));
-    let geoms: Vec<js::WindowGeom> = state
+    let mut geoms: Vec<js::WindowGeom> = state
         .space
         .elements()
         .cloned()
         .filter_map(|w| {
-            let surface = w.toplevel()?.wl_surface().clone();
+            let tl = w.toplevel()?;
+            let surface = tl.wl_surface().clone();
             let id = *state.window_ids.get(&surface)?;
             let loc = state.space.element_location(&w)?;
             let (gw, gh) = state.window_sizes.get(&surface).copied().unwrap_or((0, 0));
@@ -855,6 +1041,14 @@ fn apply_placements(state: &mut NexusState, placements: Vec<js::Placement>, sour
                 .get(&surface)
                 .cloned()
                 .unwrap_or((0, String::new()));
+            let (maximized, fullscreen) = toplevel_states(&tl);
+            let output = state
+                .space
+                .outputs_for_element(&w)
+                .into_iter()
+                .next()
+                .map(|o| o.name())
+                .unwrap_or_default();
             Some(js::WindowGeom {
                 id,
                 x: loc.x,
@@ -866,14 +1060,198 @@ fn apply_placements(state: &mut NexusState, placements: Vec<js::Placement>, sour
                 app_id,
                 pid,
                 cmd,
+                maximized,
+                fullscreen,
+                hidden: false,
+                output,
             })
         })
         .collect();
+    // 除外中も一覧に含める (JSが復帰指定できるように)
+    let mut hidden_ids: Vec<u32> = state.hidden_windows.keys().copied().collect();
+    hidden_ids.sort_unstable();
+    for id in hidden_ids {
+        let Some((win, hx, hy)) = state.hidden_windows.get(&id).cloned() else {
+            continue;
+        };
+        let Some(tl) = win.toplevel() else { continue };
+        let surface = tl.wl_surface().clone();
+        let (gw, gh) = state.window_sizes.get(&surface).copied().unwrap_or((0, 0));
+        let (title, app_id) = NexusState::surface_title_appid(&surface);
+        let (pid, cmd) = state
+            .window_procs
+            .get(&surface)
+            .cloned()
+            .unwrap_or((0, String::new()));
+        let (maximized, fullscreen) = toplevel_states(&tl);
+        geoms.push(js::WindowGeom {
+            id,
+            x: hx,
+            y: hy,
+            w: gw,
+            h: gh,
+            active: false,
+            title,
+            app_id,
+            pid,
+            cmd,
+            maximized,
+            fullscreen,
+            hidden: true,
+            output: String::new(),
+        });
+    }
+    geoms.sort_by_key(|g| g.id);
+    // 状態変化の検出・通知
+    for g in &geoms {
+        let key = (g.maximized, g.fullscreen);
+        let surface_opt = state
+            .window_ids
+            .iter()
+            .find_map(|(s, i)| (*i == g.id).then(|| s.clone()));
+        if let Some(surface) = surface_opt {
+            if state.window_states.get(&surface).copied() != Some(key) {
+                state.window_states.insert(surface, key);
+                js::emit_window_updated(g.id, &g.title, &g.app_id, key.0, key.1);
+            }
+        }
+    }
     let out_wh = active_output(state)
         .and_then(|o| o.current_mode())
         .map(|m| (m.size.w, m.size.h))
         .unwrap_or((0, 0));
     js::set_snapshot(geoms, out_wh);
+    js::set_outputs(state.output_infos());
+}
+
+/// 配置を適用する: 移動 + サイズconfigure + 除外/重ね順 + スナップショット更新。
+/// 含まれないウィンドウには触らない。`hidden`で除外、`z`で重ね順指定ができる。
+fn apply_placements(
+    state: &mut NexusState,
+    placements: Vec<js::Placement>,
+    source: &str,
+    js: &mut js::NexusJs,
+) {
+    let mut applied = 0;
+    let mut zorder: Vec<(f64, usize, Window)> = Vec::new();
+    for (seq, p) in placements.into_iter().enumerate() {
+        // 除外指定: spaceから外して保持する (id対応は維持)
+        if p.hidden {
+            if let Some((win, _)) = window_by_id(state, p.id) {
+                let loc = state.space.element_location(&win).unwrap_or((0, 0).into());
+                let was_active = state.active_window.as_ref() == Some(&win);
+                state.space.unmap_elem(&win);
+                state.hidden_windows.insert(p.id, (win.clone(), loc.x, loc.y));
+                state.anim.remove(p.id);
+                if was_active {
+                    state.active_window = None;
+                    set_keyboard_focus(state, None);
+                }
+                tracing::info!("layout: window id={} hidden", p.id);
+            }
+            continue;
+        }
+        // 復帰: 除外ストアにあれば戻す
+        let (win, surface) = match window_by_id(state, p.id) {
+            Some(found) => found,
+            None => match state.hidden_windows.remove(&p.id) {
+                Some((w, hx, hy)) => {
+                    let s = w.toplevel().map(|t| t.wl_surface().clone());
+                    match s {
+                        Some(s) => {
+                            state.space.map_element(
+                                w.clone(),
+                                Point::<i32, Logical>::from((hx, hy)),
+                                false,
+                            );
+                            tracing::info!("layout: window id={} unhidden", p.id);
+                            (w, s)
+                        }
+                        None => {
+                            tracing::warn!("layout: hidden window id={} lost toplevel", p.id);
+                            continue;
+                        }
+                    }
+                }
+                None => {
+                    tracing::warn!("layout: unknown window id={}", p.id);
+                    continue;
+                }
+            },
+        };
+        if p.w < 1 || p.h < 1 {
+            tracing::warn!("layout: skipping invalid placement (id={})", p.id);
+            continue;
+        }
+        // 出力指定: 名前解決し、その原点相対で配置する (不明名は主出力扱い)
+        let (ox, oy) = match &p.output {
+            Some(name) => state
+                .space
+                .outputs()
+                .find(|o| &o.name() == name)
+                .and_then(|o| state.space.output_geometry(&o).map(|g| (g.loc.x, g.loc.y)))
+                .unwrap_or_else(|| {
+                    tracing::warn!("layout: unknown output '{}', using active", name);
+                    (0, 0)
+                }),
+            None => (0, 0),
+        };
+        let x = (p.x + ox).max(0);
+        let y = (p.y + oy).max(0);
+        let loc = Point::<i32, Logical>::from((x, y));
+        let is_new = !state.window_sizes.contains_key(&surface);
+        let from = state
+            .space
+            .element_location(&win)
+            .map(|l| (l.x, l.y))
+            .unwrap_or((x, y));
+        if state.space.element_location(&win) != Some(loc) {
+            state.space.map_element(win.clone(), loc, false);
+        }
+        // 個別トランジション指定 (__nexus_on_transition)。無ければ全体設定。
+        let kind = if is_new { "open" } else { "move" };
+        let (title, app_id) = NexusState::surface_title_appid(&surface);
+        let win_json = serde_json::json!({
+            "id": p.id, "x": x, "y": y, "w": p.w, "h": p.h,
+            "title": title, "appId": app_id,
+        })
+        .to_string();
+        let eff_cfg = match js.request_transition(kind, &win_json) {
+            Some(s) => match serde_json::from_str::<anim::TransitionSpec>(&s) {
+                Ok(spec) => state.anim_config.with_override(&spec),
+                Err(e) => {
+                    tracing::warn!("transition: invalid JSON, using global: {e}");
+                    state.anim_config
+                }
+            },
+            None => state.anim_config,
+        };
+        let now = std::time::Instant::now();
+        state.anim.start(p.id, from, (x, y), is_new, &eff_cfg, now);
+        // サイズ変化時のみconfigureを送る (毎レイアウト送信はクライアント負荷になる)
+        let size_changed = state.window_sizes.get(&surface).copied() != Some((p.w, p.h));
+        if size_changed {
+            if let Some(tl) = win.toplevel() {
+                tl.with_pending_state(|s| {
+                    s.size = Some((p.w, p.h).into());
+                });
+                tl.send_configure();
+            }
+            state.window_sizes.insert(surface.clone(), (p.w, p.h));
+        }
+        if let Some(z) = p.z {
+            zorder.push((z, seq, win));
+        }
+        applied += 1;
+    }
+    // 重ね順: z昇順に前面化する (指定がある場合のみ。フォーカスは変えない)
+    if !zorder.is_empty() {
+        zorder.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+        for (_, _, win) in zorder {
+            state.space.raise_element(&win, false);
+        }
+    }
+    refresh_snapshot(state);
     tracing::info!("layout applied ({source}): {applied} window(s)");
 }
 
@@ -884,12 +1262,13 @@ fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
         return;
     }
     state.layout_dirty = false;
-    if state.space.elements().count() == 0 {
+    if state.space.elements().count() == 0 && state.hidden_windows.is_empty() {
         js::set_snapshot(vec![], (0, 0));
+        js::set_outputs(state.output_infos());
         return;
     }
-    // JSへの入力: [{id,x,y,w,h,active,title,appId}] と {w,h}。
-    // 旧設定 (`w.id`のみ利用) と互換のため付加情報は追加のみとする。
+    // JSへの入力: [{id,x,y,w,h,active,title,appId,maximized,fullscreen,output}] と
+    // {w,h} と [{name,x,y,w,h}]。旧設定と互換のため付加は追加のみとする。
     let active_surface = state
         .active_window
         .as_ref()
@@ -899,11 +1278,20 @@ fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
         .elements()
         .cloned()
         .filter_map(|w| {
-            let surface = w.toplevel()?.wl_surface().clone();
+            let tl = w.toplevel()?;
+            let surface = tl.wl_surface().clone();
             let id = *state.window_ids.get(&surface)?;
             let loc = state.space.element_location(&w)?;
             let (gw, gh) = state.window_sizes.get(&surface).copied().unwrap_or((0, 0));
             let (title, app_id) = NexusState::surface_title_appid(&surface);
+            let (maximized, fullscreen) = toplevel_states(&tl);
+            let output = state
+                .space
+                .outputs_for_element(&w)
+                .into_iter()
+                .next()
+                .map(|o| o.name())
+                .unwrap_or_default();
             Some((
                 id,
                 serde_json::json!({
@@ -911,6 +1299,8 @@ fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
                     "x": loc.x, "y": loc.y, "w": gw, "h": gh,
                     "active": active_surface.as_ref() == Some(&surface),
                     "title": title, "appId": app_id,
+                    "maximized": maximized, "fullscreen": fullscreen,
+                    "output": output,
                 }),
             ))
         })
@@ -922,8 +1312,10 @@ fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
         .and_then(|o| o.current_mode())
         .map(|m| format!(r#"{{"w":{},"h":{}}}"#, m.size.w, m.size.h))
         .unwrap_or_else(|| r#"{"w":0,"h":0}"#.into());
+    let outputs_json =
+        serde_json::to_string(&state.output_infos()).unwrap_or_else(|_| "[]".into());
     let placements = js
-        .request_layout(&wins_json, &out_json)
+        .request_layout(&wins_json, &out_json, &outputs_json)
         .and_then(|s| {
             serde_json::from_str::<Vec<js::Placement>>(&s)
                 .map_err(|e| {
@@ -933,7 +1325,7 @@ fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
         })
         .map(|v| (v, "js"))
         .unwrap_or_else(|| (compute_rust_grid(state), "rust-grid"));
-    apply_placements(state, placements.0, placements.1);
+    apply_placements(state, placements.0, placements.1, js);
 }
 
 /// 内蔵HTMLオーバーレイのHTMLを組み立てる (v1: タスクバー風バー)。
@@ -1011,8 +1403,26 @@ fn set_keyboard_focus(state: &mut NexusState, focus: Option<WlSurface>) {
     );
 }
 
-/// JSブリッジ用: ID指定でフォーカスする。
+/// JSブリッジ用: ID指定でフォーカスする。除去中は復帰させてから当てる。
 fn focus_window_by_id(state: &mut NexusState, id: u32) {
+    if let Some((win, hx, hy)) = state.hidden_windows.remove(&id) {
+        let surface = win.toplevel().map(|t| t.wl_surface().clone());
+        match surface {
+            Some(surface) => {
+                state.space.map_element(
+                    win.clone(),
+                    Point::<i32, Logical>::from((hx, hy)),
+                    false,
+                );
+                state.layout_dirty = true;
+                tracing::info!("focus: window id={id} unhidden");
+                activate_window(state, &win);
+                set_keyboard_focus(state, Some(surface));
+            }
+            None => tracing::warn!("focus: hidden window id={id} lost toplevel"),
+        }
+        return;
+    }
     let Some((win, surface)) = window_by_id(state, id) else {
         tracing::warn!("focus: unknown window id={id}");
         return;
@@ -1038,8 +1448,17 @@ fn apply_render_config(state: &mut NexusState, json: &str) {
             if let Some(fx) = cfg.effects {
                 state.effects_config.apply_json(&fx);
             }
+            if let Some(layout) = cfg.layout {
+                if let Some(gap) = layout.gap {
+                    state.layout_policy.gap = gap.clamp(0, 128);
+                }
+                if let Some(margin) = layout.margin {
+                    state.layout_policy.margin = margin.clamp(0, 512);
+                }
+                state.layout_dirty = true;
+            }
             tracing::info!(
-                "render config applied: draw_cursor={} draw_overlay={} anim(enabled={} {}ms) fx(enabled={} shadows={} dim={})",
+                "render config applied: draw_cursor={} draw_overlay={} anim(enabled={} {}ms) fx(enabled={} shadows={} dim={}) layout(gap={} margin={})",
                 state.render_flags.draw_cursor,
                 state.render_flags.draw_overlay,
                 state.anim_config.enabled,
@@ -1047,6 +1466,8 @@ fn apply_render_config(state: &mut NexusState, json: &str) {
                 state.effects_config.enabled,
                 state.effects_config.shadows,
                 state.effects_config.dim,
+                state.layout_policy.gap,
+                state.layout_policy.margin,
             );
         }
         Err(e) => tracing::warn!("render config: invalid JSON, ignored: {e}"),
@@ -1166,9 +1587,18 @@ fn run_key_action(state: &mut NexusState, action: &KeyAction) {
     }
 }
 
-/// フォーカスを前後に巡回する (Super+J/K用)。
+/// フォーカスを前後に巡回する (Super+J/K用)。closing中は除外する。
 fn cycle_focus(state: &mut NexusState, dir: i32) {
-    let wins: Vec<Window> = state.space.elements().cloned().collect();
+    let wins: Vec<Window> = state
+        .space
+        .elements()
+        .cloned()
+        .filter(|w| {
+            w.toplevel()
+                .map(|t| !state.is_closing(t.wl_surface()))
+                .unwrap_or(false)
+        })
+        .collect();
     if wins.is_empty() {
         return;
     }
@@ -1313,7 +1743,10 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                 let delta = location - state.pointer_pos;
                 state.pointer_pos = location;
                 // カーソル下のsurfaceにpointer enter/leaveを流す
-                let focus = surface_under(&state.space, location);
+                // (closing中は対象外にする)
+                let focus = surface_under(&state.space, location).filter(|(s, _)| {
+                    !state.is_closing(s)
+                });
                 let pointer = state.pointer.clone();
                 pointer.motion(
                     state,
@@ -1342,8 +1775,15 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                 // press時に click-to-focus: activate + 最前面化 + キーボードフォーカス
                 if event.state() == ButtonState::Pressed {
                     let pos = state.pointer_pos;
-                    let clicked =
-                        state.space.element_under(pos).map(|(w, _)| w.clone());
+                    let clicked = state
+                        .space
+                        .element_under(pos)
+                        .map(|(w, _)| w.clone())
+                        .filter(|w| {
+                            w.toplevel()
+                                .map(|t| !state.is_closing(t.wl_surface()))
+                                .unwrap_or(false)
+                        });
                     match clicked {
                         Some(window) => {
                             activate_window(state, &window);
@@ -1443,6 +1883,20 @@ fn render(
         }
     }
 
+    // 破棄フェードアウトの期限切れをunmapする (renderer借用前に済ませる)
+    {
+        let now = std::time::Instant::now();
+        let mut kept = Vec::new();
+        for c in state.closing.drain(..) {
+            if now.duration_since(c.start).as_millis() as u64 >= c.duration_ms.max(1) {
+                state.space.unmap_elem(&c.window);
+            } else {
+                kept.push(c);
+            }
+        }
+        state.closing = kept;
+    }
+
     // 内蔵HTMLオーバーレイ: dirty時・初回・約1秒毎(時計更新)の候補でHTMLを組み立て、
     // 内容ハッシュが変わった時のみ再レンダリングする (カスタムHTMLの無駄な再生成を防止)。
     state.overlay_frame += 1;
@@ -1454,7 +1908,7 @@ fn render(
     {
         let html: String = match state.overlay_custom.clone() {
             Some(custom) if !custom.is_empty() => custom,
-            _ => overlay_html(state.space.elements().count(), size.w, size.h),
+            _ => overlay_html(state.window_ids.len(), size.w, size.h),
         };
         let hash = {
             use std::hash::{Hash, Hasher};
@@ -1573,6 +2027,26 @@ fn render(
                     ));
                 }
             }
+        }
+
+        // 破棄フェードアウト中: 減衰alphaで描画する (失敗時は黙って消える)
+        for c in state.closing.clone() {
+            let elapsed = now.duration_since(c.start).as_millis() as f32;
+            let total = c.duration_ms.max(1) as f32;
+            let alpha = (1.0 - elapsed / total).clamp(0.0, 1.0);
+            if alpha <= 0.0 {
+                continue;
+            }
+            let Some(loc) = state.space.element_location(&c.window) else {
+                continue;
+            };
+            let phys = loc.to_physical_precise_round(scale);
+            elements.extend(
+                c.window
+                    .render_elements(renderer, phys, scale, alpha)
+                    .into_iter()
+                    .map(NexusRenderElement::Surface),
+            );
         }
 
         // カーソル (最前面)

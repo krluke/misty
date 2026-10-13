@@ -73,6 +73,7 @@ Nexus.configure({ cursor: false }); // クライアントカーソルを描か�
 |---|---|---|
 | `cursor` | true | クライアントのカーソル面を描画する |
 | `animations.*` | — | Phase 4: スライド+フェード (`enabled/duration/easing/fade/slide/reduceMotion`) |
+| `layout.*` | — | 内蔵グリッドの `gap`(8)/`margin`(0) |
 
 ## Web UIサンプル (`samples/`)
 
@@ -241,7 +242,9 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 - [x] Phase 4.1: アニメ基盤 (スライド+フェード、easing、JS設定)
   - `src/anim.rs`: `AnimManager`+`AnimConfig`。JSは指示のみ、補間・合成はRust
   - `Nexus.configure({animations})` (`enabled/duration/easing/fade/slide/reduceMotion`)
-  - `capabilities`に`animations`追加。単体テスト5件
+  - `__nexus_on_transition(kind, win)` で窓別指定 (例: `samples/configs/transition-example.js`)
+  - 破棄フェードアウト (unmap遅延+減衰描画)
+  - `capabilities`に`animations`追加。単体テスト6件
 - [x] Phase 4.2: エフェクト (シャドウ・フォーカスディム・選択縁)
   - `src/effects.rs`: シャドウ(多層角丸テクスチャ)・ディム(黒1x1引伸ばし)・
     アクティブ縁(角丸ストローク)。カスタムシェーダ不要の重ね描画方式。
@@ -286,10 +289,15 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 
 - 解決順: `$NEXUS_CONFIG` > `./nexus.js` > `~/.config/nexus/compositor.js`
 - Super/Ctrl+Alt+R で再読み込み
-- レイアウト契約: `__nexus_on_layout(windows, output)` が `[{id,x,y,w,h}]`
-  を返すとそれで配置。入力`windows`は`[{id,x,y,w,h,active,title,appId}]`。
+- レイアウト契約: `__nexus_on_layout(windows, output, outputs)` が
+  `[{id,x,y,w,h,hidden?,z?,output?}]` を返すとそれで配置。
+  入力`windows`は`[{id,x,y,w,h,active,title,appId,maximized,fullscreen,output}]`。
   未定義・失敗時はRust内蔵グリッドにフォールバック
-- `Nexus.windows()` → `[{id,x,y,w,h,active}]`、`Nexus.output()` → `{w,h}`
+- トランジション契約: `__nexus_on_transition(kind, win)` が
+  `{duration?,easing?,fade?,slide?}` を返すと窓別指定 (省略は全体設定)
+- `Nexus.windows()` → `[{id,...,maximized,fullscreen,hidden,output}]`、
+  `Nexus.output()` → `{w,h}`、`Nexus.outputs()` → `[{name,x,y,w,h}]`
+- `Nexus.configure({layout: {gap, margin}})` で内蔵グリッドの間隔・余白を調整
 
 ### Phase 5に向けた拡張ポイント
 

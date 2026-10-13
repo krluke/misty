@@ -55,6 +55,9 @@
     output() {
       return { w: 1920, h: 1080 };
     },
+    outputs() {
+      return [{ name: "mock-0", x: 0, y: 0, w: 1920, h: 1080 }];
+    },
     spawn(cmd) {
       console.log("[mock-nexus] spawn:", cmd);
       const id = nextId++;

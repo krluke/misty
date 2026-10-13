@@ -352,6 +352,9 @@ fn handle_conn(mut stream: TcpStream) {
         ("GET", "/api/output") => {
             respond_json(&mut stream, cors.as_deref(), js::snapshot_output_json())
         }
+        ("GET", "/api/outputs") => {
+            respond_json(&mut stream, cors.as_deref(), js::outputs_json())
+        }
         ("GET", "/api/version") => respond_json(&mut stream, cors.as_deref(), js::version_json()),
         ("GET", "/api/capabilities") => {
             respond_json(&mut stream, cors.as_deref(), js::capabilities_json())

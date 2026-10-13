@@ -52,12 +52,37 @@ pub struct WindowGeom {
     pub app_id: String,
     pub pid: i32,
     pub cmd: String,
+    #[serde(default)]
+    pub maximized: bool,
+    #[serde(default)]
+    pub fullscreen: bool,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub output: String,
 }
 
 /// JSがレイアウト応答で返す配置1件。
-#[derive(Debug, Clone, Copy, Deserialize)]
+/// `hidden`/`z`/`output`は省略可 (未指定時は現状維持・既定順・主出力)。
+#[derive(Debug, Clone, Deserialize)]
 pub struct Placement {
     pub id: u32,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub z: Option<f64>,
+    #[serde(default)]
+    pub output: Option<String>,
+}
+
+/// JSに公開する出力情報1件 (マルチ出力足場。現状は単一)。
+#[derive(Debug, Clone, Serialize)]
+pub struct OutputInfo {
+    pub name: String,
     pub x: i32,
     pub y: i32,
     pub w: i32,
@@ -74,8 +99,12 @@ struct JsBridge {
     window_geoms: Vec<WindowGeom>,
     /// op_nexus_output() が返す出力サイズ (compositorが更新)
     output_wh: (i32, i32),
+    /// op_nexus_outputs() が返す出力一覧 (compositorが更新)
+    output_infos: Vec<OutputInfo>,
     /// __nexus_request_layout応答の一時置き場
     layout_result: Option<String>,
+    /// __nexus_request_transition応答の一時置き場
+    transition_result: Option<String>,
     /// SSE (/events) 配信先。切断済みは次回emit時に除去。
     sse: Vec<mpsc::Sender<String>>,
 }
@@ -113,6 +142,17 @@ fn op_nexus_windows() -> String {
 fn op_nexus_output() -> String {
     let (w, h) = bridge().output_wh;
     serde_json::to_string(&json!({ "w": w, "h": h })).unwrap_or_else(|_| "{}".into())
+}
+
+#[op2]
+#[string]
+fn op_nexus_outputs() -> String {
+    outputs_json()
+}
+
+pub(crate) fn outputs_json() -> String {
+    let infos = bridge().output_infos.clone();
+    serde_json::to_string(&infos).unwrap_or_else(|_| "[]".into())
 }
 
 #[op2(fast)]
@@ -507,6 +547,12 @@ fn op_nexus_layout_result(#[string] json: String) {
     bridge().layout_result = Some(json);
 }
 
+/// __nexus_request_transition (boot.js) が結果を返すためのop。
+#[op2(fast)]
+fn op_nexus_transition_result(#[string] json: String) {
+    bridge().transition_result = Some(json);
+}
+
 /// `Nexus.configure({...})` を受け取り、そのままRust側へ渡す。
 /// 解釈はcompositor側 (将来のキーと互換のため未知キーは無視)。
 #[op2(fast)]
@@ -545,9 +591,11 @@ extension!(
         op_nexus_spawn,
         op_nexus_windows,
         op_nexus_output,
+        op_nexus_outputs,
         op_nexus_close_active,
         op_nexus_focus,
         op_nexus_layout_result,
+        op_nexus_transition_result,
         op_nexus_configure,
         op_nexus_sleep,
         op_nexus_overlay_set,
@@ -578,6 +626,14 @@ pub fn set_snapshot(geoms: Vec<WindowGeom>, output_wh: (i32, i32)) {
 
 pub fn take_layout_result() -> Option<String> {
     bridge().layout_result.take()
+}
+
+pub fn take_transition_result() -> Option<String> {
+    bridge().transition_result.take()
+}
+
+pub fn set_outputs(infos: Vec<OutputInfo>) {
+    bridge().output_infos = infos;
 }
 
 pub fn emit(event: Value) {
@@ -617,8 +673,8 @@ pub fn emit_window_closed(id: u32) {
     emit(json!({ "type": "window-closed", "id": id }));
 }
 
-pub fn emit_window_updated(id: u32, title: &str, app_id: &str) {
-    emit(json!({ "type": "window-updated", "id": id, "title": title, "appId": app_id }));
+pub fn emit_window_updated(id: u32, title: &str, app_id: &str, maximized: bool, fullscreen: bool) {
+    emit(json!({ "type": "window-updated", "id": id, "title": title, "appId": app_id, "maximized": maximized, "fullscreen": fullscreen }));
 }
 
 // ---------------------------------------------------------------------------
@@ -777,16 +833,35 @@ impl NexusJs {
 
     /// JSのレイアウト関数に配置計算を依頼する。
     /// 設定が未定義・失敗時はNone (呼び出し側がRustグリッドにフォールバック)。
-    pub fn request_layout(&mut self, windows_json: &str, output_json: &str) -> Option<String> {
+    /// 第3引数に出力一覧を渡す (旧2引数設定とも互換。余分な引数は無視される)。
+    pub fn request_layout(
+        &mut self,
+        windows_json: &str,
+        output_json: &str,
+        outputs_json: &str,
+    ) -> Option<String> {
         self.runtime.as_ref()?;
         // 前回の残骸を捨てる
         take_layout_result();
-        let code = format!("__nexus_request_layout({windows_json},{output_json});");
+        let code = format!("__nexus_request_layout({windows_json},{output_json},{outputs_json});");
         if let Err(e) = self.exec("nexus:layout", code) {
             tracing::warn!("JS layout call failed: {e:?}");
             return None;
         }
         take_layout_result()
+    }
+
+    /// JSのトランジションフックに個別指定を問い合わせる。
+    /// 未定義・失敗・null時はNone (呼び出し側が全体設定を使う)。
+    pub fn request_transition(&mut self, kind: &str, win_json: &str) -> Option<String> {
+        self.runtime.as_ref()?;
+        take_transition_result();
+        let code = format!("__nexus_request_transition({kind:?},{win_json});");
+        if let Err(e) = self.exec("nexus:transition", code) {
+            tracing::warn!("JS transition call failed: {e:?}");
+            return None;
+        }
+        take_transition_result().filter(|s| s != "null" && !s.is_empty())
     }
 
     /// メインループから毎イテレーション呼ぶ。
@@ -842,7 +917,25 @@ impl NexusJs {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean_exec, parse_desktop, split_argv};
+    use super::{clean_exec, parse_desktop, split_argv, Placement};
+
+    #[test]
+    fn placement_extended_fields() {
+        // 旧形状 (4フィールド) も読める
+        let p: Placement =
+            serde_json::from_str(r#"{"id":1,"x":0,"y":0,"w":100,"h":100}"#).expect("parse");
+        assert!(!p.hidden);
+        assert_eq!(p.z, None);
+        assert_eq!(p.output, None);
+        // 拡張形状
+        let p: Placement = serde_json::from_str(
+            r#"{"id":2,"x":0,"y":0,"w":100,"h":100,"hidden":true,"z":1.5,"output":"HDMI-1"}"#,
+        )
+        .expect("parse");
+        assert!(p.hidden);
+        assert_eq!(p.z, Some(1.5));
+        assert_eq!(p.output.as_deref(), Some("HDMI-1"));
+    }
 
     #[test]
     fn desktop_basic() {
