@@ -134,6 +134,19 @@ Nexus.configure({ animations: { reduceMotion: true } }); // テーマ由来の�
 | `animations.fade` | true | 新規ウィンドウのフェードイン |
 | `animations.slide` | true | 位置スライド |
 | `animations.reduceMotion` | — | trueで全体無効 (設定時のみ) |
+| `effects.enabled` | true | エフェクト全体 |
+| `effects.shadows` | true | 窓背後のドロップシャドウ |
+| `effects.dim` | true | 非アクティブ窓のディム |
+| `effects.dimStrength` | 0.18 | ディム濃度 (上限0.6) |
+| `effects.radius` | 12 | シャドウ角丸 (上限32、0で無効) |
+
+```js
+Nexus.configure({ effects: { shadows: true, dim: true, dimStrength: 0.15 } });
+Nexus.configure({ effects: { enabled: false } });
+```
+
+真の窓角丸クリップ・背景ブラーはカスタムシェーダが必要なため将来拡張。
+シャドウは多層角丸テクスチャの重ね描画による簡易実装。
 
 ## Nexus.setOverlay(html)
 

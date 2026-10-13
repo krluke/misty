@@ -21,6 +21,7 @@ mod cursor;
 mod bridge;
 mod webui;
 mod anim;
+mod effects;
 
 use smithay::{
     backend::{
@@ -151,6 +152,7 @@ struct RenderConfigJson {
     cursor: Option<bool>,
     overlay: Option<bool>,
     animations: Option<anim::AnimConfigJson>,
+    effects: Option<effects::EffectsConfigJson>,
 }
 
 struct NexusState {
@@ -248,6 +250,9 @@ struct NexusState {
     /// Phase 4: ウィンドウトランジション管理と設定
     anim: anim::AnimManager,
     anim_config: anim::AnimConfig,
+    /// Phase 4.2: エフェクト設定とテクスチャキャッシュ
+    effects: effects::EffectsCache,
+    effects_config: effects::EffectsConfig,
     running: Arc<AtomicBool>,
     #[allow(dead_code)]
     socket_name: OsString,
@@ -390,6 +395,8 @@ impl NexusState {
             overlay_html_hash: 0,
             anim: anim::AnimManager::new(),
             anim_config: anim::AnimConfig::default(),
+            effects: effects::EffectsCache::new(),
+            effects_config: effects::EffectsConfig::default(),
             running: Arc::new(AtomicBool::new(true)),
             socket_name: OsString::new(),
         }
@@ -1028,12 +1035,18 @@ fn apply_render_config(state: &mut NexusState, json: &str) {
             if let Some(anim) = cfg.animations {
                 state.anim_config.apply_json(&anim);
             }
+            if let Some(fx) = cfg.effects {
+                state.effects_config.apply_json(&fx);
+            }
             tracing::info!(
-                "render config applied: draw_cursor={} draw_overlay={} anim(enabled={} {}ms)",
+                "render config applied: draw_cursor={} draw_overlay={} anim(enabled={} {}ms) fx(enabled={} shadows={} dim={})",
                 state.render_flags.draw_cursor,
                 state.render_flags.draw_overlay,
                 state.anim_config.enabled,
                 state.anim_config.duration_ms,
+                state.effects_config.enabled,
+                state.effects_config.shadows,
+                state.effects_config.dim,
             );
         }
         Err(e) => tracing::warn!("render config: invalid JSON, ignored: {e}"),
@@ -1471,15 +1484,21 @@ fn render(
 
         // 先にエレメントを集める (rendererの可変借用が必要なためrender()の前に行う)
         // Phase 4: 進行中トランジションがあれば補間位置・alphaで描画する
+        // Phase 4.2: 各窓の背後にシャドウ、非アクティブ窓の前面にディムを重ねる
         let now = std::time::Instant::now();
+        let active_surface = state
+            .active_window
+            .as_ref()
+            .and_then(|w| w.toplevel().map(|t| t.wl_surface().clone()));
         let mut elements: Vec<NexusRenderElement> = Vec::new();
         for window in state.space.elements().cloned().collect::<Vec<_>>() {
             let Some(loc) = state.space.element_location(&window) else {
                 continue;
             };
-            let wid = window
-                .toplevel()
-                .and_then(|t| state.window_ids.get(t.wl_surface()).copied());
+            let surface_opt = window.toplevel().map(|t| t.wl_surface().clone());
+            let wid = surface_opt
+                .as_ref()
+                .and_then(|s| state.window_ids.get(s).copied());
             let (draw_loc, alpha) = match wid.and_then(|id| state.anim.sample(id, now)) {
                 Some((fx, fy, a)) => (
                     Point::<f64, Logical>::from((fx, fy)).to_i32_round(),
@@ -1487,6 +1506,38 @@ fn render(
                 ),
                 None => (loc, 1.0),
             };
+            let is_active = surface_opt.as_ref() == active_surface.as_ref();
+            let (gw, gh) = surface_opt
+                .as_ref()
+                .and_then(|s| state.window_sizes.get(s).copied())
+                .unwrap_or((0, 0));
+            // シャドウ (窓の背後)
+            if state.effects_config.shadows_active() && gw > 0 && gh > 0 {
+                let radius = state.effects_config.radius;
+                if let Some(buf) =
+                    state
+                        .effects
+                        .shadow_for(renderer, gw, gh, radius)
+                {
+                    let shadow_pos: Point<i32, Physical> = (draw_loc.to_f64()
+                        - Point::<i32, Logical>::from((
+                            effects::SHADOW_PAD,
+                            effects::SHADOW_PAD - effects::SHADOW_OFFSET_Y,
+                        ))
+                        .to_f64())
+                    .to_physical_precise_round(scale);
+                    elements.push(NexusRenderElement::Cursor(
+                        TextureRenderElement::from_texture_buffer(
+                            shadow_pos.to_f64(),
+                            buf,
+                            None,
+                            None,
+                            None,
+                            Kind::Unspecified,
+                        ),
+                    ));
+                }
+            }
             let phys = draw_loc.to_physical_precise_round(scale);
             elements.extend(
                 window
@@ -1494,6 +1545,21 @@ fn render(
                     .into_iter()
                     .map(NexusRenderElement::Surface),
             );
+            // ディム (非アクティブ窓の前面)
+            if state.effects_config.dim_active() && !is_active && gw > 0 && gh > 0 {
+                if let Some(buf) = state.effects.dim_tex(renderer) {
+                    elements.push(NexusRenderElement::Cursor(
+                        TextureRenderElement::from_texture_buffer(
+                            phys.to_f64(),
+                            buf,
+                            Some(state.effects_config.dim_strength * alpha),
+                            None,
+                            Some((gw, gh).into()),
+                            Kind::Unspecified,
+                        ),
+                    ));
+                }
+            }
         }
 
         // カーソル (最前面)
