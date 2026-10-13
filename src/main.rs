@@ -1511,26 +1511,19 @@ fn render(
                 .as_ref()
                 .and_then(|s| state.window_sizes.get(s).copied())
                 .unwrap_or((0, 0));
-            // シャドウ (窓の背後)
+            // シャドウ (窓の背後。色・ブラー・オフセットはJS設定可)
             if state.effects_config.shadows_active() && gw > 0 && gh > 0 {
-                let radius = state.effects_config.radius;
-                if let Some(buf) =
-                    state
-                        .effects
-                        .shadow_for(renderer, gw, gh, radius)
-                {
+                let cfg = state.effects_config;
+                if let Some((buf, pad)) = state.effects.shadow_for(renderer, gw, gh, &cfg) {
+                    let (ox, oy) = cfg.shadow_offset;
                     let shadow_pos: Point<i32, Physical> = (draw_loc.to_f64()
-                        - Point::<i32, Logical>::from((
-                            effects::SHADOW_PAD,
-                            effects::SHADOW_PAD - effects::SHADOW_OFFSET_Y,
-                        ))
-                        .to_f64())
+                        - Point::<i32, Logical>::from((pad - ox, pad - oy)).to_f64())
                     .to_physical_precise_round(scale);
                     elements.push(NexusRenderElement::Cursor(
                         TextureRenderElement::from_texture_buffer(
                             shadow_pos.to_f64(),
                             buf,
-                            None,
+                            Some(cfg.shadow_opacity * alpha),
                             None,
                             None,
                             Kind::Unspecified,
@@ -1555,6 +1548,26 @@ fn render(
                             Some(state.effects_config.dim_strength * alpha),
                             None,
                             Some((gw, gh).into()),
+                            Kind::Unspecified,
+                        ),
+                    ));
+                }
+            }
+            // アクティブ縁 (選択窓の周囲。幅・色はJS設定可)
+            if state.effects_config.border_active() && is_active && gw > 0 && gh > 0 {
+                let cfg = state.effects_config;
+                if let Some(buf) = state.effects.border_for(renderer, gw, gh, &cfg) {
+                    let bw = cfg.border_width;
+                    let border_pos: Point<i32, Physical> = (draw_loc.to_f64()
+                        - Point::<i32, Logical>::from((bw, bw)).to_f64())
+                    .to_physical_precise_round(scale);
+                    elements.push(NexusRenderElement::Cursor(
+                        TextureRenderElement::from_texture_buffer(
+                            border_pos.to_f64(),
+                            buf,
+                            Some(alpha),
+                            None,
+                            None,
                             Kind::Unspecified,
                         ),
                     ));

@@ -21,6 +21,29 @@ use smithay::{
     utils::{Buffer as BufferCoord, Size, Transform},
 };
 
+/// RGB色 (シャドウ・縁用)。
+pub type Rgb = (u8, u8, u8);
+
+/// `#rgb` / `#rrggbb` をパースする。不正時はNone。
+pub fn parse_hex_color(s: &str) -> Option<Rgb> {
+    let hex = s.trim().strip_prefix('#')?;
+    let bytes = |h: &str| -> Option<Rgb> {
+        match h.len() {
+            3 => {
+                let n = |i: usize| u8::from_str_radix(&h[i..i + 1].repeat(2), 16).ok();
+                Some((n(0)?, n(1)?, n(2)?))
+            }
+            6 => Some((
+                u8::from_str_radix(&h[0..2], 16).ok()?,
+                u8::from_str_radix(&h[2..4], 16).ok()?,
+                u8::from_str_radix(&h[4..6], 16).ok()?,
+            )),
+            _ => None,
+        }
+    };
+    bytes(hex)
+}
+
 /// JS (`Nexus.configure({effects})`) からの設定。省略時は現状維持。
 #[derive(Debug, Clone, Copy)]
 pub struct EffectsConfig {
@@ -29,6 +52,14 @@ pub struct EffectsConfig {
     pub dim: bool,
     pub dim_strength: f32,
     pub radius: i32,
+    /// シャドウの色・不透明度・ブラー(余白)・オフセット
+    pub shadow_color: Rgb,
+    pub shadow_opacity: f32,
+    pub shadow_blur: i32,
+    pub shadow_offset: (i32, i32),
+    /// アクティブ窓の縁 (幅0で無効)
+    pub border_width: i32,
+    pub border_color: Rgb,
 }
 
 impl Default for EffectsConfig {
@@ -39,6 +70,12 @@ impl Default for EffectsConfig {
             dim: true,
             dim_strength: 0.18,
             radius: 12,
+            shadow_color: (0, 0, 0),
+            shadow_opacity: 1.0,
+            shadow_blur: 24,
+            shadow_offset: (0, 6),
+            border_width: 2,
+            border_color: (91, 108, 255),
         }
     }
 }
@@ -52,6 +89,20 @@ pub struct EffectsConfigJson {
     #[serde(rename = "dimStrength")]
     pub dim_strength: Option<f32>,
     pub radius: Option<i32>,
+    #[serde(rename = "shadowColor")]
+    pub shadow_color: Option<String>,
+    #[serde(rename = "shadowOpacity")]
+    pub shadow_opacity: Option<f32>,
+    #[serde(rename = "shadowBlur")]
+    pub shadow_blur: Option<i32>,
+    #[serde(rename = "shadowOffsetX")]
+    pub shadow_offset_x: Option<i32>,
+    #[serde(rename = "shadowOffsetY")]
+    pub shadow_offset_y: Option<i32>,
+    #[serde(rename = "borderWidth")]
+    pub border_width: Option<i32>,
+    #[serde(rename = "borderColor")]
+    pub border_color: Option<String>,
 }
 
 impl EffectsConfig {
@@ -71,20 +122,50 @@ impl EffectsConfig {
         if let Some(v) = j.radius {
             self.radius = v.clamp(0, 32);
         }
+        if let Some(s) = &j.shadow_color {
+            if let Some(c) = parse_hex_color(s) {
+                self.shadow_color = c;
+            }
+        }
+        if let Some(v) = j.shadow_opacity {
+            self.shadow_opacity = v.clamp(0.0, 1.0);
+        }
+        if let Some(v) = j.shadow_blur {
+            self.shadow_blur = v.clamp(0, 64);
+        }
+        if let Some(v) = j.shadow_offset_x {
+            self.shadow_offset.0 = v.clamp(-64, 64);
+        }
+        if let Some(v) = j.shadow_offset_y {
+            self.shadow_offset.1 = v.clamp(-64, 64);
+        }
+        if let Some(v) = j.border_width {
+            self.border_width = v.clamp(0, 8);
+        }
+        if let Some(s) = &j.border_color {
+            if let Some(c) = parse_hex_color(s) {
+                self.border_color = c;
+            }
+        }
     }
 
     pub fn shadows_active(&self) -> bool {
-        self.enabled && self.shadows && self.radius > 0
+        self.enabled && self.shadows && self.shadow_opacity > 0.001 && self.shadow_blur > 0
     }
 
     pub fn dim_active(&self) -> bool {
         self.enabled && self.dim && self.dim_strength > 0.001
     }
+
+    pub fn border_active(&self) -> bool {
+        self.enabled && self.border_width > 0
+    }
 }
 
 #[derive(Default)]
 pub struct EffectsCache {
-    shadows: HashMap<(i32, i32, i32), TextureBuffer<GlesTexture>>,
+    shadows: HashMap<(i32, i32, i32, u8, u8, u8, i32), TextureBuffer<GlesTexture>>,
+    borders: HashMap<(i32, i32, i32, i32, u8, u8, u8), TextureBuffer<GlesTexture>>,
     dim: Option<TextureBuffer<GlesTexture>>,
 }
 
@@ -93,14 +174,14 @@ impl EffectsCache {
         Self::default()
     }
 
-    /// (w,h,radius) のシャドウテクスチャを返す。失敗時はNone。
+    /// シャドウテクスチャを返す。失敗時はNone。
     pub fn shadow_for(
         &mut self,
         renderer: &mut GlesRenderer,
         w: i32,
         h: i32,
-        radius: i32,
-    ) -> Option<&TextureBuffer<GlesTexture>> {
+        cfg: &EffectsConfig,
+    ) -> Option<(&TextureBuffer<GlesTexture>, i32)> {
         if w < 1 || h < 1 {
             return None;
         }
@@ -108,12 +189,37 @@ impl EffectsCache {
         if self.shadows.len() > 32 {
             self.shadows.clear();
         }
-        let key = (w, h, radius);
+        let pad = cfg.shadow_blur;
+        let (r, g, b) = cfg.shadow_color;
+        let key = (w, h, cfg.radius, r, g, b, pad);
         if !self.shadows.contains_key(&key) {
-            let buf = build_shadow(renderer, w, h, radius)?;
+            let buf = build_shadow(renderer, w, h, cfg)?;
             self.shadows.insert(key, buf);
         }
-        self.shadows.get(&key)
+        self.shadows.get(&key).map(|b| (b, pad))
+    }
+
+    /// アクティブ縁テクスチャを返す。失敗時はNone。
+    pub fn border_for(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        w: i32,
+        h: i32,
+        cfg: &EffectsConfig,
+    ) -> Option<&TextureBuffer<GlesTexture>> {
+        if w < 1 || h < 1 || cfg.border_width < 1 {
+            return None;
+        }
+        if self.borders.len() > 32 {
+            self.borders.clear();
+        }
+        let (r, g, b) = cfg.border_color;
+        let key = (w, h, cfg.radius, cfg.border_width, r, g, b);
+        if !self.borders.contains_key(&key) {
+            let buf = build_border(renderer, w, h, cfg)?;
+            self.borders.insert(key, buf);
+        }
+        self.borders.get(&key)
     }
 
     /// 引き伸ばし用1x1黒テクスチャ。失敗時はNone。
@@ -142,39 +248,38 @@ impl EffectsCache {
     }
 }
 
-/// シャドウ余白と落下オフセット。
-pub const SHADOW_PAD: i32 = 24;
-pub const SHADOW_OFFSET_Y: i32 = 6;
-
 /// シャドウ用pixmapを生成してimportする。3層の角丸で簡易的な柔らかさを出す。
+/// 色は設定色、濃さは描画時alpha (`shadow_opacity`) で掛けるため素地は固定。
 fn build_shadow(
     renderer: &mut GlesRenderer,
     w: i32,
     h: i32,
-    radius: i32,
+    cfg: &EffectsConfig,
 ) -> Option<TextureBuffer<GlesTexture>> {
-    let pad = SHADOW_PAD;
+    let pad = cfg.shadow_blur.max(8);
     let (pw, ph) = (w + pad * 2, h + pad * 2);
     let mut pixmap = tiny_skia::Pixmap::new(pw as u32, ph as u32)?;
-    let r = (radius as f32).min(w as f32 / 2.0).min(h as f32 / 2.0);
-    // 外→内の3層 (薄→濃)。オフセットは最内層のみに寄せる
+    let r = (cfg.radius as f32).min(w as f32 / 2.0).min(h as f32 / 2.0);
+    let (cr, cg, cb) = cfg.shadow_color;
+    let third = (pad as f32 / 3.0).max(2.0);
+    // 外→内の3層 (薄→濃)
     fill_rounded(
         &mut pixmap,
         2.0,
         2.0,
         (pw - 4) as f32,
         (ph - 4) as f32,
-        r + 8.0,
-        (0, 0, 0, 28),
+        r + third * 2.0,
+        (cr, cg, cb, 28),
     );
     fill_rounded(
         &mut pixmap,
-        8.0,
-        8.0,
-        (pw - 16) as f32,
-        (ph - 16) as f32,
-        r + 4.0,
-        (0, 0, 0, 45),
+        third,
+        third,
+        (pw as f32) - third * 2.0,
+        (ph as f32) - third * 2.0,
+        r + third,
+        (cr, cg, cb, 45),
     );
     fill_rounded(
         &mut pixmap,
@@ -183,8 +288,64 @@ fn build_shadow(
         (w + 8) as f32,
         (h + 8) as f32,
         r,
-        (0, 0, 0, 90),
+        (cr, cg, cb, 90),
     );
+    let tex = renderer
+        .import_memory(
+            pixmap.data(),
+            Fourcc::Abgr8888,
+            Size::<i32, BufferCoord>::from((pw, ph)),
+            false,
+        )
+        .ok()?;
+    Some(TextureBuffer::from_texture(
+        renderer,
+        tex,
+        1,
+        Transform::Normal,
+        None,
+    ))
+}
+
+/// アクティブ縁用pixmapを生成する。窓より一回り大きい角丸ストローク。
+fn build_border(
+    renderer: &mut GlesRenderer,
+    w: i32,
+    h: i32,
+    cfg: &EffectsConfig,
+) -> Option<TextureBuffer<GlesTexture>> {
+    use tiny_skia::{Paint, PathBuilder, Stroke, Transform as SkTransform};
+    let bw = cfg.border_width as f32;
+    let (pw, ph) = (w + cfg.border_width * 2, h + cfg.border_width * 2);
+    let mut pixmap = tiny_skia::Pixmap::new(pw as u32, ph as u32)?;
+    let r = (cfg.radius as f32 + bw).min(pw as f32 / 2.0).min(ph as f32 / 2.0);
+    let inset = bw / 2.0 + 1.0;
+    let (bw_w, bw_h) = ((pw as f32) - inset * 2.0, (ph as f32) - inset * 2.0);
+    if bw_w <= 0.0 || bw_h <= 0.0 {
+        return None;
+    }
+    let mut pb = PathBuilder::new();
+    let (x, y) = (inset, inset);
+    pb.move_to(x + r, y);
+    pb.line_to(x + bw_w - r, y);
+    pb.quad_to(x + bw_w, y, x + bw_w, y + r);
+    pb.line_to(x + bw_w, y + bw_h - r);
+    pb.quad_to(x + bw_w, y + bw_h, x + bw_w - r, y + bw_h);
+    pb.line_to(x + r, y + bw_h);
+    pb.quad_to(x, y + bw_h, x, y + bw_h - r);
+    pb.line_to(x, y + r);
+    pb.quad_to(x, y, x + r, y);
+    pb.close();
+    let path = pb.finish()?;
+    let (cr, cg, cb) = cfg.border_color;
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(cr, cg, cb, 255);
+    paint.anti_alias = true;
+    let stroke = Stroke {
+        width: bw,
+        ..Default::default()
+    };
+    pixmap.stroke_path(&path, &paint, &stroke, SkTransform::identity(), None);
     let tex = renderer
         .import_memory(
             pixmap.data(),
@@ -270,5 +431,24 @@ mod tests {
         });
         assert!(!c.shadows_active());
         assert!(!c.dim_active());
+        assert!(!c.border_active());
+    }
+
+    #[test]
+    fn color_and_border_parse() {
+        assert_eq!(super::parse_hex_color("#ff0000"), Some((255, 0, 0)));
+        assert_eq!(super::parse_hex_color("#0f0"), Some((0, 255, 0)));
+        assert_eq!(super::parse_hex_color("red"), None);
+        let mut c = EffectsConfig::default();
+        c.apply_json(&super::EffectsConfigJson {
+            shadow_color: Some("#123456".into()),
+            border_width: Some(0),
+            border_color: Some("bogus".into()),
+            ..Default::default()
+        });
+        assert_eq!(c.shadow_color, (0x12, 0x34, 0x56));
+        assert!(!c.border_active());
+        // 不正色は現状維持
+        assert_eq!(c.border_color, (91, 108, 255));
     }
 }

@@ -136,12 +136,23 @@ Nexus.configure({ animations: { reduceMotion: true } }); // テーマ由来の�
 | `animations.reduceMotion` | — | trueで全体無効 (設定時のみ) |
 | `effects.enabled` | true | エフェクト全体 |
 | `effects.shadows` | true | 窓背後のドロップシャドウ |
+| `effects.shadowColor` | `#000000` | シャドウ色 (`#rgb`/`#rrggbb`) |
+| `effects.shadowOpacity` | 1.0 | シャドウ濃度 (0-1) |
+| `effects.shadowBlur` | 24 | シャドウの広がりpx (0-64、0で無効) |
+| `effects.shadowOffsetX/Y` | 0/6 | シャドウのずらしpx (±64) |
 | `effects.dim` | true | 非アクティブ窓のディム |
 | `effects.dimStrength` | 0.18 | ディム濃度 (上限0.6) |
-| `effects.radius` | 12 | シャドウ角丸 (上限32、0で無効) |
+| `effects.radius` | 12 | 角丸 (上限32) |
+| `effects.borderWidth` | 2 | アクティブ窓の縁幅px (上限8、0で無効) |
+| `effects.borderColor` | `#5b6cff` | 縁色 (`#rgb`/`#rrggbb`) |
 
 ```js
-Nexus.configure({ effects: { shadows: true, dim: true, dimStrength: 0.15 } });
+// シャドウを青く大きく、選択窓の縁を太く赤く
+Nexus.configure({ effects: {
+  shadows: true, shadowColor: "#1a2aff", shadowOpacity: 0.7,
+  shadowBlur: 32, shadowOffsetY: 8,
+  borderWidth: 3, borderColor: "#ff5555",
+} });
 Nexus.configure({ effects: { enabled: false } });
 ```
 

@@ -242,11 +242,15 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
   - `src/anim.rs`: `AnimManager`+`AnimConfig`。JSは指示のみ、補間・合成はRust
   - `Nexus.configure({animations})` (`enabled/duration/easing/fade/slide/reduceMotion`)
   - `capabilities`に`animations`追加。単体テスト5件
-- [x] Phase 4.2: エフェクト (シャドウ・フォーカスディム)
-  - `src/effects.rs`: シャドウ(多層角丸テクスチャ)・ディム(黒1x1引伸ばし)。
-    カスタムシェーダ不要の重ね描画方式。真の角丸クリップ・背景ブラーは将来
-  - `Nexus.configure({effects})` (`enabled/shadows/dim/dimStrength/radius`)。
-    `capabilities`に`effects`追加。単体テスト3件
+- [x] Phase 4.2: エフェクト (シャドウ・フォーカスディム・選択縁)
+  - `src/effects.rs`: シャドウ(多層角丸テクスチャ)・ディム(黒1x1引伸ばし)・
+    アクティブ縁(角丸ストローク)。カスタムシェーダ不要の重ね描画方式。
+    真の角丸クリップ・背景ブラーは将来
+  - `Nexus.configure({effects})` でJS側からデザイン可能:
+    `enabled/shadows/shadowColor/shadowOpacity/shadowBlur/shadowOffsetX|Y/`
+    `dim/dimStrength/radius/borderWidth/borderColor`
+    (例: `samples/configs/effects-example.js`)
+  - `capabilities`に`effects`追加。単体テスト4件
 - [ ] Phase 5: 実機NixOSデプロイ (DRM/udev/libseatバックエンド追加)
 
 ### 既知の不足 (footが警告する未実装protocol)
