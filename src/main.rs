@@ -218,6 +218,8 @@ struct NexusState {
     window_ids: HashMap<WlSurface, u32>,
     /// 最後に適用した配置サイズ surface→(w,h) (JSスナップショット用)
     window_sizes: HashMap<WlSurface, (i32, i32)>,
+    /// surface→(pid,cmd)キャッシュ (new_toplevel時に取得。/proc再読み防止)
+    window_procs: HashMap<WlSurface, (i32, String)>,
     /// trueなら次回pump後にレイアウト再計算する
     layout_dirty: bool,
     /// クライアントが要求するカーソル画像 (None相当はdefault_named)
@@ -239,6 +241,8 @@ struct NexusState {
     overlay_tex_size: (i32, i32),
     overlay_dirty: bool,
     overlay_frame: u64,
+    /// 前回描画したHTMLのハッシュ (内容不変の再生成スキップ用)
+    overlay_html_hash: u64,
     running: Arc<AtomicBool>,
     #[allow(dead_code)]
     socket_name: OsString,
@@ -365,6 +369,7 @@ impl NexusState {
             next_window_id: 1,
             window_ids: HashMap::new(),
             window_sizes: HashMap::new(),
+            window_procs: HashMap::new(),
             layout_dirty: true,
             cursor_status: CursorImageStatus::default_named(),
             render_flags: RenderFlags::enabled(),
@@ -377,6 +382,7 @@ impl NexusState {
             overlay_tex_size: (0, 0),
             overlay_dirty: true,
             overlay_frame: 0,
+            overlay_html_hash: 0,
             running: Arc::new(AtomicBool::new(true)),
             socket_name: OsString::new(),
         }
@@ -463,6 +469,8 @@ impl XdgShellHandler for NexusState {
             .insert(surface.wl_surface().clone(), wid);
         let (title, app_id) = Self::surface_title_appid(surface.wl_surface());
         let (pid, cmd) = self.surface_pid_cmd(surface.wl_surface());
+        self.window_procs
+            .insert(surface.wl_surface().clone(), (pid, cmd.clone()));
         js::emit_window_opened(wid, &title, &app_id, pid, &cmd);
         // タスクバー等のためのforeign-toplevel登録
         // (title/app_idは設定後にapp_id_changed/title_changed経由で反映)
@@ -526,6 +534,7 @@ impl XdgShellHandler for NexusState {
             }
         }
         self.window_sizes.remove(&dead);
+        self.window_procs.remove(&dead);
         let gone: Vec<Window> = self
             .space
             .elements()
@@ -781,13 +790,17 @@ fn apply_placements(state: &mut NexusState, placements: Vec<js::Placement>, sour
         if state.space.element_location(&win) != Some(loc) {
             state.space.map_element(win.clone(), loc, false);
         }
-        if let Some(tl) = win.toplevel() {
-            tl.with_pending_state(|s| {
-                s.size = Some((p.w, p.h).into());
-            });
-            tl.send_configure();
+        // サイズ変化時のみconfigureを送る (毎レイアウト送信はクライアント負荷になる)
+        let size_changed = state.window_sizes.get(&surface).copied() != Some((p.w, p.h));
+        if size_changed {
+            if let Some(tl) = win.toplevel() {
+                tl.with_pending_state(|s| {
+                    s.size = Some((p.w, p.h).into());
+                });
+                tl.send_configure();
+            }
+            state.window_sizes.insert(surface.clone(), (p.w, p.h));
         }
-        state.window_sizes.insert(surface, (p.w, p.h));
         applied += 1;
     }
     // スナップショット更新 (JSのwindows()/output()が読む)
@@ -805,7 +818,11 @@ fn apply_placements(state: &mut NexusState, placements: Vec<js::Placement>, sour
             let loc = state.space.element_location(&w)?;
             let (gw, gh) = state.window_sizes.get(&surface).copied().unwrap_or((0, 0));
             let (title, app_id) = NexusState::surface_title_appid(&surface);
-            let (pid, cmd) = state.surface_pid_cmd(&surface);
+            let (pid, cmd) = state
+                .window_procs
+                .get(&surface)
+                .cloned()
+                .unwrap_or((0, String::new()));
             Some(js::WindowGeom {
                 id,
                 x: loc.x,
@@ -928,14 +945,19 @@ fn close_active(state: &mut NexusState) {
     }
 }
 
-/// キーボードフォーカスを変更し、data-device (copy/paste) のフォーカスも追従させる。
+/// キーボードフォーカスを変更し、data-device / primary-selection のフォーカスも追従させる。
 fn set_keyboard_focus(state: &mut NexusState, focus: Option<WlSurface>) {
     let serial = SERIAL_COUNTER.next_serial();
     if let Some(kb) = state.seat.get_keyboard() {
         kb.set_focus(state, focus.clone(), serial);
     }
     let client = focus.and_then(|s| state.display_handle.get_client(s.id()).ok());
-    set_data_device_focus(&state.display_handle, &state.seat, client);
+    set_data_device_focus(&state.display_handle, &state.seat, client.clone());
+    smithay::wayland::selection::primary_selection::set_primary_focus(
+        &state.display_handle,
+        &state.seat,
+        client,
+    );
 }
 
 /// JSブリッジ用: ID指定でフォーカスする。
@@ -1359,8 +1381,8 @@ fn render(
         }
     }
 
-    // 内蔵HTMLオーバーレイ: dirty時・60フレーム毎 (時計更新)・初回に再生成する
-    // JS指定があればそれを、無ければ内蔵既定を使う
+    // 内蔵HTMLオーバーレイ: dirty時・初回・約1秒毎(時計更新)の候補でHTMLを組み立て、
+    // 内容ハッシュが変わった時のみ再レンダリングする (カスタムHTMLの無駄な再生成を防止)。
     state.overlay_frame += 1;
     let mut new_overlay: Option<tiny_skia::Pixmap> = None;
     if state.render_flags.draw_overlay
@@ -1372,9 +1394,23 @@ fn render(
             Some(custom) if !custom.is_empty() => custom,
             _ => overlay_html(state.space.elements().count(), size.w, size.h),
         };
-        match state.webui.render(&html, size.w as u32, size.h as u32) {
-            Ok(pixmap) => new_overlay = Some(pixmap),
-            Err(e) => tracing::warn!("overlay render failed: {e:?}"),
+        let hash = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            html.hash(&mut h);
+            size.w.hash(&mut h);
+            size.h.hash(&mut h);
+            h.finish()
+        };
+        if state.overlay_dirty || state.overlay_tex.is_none() || hash != state.overlay_html_hash
+        {
+            match state.webui.render(&html, size.w as u32, size.h as u32) {
+                Ok(pixmap) => {
+                    new_overlay = Some(pixmap);
+                    state.overlay_html_hash = hash;
+                }
+                Err(e) => tracing::warn!("overlay render failed: {e:?}"),
+            }
         }
         state.overlay_dirty = false;
     }

@@ -314,8 +314,36 @@ fn desktop_dirs() -> Vec<std::path::PathBuf> {
     dirs
 }
 
+/// .desktop走査結果のTTLキャッシュ (HTTPポーリング毎のFS走査を避ける)。
+#[derive(Debug, Default)]
+struct AppsCache {
+    apps: Vec<AppEntry>,
+    fetched_at: Option<std::time::Instant>,
+}
+
+static APPS_CACHE: LazyLock<Mutex<AppsCache>> = LazyLock::new(|| Mutex::new(AppsCache::default()));
+const APPS_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// .desktopを走査してアプリ一覧を作る。id順で安定ソートする。
+/// 10秒TTLでキャッシュする (ランチャーのポーリング対策)。
 pub(crate) fn scan_apps() -> Vec<AppEntry> {
+    {
+        let cache = APPS_CACHE.lock().unwrap();
+        if let Some(at) = cache.fetched_at {
+            if at.elapsed() < APPS_CACHE_TTL {
+                return cache.apps.clone();
+            }
+        }
+    }
+    let apps = scan_apps_uncached();
+    *APPS_CACHE.lock().unwrap() = AppsCache {
+        apps: apps.clone(),
+        fetched_at: Some(std::time::Instant::now()),
+    };
+    apps
+}
+
+fn scan_apps_uncached() -> Vec<AppEntry> {
     let mut apps: Vec<AppEntry> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for dir in desktop_dirs() {

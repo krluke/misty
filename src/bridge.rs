@@ -15,7 +15,8 @@
 //! - `GET /events` → Server-Sent Events (window-opened/closed等)
 //! - `GET /ui/<path>` → `./samples/` 以下の静的配信 (同一オリジン用)
 //!
-//! 127.0.0.1のみで待ち受け、認証なし (ローカル開発用と割り切る)。
+//! 127.0.0.1のみで待ち受け。`NEXUS_BRIDGE_TOKEN`設定時はBearer認証を要求。
+//! 外部Originは403、CORSはローカルOriginのみエコー、同時接続64上限。
 //! 依存なし (stdのみ)。compositorとはstaticブリッジ経由で疎通するため
 //! NexusStateを一切触らない。
 
@@ -43,8 +44,20 @@ pub fn start() {
     };
     tracing::info!("bridge listening on http://127.0.0.1:{port}/ (ui: /ui/taskbar/taskbar.html)");
     std::thread::spawn(move || {
+        let active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         for stream in listener.incoming().filter_map(|s| s.ok()) {
-            std::thread::spawn(move || handle_conn(stream));
+            // 簡易DoS対策: 同時接続64を超えたら受け付けず閉じる
+            if active.load(std::sync::atomic::Ordering::SeqCst) >= 64 {
+                tracing::warn!("bridge busy, dropping connection (limit 64)");
+                drop(stream);
+                continue;
+            }
+            active.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let active = active.clone();
+            std::thread::spawn(move || {
+                handle_conn(stream);
+                active.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            });
         }
     });
 }
