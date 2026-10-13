@@ -880,6 +880,7 @@ fn draw_text(
 }
 
 /// cosmic-textのグリフ断片をPixmapへsource-over合成する。
+/// 矩形を事前にクリップし、不透明時は上書き・半透明時のみblendする。
 fn blend_glyph_rect(
     pixmap: &mut tiny_skia::Pixmap,
     x: i32,
@@ -898,15 +899,37 @@ fn blend_glyph_rect(
     if sa == 0 {
         return;
     }
+    // 画面外クリップを1回で済ませる
+    let x0 = x.max(0);
+    let y0 = y.max(0);
+    let x1 = (x + w as i32).min(pw);
+    let y1 = (y + h as i32).min(ph);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
     let stride = pw as usize;
     let pixels = pixmap.pixels_mut();
-    for dy in 0..h as i32 {
-        for dx in 0..w as i32 {
-            let (px, py) = (x + dx, y + dy);
-            if px < 0 || py < 0 || px >= pw || py >= ph {
-                continue;
+    if sa == 255 {
+        // 不透明: そのまま上書き (blend演算なし)
+        let solid = PremultipliedColorU8::from_rgba(
+            sr.min(255) as u8,
+            sg.min(255) as u8,
+            sb.min(255) as u8,
+            255,
+        )
+        .unwrap_or(PremultipliedColorU8::TRANSPARENT);
+        for py in y0..y1 {
+            let base = (py as usize) * stride;
+            for px in x0..x1 {
+                pixels[base + (px as usize)] = solid;
             }
-            let pixel = &mut pixels[(py as usize) * stride + (px as usize)];
+        }
+        return;
+    }
+    for py in y0..y1 {
+        let base = (py as usize) * stride;
+        for px in x0..x1 {
+            let pixel = &mut pixels[base + (px as usize)];
             let (dr, dg, db, da) = (
                 pixel.red() as u32,
                 pixel.green() as u32,

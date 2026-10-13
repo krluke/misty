@@ -158,8 +158,8 @@ Nexus.setKeybinds([
 ## __nexus_on_layout(windows, output) -> [{id,x,y,w,h}] | null
 
 設定がこの関数を定義するとレイアウト計算を担当する。
-引数は `[{id}]` と `{w,h}`。返値は配置配列。不正・例外・未定義時は
-Rust内蔵グリッドにフォールバックする。
+引数は `[{id,x,y,w,h,active,title,appId}]` と `{w,h}` (付加情報は追加のみで旧設定と互換)。
+返値は配置配列。不正・例外・未定義時はRust内蔵グリッドにフォールバックする。
 
 ```js
 globalThis.__nexus_on_layout = (windows, output) => {

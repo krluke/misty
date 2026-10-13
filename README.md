@@ -255,21 +255,24 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 - [x] High: `spawn`が引数付きコマンドを起動できない (`src/main.rs`) → `split_argv`分割に変更済み
 - [x] High: 設定リロード時に`__nexus_on_layout`が残留する (`src/js.rs`/`src/boot.js`) → リセット時に削除済み
 - [x] High: popup描画の確認 → `Window::render_elements`がpopupを包含することを確認済み (smithay 0.7 `window.rs`)。対応不要
-- [ ] Medium: 常時フル再描画+ビジーループ (`src/main.rs`) → damage追跡・frame駆動化
+- [x] Medium: 常時フル再描画+ビジーループ (`src/main.rs`) → アイドル時約20fps pacing済み (完全なdamage追跡は将来)
+- [x] Medium: テキスト描画の高速化 (`src/webui.rs`) → 矩形クリップ+不透明fast-path済み
 - [x] Medium: オーバーレイを約1秒毎に無条件再生成 (`src/main.rs`) → HTMLハッシュ比較で内容不変時はスキップ済み
 - [x] Medium: レイアウト毎に`send_configure`+`/proc`再読み (`src/main.rs`) → `pid/cmd`キャッシュ・差分時のみconfigure済み
 - [x] Medium: `scan_apps()`が毎回FS走査 (`src/js.rs`) → 10秒TTLキャッシュ済み
 - [ ] Medium: テキスト描画がピクセル毎ループ (`src/webui.rs`) → マスクblit化
 - [x] Medium: 接続毎スレッド無制限 (`src/bridge.rs`) → 同時64上限済み
 - [x] Medium: primary-selectionフォーカス未追従 (`src/main.rs`) → `set_primary_focus`追加済み
-- [ ] Low: 単一出力決め打ち・レイアウト入力`[{id}]`のみ・CSSサブセット暗黙・e2eのみ実機依存・flake非pin・`LICENSE`欠落・`RUST_LOG`未対応
+- [x] Low(一部): レイアウト入力拡充・`LICENSE`追加・`RUST_LOG`対応済み
+- [ ] Low(残り): 単一出力決め打ち・CSSサブセット暗黙・e2eのみ実機依存・flake非pin
 
 ### JS設定ファイルの詳細 (Phase 2.2)
 
 - 解決順: `$NEXUS_CONFIG` > `./nexus.js` > `~/.config/nexus/compositor.js`
 - Super/Ctrl+Alt+R で再読み込み
 - レイアウト契約: `__nexus_on_layout(windows, output)` が `[{id,x,y,w,h}]`
-  を返すとそれで配置。未定義・失敗時はRust内蔵グリッドにフォールバック
+  を返すとそれで配置。入力`windows`は`[{id,x,y,w,h,active,title,appId}]`。
+  未定義・失敗時はRust内蔵グリッドにフォールバック
 - `Nexus.windows()` → `[{id,x,y,w,h,active}]`、`Nexus.output()` → `{w,h}`
 
 ### Phase 5に向けた拡張ポイント

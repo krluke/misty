@@ -859,10 +859,35 @@ fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
         js::set_snapshot(vec![], (0, 0));
         return;
     }
-    // JSへの入力: [{id}] と {w,h}
-    let mut ids: Vec<u32> = state.window_ids.values().copied().collect();
-    ids.sort_unstable();
-    let wins: Vec<serde_json::Value> = ids.iter().map(|id| serde_json::json!({ "id": id })).collect();
+    // JSへの入力: [{id,x,y,w,h,active,title,appId}] と {w,h}。
+    // 旧設定 (`w.id`のみ利用) と互換のため付加情報は追加のみとする。
+    let active_surface = state
+        .active_window
+        .as_ref()
+        .and_then(|w| w.toplevel().map(|t| t.wl_surface().clone()));
+    let mut entries: Vec<(u32, serde_json::Value)> = state
+        .space
+        .elements()
+        .cloned()
+        .filter_map(|w| {
+            let surface = w.toplevel()?.wl_surface().clone();
+            let id = *state.window_ids.get(&surface)?;
+            let loc = state.space.element_location(&w)?;
+            let (gw, gh) = state.window_sizes.get(&surface).copied().unwrap_or((0, 0));
+            let (title, app_id) = NexusState::surface_title_appid(&surface);
+            Some((
+                id,
+                serde_json::json!({
+                    "id": id,
+                    "x": loc.x, "y": loc.y, "w": gw, "h": gh,
+                    "active": active_surface.as_ref() == Some(&surface),
+                    "title": title, "appId": app_id,
+                }),
+            ))
+        })
+        .collect();
+    entries.sort_by_key(|(id, _)| *id);
+    let wins: Vec<serde_json::Value> = entries.into_iter().map(|(_, v)| v).collect();
     let wins_json = serde_json::to_string(&wins).unwrap_or_else(|_| "[]".into());
     let out_json = state
         .space
@@ -1598,7 +1623,12 @@ fn render(
 // --- main ---
 
 fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt::init();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
 
     let mut event_loop: EventLoop<NexusState> =
         EventLoop::try_new().map_err(|e| anyhow::anyhow!("eventloop: {e:?}"))?;
@@ -1709,7 +1739,7 @@ fn main() -> anyhow::Result<()> {
     tracing::info!(" Nexus Compositor Phase 1 起動");
     tracing::info!(" WAYLAND_DISPLAY={:?}", socket_name);
     tracing::info!(" 例: WAYLAND_DISPLAY={:?} alacritty", socket_name);
-    tracing::info!(" Escで終了");
+    tracing::info!(" Super+Esc / Ctrl+Alt+Escで終了");
     tracing::info!("==============================================");
 
     // Phase 2: JSランタイム起動 (失敗してもコンポジタは継続)
@@ -1726,6 +1756,11 @@ fn main() -> anyhow::Result<()> {
         std::time::Instant::now() - Duration::from_secs(10);
     // 連続失敗が続く間は描画リトライを間引く (EGLスパム防止)
     let mut render_suspended_until = std::time::Instant::now();
+    // アイドル検出用: 変化がなければスリープを延ばしてCPUを休める
+    let mut last_commits_seen = 0u64;
+    let mut last_pointer_seen = Point::<f64, Logical>::from((0.0, 0.0));
+    let mut last_windows_seen = 0usize;
+    let mut idle_frames: u32 = 0;
 
     while state.running.load(Ordering::SeqCst) {
         winit_events.dispatch_new_events(|event| match event {
@@ -1819,7 +1854,28 @@ fn main() -> anyhow::Result<()> {
                 }
             }
         }
-        std::thread::sleep(Duration::from_millis(16));
+        // アイドル時は約20fpsまで落としてCPU/GPUを休める。
+        // 変化検出はcommit数・ポインタ位置・ウィンドウ数 (見逃しは次フレームで拾う)。
+        let windows_now = state.space.elements().count();
+        if state.commits != last_commits_seen
+            || state.pointer_pos != last_pointer_seen
+            || windows_now != last_windows_seen
+            || state.layout_dirty
+            || state.overlay_dirty
+        {
+            idle_frames = 0;
+        } else {
+            idle_frames = idle_frames.saturating_add(1);
+        }
+        last_commits_seen = state.commits;
+        last_pointer_seen = state.pointer_pos;
+        last_windows_seen = windows_now;
+        let pace = if idle_frames > 60 {
+            Duration::from_millis(50)
+        } else {
+            Duration::from_millis(16)
+        };
+        std::thread::sleep(pace);
     }
 
     tracing::info!("Nexus Compositor 終了");
