@@ -72,6 +72,7 @@ Nexus.configure({ cursor: false }); // クライアントカーソルを描か�
 | キー | 既定 | 説明 |
 |---|---|---|
 | `cursor` | true | クライアントのカーソル面を描画する |
+| `animations.*` | — | Phase 4: スライド+フェード (`enabled/duration/easing/fade/slide/reduceMotion`) |
 
 ## Web UIサンプル (`samples/`)
 
@@ -237,7 +238,11 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
   - `dev.mock` 拡張 (mock-nexus.jsが新形状に追従)。HTTPブリッジにも
     `/api/version` 等9エンドポイント追加
   - 検証: 単体10件・e2e 18件通過
-- [ ] Phase 4: アニメーション・GLSLエフェクト
+- [x] Phase 4.1: アニメ基盤 (スライド+フェード、easing、JS設定)
+  - `src/anim.rs`: `AnimManager`+`AnimConfig`。JSは指示のみ、補間・合成はRust
+  - `Nexus.configure({animations})` (`enabled/duration/easing/fade/slide/reduceMotion`)
+  - `capabilities`に`animations`追加。単体テスト5件
+- [ ] Phase 4.2: GLSLエフェクト (角丸・シャドウ・フォーカスディム・ブラー)
 - [ ] Phase 5: 実機NixOSデプロイ (DRM/udev/libseatバックエンド追加)
 
 ### 既知の不足 (footが警告する未実装protocol)

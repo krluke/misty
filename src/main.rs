@@ -20,6 +20,7 @@ mod js;
 mod cursor;
 mod bridge;
 mod webui;
+mod anim;
 
 use smithay::{
     backend::{
@@ -149,6 +150,7 @@ impl RenderFlags {
 struct RenderConfigJson {
     cursor: Option<bool>,
     overlay: Option<bool>,
+    animations: Option<anim::AnimConfigJson>,
 }
 
 struct NexusState {
@@ -243,6 +245,9 @@ struct NexusState {
     overlay_frame: u64,
     /// 前回描画したHTMLのハッシュ (内容不変の再生成スキップ用)
     overlay_html_hash: u64,
+    /// Phase 4: ウィンドウトランジション管理と設定
+    anim: anim::AnimManager,
+    anim_config: anim::AnimConfig,
     running: Arc<AtomicBool>,
     #[allow(dead_code)]
     socket_name: OsString,
@@ -383,6 +388,8 @@ impl NexusState {
             overlay_dirty: true,
             overlay_frame: 0,
             overlay_html_hash: 0,
+            anim: anim::AnimManager::new(),
+            anim_config: anim::AnimConfig::default(),
             running: Arc::new(AtomicBool::new(true)),
             socket_name: OsString::new(),
         }
@@ -529,6 +536,7 @@ impl XdgShellHandler for NexusState {
         let dead = surface.wl_surface().clone();
         if let Some(wid) = self.window_ids.remove(&dead) {
             js::emit_window_closed(wid);
+            self.anim.remove(wid);
             if let Some(handle) = self.foreign_handles.remove(&wid) {
                 self.foreign_toplevel_state.remove_toplevel(&handle);
             }
@@ -792,9 +800,21 @@ fn apply_placements(state: &mut NexusState, placements: Vec<js::Placement>, sour
             continue;
         };
         let loc = Point::<i32, Logical>::from((x, y));
+        let is_new = !state.window_sizes.contains_key(&surface);
+        let from = state
+            .space
+            .element_location(&win)
+            .map(|l| (l.x, l.y))
+            .unwrap_or((x, y));
         if state.space.element_location(&win) != Some(loc) {
             state.space.map_element(win.clone(), loc, false);
         }
+        // Phase 4: 目標配置へのトランジションを登録 (spaceは最終位置を保持し、
+        // 描画側で補間位置を使う)
+        let now = std::time::Instant::now();
+        state
+            .anim
+            .start(p.id, from, (x, y), is_new, &state.anim_config, now);
         // サイズ変化時のみconfigureを送る (毎レイアウト送信はクライアント負荷になる)
         let size_changed = state.window_sizes.get(&surface).copied() != Some((p.w, p.h));
         if size_changed {
@@ -1005,10 +1025,15 @@ fn apply_render_config(state: &mut NexusState, json: &str) {
                 state.render_flags.draw_overlay = draw_overlay;
                 state.overlay_dirty = true;
             }
+            if let Some(anim) = cfg.animations {
+                state.anim_config.apply_json(&anim);
+            }
             tracing::info!(
-                "render config applied: draw_cursor={} draw_overlay={}",
+                "render config applied: draw_cursor={} draw_overlay={} anim(enabled={} {}ms)",
                 state.render_flags.draw_cursor,
-                state.render_flags.draw_overlay
+                state.render_flags.draw_overlay,
+                state.anim_config.enabled,
+                state.anim_config.duration_ms,
             );
         }
         Err(e) => tracing::warn!("render config: invalid JSON, ignored: {e}"),
@@ -1445,15 +1470,27 @@ fn render(
             .map_err(|e| RenderError::Other(anyhow::anyhow!("bind: {e:?}")))?;
 
         // 先にエレメントを集める (rendererの可変借用が必要なためrender()の前に行う)
+        // Phase 4: 進行中トランジションがあれば補間位置・alphaで描画する
+        let now = std::time::Instant::now();
         let mut elements: Vec<NexusRenderElement> = Vec::new();
         for window in state.space.elements().cloned().collect::<Vec<_>>() {
             let Some(loc) = state.space.element_location(&window) else {
                 continue;
             };
-            let phys = loc.to_physical_precise_round(scale);
+            let wid = window
+                .toplevel()
+                .and_then(|t| state.window_ids.get(t.wl_surface()).copied());
+            let (draw_loc, alpha) = match wid.and_then(|id| state.anim.sample(id, now)) {
+                Some((fx, fy, a)) => (
+                    Point::<f64, Logical>::from((fx, fy)).to_i32_round(),
+                    a,
+                ),
+                None => (loc, 1.0),
+            };
+            let phys = draw_loc.to_physical_precise_round(scale);
             elements.extend(
                 window
-                    .render_elements(renderer, phys, scale, 1.0)
+                    .render_elements(renderer, phys, scale, alpha)
                     .into_iter()
                     .map(NexusRenderElement::Surface),
             );
@@ -1864,6 +1901,7 @@ fn main() -> anyhow::Result<()> {
             || windows_now != last_windows_seen
             || state.layout_dirty
             || state.overlay_dirty
+            || state.anim.has_active()
         {
             idle_frames = 0;
         } else {

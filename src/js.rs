@@ -156,6 +156,7 @@ pub(crate) fn capabilities_json() -> String {
         "theme",
         "stats",
         "bridge",
+        "animations",
     ])
     .unwrap_or_else(|_| "[]".into())
 }

@@ -43,7 +43,7 @@
     capabilities: () =>
       Promise.resolve([
         "windows", "spawn", "layout", "overlay", "configure", "keybinds",
-        "sleep", "apps", "theme", "stats", "bridge",
+        "sleep", "apps", "theme", "stats", "bridge", "animations",
       ]),
     ready: () => Promise.resolve(),
     log(msg) {

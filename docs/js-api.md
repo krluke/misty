@@ -119,12 +119,21 @@ compositorは2ms予算でイベントループを駆動するため、compositor
 ```js
 Nexus.configure({ cursor: false });  // クライアントカーソル非描画
 Nexus.configure({ overlay: false }); // HTMLオーバーレイ非描画
+Nexus.configure({ animations: { duration: 220, easing: "cubic-out", fade: true, slide: true } });
+Nexus.configure({ animations: { enabled: false } }); // アニメ無効化
+Nexus.configure({ animations: { reduceMotion: true } }); // テーマ由来の非常停止
 ```
 
 | キー | 既定 | 説明 |
 |---|---|---|
 | `cursor` | true | クライアントカーソル面を描画 |
 | `overlay` | true | 内蔵HTMLオーバーレイを描画 |
+| `animations.enabled` | true | ウィンドウのスライド+フェード |
+| `animations.duration` | 220 | 期間ms (上限2000) |
+| `animations.easing` | `cubic-out` | `linear`/`cubic-out`/`cubic-in-out` |
+| `animations.fade` | true | 新規ウィンドウのフェードイン |
+| `animations.slide` | true | 位置スライド |
+| `animations.reduceMotion` | — | trueで全体無効 (設定時のみ) |
 
 ## Nexus.setOverlay(html)
 
