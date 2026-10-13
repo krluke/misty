@@ -1,0 +1,125 @@
+// compositor内ブラウザ用の Nexus 実装 (HTTPブリッジ経由)。
+// 同一オリジン (127.0.0.1 のブリッジ配信) で開かれた場合のみ有効化し、
+// mock-nexus.js の定義を実データ駆動で上書きする。
+// file:// 等では何もせず、mock がそのまま使われる。
+(function () {
+  const host = location.hostname;
+  const isBridge =
+    host === "127.0.0.1" || host === "localhost" || host === "[::1]";
+  if (!isBridge) return;
+
+  const BASE = `${location.protocol}//${location.host}`;
+  const handlers = {};
+  const cache = { windows: [], output: { w: 0, h: 0 } };
+
+  async function refreshWindows() {
+    try {
+      const r = await fetch(`${BASE}/api/windows`);
+      if (r.ok) cache.windows = await r.json();
+    } catch (err) {
+      /* 起動直後などは失敗しうる。次回に持ち越し */
+    }
+  }
+
+  async function refreshOutput() {
+    try {
+      const r = await fetch(`${BASE}/api/output`);
+      if (r.ok) cache.output = await r.json();
+    } catch (err) {
+      /* 同上 */
+    }
+  }
+
+  function dispatch(e) {
+    for (const cb of handlers[e.type] || []) {
+      try {
+        cb(e);
+      } catch (err) {
+        console.error("[nexus-bridge] handler error:", err);
+      }
+    }
+  }
+
+  function connectEvents() {
+    const es = new EventSource(`${BASE}/events`);
+    // 最新一覧を取り直してからサンプル側ハンドラへ (stale防止)
+    es.onmessage = async (msg) => {
+      let e;
+      try {
+        e = JSON.parse(msg.data);
+      } catch {
+        return;
+      }
+      await refreshWindows();
+      dispatch(e);
+    };
+    es.onerror = () => {
+      // EventSourceが自動再接続する。ログは控えめに。
+    };
+  }
+
+  async function post(path, body) {
+    try {
+      const r = await fetch(`${BASE}${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain" },
+        body: JSON.stringify(body),
+      });
+      return r.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  globalThis.Nexus = {
+    log(msg) {
+      console.log("[nexus]", String(msg));
+    },
+    spawn(cmd) {
+      post("/api/spawn", { cmd: String(cmd) });
+      // 一覧はSSEイベントで追従する。即時性が要る場面用に裏でも更新。
+      setTimeout(refreshWindows, 500);
+      return true;
+    },
+    // 直近取得のキャッシュを同期返却する (stale-while-revalidate)。
+    windows() {
+      return cache.windows.map((w) => ({ ...w }));
+    },
+    output() {
+      return { ...cache.output };
+    },
+    closeActive() {
+      post("/api/close", {});
+      return true;
+    },
+    focus(id) {
+      post("/api/focus", { id: Number(id) | 0 });
+      return true;
+    },
+    sleep(ms) {
+      return new Promise((resolve) => setTimeout(resolve, ms));
+    },
+    configure(obj) {
+      post("/api/configure", obj ?? {});
+      return true;
+    },
+    on(type, cb) {
+      if (typeof cb !== "function") throw new TypeError("callback must be a function");
+      ((handlers[type] ||= []).push(cb));
+    },
+  };
+
+  globalThis.__nexus_dispatch = (events) => {
+    for (const e of events) dispatch(e);
+  };
+  globalThis.__nexus_request_layout = () => null;
+
+  // 初回スナップショット取得後に再描画させるための合図。
+  // サンプル側は window-opened/closed と併せて購読すること。
+  refreshWindows()
+    .then(refreshOutput)
+    .then(() => dispatch({ type: "bridge-ready" }))
+    .catch(() => dispatch({ type: "bridge-ready" }));
+  connectEvents();
+  console.log("[nexus-bridge] connected to compositor bridge");
+})();

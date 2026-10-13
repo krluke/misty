@@ -57,6 +57,8 @@
   }
 
   function onKey(e) {
+    // IME変換確定のEnter (keyCode 229) は横取りしない
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "ArrowDown" || e.key === "ArrowRight") {
       state.selected = Math.min(state.selected + 1, state.filtered.length - 1);
       render();
@@ -79,7 +81,9 @@
       applyFilter();
       render();
     });
-    search.addEventListener("keydown", onKey);
+    // タイルにフォーカスが移っても矢印操作できるようdocument委譲。
+    // 文字入力はinputイベント側が処理するためここではpreventDefaultしない。
+    document.addEventListener("keydown", onKey);
     render();
     search.focus();
     Nexus.log("launcher sample ready");

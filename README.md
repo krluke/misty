@@ -92,6 +92,30 @@ NEXUS_CONFIG=samples/taskbar/taskbar.js cargo run
 - `samples/taskbar/`: 下部タスクバー (ウィンドウボタン・時計・起動ボタン)
 - `samples/launcher/`: 中央ランチャー (検索フィルタ・矢印キー操作・Enter起動)
 
+## 実画面でのWeb UI (HTTPブリッジ)
+
+compositorは `http://127.0.0.1:3939/` でローカルHTTPブリッジを出す
+(失敗時は無効化、`$NEXUS_BRIDGE_PORT` で変更可)。ブラウザをNexusの
+クライアントとして動かし、実データ駆動のWeb UIを表示できる：
+
+```bash
+# 1. compositor起動 (別ターミナル)
+nix develop
+cargo run
+
+# 2. ブラウザをNexusのクライアントとしてキオスク起動 (素の環境で)
+env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
+  --kiosk --no-remote --profile /tmp/nexus-ui \
+  http://127.0.0.1:3939/ui/taskbar/taskbar.html
+```
+
+- `127.0.0.1` で開くと `samples/nexus-bridge.js` が実データ接続に切替
+  (`file://` では従来通りモック)。`Nexus.windows()` は直近スナップショットの
+  同期返却＋SSE受信で更新する (stale-while-revalidate)
+- API: `GET /api/windows /api/output /events(SSE) /ui/<path>`、
+  `POST /api/spawn /api/focus /api/close /api/configure`
+- 127.0.0.1のみ・認証なし (ローカル開発用と割り切る)
+
 ## 動作確認
 
 ```bash

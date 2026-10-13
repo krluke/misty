@@ -40,6 +40,7 @@
       return;
     }
     if (typeof document === "undefined") return;
+    document.title = `Nexus Taskbar (${state.windows.length})`;
     renderList();
   }
 
@@ -54,6 +55,8 @@
   function init() {
     Nexus.on("window-opened", refresh);
     Nexus.on("window-closed", refresh);
+    // ブリッジ経由時は初回スナップショット到着で再描画する
+    Nexus.on("bridge-ready", refresh);
     document
       .getElementById("launcher-btn")
       .addEventListener("click", () => Nexus.spawn("foot"));

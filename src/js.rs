@@ -10,7 +10,7 @@
 
 use std::{
     path::PathBuf,
-    sync::{LazyLock, Mutex},
+    sync::{LazyLock, Mutex, mpsc},
 };
 
 use deno_core::{extension, op2};
@@ -65,6 +65,8 @@ struct JsBridge {
     output_wh: (i32, i32),
     /// __nexus_request_layout応答の一時置き場
     layout_result: Option<String>,
+    /// SSE (/events) 配信先。切断済みは次回emit時に除去。
+    sse: Vec<mpsc::Sender<String>>,
 }
 
 static BRIDGE: LazyLock<Mutex<JsBridge>> = LazyLock::new(|| Mutex::new(JsBridge::default()));
@@ -170,7 +172,32 @@ pub fn take_layout_result() -> Option<String> {
 }
 
 pub fn emit(event: Value) {
-    bridge().events.push(event);
+    let text = event.to_string();
+    let mut b = bridge();
+    b.events.push(event);
+    // SSE購読者へも配送 (切断済みは除去)
+    b.sse.retain(|tx| tx.send(text.clone()).is_ok());
+}
+
+/// bridge.rs (HTTP) から使う共有操作。
+pub(crate) fn push_request(req: JsRequest) {
+    bridge().requests.push(req);
+}
+
+pub(crate) fn snapshot_windows_json() -> String {
+    let geoms = bridge().window_geoms.clone();
+    serde_json::to_string(&geoms).unwrap_or_else(|_| "[]".into())
+}
+
+pub(crate) fn snapshot_output_json() -> String {
+    let (w, h) = bridge().output_wh;
+    serde_json::to_string(&json!({ "w": w, "h": h })).unwrap_or_else(|_| "{}".into())
+}
+
+pub(crate) fn register_sse() -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    bridge().sse.push(tx);
+    rx
 }
 
 pub fn emit_window_opened(id: u32) {

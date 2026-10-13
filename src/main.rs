@@ -18,6 +18,7 @@ use std::{
 
 mod js;
 mod cursor;
+mod bridge;
 
 use smithay::{
     backend::{
@@ -1330,6 +1331,9 @@ fn main() -> anyhow::Result<()> {
     if !js.is_enabled() {
         tracing::warn!("running without JS runtime");
     }
+
+    // Phase 3基盤: ローカルHTTPブリッジ (Web UI実画面表示用。失敗時は無効)
+    bridge::start();
 
     let mut consecutive_render_errors: u32 = 0;
     let mut last_render_error_log =
