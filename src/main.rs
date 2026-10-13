@@ -211,6 +211,8 @@ struct NexusState {
     pointer_pos: Point<f64, Logical>,
     /// click-to-focusやSuper+J/Kで操作対象にするウィンドウ
     active_window: Option<Window>,
+    /// JS宣言的キーバインド表 (空ならRust内蔵既定を使う)
+    keybinds: Vec<Keybind>,
     /// JSブリッジ用ウィンドウID: 採番カウンタと surface→id 対応
     next_window_id: u32,
     window_ids: HashMap<WlSurface, u32>,
@@ -230,6 +232,8 @@ struct NexusState {
     last_frame_stats: Option<(usize, usize, u64)>,
     /// 内蔵HTMLオーバーレイのレンダラ
     webui: webui::WebUi,
+    /// JS指定のオーバーレイHTML (None=内蔵既定)
+    overlay_custom: Option<String>,
     /// オーバーレイのGPUテクスチャ (dirty時に再生成)
     overlay_tex: Option<GlesTexture>,
     overlay_tex_size: (i32, i32),
@@ -241,9 +245,9 @@ struct NexusState {
 }
 
 impl NexusState {
-    /// foreign-toplevel-listにtitle/app_idの最新値を反映する。
-    fn sync_foreign_info(&mut self, surface: &ToplevelSurface) {
-        let (title, app_id) = with_states(surface.wl_surface(), |states| {
+    /// surfaceのtitle/app_idを読む (xdg-shellコミット済み状態)。
+    fn surface_title_appid(surface: &WlSurface) -> (String, String) {
+        with_states(surface, |states| {
             states
                 .data_map
                 .get::<XdgToplevelSurfaceData>()
@@ -255,11 +259,53 @@ impl NexusState {
                     )
                 })
                 .unwrap_or_default()
-        });
+        })
+    }
+
+    /// surfaceの所有クライアントのpidと実行コマンド名を返す。
+    /// 取得失敗時 (既に死んだ等) は (0, "")。同一マシン前提 (/proc読み)。
+    fn surface_pid_cmd(&self, surface: &WlSurface) -> (i32, String) {
+        let pid = self
+            .display_handle
+            .get_client(surface.id())
+            .ok()
+            .and_then(|c| c.get_credentials(&self.display_handle).ok())
+            .map(|cred| cred.pid)
+            .unwrap_or(0);
+        if pid <= 0 {
+            return (0, String::new());
+        }
+        // /proc/pid/exe → バイナリ名を優先、無ければcmdline先頭
+        if let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe")) {
+            if let Some(name) = exe.file_name().and_then(|n| n.to_str()) {
+                return (pid, name.to_string());
+            }
+        }
+        if let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+            if let Some(first) = cmdline.split(|b| *b == 0).next() {
+                if let Ok(s) = std::str::from_utf8(first) {
+                    if let Some(base) = s.rsplit('/').next() {
+                        if !base.is_empty() {
+                            return (pid, base.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        (pid, String::new())
+    }
+
+    /// foreign-toplevel-listにtitle/app_idの最新値を反映する。
+    fn sync_foreign_info(&mut self, surface: &ToplevelSurface) {
+        let (title, app_id) = Self::surface_title_appid(surface.wl_surface());
         let wid = self.window_ids.get(surface.wl_surface()).copied();
         if let Some(handle) = wid.and_then(|id| self.foreign_handles.get(&id)) {
             handle.send_title(&title);
             handle.send_app_id(&app_id);
+        }
+        // JS側にも更新通知 (title/app_idが確定するのは大抵このタイミング)
+        if let Some(wid) = wid {
+            js::emit_window_updated(wid, &title, &app_id);
         }
     }
 
@@ -315,6 +361,7 @@ impl NexusState {
             pointer,
             pointer_pos: Point::from((0.0, 0.0)),
             active_window: None,
+            keybinds: Vec::new(),
             next_window_id: 1,
             window_ids: HashMap::new(),
             window_sizes: HashMap::new(),
@@ -325,6 +372,7 @@ impl NexusState {
             commits: 0,
             last_frame_stats: None,
             webui: webui::WebUi::new(),
+            overlay_custom: None,
             overlay_tex: None,
             overlay_tex_size: (0, 0),
             overlay_dirty: true,
@@ -413,7 +461,9 @@ impl XdgShellHandler for NexusState {
         self.next_window_id += 1;
         self.window_ids
             .insert(surface.wl_surface().clone(), wid);
-        js::emit_window_opened(wid);
+        let (title, app_id) = Self::surface_title_appid(surface.wl_surface());
+        let (pid, cmd) = self.surface_pid_cmd(surface.wl_surface());
+        js::emit_window_opened(wid, &title, &app_id, pid, &cmd);
         // タスクバー等のためのforeign-toplevel登録
         // (title/app_idは設定後にapp_id_changed/title_changed経由で反映)
         let handle = self
@@ -754,6 +804,8 @@ fn apply_placements(state: &mut NexusState, placements: Vec<js::Placement>, sour
             let id = *state.window_ids.get(&surface)?;
             let loc = state.space.element_location(&w)?;
             let (gw, gh) = state.window_sizes.get(&surface).copied().unwrap_or((0, 0));
+            let (title, app_id) = NexusState::surface_title_appid(&surface);
+            let (pid, cmd) = state.surface_pid_cmd(&surface);
             Some(js::WindowGeom {
                 id,
                 x: loc.x,
@@ -761,6 +813,10 @@ fn apply_placements(state: &mut NexusState, placements: Vec<js::Placement>, sour
                 w: gw,
                 h: gh,
                 active: active_surface.as_ref() == Some(&surface),
+                title,
+                app_id,
+                pid,
+                cmd,
             })
         })
         .collect();
@@ -896,6 +952,119 @@ fn apply_render_config(state: &mut NexusState, json: &str) {
     }
 }
 
+/// JS宣言的キーバインド (Nexus.setKeybinds) の1件。
+#[derive(Debug, Clone, Copy, Default)]
+struct KeyMods {
+    logo: bool,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+}
+
+#[derive(Debug, Clone)]
+enum KeyAction {
+    Spawn(String),
+    Close,
+    FocusNext,
+    FocusPrev,
+    Reload,
+    Quit,
+}
+
+#[derive(Debug, Clone)]
+struct Keybind {
+    mods: KeyMods,
+    code: u32,
+    action: KeyAction,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct KeybindJson {
+    #[serde(default)]
+    mods: Vec<String>,
+    code: u32,
+    action: String,
+}
+
+/// JSのキーバインド表をパースする。不正エントリは警告して捨てる。
+fn parse_keybinds(json: &str) -> Vec<Keybind> {
+    let arr: Vec<KeybindJson> = match serde_json::from_str(json) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!("keybinds: invalid JSON, ignored: {e}");
+            return Vec::new();
+        }
+    };
+    let mut out = Vec::new();
+    for entry in arr {
+        let mut mods = KeyMods::default();
+        let mut bad_mod = None;
+        for m in &entry.mods {
+            match m.to_ascii_lowercase().as_str() {
+                "logo" | "super" | "mod" => mods.logo = true,
+                "ctrl" | "control" => mods.ctrl = true,
+                "alt" => mods.alt = true,
+                "shift" => mods.shift = true,
+                other => {
+                    bad_mod = Some(other.to_string());
+                    break;
+                }
+            }
+        }
+        if let Some(other) = bad_mod {
+            tracing::warn!("keybinds: unknown mod '{other}', entry skipped");
+            continue;
+        }
+        let action = if let Some(cmd) = entry.action.strip_prefix("spawn:") {
+            if cmd.is_empty() {
+                tracing::warn!("keybinds: empty spawn command, entry skipped");
+                continue;
+            }
+            KeyAction::Spawn(cmd.to_string())
+        } else {
+            match entry.action.as_str() {
+                "close" => KeyAction::Close,
+                "focus-next" => KeyAction::FocusNext,
+                "focus-prev" => KeyAction::FocusPrev,
+                "reload" => KeyAction::Reload,
+                "quit" => KeyAction::Quit,
+                other => {
+                    tracing::warn!("keybinds: unknown action '{other}', entry skipped");
+                    continue;
+                }
+            }
+        };
+        out.push(Keybind {
+            mods,
+            code: entry.code,
+            action,
+        });
+    }
+    out
+}
+
+/// 要求モディファイアが全て押下されていれば発火 (余分は許容)。
+fn mods_match(req: &KeyMods, held: &KeyMods) -> bool {
+    (!req.logo || held.logo)
+        && (!req.ctrl || held.ctrl)
+        && (!req.alt || held.alt)
+        && (!req.shift || held.shift)
+}
+
+fn run_key_action(state: &mut NexusState, action: &KeyAction) {
+    match action {
+        KeyAction::Spawn(cmd) => spawn_client(state, cmd),
+        KeyAction::Close => close_active(state),
+        KeyAction::FocusNext => cycle_focus(state, 1),
+        KeyAction::FocusPrev => cycle_focus(state, -1),
+        KeyAction::Reload => js::request_reload(),
+        KeyAction::Quit => {
+            tracing::info!("quit requested via keybind");
+            state.running.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
 /// フォーカスを前後に巡回する (Super+J/K用)。
 fn cycle_focus(state: &mut NexusState, dir: i32) {
     let wins: Vec<Window> = state.space.elements().cloned().collect();
@@ -961,35 +1130,54 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                 if hotkey_mod && is_press {
                     // 診断用: 修飾キー付きの押下はコードを記録する (低頻度)
                     tracing::info!("hotkey candidate: code={code}");
-                    let handled = match code {
-                        KEY_T => {
-                            spawn_client(state, "foot");
-                            true
+                    // JS宣言表があればそれを優先し、無ければRust内蔵既定を使う
+                    if !state.keybinds.is_empty() {
+                        let held = KeyMods {
+                            logo: mods.logo,
+                            ctrl: mods.ctrl,
+                            alt: mods.alt,
+                            shift: mods.shift,
+                        };
+                        let matched = state
+                            .keybinds
+                            .iter()
+                            .find(|kb| kb.code == code && mods_match(&kb.mods, &held))
+                            .map(|kb| kb.action.clone());
+                        if let Some(action) = matched {
+                            run_key_action(state, &action);
+                            return;
                         }
-                        KEY_ENTER => {
-                            spawn_client(state, "alacritty");
-                            true
+                    } else {
+                        let handled = match code {
+                            KEY_T => {
+                                spawn_client(state, "foot");
+                                true
+                            }
+                            KEY_ENTER => {
+                                spawn_client(state, "alacritty");
+                                true
+                            }
+                            KEY_Q => {
+                                close_active(state);
+                                true
+                            }
+                            KEY_J => {
+                                cycle_focus(state, 1);
+                                true
+                            }
+                            KEY_K => {
+                                cycle_focus(state, -1);
+                                true
+                            }
+                            KEY_R => {
+                                js::request_reload();
+                                true
+                            }
+                            _ => false,
+                        };
+                        if handled {
+                            return;
                         }
-                        KEY_Q => {
-                            close_active(state);
-                            true
-                        }
-                        KEY_J => {
-                            cycle_focus(state, 1);
-                            true
-                        }
-                        KEY_K => {
-                            cycle_focus(state, -1);
-                            true
-                        }
-                        KEY_R => {
-                            js::request_reload();
-                            true
-                        }
-                        _ => false,
-                    };
-                    if handled {
-                        return;
                     }
                 }
                 let serial = SERIAL_COUNTER.next_serial();
@@ -1150,6 +1338,7 @@ fn render(
     }
 
     // 内蔵HTMLオーバーレイ: dirty時・60フレーム毎 (時計更新)・初回に再生成する
+    // JS指定があればそれを、無ければ内蔵既定を使う
     state.overlay_frame += 1;
     let mut new_overlay: Option<tiny_skia::Pixmap> = None;
     if state.render_flags.draw_overlay
@@ -1157,15 +1346,11 @@ fn render(
             || state.overlay_tex.is_none()
             || state.overlay_frame.is_multiple_of(60))
     {
-        let html = overlay_html(
-            state.space.elements().count(),
-            size.w,
-            size.h,
-        );
-        match state
-            .webui
-            .render(&html, size.w as u32, size.h as u32)
-        {
+        let html: String = match state.overlay_custom.clone() {
+            Some(custom) if !custom.is_empty() => custom,
+            _ => overlay_html(state.space.elements().count(), size.w, size.h),
+        };
+        match state.webui.render(&html, size.w as u32, size.h as u32) {
             Ok(pixmap) => new_overlay = Some(pixmap),
             Err(e) => tracing::warn!("overlay render failed: {e:?}"),
         }
@@ -1430,6 +1615,23 @@ fn main() -> anyhow::Result<()> {
             },
             Err(e) => tracing::warn!("UI test render failed: {e:?}"),
         }
+        // NEXUS_UI_TEST_HTML があればカスタムHTMLも描画する (setOverlay相当)
+        if let Some(custom) = std::env::var_os("NEXUS_UI_TEST_HTML") {
+            let custom = custom.to_string_lossy().into_owned();
+            match webui.render(&custom, size.w as u32, size.h as u32) {
+                Ok(pixmap) => match pixmap.encode_png() {
+                    Ok(png) => match std::fs::write("/tmp/nexus-ui-test-custom.png", &png) {
+                        Ok(()) => tracing::info!(
+                            "UI test custom PNG written ({} bytes)",
+                            png.len()
+                        ),
+                        Err(e) => tracing::warn!("UI test custom PNG write failed: {e}"),
+                    },
+                    Err(e) => tracing::warn!("UI test custom PNG encode failed: {e:?}"),
+                },
+                Err(e) => tracing::warn!("UI test custom render failed: {e:?}"),
+            }
+        }
     }
 
     event_loop.handle().insert_source(socket, |stream, _, s| {
@@ -1488,6 +1690,23 @@ fn main() -> anyhow::Result<()> {
                     js::JsRequest::CloseActive => close_active(&mut state),
                     js::JsRequest::Focus(id) => focus_window_by_id(&mut state, id),
                     js::JsRequest::Configure(json) => apply_render_config(&mut state, &json),
+                    js::JsRequest::Keybinds(json) => {
+                        state.keybinds = parse_keybinds(&json);
+                        tracing::info!("keybinds registered: {}", state.keybinds.len());
+                    }
+                    js::JsRequest::Overlay(html) => {
+                        if html.is_empty() {
+                            state.overlay_custom = None;
+                            tracing::info!("overlay source: built-in default");
+                        } else {
+                            tracing::info!(
+                                "overlay source: custom HTML ({} bytes)",
+                                html.len()
+                            );
+                            state.overlay_custom = Some(html);
+                        }
+                        state.overlay_dirty = true;
+                    }
                     js::JsRequest::ReloadConfig => {}
                 }
             }
@@ -1541,4 +1760,82 @@ fn main() -> anyhow::Result<()> {
 
     tracing::info!("Nexus Compositor 終了");
     Ok(())
+}
+
+#[cfg(test)]
+mod keybind_tests {
+    use super::{mods_match, parse_keybinds, KeyAction, KeyMods};
+
+    fn held(logo: bool, ctrl: bool, alt: bool, shift: bool) -> KeyMods {
+        KeyMods {
+            logo,
+            ctrl,
+            alt,
+            shift,
+        }
+    }
+
+    #[test]
+    fn parse_valid_table() {
+        let v = parse_keybinds(
+            r#"[{"mods":["logo"],"code":28,"action":"spawn:foot"},{"mods":["ctrl","alt"],"code":36,"action":"spawn:alacritty"}]"#,
+        );
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0].code, 28);
+        assert!(v[0].mods.logo);
+        assert!(matches!(v[0].action, KeyAction::Spawn(ref c) if c == "foot"));
+    }
+
+    #[test]
+    fn parse_actions() {
+        let v = parse_keybinds(
+            r#"[{"mods":[],"code":1,"action":"close"},{"mods":[],"code":2,"action":"focus-next"},{"mods":[],"code":3,"action":"focus-prev"},{"mods":[],"code":4,"action":"reload"},{"mods":[],"code":5,"action":"quit"}]"#,
+        );
+        assert_eq!(v.len(), 5);
+        assert!(matches!(v[3].action, KeyAction::Reload));
+        assert!(matches!(v[4].action, KeyAction::Quit));
+    }
+
+    #[test]
+    fn parse_rejects_bad_entries() {
+        // 不正JSON全体
+        assert!(parse_keybinds("not json").is_empty());
+        // 未知mod / 未知action / 空spawnは捨てる
+        let v = parse_keybinds(
+            r#"[{"mods":["win"],"code":1,"action":"close"},{"mods":[],"code":2,"action":"explode"},{"mods":[],"code":3,"action":"spawn:"},{"mods":["super"],"code":28,"action":"spawn:foot"}]"#,
+        );
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].code, 28);
+    }
+
+    #[test]
+    fn parse_mod_aliases() {
+        let v = parse_keybinds(
+            r#"[{"mods":["super","control"],"code":1,"action":"close"}]"#,
+        );
+        assert_eq!(v.len(), 1);
+        assert!(v[0].mods.logo && v[0].mods.ctrl);
+    }
+
+    #[test]
+    fn match_requires_all_listed_mods() {
+        let req = KeyMods {
+            logo: true,
+            ..Default::default()
+        };
+        assert!(mods_match(&req, &held(true, false, false, false)));
+        // 余分な同時押しは許容
+        assert!(mods_match(&req, &held(true, true, false, false)));
+        // 要求不足は不発
+        assert!(!mods_match(&req, &held(false, true, true, false)));
+        let req2 = KeyMods {
+            ctrl: true,
+            alt: true,
+            ..Default::default()
+        };
+        assert!(mods_match(&req2, &held(false, true, true, false)));
+        assert!(!mods_match(&req2, &held(false, true, false, false)));
+        // 空要求は常に発火
+        assert!(mods_match(&KeyMods::default(), &held(false, false, false, false)));
+    }
 }

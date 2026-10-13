@@ -6,8 +6,8 @@
 
   const handlers = {};
   const windows = [
-    { id: 1, x: 8, y: 8, w: 944, h: 600, active: true },
-    { id: 2, x: 960, y: 8, w: 944, h: 600, active: false },
+    { id: 1, x: 8, y: 8, w: 944, h: 600, active: true, title: "foot", appId: "foot", pid: 1001, cmd: "foot" },
+    { id: 2, x: 960, y: 8, w: 944, h: 600, active: false, title: "alacritty", appId: "Alacritty", pid: 1002, cmd: "alacritty" },
   ];
   let nextId = 3;
 
@@ -29,8 +29,9 @@
     spawn(cmd) {
       console.log("[mock-nexus] spawn:", cmd);
       const id = nextId++;
-      windows.push({ id, x: 8, y: 8, w: 600, h: 400, active: false });
-      emit("window-opened", { id });
+      const base = String(cmd).split("/").pop().split(" ")[0] || cmd;
+      windows.push({ id, x: 8, y: 8, w: 600, h: 400, active: false, title: base, appId: base, pid: 2000 + id, cmd: base });
+      emit("window-opened", { id, title: base, appId: base, pid: 2000 + id, cmd: base });
       return true;
     },
     windows() {

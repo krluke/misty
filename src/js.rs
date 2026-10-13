@@ -30,10 +30,14 @@ pub enum JsRequest {
     ReloadConfig,
     /// `Nexus.configure({...})` のJSONペイロード
     Configure(String),
+    /// `Nexus.setOverlay(html)` のHTML (空=内蔵既定に戻す)
+    Overlay(String),
+    /// `Nexus.setKeybinds([...])` のJSON (宣言的キーバインド表)
+    Keybinds(String),
 }
 
 /// JSに公開するウィンドウの幾何情報スナップショット1件。
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct WindowGeom {
     pub id: u32,
     pub x: i32,
@@ -41,6 +45,11 @@ pub struct WindowGeom {
     pub w: i32,
     pub h: i32,
     pub active: bool,
+    pub title: String,
+    #[serde(rename = "appId")]
+    pub app_id: String,
+    pub pid: i32,
+    pub cmd: String,
 }
 
 /// JSがレイアウト応答で返す配置1件。
@@ -138,6 +147,21 @@ async fn op_nexus_sleep(millis: u32) {
     tokio::time::sleep(std::time::Duration::from_millis(millis as u64)).await;
 }
 
+/// オーバーレイHTML差し替え。空文字で内蔵既定に戻す。
+#[op2(fast)]
+fn op_nexus_overlay_set(#[string] html: String) -> bool {
+    bridge().requests.push(JsRequest::Overlay(html));
+    true
+}
+
+/// `Nexus.setKeybinds([...])` を受け取り、そのままRust側へ渡す。
+/// 解釈 (mods/code/action) はcompositor側。不正は警告して無視。
+#[op2(fast)]
+fn op_nexus_keybinds(#[string] json: String) -> bool {
+    bridge().requests.push(JsRequest::Keybinds(json));
+    true
+}
+
 extension!(
     nexus_ext,
     ops = [
@@ -150,6 +174,8 @@ extension!(
         op_nexus_layout_result,
         op_nexus_configure,
         op_nexus_sleep,
+        op_nexus_overlay_set,
+        op_nexus_keybinds,
     ]
 );
 
@@ -200,12 +226,16 @@ pub(crate) fn register_sse() -> mpsc::Receiver<String> {
     rx
 }
 
-pub fn emit_window_opened(id: u32) {
-    emit(json!({ "type": "window-opened", "id": id }));
+pub fn emit_window_opened(id: u32, title: &str, app_id: &str, pid: i32, cmd: &str) {
+    emit(json!({ "type": "window-opened", "id": id, "title": title, "appId": app_id, "pid": pid, "cmd": cmd }));
 }
 
 pub fn emit_window_closed(id: u32) {
     emit(json!({ "type": "window-closed", "id": id }));
+}
+
+pub fn emit_window_updated(id: u32, title: &str, app_id: &str) {
+    emit(json!({ "type": "window-updated", "id": id, "title": title, "appId": app_id }));
 }
 
 // ---------------------------------------------------------------------------
@@ -217,6 +247,7 @@ pub fn emit_window_closed(id: u32) {
 const DEFAULT_CONFIG: &str = r#"
 Nexus.on("window-opened", (e) => console.log(`[nexus:js] window opened: id=${e.id}`));
 Nexus.on("window-closed", (e) => console.log(`[nexus:js] window closed: id=${e.id}`));
+Nexus.on("window-updated", (e) => console.log(`[nexus:js] window updated: id=${e.id} title=${e.title} appId=${e.appId}`));
 "#;
 
 /// 設定ファイルの解決順: $NEXUS_CONFIG > ./nexus.js > ~/.config/nexus/compositor.js

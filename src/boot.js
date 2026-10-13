@@ -38,6 +38,23 @@
     sleep(ms) {
       return ops.op_nexus_sleep(ms | 0);
     },
+    // 宣言的キーバインド表の登録。
+    // 例: Nexus.setKeybinds([{ mods: ["logo"], code: 28, action: "spawn:foot" }])
+    // 空配列でRust内蔵既定に戻る。
+    setKeybinds(table) {
+      return ops.op_nexus_keybinds(JSON.stringify(table ?? []));
+    },
+    // オーバーレイHTML差し替え。空文字で内蔵既定に戻す。
+    setOverlay(html) {
+      return ops.op_nexus_overlay_set(String(html ?? ""));
+    },
+    // 宣言的キーバインド表の登録。
+    // 例: Nexus.setKeybinds([{ mods: ["logo"], code: 28, action: "spawn:foot" }])
+    // mods: logo/super, ctrl/control, alt, shift の配列 (列挙分が全て押下で発火)。
+    // code: XKBキーコード。action: spawn:<cmd>/close/focus-next/focus-prev/reload/quit。
+    setKeybinds(table) {
+      return ops.op_nexus_keybinds(JSON.stringify(table ?? []));
+    },
     on(type, cb) {
       if (typeof cb !== "function") throw new TypeError("callback must be a function");
       (handlers[type] ||= []).push(cb);

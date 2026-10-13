@@ -120,8 +120,9 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
 
 ```bash
 nix develop
+cargo test          # 単体テスト (キーバインド表など)
+./tests/e2e.sh      # headless統合テスト (起動・spawn・メタデータ・close・ログ検査)
 cargo run
-# niri上に紺色のウィンドウが出れば描画OK
 ```
 
 ```bash
@@ -211,6 +212,19 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
     再生成はdirty時＋約1秒毎 (時計更新)。`Nexus.configure({overlay})` でON/OFF
   - 検証: `NEXUS_UI_TEST=1` でPNG出力→目視 (タスクバー描画を確認)。
     GL上の色合い・実画面表示は実機で要確認
+- [x] Phase 3.2: 開発者向け基盤 (JS API拡充)
+  - ウィンドウメタデータ: `title`/`appId`/`pid`/`cmd` をスナップショット・
+    イベント (`window-opened`/`window-updated`) に追加。pidはWayland
+    credentials、cmdは `/proc/pid/exe` 由来
+  - `Nexus.setOverlay(html)`: オーバーレイ内容をJS設定から差し替え
+    (空で内蔵既定)。`NEXUS_UI_TEST_HTML` で描画検証可
+  - `Nexus.setKeybinds([...])`: 宣言的キーバインド
+    (`spawn:`/`close`/`focus-next`/`focus-prev`/`reload`/`quit`)。
+    空配列でRust内蔵既定に戻る。単体テスト付き
+  - `docs/js-api.md`: 正式APIリファレンス
+  - `samples/configs/`: grid/stack/cascade/keybinds-example
+  - `tests/e2e.sh`: headless統合テスト (7項目)。`cargo test` と併用
+  - 検証: e2e全件通過、footメタデータ (`foot`/`foot`/pid) 確認
 - [ ] Phase 4: アニメーション・GLSLエフェクト
 - [ ] Phase 5: 実機NixOSデプロイ (DRM/udev/libseatバックエンド追加)
 

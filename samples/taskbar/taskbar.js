@@ -5,7 +5,7 @@
   const state = { windows: [] };
 
   function labelFor(w) {
-    return `Window ${w.id}`;
+    return w.title || w.appId || `Window ${w.id}`;
   }
 
   function renderList() {
