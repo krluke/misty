@@ -732,11 +732,16 @@ fn window_by_id(state: &NexusState, id: u32) -> Option<(Window, WlSurface)> {
     Some((win, surface))
 }
 
+/// 単一出力前提のアクティブ出力取得。マルチモニタ対応時はここを拡張する。
+fn active_output(state: &NexusState) -> Option<Output> {
+    state.space.outputs().next().cloned()
+}
+
 /// 内蔵グリッド配置を計算する (JS未定義時のフォールバック)。
 /// 位置・サイズの決定のみ行い、適用は apply_placements が行う。
 fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
     const GAP: i32 = 8;
-    let Some(output) = state.space.outputs().next().cloned() else {
+    let Some(output) = active_output(state) else {
         return vec![];
     };
     let Some(mode) = output.current_mode() else {
@@ -837,10 +842,7 @@ fn apply_placements(state: &mut NexusState, placements: Vec<js::Placement>, sour
             })
         })
         .collect();
-    let out_wh = state
-        .space
-        .outputs()
-        .next()
+    let out_wh = active_output(state)
         .and_then(|o| o.current_mode())
         .map(|m| (m.size.w, m.size.h))
         .unwrap_or((0, 0));
@@ -889,10 +891,7 @@ fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
     entries.sort_by_key(|(id, _)| *id);
     let wins: Vec<serde_json::Value> = entries.into_iter().map(|(_, v)| v).collect();
     let wins_json = serde_json::to_string(&wins).unwrap_or_else(|_| "[]".into());
-    let out_json = state
-        .space
-        .outputs()
-        .next()
+    let out_json = active_output(state)
         .and_then(|o| o.current_mode())
         .map(|m| format!(r#"{{"w":{},"h":{}}}"#, m.size.w, m.size.h))
         .unwrap_or_else(|| r#"{"w":0,"h":0}"#.into());
@@ -1155,7 +1154,7 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
 
     match event {
         WinitEvent::Resized { size, .. } => {
-            if let Some(output) = state.space.outputs().next().cloned() {
+            if let Some(output) = active_output(state) {
                 let mode = Mode {
                     size,
                     refresh: 60_000,
@@ -1814,7 +1813,10 @@ fn main() -> anyhow::Result<()> {
         // Phase 2.2: レイアウトが必要ならJS (なければ内蔵グリッド) で配置する
         layout_step(&mut state, &mut js);
 
-        let output = state.space.outputs().next().cloned().unwrap();
+        let Some(output) = active_output(&state) else {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        };
         // 描画サスペンド中はプロトコル処理だけ回してスキップ
         if std::time::Instant::now() >= render_suspended_until {
             match render(&mut state, &mut backend, &output) {

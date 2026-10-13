@@ -351,6 +351,20 @@ fn parse_color(value: &str) -> Option<Rgba> {
         "red" => Rgba::rgb(255, 0, 0),
         "green" => Rgba::rgb(0, 200, 0),
         "blue" => Rgba::rgb(0, 120, 255),
+        "yellow" => Rgba::rgb(255, 235, 59),
+        "orange" => Rgba::rgb(255, 152, 0),
+        "pink" => Rgba::rgb(233, 30, 99),
+        "purple" => Rgba::rgb(156, 39, 176),
+        "cyan" | "aqua" => Rgba::rgb(0, 188, 212),
+        "teal" => Rgba::rgb(0, 150, 136),
+        "lime" => Rgba::rgb(139, 195, 74),
+        "brown" => Rgba::rgb(121, 85, 72),
+        "navy" => Rgba::rgb(0, 0, 128),
+        "olive" => Rgba::rgb(128, 128, 0),
+        "maroon" => Rgba::rgb(128, 0, 0),
+        "silver" => Rgba::rgb(192, 192, 192),
+        "gray" | "grey" => Rgba::rgb(128, 128, 128),
+        "magenta" | "fuchsia" => Rgba::rgb(255, 0, 255),
         "transparent" => Rgba(0, 0, 0, 0),
         _ => return None,
     })
@@ -382,6 +396,7 @@ struct CssStyle {
     background: Option<Rgba>,
     color: Rgba,
     font_size: f32,
+    bold: bool,
     border_radius: f32,
     flex_grow: f32,
 }
@@ -404,6 +419,7 @@ impl Default for CssStyle {
             background: None,
             color: Rgba::rgb(232, 236, 248),
             font_size: 14.0,
+            bold: false,
             border_radius: 0.0,
             flex_grow: 0.0,
         }
@@ -430,6 +446,7 @@ fn parse_style_attr(attr: Option<&String>, inherited: &CssStyle, tag: &str) -> C
             "h3" => 18.0,
             _ => inherited.font_size,
         },
+        bold: inherited.bold || matches!(tag, "b" | "strong" | "h1" | "h2" | "h3" | "h4"),
         ..Default::default()
     };
     let Some(attr) = attr else {
@@ -495,6 +512,9 @@ fn parse_style_attr(attr: Option<&String>, inherited: &CssStyle, tag: &str) -> C
             }
             "border-radius" => style.border_radius = parse_px(value).unwrap_or(0.0).max(0.0),
             "flex-grow" => style.flex_grow = value.trim().parse().unwrap_or(0.0),
+            "font-weight" => {
+                style.bold = matches!(value.trim(), "bold" | "700" | "800" | "900");
+            }
             _ => {}
         }
     }
@@ -522,13 +542,14 @@ fn is_transparent_tag(tag: &str) -> bool {
 struct TextMeasure {
     text: String,
     font_size: f32,
+    bold: bool,
 }
 
 #[derive(Debug, Clone)]
 struct PaintBox {
     background: Option<Rgba>,
     border_radius: f32,
-    text: Option<(String, Rgba, f32)>,
+    text: Option<(String, Rgba, f32, bool)>,
 }
 
 pub struct WebUi {
@@ -574,8 +595,13 @@ impl WebUi {
                     match ctx {
                         Some(m) => {
                             let max_w = input.known_dimensions.width;
-                            let (w, h) =
-                                measure_text(&mut fonts.borrow_mut(), &m.text, m.font_size, max_w);
+                            let (w, h) = measure_text(
+                                &mut fonts.borrow_mut(),
+                                &m.text,
+                                m.font_size,
+                                m.bold,
+                                max_w,
+                            );
                             LayoutOutput::from_sizes_and_baselines(
                                 Size { width: w, height: h },
                                 Rect::ZERO,
@@ -653,6 +679,7 @@ impl WebUi {
                             TextMeasure {
                                 text: String::new(),
                                 font_size: inherited.font_size,
+                                bold: inherited.bold,
                             },
                         )
                         .map_err(|e| anyhow::anyhow!("taffy leaf failed: {e:?}"));
@@ -663,6 +690,7 @@ impl WebUi {
                         TextMeasure {
                             text: text.clone(),
                             font_size: inherited.font_size,
+                            bold: inherited.bold,
                         },
                     )
                     .map_err(|e| anyhow::anyhow!("taffy leaf failed: {e:?}"))?;
@@ -671,7 +699,7 @@ impl WebUi {
                     PaintBox {
                         background: None,
                         border_radius: 0.0,
-                        text: Some((text, inherited.color, inherited.font_size)),
+                        text: Some((text, inherited.color, inherited.font_size, inherited.bold)),
                     },
                 );
                 Ok(id)
@@ -690,6 +718,7 @@ impl WebUi {
                             TextMeasure {
                                 text: String::new(),
                                 font_size: inherited.font_size,
+                                bold: inherited.bold,
                             },
                         )
                         .map_err(|e| anyhow::anyhow!("taffy leaf failed: {e:?}"));
@@ -745,7 +774,7 @@ impl WebUi {
                     fill_rounded_rect(pixmap, x, y, w, h, paint.border_radius, bg);
                 }
             }
-            if let Some((text, color, size)) = &paint.text {
+            if let Some((text, color, size, bold)) = &paint.text {
                 if w > 0.0 && h > 0.0 {
                     let mut fonts = self.fonts.borrow_mut();
                     draw_text(
@@ -755,6 +784,7 @@ impl WebUi {
                         text,
                         *color,
                         *size,
+                        *bold,
                         x,
                         y,
                         w,
@@ -829,10 +859,19 @@ fn taffy_style(style: &CssStyle) -> anyhow::Result<taffy::style::Style> {
     Ok(out)
 }
 
+fn attrs_for(bold: bool) -> Attrs<'static> {
+    if bold {
+        Attrs::new().weight(cosmic_text::Weight::BOLD)
+    } else {
+        Attrs::new()
+    }
+}
+
 fn measure_text(
     fonts: &mut FontSystem,
     text: &str,
     font_size: f32,
+    bold: bool,
     max_width: Option<f32>,
 ) -> (f32, f32) {
     if text.is_empty() {
@@ -841,7 +880,7 @@ fn measure_text(
     let metrics = Metrics::new(font_size, font_size * 1.25);
     let mut buffer = Buffer::new(fonts, metrics);
     buffer.set_size(max_width, None);
-    buffer.set_text(text, &Attrs::new(), Shaping::Advanced, None);
+    buffer.set_text(text, &attrs_for(bold), Shaping::Advanced, None);
     buffer.shape_until_scroll(fonts, false);
     let (mut w, mut h) = (0.0f32, 0.0f32);
     for run in buffer.layout_runs() {
@@ -859,6 +898,7 @@ fn draw_text(
     text: &str,
     color: Rgba,
     font_size: f32,
+    bold: bool,
     x: f32,
     y: f32,
     max_w: f32,
@@ -869,7 +909,7 @@ fn draw_text(
     let metrics = Metrics::new(font_size, font_size * 1.25);
     let mut buffer = Buffer::new(fonts, metrics);
     buffer.set_size(Some(max_w.max(1.0)), None);
-    let attrs = Attrs::new();
+    let attrs = attrs_for(bold);
     buffer.set_text(text, &attrs, Shaping::Advanced, None);
     let cosmic = CosmicColor::rgba(color.0, color.1, color.2, color.3);
     let ox = x.round() as i32;
@@ -987,5 +1027,46 @@ fn fill_rounded_rect(
     pb.close();
     if let Some(path) = pb.finish() {
         pixmap.fill_path(&path, &paint, FillRule::Winding, SkTransform::identity(), None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_color, parse_px};
+
+    #[test]
+    fn named_colors_extended() {
+        assert!(parse_color("#ff0000").is_some());
+        assert!(parse_color("orange").is_some());
+        assert!(parse_color("teal").is_some());
+        assert!(parse_color("gray").is_some());
+        assert!(parse_color("grey").is_some());
+        assert!(parse_color("not-a-color").is_none());
+    }
+
+    #[test]
+    fn px_parsing() {
+        assert_eq!(parse_px("12px"), Some(12.0));
+        assert_eq!(parse_px("8"), Some(8.0));
+        assert!(parse_px("abc").is_none());
+    }
+
+    #[test]
+    fn render_produces_visible_pixels() {
+        let mut ui = super::WebUi::new();
+        let html = r#"<div style="width:200px;height:60px;background:#0d1122"><span style="color:#ffffff;font-size:14px">hi</span></div>"#;
+        let pix = ui.render(html, 200, 60).expect("render ok");
+        assert_eq!((pix.width(), pix.height()), (200, 60));
+        let opaque = pix.pixels().iter().filter(|p| p.alpha() > 0).count();
+        assert!(opaque > 100, "expected visible pixels, got {opaque}");
+    }
+
+    #[test]
+    fn render_bold_ok() {
+        let mut ui = super::WebUi::new();
+        let html = r#"<div style="width:200px;height:60px"><b>bold</b></div>"#;
+        let pix = ui.render(html, 200, 60).expect("render ok");
+        let opaque = pix.pixels().iter().filter(|p| p.alpha() > 0).count();
+        assert!(opaque > 0, "bold text should draw something");
     }
 }

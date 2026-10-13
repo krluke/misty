@@ -434,3 +434,40 @@ fn handle_conn(mut stream: TcpStream) {
     }
     let _ = stream.flush();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{origin_allowed, percent_decode, Request};
+
+    fn req_with_origin(origin: Option<&str>) -> Request {
+        let mut headers = std::collections::HashMap::new();
+        if let Some(o) = origin {
+            headers.insert("origin".to_string(), o.to_string());
+        }
+        Request {
+            method: "GET".into(),
+            path: "/api/windows".into(),
+            body: vec![],
+            headers,
+        }
+    }
+
+    #[test]
+    fn percent_decode_basic() {
+        assert_eq!(percent_decode("a%2e%2eb"), "a..b");
+        assert_eq!(percent_decode("hello"), "hello");
+        assert_eq!(percent_decode("%41"), "A");
+    }
+
+    #[test]
+    fn origin_policy() {
+        assert!(origin_allowed(&req_with_origin(None)));
+        assert!(origin_allowed(&req_with_origin(Some(
+            "http://127.0.0.1:3939"
+        ))));
+        assert!(origin_allowed(&req_with_origin(Some("http://localhost:3000"))));
+        assert!(!origin_allowed(&req_with_origin(Some(
+            "https://evil.example.com"
+        ))));
+    }
+}

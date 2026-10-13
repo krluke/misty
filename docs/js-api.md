@@ -129,10 +129,11 @@ Nexus.configure({ overlay: false }); // HTMLオーバーレイ非描画
 ## Nexus.setOverlay(html)
 
 オーバーレイHTML差し替え。空文字で内蔵既定に戻す。
-内蔵レンダラの対応サブセット: div/span/p/button/h1-h4、
+内蔵レンダラの対応サブセット: div/span/p/button/h1-h4/b/strong、
 display(flex/block/none)、flex-direction、justify-content、align-items、
-gap、padding、margin、width/height(px/%)、background(-color)、color、
-font-size、border-radius、flex-grow。
+gap、padding、margin、width/height(px/%)、background(-color)、color
+(16基本色+orange/purple/teal等拡張)、font-size、font-weight(bold/700-900)、
+border-radius、flex-grow。
 
 ## Nexus.setKeybinds(table)
 

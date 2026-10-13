@@ -263,8 +263,11 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 - [ ] Medium: テキスト描画がピクセル毎ループ (`src/webui.rs`) → マスクblit化
 - [x] Medium: 接続毎スレッド無制限 (`src/bridge.rs`) → 同時64上限済み
 - [x] Medium: primary-selectionフォーカス未追従 (`src/main.rs`) → `set_primary_focus`追加済み
+- [x] Low: 単一出力ヘルパー化 (`active_output`集約。マルチモニタは将来)
+- [x] Low: CSSサブセット拡充 (拡張色16+・`font-weight:bold`・`b/strong`対応+単体テスト)
+- [x] Low: CIテスト追加 (`webui`描画・`bridge` percent-decode/Originの`cargo test`)
+- [x] Low: flake pin (`flake.lock`コミット済みで再現性確保。`nixos-unstable`追従+lock運用)
 - [x] Low(一部): レイアウト入力拡充・`LICENSE`追加・`RUST_LOG`対応済み
-- [ ] Low(残り): 単一出力決め打ち・CSSサブセット暗黙・e2eのみ実機依存・flake非pin
 
 ### JS設定ファイルの詳細 (Phase 2.2)
 
