@@ -31,6 +31,7 @@
             wayland-protocols
             wayland-scanner
             libxkbcommon
+            fontconfig # cosmic-textのシステムフォント検出用
             libGL
             libglvnd       # EGL/GLヘッダ (use_system_lib用)
             mesa          # libEGL / libGLESv2 / GBM
@@ -63,6 +64,7 @@
               pkgs.libinput
               pkgs.pixman
               pkgs.vulkan-loader
+              pkgs.fontconfig
             ]}"
             echo "=== Nexus Compositor devShell ==="
             echo "  rustc $(rustc --version 2>/dev/null || echo missing)"

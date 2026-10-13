@@ -19,12 +19,13 @@ use std::{
 mod js;
 mod cursor;
 mod bridge;
+mod webui;
 
 use smithay::{
     backend::{
-        allocator::dmabuf::Dmabuf,
+        allocator::{Fourcc, dmabuf::Dmabuf},
         renderer::{
-            ImportDma, ImportEgl,
+            ImportDma, ImportEgl, ImportMem,
             element::{
                 AsRenderElements, Element, Kind, RenderElement,
                 surface::WaylandSurfaceRenderElement,
@@ -130,11 +131,16 @@ impl NexusRenderElement {
 struct RenderFlags {
     /// クライアントカーソル面を描画する。falseなら親カーソルを表示する。
     draw_cursor: bool,
+    /// 内蔵HTMLオーバーレイを描画する。
+    draw_overlay: bool,
 }
 
 impl RenderFlags {
     fn enabled() -> Self {
-        Self { draw_cursor: true }
+        Self {
+            draw_cursor: true,
+            draw_overlay: true,
+        }
     }
 }
 
@@ -142,6 +148,7 @@ impl RenderFlags {
 #[derive(Debug, Default, serde::Deserialize)]
 struct RenderConfigJson {
     cursor: Option<bool>,
+    overlay: Option<bool>,
 }
 
 struct NexusState {
@@ -221,6 +228,13 @@ struct NexusState {
     commits: u64,
     /// 診断用: 前回の (windows, elements, commits)
     last_frame_stats: Option<(usize, usize, u64)>,
+    /// 内蔵HTMLオーバーレイのレンダラ
+    webui: webui::WebUi,
+    /// オーバーレイのGPUテクスチャ (dirty時に再生成)
+    overlay_tex: Option<GlesTexture>,
+    overlay_tex_size: (i32, i32),
+    overlay_dirty: bool,
+    overlay_frame: u64,
     running: Arc<AtomicBool>,
     #[allow(dead_code)]
     socket_name: OsString,
@@ -310,6 +324,11 @@ impl NexusState {
             cursor_theme: cursor::CursorThemeCache::new(),
             commits: 0,
             last_frame_stats: None,
+            webui: webui::WebUi::new(),
+            overlay_tex: None,
+            overlay_tex_size: (0, 0),
+            overlay_dirty: true,
+            overlay_frame: 0,
             running: Arc::new(AtomicBool::new(true)),
             socket_name: OsString::new(),
         }
@@ -388,6 +407,7 @@ impl XdgShellHandler for NexusState {
             .map_element(window.clone(), Point::<i32, Logical>::from((100, 100)), false);
         tracing::info!("new toplevel mapped");
         self.layout_dirty = true;
+        self.overlay_dirty = true;
         // JSブリッジに通知するためIDを採番
         let wid = self.next_window_id;
         self.next_window_id += 1;
@@ -474,6 +494,7 @@ impl XdgShellHandler for NexusState {
             tracing::info!("toplevel destroyed, unmapped");
         }
         self.layout_dirty = true;
+        self.overlay_dirty = true;
     }
 
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
@@ -791,6 +812,25 @@ fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
     apply_placements(state, placements.0, placements.1);
 }
 
+/// 内蔵HTMLオーバーレイのHTMLを組み立てる (v1: タスクバー風バー)。
+/// ルートは出力サイズのpx指定が必須 (%は親不定のため潰れる)。
+fn overlay_html(window_count: usize, viewport_w: i32, viewport_h: i32) -> String {
+    format!(
+        r#"<div style="display:flex;flex-direction:column;justify-content:flex-end;width:{viewport_w}px;height:{viewport_h}px"><div style="display:flex;flex-direction:row;align-items:center;gap:10px;margin:12px;padding:8px 14px;background:#0d1122dd;border-radius:14px;color:#e8ecf8;font-size:14px"><span>⬢ Nexus</span><span>{window_count} window(s)</span><span>{}</span></div></div>"#,
+        current_jst_hhmm()
+    )
+}
+
+/// 時刻表示用 (JST固定。日本にDSTなし)。
+fn current_jst_hhmm() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let jst = (secs + 9 * 3600) % 86400;
+    format!("{:02}:{:02}", jst / 3600, (jst % 3600) / 60)
+}
+
 /// WAYLAND_DISPLAYを差してクライアントを起動する (Super+T / Super+Enter用)。
 fn spawn_client(state: &NexusState, cmd: &str) {
     match std::process::Command::new(cmd)
@@ -842,9 +882,14 @@ fn apply_render_config(state: &mut NexusState, json: &str) {
             if let Some(draw_cursor) = cfg.cursor {
                 state.render_flags.draw_cursor = draw_cursor;
             }
+            if let Some(draw_overlay) = cfg.overlay {
+                state.render_flags.draw_overlay = draw_overlay;
+                state.overlay_dirty = true;
+            }
             tracing::info!(
-                "render config applied: draw_cursor={}",
-                state.render_flags.draw_cursor
+                "render config applied: draw_cursor={} draw_overlay={}",
+                state.render_flags.draw_cursor,
+                state.render_flags.draw_overlay
             );
         }
         Err(e) => tracing::warn!("render config: invalid JSON, ignored: {e}"),
@@ -887,6 +932,7 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
             }
             // 出力サイズが変わったので次回レイアウトし直す
             state.layout_dirty = true;
+            state.overlay_dirty = true;
         }
         WinitEvent::Input(event) => match event {
             InputEvent::Keyboard { event, .. } => {
@@ -1103,6 +1149,29 @@ fn render(
         }
     }
 
+    // 内蔵HTMLオーバーレイ: dirty時・60フレーム毎 (時計更新)・初回に再生成する
+    state.overlay_frame += 1;
+    let mut new_overlay: Option<tiny_skia::Pixmap> = None;
+    if state.render_flags.draw_overlay
+        && (state.overlay_dirty
+            || state.overlay_tex.is_none()
+            || state.overlay_frame.is_multiple_of(60))
+    {
+        let html = overlay_html(
+            state.space.elements().count(),
+            size.w,
+            size.h,
+        );
+        match state
+            .webui
+            .render(&html, size.w as u32, size.h as u32)
+        {
+            Ok(pixmap) => new_overlay = Some(pixmap),
+            Err(e) => tracing::warn!("overlay render failed: {e:?}"),
+        }
+        state.overlay_dirty = false;
+    }
+
     {
         let (renderer, mut framebuffer) = backend
             .bind()
@@ -1168,6 +1237,19 @@ fn render(
             );
         }
 
+        // 内蔵HTMLオーバーレイのテクスチャ化 (frame生成前にimportを済ませる)
+        if let Some(pixmap) = new_overlay {
+            let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
+            match renderer.import_memory(pixmap.data(), Fourcc::Abgr8888, (pw, ph).into(), false)
+            {
+                Ok(tex) => {
+                    state.overlay_tex = Some(tex);
+                    state.overlay_tex_size = (pw, ph);
+                }
+                Err(e) => tracing::warn!("overlay texture import failed: {e:?}"),
+            }
+        }
+
         let mut frame = renderer
             .render(&mut framebuffer, size, transform)
             .map_err(|e| RenderError::Other(anyhow::anyhow!("render start: {e:?}")))?;
@@ -1180,6 +1262,27 @@ fn render(
         for elem in elements.iter() {
             elem.draw(&mut frame, full)
                 .map_err(|e| RenderError::Other(anyhow::anyhow!("draw: {e:?}")))?;
+        }
+
+        // 内蔵HTMLオーバーレイ (ウィンドウの上・カーソルの下)
+        if state.render_flags.draw_overlay {
+            if let Some(tex) = state.overlay_tex.as_ref() {
+                frame
+                    .render_texture_at(
+                        tex,
+                        (0, 0).into(),
+                        1,
+                        scale,
+                        Transform::Normal,
+                        &[full],
+                        &[],
+                        1.0,
+                    )
+                    .map_err(|e| RenderError::Other(anyhow::anyhow!("overlay draw: {e:?}")))?;
+            }
+        } else {
+            // 無効化中は古いテクスチャを破棄する
+            state.overlay_tex = None;
         }
 
         // finish()の返すSyncPointは単一バックエンドでは不要なので破棄する
@@ -1307,6 +1410,27 @@ fn main() -> anyhow::Result<()> {
     );
     tracing::info!("zwp_linux_dmabuf_v1 advertised");
     state.dmabuf_global = Some(dmabuf_global);
+
+    // UIテスト用: NEXUS_UI_TEST=1 で内蔵HTMLレンダラの出力をPNG保存する
+    // (compositorはそのまま起動する)
+    if std::env::var_os("NEXUS_UI_TEST").is_some() {
+        let size = backend.window_size();
+        let mut webui = webui::WebUi::new();
+        let html = overlay_html(2, size.w, size.h);
+        match webui.render(&html, size.w as u32, size.h as u32) {
+            Ok(pixmap) => match pixmap.encode_png() {
+                Ok(png) => match std::fs::write("/tmp/nexus-ui-test.png", &png) {
+                    Ok(()) => tracing::info!(
+                        "UI test PNG written to /tmp/nexus-ui-test.png ({} bytes)",
+                        png.len()
+                    ),
+                    Err(e) => tracing::warn!("UI test PNG write failed: {e}"),
+                },
+                Err(e) => tracing::warn!("UI test PNG encode failed: {e:?}"),
+            },
+            Err(e) => tracing::warn!("UI test render failed: {e:?}"),
+        }
+    }
 
     event_loop.handle().insert_source(socket, |stream, _, s| {
         s.display_handle

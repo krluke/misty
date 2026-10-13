@@ -201,6 +201,16 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
   - 検証: wayland-infoで26グローバル、foot警告 0件、回帰OK
 
 - [ ] Phase 3: Web UI (タスクバー等の実制作)
+- [x] Phase 3.1: 内蔵HTMLレンダラ + オーバーレイ合成 (本丸の第一歩)
+  - `src/webui.rs`: html5everパース → Taffyレイアウト → tiny-skia描画
+    (+cosmic-textテキスト)。Chromium級ではなくサブセット実装
+  - 対応: div/span/p/button/h1-h4、display(flex/block/none)、flex-direction、
+    justify-content、align-items、gap、padding、margin、width/height(px/%)、
+    background(-color)、color、font-size、border-radius、flex-grow
+  - 透過PixmapをGLESテクスチャ化し、ウィンドウ上・カーソル下に合成。
+    再生成はdirty時＋約1秒毎 (時計更新)。`Nexus.configure({overlay})` でON/OFF
+  - 検証: `NEXUS_UI_TEST=1` でPNG出力→目視 (タスクバー描画を確認)。
+    GL上の色合い・実画面表示は実機で要確認
 - [ ] Phase 4: アニメーション・GLSLエフェクト
 - [ ] Phase 5: 実機NixOSデプロイ (DRM/udev/libseatバックエンド追加)
 
