@@ -53,6 +53,7 @@ struct Request {
     method: String,
     path: String,
     body: Vec<u8>,
+    headers: std::collections::HashMap<String, String>,
 }
 
 fn read_request(stream: &TcpStream) -> Option<Request> {
@@ -64,6 +65,7 @@ fn read_request(stream: &TcpStream) -> Option<Request> {
     let method = parts.next()?.to_string();
     let path = parts.next()?.to_string();
     let mut content_length = 0usize;
+    let mut headers = std::collections::HashMap::new();
     loop {
         let mut line = String::new();
         reader.read_line(&mut line).ok()?;
@@ -71,10 +73,12 @@ fn read_request(stream: &TcpStream) -> Option<Request> {
         if line.is_empty() {
             break;
         }
-        if let Some(v) = line.strip_prefix("Content-Length:") {
-            content_length = v.trim().parse().unwrap_or(0);
-        } else if let Some(v) = line.strip_prefix("content-length:") {
-            content_length = v.trim().parse().unwrap_or(0);
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            if key == "content-length" {
+                content_length = v.trim().parse().unwrap_or(0);
+            }
+            headers.insert(key, v.trim().to_string());
         }
     }
     let mut body = vec![0u8; content_length.min(1 << 20)];
@@ -85,29 +89,87 @@ fn read_request(stream: &TcpStream) -> Option<Request> {
         method,
         path,
         body,
+        headers,
     })
 }
 
-fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) {
+/// `NEXUS_BRIDGE_TOKEN` が設定されている場合のみ要求する共有シークレット。
+fn bridge_token() -> Option<String> {
+    std::env::var("NEXUS_BRIDGE_TOKEN")
+        .ok()
+        .filter(|s| !s.is_empty())
+}
+
+/// Originヘッダがローカル由来か。ヘッダ無し (curl等) は許可する。
+fn origin_allowed(req: &Request) -> bool {
+    let Some(origin) = req.headers.get("origin") else {
+        return true;
+    };
+    origin.contains("127.0.0.1")
+        || origin.contains("localhost")
+        || origin.contains("[::1]")
+}
+
+/// CORS応答用: 許可できるOriginのみエコーする (ワイルドカード`*`は返さない)。
+fn cors_origin_value(req: &Request) -> Option<String> {
+    let origin = req.headers.get("origin")?;
+    if origin_allowed(req) {
+        Some(origin.clone())
+    } else {
+        None
+    }
+}
+
+fn respond_with_cors(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+    cors_origin: Option<&str>,
+) {
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-    let header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nConnection: close\r\n\r\n",
+    let mut header = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nVary: Origin\r\nConnection: close\r\n",
         body.len()
     );
+    if let Some(o) = cors_origin {
+        header.push_str(&format!("Access-Control-Allow-Origin: {o}\r\n"));
+    }
+    header.push_str("\r\n");
     let _ = stream.write_all(header.as_bytes());
     let _ = stream.write_all(body);
 }
 
-fn respond_json(stream: &mut TcpStream, body: String) {
-    respond(stream, "200 OK", "application/json", body.as_bytes());
+fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) {
+    respond_with_cors(stream, status, content_type, body, None);
 }
 
-fn ok_json(stream: &mut TcpStream) {
-    respond_json(stream, r#"{"ok":true}"#.into());
+fn respond_json(stream: &mut TcpStream, cors: Option<&str>, body: String) {
+    respond_with_cors(stream, "200 OK", "application/json", body.as_bytes(), cors);
 }
 
-fn err_json(stream: &mut TcpStream) {
-    respond(stream, "400 Bad Request", "application/json", br#"{"ok":false}"#);
+fn ok_json(stream: &mut TcpStream, cors: Option<&str>) {
+    respond_json(stream, cors, r#"{"ok":true}"#.into());
+}
+
+fn err_json(stream: &mut TcpStream, cors: Option<&str>) {
+    respond_with_cors(
+        stream,
+        "400 Bad Request",
+        "application/json",
+        br#"{"ok":false}"#,
+        cors,
+    );
+}
+
+fn forbidden(stream: &mut TcpStream, cors: Option<&str>) {
+    respond_with_cors(
+        stream,
+        "403 Forbidden",
+        "application/json",
+        br#"{"ok":false,"error":"forbidden"}"#,
+        cors,
+    );
 }
 
 fn body_json(body: &[u8]) -> serde_json::Value {
@@ -132,23 +194,77 @@ fn mime_for(path: &str) -> &'static str {
     }
 }
 
+/// `%2e`等のエンコード回避用に最小限のpercent-decodeを行う。
+fn percent_decode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut bytes = s.as_bytes().iter().peekable();
+    while let Some(&b) = bytes.next() {
+        if b == b'%' {
+            let hi = bytes.next().copied().unwrap_or(b'%');
+            let lo = bytes.next().copied().unwrap_or(b'%');
+            let hex = |c: u8| (c as char).to_digit(16);
+            match (hex(hi), hex(lo)) {
+                (Some(h), Some(l)) => out.push(((h * 16 + l) as u8) as char),
+                _ => {
+                    out.push('%');
+                    out.push(hi as char);
+                    out.push(lo as char);
+                }
+            }
+        } else {
+            out.push(b as char);
+        }
+    }
+    out
+}
+
 fn serve_ui(stream: &mut TcpStream, path: &str) {
     let rel = path.strip_prefix("/ui/").unwrap_or("");
-    // パストラバーサル防止
-    if rel.contains("..") || rel.starts_with('/') || rel.is_empty() {
+    let rel = percent_decode(rel);
+    // パストラバーサル防止: 空・絶対・親参照・バックスラッシュを拒否し、
+    // 最後にcanonicalizeで ./samples 配下かを検証する。
+    if rel.is_empty()
+        || rel.starts_with('/')
+        || rel.starts_with('\\')
+        || rel.contains("..")
+        || rel.contains('\\')
+        || rel.contains('\0')
+    {
         respond(stream, "404 Not Found", "text/plain", b"not found");
         return;
     }
-    let fs_path = std::path::Path::new("./samples").join(rel);
-    match std::fs::read(&fs_path) {
-        Ok(data) => respond(stream, "200 OK", mime_for(rel), &data),
+    let base = match std::path::Path::new("./samples").canonicalize() {
+        Ok(p) => p,
+        Err(_) => {
+            respond(stream, "404 Not Found", "text/plain", b"not found");
+            return;
+        }
+    };
+    let fs_path = base.join(&rel);
+    let canonical = match fs_path.canonicalize() {
+        Ok(p) => p,
+        Err(_) => {
+            respond(stream, "404 Not Found", "text/plain", b"not found");
+            return;
+        }
+    };
+    if !canonical.starts_with(&base) {
+        respond(stream, "404 Not Found", "text/plain", b"not found");
+        return;
+    }
+    match std::fs::read(&canonical) {
+        Ok(data) => respond(stream, "200 OK", mime_for(&rel), &data),
         Err(_) => respond(stream, "404 Not Found", "text/plain", b"not found"),
     }
 }
 
-fn serve_sse(stream: &mut TcpStream) {
+fn serve_sse(stream: &mut TcpStream, cors_origin: Option<&str>) {
     let rx = js::register_sse();
-    let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n";
+    let mut header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n".to_string();
+    if let Some(o) = cors_origin {
+        header.push_str(&format!("Access-Control-Allow-Origin: {o}\r\n"));
+    }
+    header.push_str("\r\n");
     if stream
         .set_write_timeout(Some(Duration::from_secs(20)))
         .is_err()
@@ -194,77 +310,114 @@ fn handle_conn(mut stream: TcpStream) {
     if req.path != "/events" {
         tracing::debug!("bridge {} {}", req.method, req.path);
     }
+    let cors = cors_origin_value(&req);
+    // 外部サイトからのCSRF/fetchを拒否 (Origin付きで非ローカルは403)
+    if !origin_allowed(&req) {
+        tracing::warn!("bridge forbidden cross-origin: {:?}", req.headers.get("origin"));
+        forbidden(&mut stream, None);
+        return;
+    }
+    // トークン設定時は全APIにBearer認証を要求 (curl等のOrigin無しも対象)
+    if let Some(token) = bridge_token() {
+        let ok = req
+            .headers
+            .get("authorization")
+            .map(|v| v == &format!("Bearer {token}"))
+            .unwrap_or(false);
+        if !ok {
+            forbidden(&mut stream, cors.as_deref());
+            return;
+        }
+    }
     match (req.method.as_str(), req.path.as_str()) {
-        ("OPTIONS", _) => respond(&mut stream, "204 No Content", "text/plain", b""),
-        ("GET", "/api/windows") => respond_json(&mut stream, js::snapshot_windows_json()),
-        ("GET", "/api/output") => respond_json(&mut stream, js::snapshot_output_json()),
-        ("GET", "/api/version") => respond_json(&mut stream, js::version_json()),
-        ("GET", "/api/capabilities") => respond_json(&mut stream, js::capabilities_json()),
-        ("GET", "/api/apps") => respond_json(&mut stream, js::apps_json()),
-        ("GET", "/api/theme") => respond_json(&mut stream, js::theme_json()),
-        ("GET", "/api/stats/cpu") => respond_json(&mut stream, js::stats_cpu_json()),
-        ("GET", "/api/stats/memory") => respond_json(&mut stream, js::stats_memory_json()),
-        ("GET", "/events") => serve_sse(&mut stream),
+        ("OPTIONS", _) => {
+            respond_with_cors(&mut stream, "204 No Content", "text/plain", b"", cors.as_deref())
+        }
+        ("GET", "/api/windows") => {
+            respond_json(&mut stream, cors.as_deref(), js::snapshot_windows_json())
+        }
+        ("GET", "/api/output") => {
+            respond_json(&mut stream, cors.as_deref(), js::snapshot_output_json())
+        }
+        ("GET", "/api/version") => respond_json(&mut stream, cors.as_deref(), js::version_json()),
+        ("GET", "/api/capabilities") => {
+            respond_json(&mut stream, cors.as_deref(), js::capabilities_json())
+        }
+        ("GET", "/api/apps") => respond_json(&mut stream, cors.as_deref(), js::apps_json()),
+        ("GET", "/api/theme") => respond_json(&mut stream, cors.as_deref(), js::theme_json()),
+        ("GET", "/api/stats/cpu") => {
+            respond_json(&mut stream, cors.as_deref(), js::stats_cpu_json())
+        }
+        ("GET", "/api/stats/memory") => {
+            respond_json(&mut stream, cors.as_deref(), js::stats_memory_json())
+        }
+        ("GET", "/events") => serve_sse(&mut stream, cors.as_deref()),
         ("GET", path) if path.starts_with("/ui/") => serve_ui(&mut stream, path),
         ("POST", "/api/spawn") => {
             match body_json(&req.body).get("cmd").and_then(|v| v.as_str()) {
                 Some(cmd) if !cmd.is_empty() => {
                     js::push_request(JsRequest::Spawn(cmd.to_string()));
-                    ok_json(&mut stream);
+                    ok_json(&mut stream, cors.as_deref());
                 }
-                _ => err_json(&mut stream),
+                _ => err_json(&mut stream, cors.as_deref()),
             }
         }
         ("POST", "/api/focus") => {
             match body_json(&req.body).get("id").and_then(|v| v.as_u64()) {
                 Some(id) => {
                     js::push_request(JsRequest::Focus(id as u32));
-                    ok_json(&mut stream);
+                    ok_json(&mut stream, cors.as_deref());
                 }
-                _ => err_json(&mut stream),
+                _ => err_json(&mut stream, cors.as_deref()),
             }
         }
         ("POST", "/api/close") => {
             js::push_request(JsRequest::CloseActive);
-            ok_json(&mut stream);
+            ok_json(&mut stream, cors.as_deref());
         }
         ("POST", "/api/launch") => {
             match body_json(&req.body).get("id").and_then(|v| v.as_str()) {
                 Some(id) if !id.is_empty() => {
                     js::push_request(JsRequest::Launch(id.to_string()));
-                    ok_json(&mut stream);
+                    ok_json(&mut stream, cors.as_deref());
                 }
-                _ => err_json(&mut stream),
+                _ => err_json(&mut stream, cors.as_deref()),
             }
         }
         ("POST", "/api/keybinds") => {
             let raw = String::from_utf8_lossy(&req.body).into_owned();
             if serde_json::from_str::<serde_json::Value>(&raw).is_ok() {
                 js::push_request(JsRequest::Keybinds(raw));
-                ok_json(&mut stream);
+                ok_json(&mut stream, cors.as_deref());
             } else {
-                err_json(&mut stream);
+                err_json(&mut stream, cors.as_deref());
             }
         }
         ("POST", "/api/overlay") => {
             match body_json(&req.body).get("html").and_then(|v| v.as_str()) {
                 Some(html) => {
                     js::push_request(JsRequest::Overlay(html.to_string()));
-                    ok_json(&mut stream);
+                    ok_json(&mut stream, cors.as_deref());
                 }
-                _ => err_json(&mut stream),
+                _ => err_json(&mut stream, cors.as_deref()),
             }
         }
         ("POST", "/api/configure") => {
             let raw = String::from_utf8_lossy(&req.body).into_owned();
             if serde_json::from_str::<serde_json::Value>(&raw).is_ok() {
                 js::push_request(JsRequest::Configure(raw));
-                ok_json(&mut stream);
+                ok_json(&mut stream, cors.as_deref());
             } else {
-                err_json(&mut stream);
+                err_json(&mut stream, cors.as_deref());
             }
         }
-        _ => respond(&mut stream, "404 Not Found", "text/plain", b"not found"),
+        _ => respond_with_cors(
+            &mut stream,
+            "404 Not Found",
+            "text/plain",
+            b"not found",
+            cors.as_deref(),
+        ),
     }
     let _ = stream.flush();
 }

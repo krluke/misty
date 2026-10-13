@@ -57,19 +57,23 @@ impl CursorThemeCache {
     }
 
     /// 名前付きカーソルtextureを解決/生成する。
+    /// GPU import失敗時は`None`を返し、呼び出し側はカーソル描画を skip する
+    /// (従来の`expect`panicを避ける)。
     pub fn get_or_load(
         &mut self,
         renderer: &mut GlesRenderer,
         icon: &str,
         scale: u32,
-    ) -> (&TextureBuffer<GlesTexture>, Point<i32, Physical>) {
+    ) -> Option<(&TextureBuffer<GlesTexture>, Point<i32, Physical>)> {
         let key = format!("{icon}:{scale}");
         if !self.textures.contains_key(&key) {
-            let data = self.load_icon(renderer, icon, scale);
+            let Some(data) = self.load_icon(renderer, icon, scale) else {
+                return None;
+            };
             self.textures.insert(key.clone(), data);
         }
-        let (buffer, hotspot) = self.textures.get(&key).unwrap();
-        (buffer, *hotspot)
+        let (buffer, hotspot) = self.textures.get(&key)?;
+        Some((buffer, *hotspot))
     }
 
     fn load_icon(
@@ -77,7 +81,7 @@ impl CursorThemeCache {
         renderer: &mut GlesRenderer,
         icon: &str,
         scale: u32,
-    ) -> (TextureBuffer<GlesTexture>, Point<i32, Physical>) {
+    ) -> Option<(TextureBuffer<GlesTexture>, Point<i32, Physical>)> {
         let theme = CursorTheme::load(
             &std::env::var("XCURSOR_THEME").unwrap_or_else(|_| "default".into()),
         );
@@ -106,15 +110,19 @@ impl CursorThemeCache {
             None => fallback_cursor(),
         };
 
-        // メモリ画像をテクスチャとして取り込む
-        let texture = renderer
-            .import_memory(
-                &rgba,
-                Fourcc::Abgr8888,
-                Size::<i32, BufferCoord>::from((w, h)),
-                false,
-            )
-            .expect("cursor texture import failed");
+        // メモリ画像をテクスチャとして取り込む (失敗時は描画skipのためNone)
+        let texture = match renderer.import_memory(
+            &rgba,
+            Fourcc::Abgr8888,
+            Size::<i32, BufferCoord>::from((w, h)),
+            false,
+        ) {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::warn!("cursor texture import failed, skipping cursor: {e:?}");
+                return None;
+            }
+        };
         let buffer = TextureBuffer::from_texture(
             renderer,
             texture,
@@ -122,7 +130,7 @@ impl CursorThemeCache {
             Transform::Normal,
             None,
         );
-        (buffer, (xhot, yhot).into())
+        Some((buffer, (xhot, yhot).into()))
     }
 }
 

@@ -888,17 +888,15 @@ fn current_jst_hhmm() -> String {
 }
 
 /// WAYLAND_DISPLAYを差してクライアントを起動する (Super+T / Super+Enter用)。
+/// `Nexus.spawn` / `spawn:`キーバインド用。引数付き (`"foot -e sh"`) に対応するため
+/// シェルを経由せず`split_argv`で分割して起動する。
 fn spawn_client(state: &NexusState, cmd: &str) {
-    match std::process::Command::new(cmd)
-        .env("WAYLAND_DISPLAY", &state.socket_name)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    {
-        Ok(_) => tracing::info!("spawned {cmd}"),
-        Err(e) => tracing::warn!("spawn {cmd} failed: {e}"),
+    let argv = crate::js::split_argv(cmd);
+    if argv.is_empty() {
+        tracing::warn!("spawn: empty command");
+        return;
     }
+    spawn_argv(state, &argv);
 }
 
 /// argv指定で起動する (apps.launch用シェル不経由)。
@@ -1211,10 +1209,15 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                         |_, _, _| FilterResult::Forward,
                     );
                 }
-                // Esc (XKB keycode 9) で終了
-                if event.state() == KeyState::Pressed && event.key_code().raw() == KEY_ESC {
-                    tracing::info!("Escape pressed, shutting down");
+                // 終了は Super+Esc / Ctrl+Alt+Esc のみ (単押しEscはクライアントに転送)。
+                // 単押しで落とすと編集中のvim等が巻き添えになるため。
+                if event.state() == KeyState::Pressed
+                    && event.key_code().raw() == KEY_ESC
+                    && hotkey_mod
+                {
+                    tracing::info!("quit hotkey (Esc + modifier), shutting down");
                     state.running.store(false, Ordering::SeqCst);
+                    return;
                 }
             }
             InputEvent::PointerMotionAbsolute { event, .. } => {
@@ -1408,19 +1411,21 @@ fn render(
             }
             Some(CursorDraw::Named(icon, pos)) => {
                 let scale_u32 = output.current_scale().integer_scale().max(1) as u32;
-                let (buffer, hotspot) =
-                    state.cursor_theme.get_or_load(renderer, icon.name(), scale_u32);
-                let pos = *pos - hotspot;
-                elements.push(NexusRenderElement::Cursor(
-                    TextureRenderElement::from_texture_buffer(
-                        pos.to_f64(),
-                        buffer,
-                        None,
-                        None,
-                        None,
-                        Kind::Cursor,
-                    ),
-                ));
+                if let Some((buffer, hotspot)) =
+                    state.cursor_theme.get_or_load(renderer, icon.name(), scale_u32)
+                {
+                    let pos = *pos - hotspot;
+                    elements.push(NexusRenderElement::Cursor(
+                        TextureRenderElement::from_texture_buffer(
+                            pos.to_f64(),
+                            buffer,
+                            None,
+                            None,
+                            None,
+                            Kind::Cursor,
+                        ),
+                    ));
+                }
             }
             None => {}
         }

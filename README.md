@@ -36,7 +36,7 @@ WAYLAND_DISPLAY=wayland-nexus-0 foot
 | Super+Q / Ctrl+Alt+Q | 操作中ウィンドウを閉じる |
 | Super+J/K / Ctrl+Alt+J/K | フォーカスを次 / 前へ巡回 |
 | Super+R / Ctrl+Alt+R | JS設定ファイルを再読み込み |
-| Esc | コンポジタ終了 |
+| Super+Esc / Ctrl+Alt+Esc | コンポジタ終了 (単押しEscはクライアントに転送) |
 
 > ネスト実行時は親コンポジタ (niri等) がSuper系を横取りするため、
 > Nexusウィンドウにフォーカスを当てて **Ctrl+Alt+?** を使う。
@@ -114,7 +114,8 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
   同期返却＋SSE受信で更新する (stale-while-revalidate)
 - API: `GET /api/windows /api/output /events(SSE) /ui/<path>`、
   `POST /api/spawn /api/focus /api/close /api/configure`
-- 127.0.0.1のみ・認証なし (ローカル開発用と割り切る)
+- 127.0.0.1のみ。`NEXUS_BRIDGE_TOKEN`設定時は全APIに`Authorization: Bearer <token>`必須。
+  外部Originからのリクエストは403。CORSはローカルOriginのみエコー (ワイルドカードなし)
 
 ## 動作確認
 
@@ -242,6 +243,26 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 ### 既知の不足 (footが警告する未実装protocol)
 
 - なし (警告0件まで解消)
+
+### 修正箇所・改善点リスト (2026-10-13レビュー)
+
+優先度Highから着手。詳細は各ソースのコメント・ログを参照。
+
+- [x] High: `Esc`単押しで即終了する (`src/main.rs`) → Super/Ctrl+Alt+Escのみ終了に変更済み
+- [x] High: HTTPブリッジがCORS `*` + 認証なしで任意コマンド実行可 (`src/bridge.rs`) → Origin検査・CORS縮小・`NEXUS_BRIDGE_TOKEN`導入済み
+- [x] High: カーソルtexture import失敗で`expect`panic (`src/cursor.rs`) → 失敗時は描画スキップに変更済み
+- [x] High: `/ui/`配信のパストラバーサル検査が`..`文字列のみ (`src/bridge.rs`) → percent-decode+canonicalize検証済み
+- [x] High: `spawn`が引数付きコマンドを起動できない (`src/main.rs`) → `split_argv`分割に変更済み
+- [x] High: 設定リロード時に`__nexus_on_layout`が残留する (`src/js.rs`/`src/boot.js`) → リセット時に削除済み
+- [x] High: popup描画の確認 → `Window::render_elements`がpopupを包含することを確認済み (smithay 0.7 `window.rs`)。対応不要
+- [ ] Medium: 常時フル再描画+ビジーループ (`src/main.rs`) → damage追跡・frame駆動化
+- [ ] Medium: オーバーレイを約1秒毎に無条件再生成 (`src/main.rs`) → HTMLハッシュ比較・間隔設定
+- [ ] Medium: レイアウト毎に`send_configure`+`/proc`再読み (`src/main.rs`) → `pid/cmd`キャッシュ・差分時のみconfigure
+- [ ] Medium: `scan_apps()`が毎回FS走査 (`src/js.rs`) → mtimeキャッシュ
+- [ ] Medium: テキスト描画がピクセル毎ループ (`src/webui.rs`) → マスクblit化
+- [ ] Medium: 接続毎スレッド無制限 (`src/bridge.rs`) → 上限・サイズ上限整理
+- [ ] Medium: primary-selectionフォーカス未追従 (`src/main.rs`) → `set_primary_focus`追加
+- [ ] Low: 単一出力決め打ち・レイアウト入力`[{id}]`のみ・CSSサブセット暗黙・e2eのみ実機依存・flake非pin・`LICENSE`欠落・`RUST_LOG`未対応
 
 ### JS設定ファイルの詳細 (Phase 2.2)
 

@@ -128,8 +128,14 @@
 
   // 設定リロード時に購読を作り直すためのリセット
   // (設定ファイル側のon()登録はこの後に再実行される)
+  // レイアウト関数も削除し、旧設定の残留を防ぐ (未定義時はRustグリッドにフォールバック)
   globalThis.__nexus_reset_handlers = () => {
     for (const k of Object.keys(handlers)) delete handlers[k];
+    try {
+      delete globalThis.__nexus_on_layout;
+    } catch (_) {
+      globalThis.__nexus_on_layout = undefined;
+    }
   };
 
   // Rust側からのレイアウト要求を受け、設定の__nexus_on_layoutがあれば
