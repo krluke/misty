@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nexus Taskbar (sample)</title>
+  <link rel="stylesheet" href="taskbar.css" />
+</head>
+<body>
+  <!-- プレビュー用の壁紙。compositor内では合成済みデスクトップが背景になる -->
+  <div class="wallpaper"></div>
+
+  <header id="taskbar">
+    <button id="launcher-btn" title="Launcher">⬢</button>
+    <div id="window-list"></div>
+    <div class="spacer"></div>
+    <div id="window-count" title="windows">0</div>
+    <div id="clock" title="clock">--:--</div>
+  </header>
+
+  <script src="../mock-nexus.js"></script>
+  <script src="taskbar.js"></script>
+</body>
+</html>

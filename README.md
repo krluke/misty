@@ -73,6 +73,25 @@ Nexus.configure({ cursor: false }); // クライアントカーソルを描か�
 |---|---|---|
 | `cursor` | true | クライアントのカーソル面を描画する |
 
+## Web UIサンプル (`samples/`)
+
+compositorに組み込む前のデザイン・ロジック試作。ブラウザでそのまま開いて
+プレビューでき、`samples/mock-nexus.js` がcompositor側の `Nexus` APIを模倣する。
+サンプルJSはDOMガード付きのため、そのまま `NEXUS_CONFIG` に指定しても
+compositor内でエラーにならない (将来のDOM描画層でそのまま動く想定)。
+
+```bash
+# ブラウザプレビュー
+firefox samples/taskbar/taskbar.html
+firefox samples/launcher/launcher.html
+
+# compositor互換チェック (DOM初期化はスキップされエラーなしのはず)
+NEXUS_CONFIG=samples/taskbar/taskbar.js cargo run
+```
+
+- `samples/taskbar/`: 下部タスクバー (ウィンドウボタン・時計・起動ボタン)
+- `samples/launcher/`: 中央ランチャー (検索フィルタ・矢印キー操作・Enter起動)
+
 ## 動作確認
 
 ```bash
