@@ -225,6 +225,17 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
   - `samples/configs/`: grid/stack/cascade/keybinds-example
   - `tests/e2e.sh`: headless統合テスト (7項目)。`cargo test` と併用
   - 検証: e2e全件通過、footメタデータ (`foot`/`foot`/pid) 確認
+- [x] Phase 3.3: Stage 1 API (非同期化+core/apps/theme/stats)
+  - 設計原則に沿い操作系をPromise化 (`spawn`/`focus`/`closeActive`/
+    `configure`/`setKeybinds`/`setOverlay`/`sleep`/`apps.launch` ほか)。
+    参照系 (`windows()`/`output()`) は同期スナップショットのまま
+  - `on()` は解除関数を返す。`version()`/`capabilities()`/`ready()` 追加
+  - `apps.list/search/categories/launch`: `.desktop` 走査 (Execの `%f` 除去・
+    argv分割・シェル不経由起動)。`theme.get/on` (v1静的既定)、
+    `stats.cpu/memory` (/proc直読み・非ブロック)
+  - `dev.mock` 拡張 (mock-nexus.jsが新形状に追従)。HTTPブリッジにも
+    `/api/version` 等9エンドポイント追加
+  - 検証: 単体10件・e2e 18件通過
 - [ ] Phase 4: アニメーション・GLSLエフェクト
 - [ ] Phase 5: 実機NixOSデプロイ (DRM/udev/libseatバックエンド追加)
 

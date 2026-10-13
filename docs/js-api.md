@@ -1,17 +1,77 @@
 # Nexus JS API Reference
 
 compositor設定ファイル (`$NEXUS_CONFIG` > `./nexus.js` > `~/.config/nexus/compositor.js`)
-から使えるAPI。すべて同期op経由 (非同期は `Nexus.sleep` のみ)。
+から使えるAPI。
+
+設計原則:
+- 操作系はすべて非同期 (Promise)。スナップショット参照系 (`windows()` /
+  `output()`) は同期で直近値を返す (stale-while-revalidate)
+- `on()` は解除関数を返す
+- 購読は差分のみ。初期状態は `windows()` 等で取得する
+  (取得と購読の間のレースを防ぐ)
+
+## 0. コア / メタ情報
+
+```js
+await Nexus.version();       // { api: "1", compositor: "0.1.0" }
+await Nexus.capabilities();  // ["windows","spawn","layout",...] 使える機能一覧
+await Nexus.ready();         // ブリッジ接続完了 (compositor内では即時)
+Nexus.log(level, ...args);   // Rust側ログに流す (levelは将来用。現状info扱い)
+```
+
+## 1. ウィンドウ
+
+```js
+Nexus.windows();             // [{id,x,y,w,h,active,title,appId,pid,cmd}] (同期)
+await Nexus.focus(id);
+await Nexus.closeActive();
+Nexus.on("window-opened", e => {});   // {id,title,appId,pid,cmd}
+Nexus.on("window-updated", e => {});  // {id,title,appId}
+Nexus.on("window-closed", e => {});   // {id}
+```
+
+`title`/`appId` はxdg-shell由来、`pid` はWayland credentials、
+`cmd` は `/proc/pid/exe` のbasename (取得失敗時は空)。
+
+## 3. アプリ一覧・起動
+
+```js
+await Nexus.apps.list();       // [{id,name,exec,icon,categories}]
+await Nexus.apps.search("term");
+await Nexus.apps.categories(); // カテゴリ一覧 (クライアント側で導出)
+await Nexus.apps.launch("foot"); // true=受付 (起動成否はwindows購読で確認)
+```
+
+`.desktop` (`XDG_DATA_DIRS` + `~/.local/share/applications`) を走査。
+`NoDisplay`/`Hidden`/非Applicationは除外。`Exec` の `%f` 等は除去済み。
+`launch` はシェルを経由せずargv起動する。お気に入り・履歴・
+アイコンdataURL・mime・インストール通知は将来拡張。
+
+## 14. システム状態 (一部)
+
+```js
+await Nexus.stats.cpu();     // {usage, total, idle} (/proc/stat差分。初回は0)
+await Nexus.stats.memory();  // {totalKb, availKb}
+```
+
+## 17. テーマ
+
+```js
+await Nexus.theme.get();     // {dark, accent, fonts, reduceMotion, textScale}
+Nexus.theme.on("change", cb); // v1では発火元なし (将来の変更通知用に枠だけ)
+```
+
+v1は静的既定値を返す。実検出 (gsettings等) は将来拡張。
 
 起動時に `src/boot.js` が `globalThis.Nexus` を定義し、次に設定ファイルを実行する。
 設定ファイルは `Nexus.on(...)` 購読・`__nexus_on_layout` 定義・各種設定呼び出しを行う場所。
 
-## Nexus.spawn(cmd: string) -> bool
+## Nexus.spawn(cmd) -> Promise<bool>
 
-クライアントを起動する (`WAYLAND_DISPLAY` 付きでfork)。成否ではなく受付のみ返す。
+クライアントを起動する (`WAYLAND_DISPLAY` 付きでfork)。受付のみ返す。
 
 ```js
-Nexus.spawn("foot");
+await Nexus.spawn("foot");
 ```
 
 ## Nexus.windows() -> [{id,x,y,w,h,active,title,appId,pid,cmd}]
@@ -25,14 +85,14 @@ Nexus.spawn("foot");
 
 出力の論理サイズ。
 
-## Nexus.closeActive() -> bool / Nexus.focus(id) -> bool
+## Nexus.closeActive() / Nexus.focus(id) -> Promise<bool>
 
 操作対象ウィンドウを閉じる / ID指定でフォーカス (activate+raise+キーボードフォーカス)。
 受付のみ返し、対象不在時は無視される。
 
-## Nexus.on(type, cb)
+## Nexus.on(type, cb) -> unsubscribe
 
-イベント購読。`type` 一覧:
+イベント購読。戻り値の関数で購読解除する。`type` 一覧:
 
 | type | payload | 発火条件 |
 |---|---|---|
@@ -113,12 +173,21 @@ globalThis.__nexus_on_layout = (windows, output) => {
 |---|---|---|
 | GET | `/api/windows` | `Nexus.windows()` と同内容 |
 | GET | `/api/output` | `Nexus.output()` と同内容 |
+| GET | `/api/version` | `{api, compositor}` |
+| GET | `/api/capabilities` | 機能一覧 |
+| GET | `/api/apps` | `Nexus.apps.list()` と同内容 |
+| GET | `/api/theme` | `Nexus.theme.get()` と同内容 |
+| GET | `/api/stats/cpu` | `{usage,total,idle}` |
+| GET | `/api/stats/memory` | `{totalKb,availKb}` |
 | GET | `/events` | SSEで `window-opened/closed/updated` を生配信 |
 | GET | `/ui/<path>` | `./samples/` 以下の静的配信 |
 | POST | `/api/spawn` `{"cmd"}` | 起動 |
 | POST | `/api/focus` `{"id"}` | フォーカス |
 | POST | `/api/close` `{}` | 操作対象を閉じる |
 | POST | `/api/configure` `{...}` | `Nexus.configure` 相当 |
+| POST | `/api/launch` `{"id"}` | アプリID指定起動 |
+| POST | `/api/keybinds` `[...]` | `Nexus.setKeybinds` 相当 |
+| POST | `/api/overlay` `{"html"}` | `Nexus.setOverlay` 相当 |
 
 127.0.0.1のみ・認証なし (ローカル開発用)。
 
@@ -126,5 +195,5 @@ globalThis.__nexus_on_layout = (windows, output) => {
 
 - DOMなし (`document` は存在しない。サンプルJSはガード付き)
 - `fetch`/`setTimeout` なし (V8単体のdeno_core。`Nexus.sleep` を使う)
-- opは全て同期的 (asyncはsleepのみ)
-- `Nexus.windows()` は直近スナップショット (stale-while-revalidate)
+- `Nexus.*` の操作系はPromise、参照系 (`windows()`/`output()`) は同期スナップショット
+  (stale-while-revalidate)

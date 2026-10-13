@@ -6,8 +6,12 @@
 //!
 //! - `GET /api/windows` → `[{id,x,y,w,h,active}]`
 //! - `GET /api/output` → `{w,h}`
+//! - `GET /api/version /api/capabilities /api/apps /api/theme`
+//! - `GET /api/stats/cpu /api/stats/memory`
 //! - `POST /api/spawn` `{"cmd":"..."}` / `/api/focus` `{"id":n}`
-//!   / `/api/close` `{}` / `/api/configure` `{...}`
+//! - `POST /api/close` `{}` / `/api/configure` `{...}`
+//! - `POST /api/launch` `{"id":"..."}` / `/api/keybinds` `[...]`
+//! - `POST /api/overlay` `{"html":"..."}`
 //! - `GET /events` → Server-Sent Events (window-opened/closed等)
 //! - `GET /ui/<path>` → `./samples/` 以下の静的配信 (同一オリジン用)
 //!
@@ -194,6 +198,12 @@ fn handle_conn(mut stream: TcpStream) {
         ("OPTIONS", _) => respond(&mut stream, "204 No Content", "text/plain", b""),
         ("GET", "/api/windows") => respond_json(&mut stream, js::snapshot_windows_json()),
         ("GET", "/api/output") => respond_json(&mut stream, js::snapshot_output_json()),
+        ("GET", "/api/version") => respond_json(&mut stream, js::version_json()),
+        ("GET", "/api/capabilities") => respond_json(&mut stream, js::capabilities_json()),
+        ("GET", "/api/apps") => respond_json(&mut stream, js::apps_json()),
+        ("GET", "/api/theme") => respond_json(&mut stream, js::theme_json()),
+        ("GET", "/api/stats/cpu") => respond_json(&mut stream, js::stats_cpu_json()),
+        ("GET", "/api/stats/memory") => respond_json(&mut stream, js::stats_memory_json()),
         ("GET", "/events") => serve_sse(&mut stream),
         ("GET", path) if path.starts_with("/ui/") => serve_ui(&mut stream, path),
         ("POST", "/api/spawn") => {
@@ -217,6 +227,33 @@ fn handle_conn(mut stream: TcpStream) {
         ("POST", "/api/close") => {
             js::push_request(JsRequest::CloseActive);
             ok_json(&mut stream);
+        }
+        ("POST", "/api/launch") => {
+            match body_json(&req.body).get("id").and_then(|v| v.as_str()) {
+                Some(id) if !id.is_empty() => {
+                    js::push_request(JsRequest::Launch(id.to_string()));
+                    ok_json(&mut stream);
+                }
+                _ => err_json(&mut stream),
+            }
+        }
+        ("POST", "/api/keybinds") => {
+            let raw = String::from_utf8_lossy(&req.body).into_owned();
+            if serde_json::from_str::<serde_json::Value>(&raw).is_ok() {
+                js::push_request(JsRequest::Keybinds(raw));
+                ok_json(&mut stream);
+            } else {
+                err_json(&mut stream);
+            }
+        }
+        ("POST", "/api/overlay") => {
+            match body_json(&req.body).get("html").and_then(|v| v.as_str()) {
+                Some(html) => {
+                    js::push_request(JsRequest::Overlay(html.to_string()));
+                    ok_json(&mut stream);
+                }
+                _ => err_json(&mut stream),
+            }
         }
         ("POST", "/api/configure") => {
             let raw = String::from_utf8_lossy(&req.body).into_owned();

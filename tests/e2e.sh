@@ -93,6 +93,41 @@ for _ in $(seq 1 50); do
 done
 if [ "$count" = "0" ]; then pass "close (0 windows)"; else fail "close (count=$count)"; fi
 
+echo "== stage1 api =="
+ver=$(curl -sf --max-time 5 "$BASE/api/version" 2>/dev/null)
+api=$(echo "$ver" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("api",""))' 2>/dev/null)
+if [ "$api" = "1" ]; then pass "version (api=1)"; else fail "version ($ver)"; fi
+caps=$(curl -sf --max-time 5 "$BASE/api/capabilities" 2>/dev/null)
+for c in windows spawn apps theme stats; do
+    if echo "$caps" | grep -q "\"$c\""; then pass "capability ($c)"; else fail "capability ($c)"; fi
+done
+apps=$(curl -sf --max-time 5 "$BASE/api/apps" 2>/dev/null)
+napps=$(echo "$apps" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
+if [ -n "$napps" ] && [ "$napps" -ge 1 ] 2>/dev/null; then pass "apps.list ($napps apps)"; else fail "apps.list ($napps)"; fi
+theme=$(curl -sf --max-time 5 "$BASE/api/theme" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("dark",""))' 2>/dev/null)
+if [ "$theme" = "True" ]; then pass "theme (dark)"; else fail "theme ($theme)"; fi
+cpu=$(curl -sf --max-time 5 "$BASE/api/stats/cpu" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print("usage" in d)' 2>/dev/null)
+if [ "$cpu" = "True" ]; then pass "stats.cpu"; else fail "stats.cpu"; fi
+mem=$(curl -sf --max-time 5 "$BASE/api/stats/memory" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("totalKb",0) > 0)' 2>/dev/null)
+if [ "$mem" = "True" ]; then pass "stats.memory"; else fail "stats.memory"; fi
+
+echo "== launch via app id =="
+if echo "$apps" | grep -q '"id": *"Alacritty"'; then
+    curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+        -d '{"id":"Alacritty"}' "$BASE/api/launch" >/dev/null 2>&1
+    count=""
+    for _ in $(seq 1 75); do
+        count=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
+        if [ "$count" = "1" ]; then break; fi
+        sleep 0.2
+    done
+    if [ "$count" = "1" ]; then pass "launch Alacritty via app id"; else fail "launch Alacritty (count=$count)"; fi
+    curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' -d '{}' "$BASE/api/close" >/dev/null 2>&1
+    sleep 1
+else
+    echo "SKIP: no Alacritty desktop entry"
+fi
+
 echo "== log hygiene =="
 if grep -aE 'panicked|BAD_ALLOC|BAD_SURFACE' "$LOG" >/dev/null 2>&1; then
     fail "log hygiene (panic/EGL errors found)"

@@ -2,6 +2,7 @@
 // 同一オリジン (127.0.0.1 のブリッジ配信) で開かれた場合のみ有効化し、
 // mock-nexus.js の定義を実データ駆動で上書きする。
 // file:// 等では何もせず、mock がそのまま使われる。
+// 実APIと同じ形状 (操作系はPromise) を保つこと。
 (function () {
   const host = location.hostname;
   const isBridge =
@@ -40,6 +41,16 @@
     }
   }
 
+  function on(type, cb) {
+    if (typeof cb !== "function") throw new TypeError("callback must be a function");
+    ((handlers[type] ||= []).push(cb));
+    return () => {
+      const list = handlers[type] || [];
+      const i = list.indexOf(cb);
+      if (i >= 0) list.splice(i, 1);
+    };
+  }
+
   function connectEvents() {
     const es = new EventSource(`${BASE}/events`);
     // 最新一覧を取り直してからサンプル側ハンドラへ (stale防止)
@@ -71,15 +82,24 @@
     }
   }
 
+  async function getJson(path, fallback) {
+    try {
+      const r = await fetch(`${BASE}${path}`);
+      if (r.ok) return await r.json();
+    } catch {
+      /* 無視してfallback */
+    }
+    return fallback;
+  }
+
   globalThis.Nexus = {
+    version: () => getJson("/api/version", { api: "1", compositor: "unknown" }),
+    capabilities: () => getJson("/api/capabilities", []),
+    ready() {
+      return Promise.resolve();
+    },
     log(msg) {
       console.log("[nexus]", String(msg));
-    },
-    spawn(cmd) {
-      post("/api/spawn", { cmd: String(cmd) });
-      // 一覧はSSEイベントで追従する。即時性が要る場面用に裏でも更新。
-      setTimeout(refreshWindows, 500);
-      return true;
     },
     // 直近取得のキャッシュを同期返却する (stale-while-revalidate)。
     windows() {
@@ -88,25 +108,58 @@
     output() {
       return { ...cache.output };
     },
+    spawn(cmd) {
+      post("/api/spawn", { cmd: String(cmd) });
+      // 一覧はSSEイベントで追従する。即時性が要る場面用に裏でも更新。
+      setTimeout(refreshWindows, 500);
+      return Promise.resolve(true);
+    },
     closeActive() {
-      post("/api/close", {});
-      return true;
+      return post("/api/close", {});
     },
     focus(id) {
-      post("/api/focus", { id: Number(id) | 0 });
-      return true;
+      return post("/api/focus", { id: Number(id) | 0 });
+    },
+    configure(obj) {
+      return post("/api/configure", obj ?? {});
     },
     sleep(ms) {
       return new Promise((resolve) => setTimeout(resolve, ms));
     },
-    configure(obj) {
-      post("/api/configure", obj ?? {});
-      return true;
+    setKeybinds(table) {
+      return post("/api/keybinds", table ?? []);
     },
-    on(type, cb) {
-      if (typeof cb !== "function") throw new TypeError("callback must be a function");
-      ((handlers[type] ||= []).push(cb));
+    setOverlay(html) {
+      return post("/api/overlay", { html: String(html ?? "") });
     },
+    apps: {
+      list: () => getJson("/api/apps", []),
+      search: async (query) => {
+        const q = String(query ?? "").trim().toLowerCase();
+        const all = await globalThis.Nexus.apps.list();
+        if (!q) return all;
+        return all.filter(
+          (a) =>
+            a.name.toLowerCase().includes(q) ||
+            a.id.toLowerCase().includes(q) ||
+            (a.exec || "").toLowerCase().includes(q),
+        );
+      },
+      launch: (id) => post("/api/launch", { id: String(id) }),
+      categories: async () => {
+        const all = await globalThis.Nexus.apps.list();
+        return [...new Set(all.flatMap((a) => a.categories || []))].sort();
+      },
+    },
+    theme: {
+      get: () => getJson("/api/theme", { dark: true }),
+      on,
+    },
+    stats: {
+      cpu: () => getJson("/api/stats/cpu", { usage: 0 }),
+      memory: () => getJson("/api/stats/memory", { totalKb: 0, availKb: 0 }),
+    },
+    on,
   };
 
   globalThis.__nexus_dispatch = (events) => {

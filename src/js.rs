@@ -25,6 +25,8 @@ use serde_json::{Value, json};
 #[derive(Debug)]
 pub enum JsRequest {
     Spawn(String),
+    /// アプリID指定起動 (apps.launch用。解決は適用時に行う)
+    Launch(String),
     CloseActive,
     Focus(u32),
     ReloadConfig,
@@ -125,6 +127,350 @@ fn op_nexus_focus(id: u32) -> bool {
     true
 }
 
+/// APIバージョンとcompositorバージョン。
+pub(crate) fn version_json() -> String {
+    serde_json::to_string(&json!({
+        "api": "1",
+        "compositor": env!("CARGO_PKG_VERSION"),
+    }))
+    .unwrap_or_else(|_| "{}".into())
+}
+
+#[op2]
+#[string]
+fn op_nexus_version() -> String {
+    version_json()
+}
+
+/// 使える機能一覧 (機能検出用。機能追加時はここも更新する)。
+pub(crate) fn capabilities_json() -> String {
+    serde_json::to_string(&[
+        "windows",
+        "spawn",
+        "layout",
+        "overlay",
+        "configure",
+        "keybinds",
+        "sleep",
+        "apps",
+        "theme",
+        "stats",
+        "bridge",
+    ])
+    .unwrap_or_else(|_| "[]".into())
+}
+
+#[op2]
+#[string]
+fn op_nexus_capabilities() -> String {
+    capabilities_json()
+}
+
+// ---------------------------------------------------------------------------
+// apps (.desktop走査・起動)
+// ---------------------------------------------------------------------------
+
+/// `apps.list()` の1件。
+#[derive(Debug, Clone, Serialize)]
+pub struct AppEntry {
+    pub id: String,
+    pub name: String,
+    pub exec: String,
+    pub icon: String,
+    pub categories: Vec<String>,
+}
+
+/// Exec行の `%f` 等フィールドコードを除去する。
+/// 仕様外だが quoted 部分は尊重しない簡易実装ではなく、
+/// ダブルクォートを意識した分割の前処理として使う。
+pub fn clean_exec(exec: &str) -> String {
+    let mut out = String::with_capacity(exec.len());
+    let mut chars = exec.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            match chars.peek() {
+                Some('%') => {
+                    out.push('%');
+                    chars.next();
+                }
+                // フィールドコードは捨てる (未知コード含む)
+                Some(_) => {
+                    chars.next();
+                }
+                None => out.push('%'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// ダブルクォートを意識した簡易argv分割。
+pub fn split_argv(s: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut has_token = false;
+    for c in s.chars() {
+        match c {
+            '"' => {
+                in_quotes = !in_quotes;
+                has_token = true;
+            }
+            c if c.is_whitespace() && !in_quotes => {
+                if has_token {
+                    args.push(std::mem::take(&mut cur));
+                    has_token = false;
+                }
+            }
+            _ => {
+                cur.push(c);
+                has_token = true;
+            }
+        }
+    }
+    if has_token {
+        args.push(cur);
+    }
+    args
+}
+
+/// .desktopテキストをパースする。表示対象外はNone。
+pub fn parse_desktop(id: &str, text: &str) -> Option<AppEntry> {
+    let mut in_entry = false;
+    let mut name = None;
+    let mut exec = None;
+    let mut icon = String::new();
+    let mut categories = Vec::new();
+    let mut hidden = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_entry || line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        match k.trim() {
+            "Name" if name.is_none() => name = Some(v.trim().to_string()),
+            "Exec" if exec.is_none() => exec = Some(clean_exec(v.trim())),
+            "Icon" if icon.is_empty() => icon = v.trim().to_string(),
+            "Categories" => {
+                categories = v
+                    .trim()
+                    .trim_end_matches(';')
+                    .split(';')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            }
+            "NoDisplay" => {
+                if v.trim().eq_ignore_ascii_case("true") {
+                    hidden = true;
+                }
+            }
+            "Hidden" => {
+                if v.trim().eq_ignore_ascii_case("true") {
+                    hidden = true;
+                }
+            }
+            "Type" if v.trim() != "Application" => {
+                return None;
+            }
+            _ => {}
+        }
+    }
+    if hidden {
+        return None;
+    }
+    Some(AppEntry {
+        id: id.to_string(),
+        name: name?,
+        exec: exec?,
+        icon,
+        categories,
+    })
+}
+
+fn desktop_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = std::env::var_os("XDG_DATA_HOME") {
+        dirs.push(std::path::PathBuf::from(home).join("applications"));
+    } else if let Some(home) = std::env::var_os("HOME") {
+        dirs.push(std::path::PathBuf::from(home).join(".local/share/applications"));
+    }
+    if let Some(dirs_env) = std::env::var_os("XDG_DATA_DIRS") {
+        for d in std::env::split_paths(&dirs_env) {
+            dirs.push(d.join("applications"));
+        }
+    } else {
+        dirs.push(std::path::PathBuf::from("/usr/share/applications"));
+    }
+    dirs
+}
+
+/// .desktopを走査してアプリ一覧を作る。id順で安定ソートする。
+pub(crate) fn scan_apps() -> Vec<AppEntry> {
+    let mut apps: Vec<AppEntry> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for dir in desktop_dirs() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.filter_map(|e| e.ok()) {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("desktop") {
+                continue;
+            }
+            let id = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            if id.is_empty() || !seen.insert(id.clone()) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            if let Some(app) = parse_desktop(&id, &text) {
+                apps.push(app);
+            }
+        }
+    }
+    apps.sort_by(|a, b| a.id.cmp(&b.id));
+    apps
+}
+
+/// アプリIDから起動argvを解決する。
+pub(crate) fn resolve_app(id: &str) -> Option<Vec<String>> {
+    let app = scan_apps().into_iter().find(|a| a.id == id)?;
+    let argv = split_argv(&app.exec);
+    if argv.is_empty() {
+        return None;
+    }
+    Some(argv)
+}
+
+#[op2]
+#[string]
+fn op_nexus_apps() -> String {
+    apps_json()
+}
+
+pub(crate) fn apps_json() -> String {
+    serde_json::to_string(&scan_apps()).unwrap_or_else(|_| "[]".into())
+}
+
+#[op2(fast)]
+fn op_nexus_launch(#[string] id: String) -> bool {
+    bridge().requests.push(JsRequest::Launch(id));
+    true
+}
+
+// ---------------------------------------------------------------------------
+// theme (v1: 静的既定+購読の枠。実検出は将来)
+// ---------------------------------------------------------------------------
+
+pub(crate) fn theme_json() -> String {
+    serde_json::to_string(&json!({
+        "dark": true,
+        "accent": "#5b6cff",
+        "fonts": {},
+        "reduceMotion": false,
+        "textScale": 1.0,
+    }))
+    .unwrap_or_else(|_| "{}".into())
+}
+
+#[op2]
+#[string]
+fn op_nexus_theme() -> String {
+    theme_json()
+}
+
+// ---------------------------------------------------------------------------
+// stats (/proc直読み。ブロックしない)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Default)]
+struct CpuSample {
+    total: u64,
+    idle: u64,
+}
+
+static CPU_LAST: LazyLock<Mutex<CpuSample>> = LazyLock::new(|| Mutex::new(CpuSample::default()));
+
+fn read_cpu_sample() -> Option<(u64, u64)> {
+    let text = std::fs::read_to_string("/proc/stat").ok()?;
+    let line = text.lines().find(|l| l.starts_with("cpu "))?;
+    let nums: Vec<u64> = line
+        .split_whitespace()
+        .skip(1)
+        .filter_map(|s| s.parse().ok())
+        .collect();
+    if nums.len() < 4 {
+        return None;
+    }
+    let idle = nums[3] + nums.get(4).copied().unwrap_or(0);
+    let total: u64 = nums.iter().sum();
+    Some((total, idle))
+}
+
+pub(crate) fn stats_cpu_json() -> String {
+    let (usage, total, idle) = match read_cpu_sample() {
+        Some((total, idle)) => {
+            let mut last = CPU_LAST.lock().unwrap();
+            let usage = if total > last.total && total - last.total > 0 {
+                let dt = (total - last.total) as f64;
+                let di = idle.saturating_sub(last.idle) as f64;
+                ((1.0 - di / dt) * 100.0).clamp(0.0, 100.0)
+            } else {
+                0.0
+            };
+            *last = CpuSample { total, idle };
+            (usage, total, idle)
+        }
+        None => (0.0, 0, 0),
+    };
+    serde_json::to_string(&json!({ "usage": usage, "total": total, "idle": idle }))
+        .unwrap_or_else(|_| "{}".into())
+}
+
+#[op2]
+#[string]
+fn op_nexus_stats_cpu() -> String {
+    stats_cpu_json()
+}
+
+pub(crate) fn stats_memory_json() -> String {
+    let mut total_kb = 0u64;
+    let mut avail_kb = 0u64;
+    if let Ok(text) = std::fs::read_to_string("/proc/meminfo") {
+        for line in text.lines() {
+            let mut parts = line.split_whitespace();
+            match (parts.next(), parts.next()) {
+                (Some("MemTotal:"), Some(v)) => total_kb = v.parse().unwrap_or(0),
+                (Some("MemAvailable:"), Some(v)) => avail_kb = v.parse().unwrap_or(0),
+                _ => {}
+            }
+        }
+    }
+    serde_json::to_string(&json!({ "totalKb": total_kb, "availKb": avail_kb }))
+        .unwrap_or_else(|_| "{}".into())
+}
+
+#[op2]
+#[string]
+fn op_nexus_stats_memory() -> String {
+    stats_memory_json()
+}
+
 /// __nexus_request_layout (boot.js) が結果を返すためのop。
 #[op2(fast)]
 fn op_nexus_layout_result(#[string] json: String) {
@@ -176,6 +522,13 @@ extension!(
         op_nexus_sleep,
         op_nexus_overlay_set,
         op_nexus_keybinds,
+        op_nexus_version,
+        op_nexus_capabilities,
+        op_nexus_apps,
+        op_nexus_launch,
+        op_nexus_theme,
+        op_nexus_stats_cpu,
+        op_nexus_stats_memory,
     ]
 );
 
@@ -454,5 +807,65 @@ impl NexusJs {
                 .await;
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clean_exec, parse_desktop, split_argv};
+
+    #[test]
+    fn desktop_basic() {
+        let app = parse_desktop(
+            "foot",
+            "[Desktop Entry]\nName=Foot Terminal\nExec=foot %u\nIcon=foot\nCategories=TerminalEmulator;\nType=Application\n",
+        )
+        .expect("parsed");
+        assert_eq!(app.id, "foot");
+        assert_eq!(app.name, "Foot Terminal");
+        assert_eq!(app.exec, "foot");
+        assert_eq!(app.icon, "foot");
+        assert_eq!(app.categories, vec!["TerminalEmulator"]);
+    }
+
+    #[test]
+    fn desktop_hidden_and_type_filtered() {
+        assert!(
+            parse_desktop("x", "[Desktop Entry]\nName=X\nExec=x\nNoDisplay=true\n")
+                .is_none()
+        );
+        assert!(
+            parse_desktop("x", "[Desktop Entry]\nName=X\nExec=x\nType=Link\nURL=https://x\n")
+                .is_none()
+        );
+        assert!(parse_desktop("x", "[Desktop Entry]\nName=X\n").is_none());
+    }
+
+    #[test]
+    fn desktop_other_sections_ignored() {
+        let app = parse_desktop(
+            "x",
+            "[Desktop Entry]\nName=X\nExec=x\nType=Application\n[Desktop Action A]\nName=A\nExec=y\n",
+        )
+        .expect("parsed");
+        assert_eq!(app.exec, "x");
+    }
+
+    #[test]
+    fn exec_field_codes_stripped() {
+        assert_eq!(clean_exec("firefox %u"), "firefox");
+        assert_eq!(clean_exec("code --new-window %F"), "code --new-window");
+        assert_eq!(clean_exec("100%% sure"), "100% sure");
+        assert_eq!(clean_exec("prog %i --icon %c"), "prog --icon");
+    }
+
+    #[test]
+    fn argv_splitter() {
+        assert_eq!(split_argv("foot -e sh"), vec!["foot", "-e", "sh"]);
+        assert_eq!(
+            split_argv("prog \"a b\" c"),
+            vec!["prog", "a b", "c"]
+        );
+        assert_eq!(split_argv("  "), Vec::<String>::new());
     }
 }

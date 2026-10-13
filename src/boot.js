@@ -1,63 +1,114 @@
 // Nexus Compositor組み込みJSの初期化スクリプト。
-// Rust側の ops (op_nexus_*) の上に薄い Nexus API とイベント配送を載せる。
-// 非同期は使わない (Phase 2.1時点では同期opのみ)。
+// Rust側の ops (op_nexus_*) の上に Nexus API とイベント配送を載せる。
+//
+// 設計原則:
+// - 操作系はすべて非同期 (Promise)。スナップショット参照系は同期
+// - on() は解除関数を返す
 (function () {
   const handlers = {};
 
   const ops = Deno.core.ops;
+  const immediate = (v) => Promise.resolve().then(() => v);
 
   globalThis.Nexus = {
+    // -- 0. コア --
+    version() {
+      return immediate(JSON.parse(ops.op_nexus_version()));
+    },
+    capabilities() {
+      return immediate(JSON.parse(ops.op_nexus_capabilities()));
+    },
+    ready() {
+      return Promise.resolve();
+    },
     log(msg) {
       ops.op_nexus_log(String(msg));
     },
-    // クライアント起動をRust側に依頼する (非同期に実行される)
-    spawn(cmd) {
-      return ops.op_nexus_spawn(String(cmd));
-    },
-    // [{ id, x, y, w, h, active }] を返す
+    // -- 同期スナップショット --
     windows() {
       return JSON.parse(ops.op_nexus_windows());
     },
-    // { w, h } を返す
     output() {
       return JSON.parse(ops.op_nexus_output());
     },
+    // -- 非同期操作 --
+    spawn(cmd) {
+      return immediate(ops.op_nexus_spawn(String(cmd)));
+    },
     closeActive() {
-      return ops.op_nexus_close_active();
+      return immediate(ops.op_nexus_close_active());
     },
     focus(id) {
-      return ops.op_nexus_focus(Number(id) | 0);
+      return immediate(ops.op_nexus_focus(Number(id) | 0));
     },
-    // 描画機能などのON/OFF。例: Nexus.configure({ cursor: false })
-    // 省略したキーは現状維持、未知のキーは無視される。
     configure(obj) {
-      return ops.op_nexus_configure(JSON.stringify(obj ?? {}));
+      return immediate(ops.op_nexus_configure(JSON.stringify(obj ?? {})));
     },
-    // 非同期タイマ (ms)。Promiseを返す。
-    // 例: await Nexus.sleep(100)
     sleep(ms) {
       return ops.op_nexus_sleep(ms | 0);
     },
-    // 宣言的キーバインド表の登録。
-    // 例: Nexus.setKeybinds([{ mods: ["logo"], code: 28, action: "spawn:foot" }])
-    // 空配列でRust内蔵既定に戻る。
     setKeybinds(table) {
-      return ops.op_nexus_keybinds(JSON.stringify(table ?? []));
+      return immediate(ops.op_nexus_keybinds(JSON.stringify(table ?? [])));
     },
-    // オーバーレイHTML差し替え。空文字で内蔵既定に戻す。
     setOverlay(html) {
-      return ops.op_nexus_overlay_set(String(html ?? ""));
+      return immediate(ops.op_nexus_overlay_set(String(html ?? "")));
     },
-    // 宣言的キーバインド表の登録。
-    // 例: Nexus.setKeybinds([{ mods: ["logo"], code: 28, action: "spawn:foot" }])
-    // mods: logo/super, ctrl/control, alt, shift の配列 (列挙分が全て押下で発火)。
-    // code: XKBキーコード。action: spawn:<cmd>/close/focus-next/focus-prev/reload/quit。
-    setKeybinds(table) {
-      return ops.op_nexus_keybinds(JSON.stringify(table ?? []));
+    // -- 3. アプリ --
+    apps: {
+      list() {
+        return immediate(JSON.parse(ops.op_nexus_apps()));
+      },
+      async search(query) {
+        const q = String(query ?? "").trim().toLowerCase();
+        const all = await globalThis.Nexus.apps.list();
+        if (!q) return all;
+        return all.filter(
+          (a) =>
+            a.name.toLowerCase().includes(q) ||
+            a.id.toLowerCase().includes(q) ||
+            (a.exec || "").toLowerCase().includes(q),
+        );
+      },
+      launch(id) {
+        return immediate(ops.op_nexus_launch(String(id)));
+      },
+      async categories() {
+        const all = await globalThis.Nexus.apps.list();
+        return [...new Set(all.flatMap((a) => a.categories || []))].sort();
+      },
+    },
+    // -- 17. テーマ (v1: 静的既定+購読の枠) --
+    theme: {
+      get() {
+        return immediate(JSON.parse(ops.op_nexus_theme()));
+      },
+      on(type, cb) {
+        if (typeof cb !== "function") throw new TypeError("callback must be a function");
+        ((handlers[`theme:${type}`] ||= []).push(cb));
+        return () => {
+          const list = handlers[`theme:${type}`] || [];
+          const i = list.indexOf(cb);
+          if (i >= 0) list.splice(i, 1);
+        };
+      },
+    },
+    // -- 14. システム状態 --
+    stats: {
+      cpu() {
+        return immediate(JSON.parse(ops.op_nexus_stats_cpu()));
+      },
+      memory() {
+        return immediate(JSON.parse(ops.op_nexus_stats_memory()));
+      },
     },
     on(type, cb) {
       if (typeof cb !== "function") throw new TypeError("callback must be a function");
-      (handlers[type] ||= []).push(cb);
+      ((handlers[type] ||= []).push(cb));
+      return () => {
+        const list = handlers[type] || [];
+        const i = list.indexOf(cb);
+        if (i >= 0) list.splice(i, 1);
+      };
     },
   };
 

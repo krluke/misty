@@ -901,6 +901,25 @@ fn spawn_client(state: &NexusState, cmd: &str) {
     }
 }
 
+/// argv指定で起動する (apps.launch用シェル不経由)。
+fn spawn_argv(state: &NexusState, argv: &[String]) {
+    let Some((prog, args)) = argv.split_first() else {
+        tracing::warn!("launch: empty argv");
+        return;
+    };
+    match std::process::Command::new(prog)
+        .args(args)
+        .env("WAYLAND_DISPLAY", &state.socket_name)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(_) => tracing::info!("launched {prog}"),
+        Err(e) => tracing::warn!("launch {prog} failed: {e}"),
+    }
+}
+
 /// 操作対象ウィンドウを閉じる (Super+Q用)。
 fn close_active(state: &mut NexusState) {
     if let Some(win) = state.active_window.clone() {
@@ -1687,6 +1706,10 @@ fn main() -> anyhow::Result<()> {
             for req in requests {
                 match req {
                     js::JsRequest::Spawn(cmd) => spawn_client(&state, &cmd),
+                    js::JsRequest::Launch(id) => match js::resolve_app(&id) {
+                        Some(argv) => spawn_argv(&state, &argv),
+                        None => tracing::warn!("launch: unknown app id={id}"),
+                    },
                     js::JsRequest::CloseActive => close_active(&mut state),
                     js::JsRequest::Focus(id) => focus_window_by_id(&mut state, id),
                     js::JsRequest::Configure(json) => apply_render_config(&mut state, &json),

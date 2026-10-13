@@ -1,5 +1,6 @@
 // ブラウザプレビュー用の Nexus API モック。
 // compositor内では本物の Nexus が存在するため何もしない。
+// 実APIと同じ形状 (非同期はPromise) を保つこと。
 // 使い方: サンプルHTMLで各 taskbar.js / launcher.js より先に読み込む。
 (function () {
   if (typeof globalThis.Nexus !== "undefined") return;
@@ -10,6 +11,11 @@
     { id: 2, x: 960, y: 8, w: 944, h: 600, active: false, title: "alacritty", appId: "Alacritty", pid: 1002, cmd: "alacritty" },
   ];
   let nextId = 3;
+  const mockApps = [
+    { id: "foot", name: "Foot Terminal", exec: "foot", icon: "foot", categories: ["TerminalEmulator"] },
+    { id: "alacritty", name: "Alacritty", exec: "alacritty", icon: "Alacritty", categories: ["TerminalEmulator"] },
+    { id: "firefox", name: "Firefox", exec: "firefox %u", icon: "firefox", categories: ["Network", "WebBrowser"] },
+  ];
 
   function emit(type, extra) {
     const e = Object.assign({ type }, extra);
@@ -22,17 +28,26 @@
     }
   }
 
+  function on(type, cb) {
+    if (typeof cb !== "function") throw new TypeError("callback must be a function");
+    ((handlers[type] ||= []).push(cb));
+    return () => {
+      const list = handlers[type] || [];
+      const i = list.indexOf(cb);
+      if (i >= 0) list.splice(i, 1);
+    };
+  }
+
   globalThis.Nexus = {
+    version: () => Promise.resolve({ api: "1", compositor: "mock" }),
+    capabilities: () =>
+      Promise.resolve([
+        "windows", "spawn", "layout", "overlay", "configure", "keybinds",
+        "sleep", "apps", "theme", "stats", "bridge",
+      ]),
+    ready: () => Promise.resolve(),
     log(msg) {
       console.log("[nexus]", String(msg));
-    },
-    spawn(cmd) {
-      console.log("[mock-nexus] spawn:", cmd);
-      const id = nextId++;
-      const base = String(cmd).split("/").pop().split(" ")[0] || cmd;
-      windows.push({ id, x: 8, y: 8, w: 600, h: 400, active: false, title: base, appId: base, pid: 2000 + id, cmd: base });
-      emit("window-opened", { id, title: base, appId: base, pid: 2000 + id, cmd: base });
-      return true;
     },
     windows() {
       return windows.map((w) => ({ ...w }));
@@ -40,33 +55,86 @@
     output() {
       return { w: 1920, h: 1080 };
     },
+    spawn(cmd) {
+      console.log("[mock-nexus] spawn:", cmd);
+      const id = nextId++;
+      const base = String(cmd).split("/").pop().split(" ")[0] || String(cmd);
+      windows.push({
+        id, x: 8, y: 8, w: 600, h: 400, active: false,
+        title: base, appId: base, pid: 2000 + id, cmd: base,
+      });
+      emit("window-opened", { id, title: base, appId: base, pid: 2000 + id, cmd: base });
+      return Promise.resolve(true);
+    },
     closeActive() {
       const i = windows.findIndex((w) => w.active);
       if (i >= 0) {
         const [gone] = windows.splice(i, 1);
         if (windows.length > 0) windows[0].active = true;
         emit("window-closed", { id: gone.id });
-        return true;
+        return Promise.resolve(true);
       }
-      return false;
+      return Promise.resolve(false);
     },
     focus(id) {
       const w = windows.find((w) => w.id === Number(id));
-      if (!w) return false;
+      if (!w) return Promise.resolve(false);
       windows.forEach((v) => (v.active = v === w));
-      return true;
+      return Promise.resolve(true);
+    },
+    configure(obj) {
+      console.log("[mock-nexus] configure:", obj);
+      return Promise.resolve(true);
     },
     sleep(ms) {
       return new Promise((resolve) => setTimeout(resolve, ms));
     },
-    configure(obj) {
-      console.log("[mock-nexus] configure:", obj);
-      return true;
+    setKeybinds(table) {
+      console.log("[mock-nexus] setKeybinds:", (table || []).length, "entries");
+      return Promise.resolve(true);
     },
-    on(type, cb) {
-      if (typeof cb !== "function") throw new TypeError("callback must be a function");
-      (handlers[type] ||= []).push(cb);
+    setOverlay(html) {
+      console.log("[mock-nexus] setOverlay:", String(html ?? "").length, "bytes");
+      return Promise.resolve(true);
     },
+    apps: {
+      list: () => Promise.resolve(mockApps.map((a) => ({ ...a, categories: [...a.categories] }))),
+      search: async (query) => {
+        const q = String(query ?? "").trim().toLowerCase();
+        const all = await globalThis.Nexus.apps.list();
+        if (!q) return all;
+        return all.filter(
+          (a) =>
+            a.name.toLowerCase().includes(q) ||
+            a.id.toLowerCase().includes(q) ||
+            (a.exec || "").toLowerCase().includes(q),
+        );
+      },
+      launch: (id) => {
+        console.log("[mock-nexus] launch:", id);
+        return Promise.resolve(true);
+      },
+      categories: async () => {
+        const all = await globalThis.Nexus.apps.list();
+        return [...new Set(all.flatMap((a) => a.categories || []))].sort();
+      },
+    },
+    theme: {
+      get: () =>
+        Promise.resolve({
+          dark: true,
+          accent: "#5b6cff",
+          fonts: {},
+          reduceMotion: false,
+          textScale: 1.0,
+        }),
+      on,
+    },
+    stats: {
+      cpu: () => Promise.resolve({ usage: 12.5, total: 1000, idle: 875 }),
+      memory: () => Promise.resolve({ totalKb: 8000000, availKb: 4000000 }),
+    },
+    on,
   };
 
   // compositor側の呼び出しに対する互換スタブ
