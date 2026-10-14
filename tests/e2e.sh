@@ -151,6 +151,16 @@ if [ "$booted" -eq 1 ]; then pass "atlas boot (bridge up)"; else fail "atlas boo
 sleep 1
 if grep -a 'JS config failed' "$LOG" >/dev/null 2>&1; then fail "atlas config (load error)"; else pass "atlas config (loaded)"; fi
 if grep -a '\[atlas\] ready' "$LOG" >/dev/null 2>&1; then pass "atlas config (ready log)"; else fail "atlas config (no ready log)"; fi
+# メニュー表示中はmarksに作成行がある
+nmarks=$(curl -sf --max-time 5 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
+hasnew=$(curl -sf --max-time 5 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(any(m.get("name")=="menu:new" for m in json.load(sys.stdin)))' 2>/dev/null)
+if [ -n "$nmarks" ] && [ "$nmarks" -ge 1 ] 2>/dev/null; then pass "atlas menu marks ($nmarks)"; else fail "atlas menu marks ($nmarks)"; fi
+if [ "$hasnew" = "True" ]; then pass "atlas menu (new row)"; else fail "atlas menu (no new row)"; fi
+# WS1へ入室 → foot起動 → 可視・サイズ正常
+curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+    -d '{"name":"ws-1"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 1
+if grep -a '\[atlas\] key=ws-1' "$LOG" >/dev/null 2>&1; then pass "atlas key event"; else fail "atlas key event (missing)"; fi
 curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
     -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
 count=""
@@ -160,23 +170,23 @@ for _ in $(seq 1 75); do
     sleep 0.2
 done
 if [ "$count" = "1" ]; then pass "atlas spawn (1 window)"; else fail "atlas spawn (count=$count)"; fi
-# overview疑似発火 → 全体表示でも窓が見える + marks登録
+geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
+vis=$(echo "$geom" | python3 -c 'import json,sys; w=json.load(sys.stdin)[0]; print((not w.get("hidden")) and w.get("w",0) > 0)' 2>/dev/null)
+if [ "$vis" = "True" ]; then pass "atlas ws visible"; else fail "atlas ws visible ($geom)"; fi
+# zoom-out疑似発火 → タイル縮小表示 (窓wが出力w以下・0より大)
 curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
-    -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 1
-count=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
-if [ "$count" = "1" ]; then pass "atlas overview (still 1 window)"; else fail "atlas overview (count=$count)"; fi
-nmarks=$(curl -sf --max-time 5 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
-if [ -n "$nmarks" ] && [ "$nmarks" -ge 1 ] 2>/dev/null; then pass "atlas marks ($nmarks)"; else fail "atlas marks ($nmarks)"; fi
-if grep -a '\[atlas\] key=overview' "$LOG" >/dev/null 2>&1; then pass "atlas key event"; else fail "atlas key event (missing)"; fi
-# zoom-in疑似発火 → タイル縮小 (窓wが出力w以下・0より大)
-curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
-    -d '{"name":"zoom-in"}' "$BASE/api/emit" >/dev/null 2>&1
+    -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 1
 geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
 ww=$(echo "$geom" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0].get("w",0))' 2>/dev/null)
 ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("w",0))' 2>/dev/null)
-if [ -n "$ww" ] && [ -n "$ow" ] && [ "$ww" -gt 0 ] 2>/dev/null && [ "$ww" -le "$ow" ] 2>/dev/null; then pass "atlas zoom-in (w=$ww/out=$ow)"; else fail "atlas zoom-in (w=$ww/out=$ow)"; fi
+if [ -n "$ww" ] && [ -n "$ow" ] && [ "$ww" -gt 0 ] 2>/dev/null && [ "$ww" -le "$ow" ] 2>/dev/null; then pass "atlas zoom-out (w=$ww/out=$ow)"; else fail "atlas zoom-out (w=$ww/out=$ow)"; fi
+# メニューへ戻る → 全窓除外
+curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+    -d '{"name":"menu"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 1
+hid=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(all(w.get("hidden") for w in json.load(sys.stdin)))' 2>/dev/null)
+if [ "$hid" = "True" ]; then pass "atlas menu hides all"; else fail "atlas menu hides all"; fi
 
 echo "== log hygiene =="
 if grep -aE 'panicked|BAD_ALLOC|BAD_SURFACE' "$LOG" >/dev/null 2>&1; then
