@@ -2554,6 +2554,15 @@ fn main() -> anyhow::Result<()> {
 
     let (mut backend, mut winit_events) =
         winit::init::<GlesRenderer>().map_err(|e| anyhow::anyhow!("winit init: {e:?}"))?;
+    // 親コンポジタ (niri等) のタイルに埋もれないよう、起動時にボーダーレス
+    // フルスクリーンを要求する。親が受諾すれば実画面大で起動する。
+    // `NEXUS_NO_FULLSCREEN=1` で無効化 (ウィンドウのまま起動)。
+    if std::env::var_os("NEXUS_NO_FULLSCREEN").is_none() {
+        backend.window().set_fullscreen(Some(
+            ::winit::window::Fullscreen::Borderless(None),
+        ));
+        tracing::info!("winit fullscreen requested (borderless)");
+    }
     tracing::info!("winit size: {:?}", backend.window_size());
 
     let mode = Mode {

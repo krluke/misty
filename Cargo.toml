@@ -31,6 +31,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1"
 # presentation-timeのクロックID用
 libc = "0.2"
+# winitウィンドウ操作 (起動時フルスクリーン要求用。smithayと同版)
+winit = "0.30"
 # cursor-shape: 名前付きカーソルのテーマ読み込み用
 xcursor = "0.3"
 # Phase 3: 内蔵Web UIレンダラ (HTMLサブセット→CSSレイアウト→CPU描画)

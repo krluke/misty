@@ -33,6 +33,7 @@ Nexusウィンドウにフォーカスを当てて **Ctrl+Alt+?** を使う。
 | `NEXUS_CONFIG` | JS設定ファイルのパス (既定の解決順より優先) |
 | `NEXUS_BRIDGE_PORT` | HTTPブリッジのポート (既定3939) |
 | `NEXUS_BRIDGE_TOKEN` | 設定時は全APIに `Authorization: Bearer <token>` 必須 |
+| `NEXUS_NO_FULLSCREEN` | `1` で起動時フルスクリーン要求を無効化 (ウィンドウのまま) |
 | `NEXUS_JS_TEST` | `1` でJS→foot起動の非同期往復テストを実行 |
 | `NEXUS_UI_TEST` / `NEXUS_UI_TEST_HTML` | 内蔵HTMLレンダラのPNG出力テスト |
 | `RUST_LOG` | ログレベル (例: `RUST_LOG=warn cargo run`) |
