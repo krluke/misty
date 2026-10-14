@@ -76,7 +76,7 @@ NEXUS_CONFIG=samples/configs/atlas.js cargo run
 | Ctrl+Alt+N / D | (メニュー) WS作成 / 削除 |
 | Ctrl+Alt+1..4、`[`/`]` | WS選択・切替 |
 | Ctrl+Alt+-/+ | ズームアウト/イン (全体→1/2→1/4→単一セル) |
-| Ctrl+Alt+O | 単一セル⇔グリッド全体をトグル (2回目で復帰) |
+| Ctrl+Alt+O / Ctrl+Alt+G | 単一セル⇔グリッド全体をトグル (2回目で復帰) |
 | Ctrl+Alt+hjkl | カメラパン (作業空間のみ) |
 | Ctrl+Alt+Shift+hjkl | タイル結合 (幅/高さ±1、作業空間のみ) |
 | Ctrl+Alt+T/Q | 起動/閉じる (作業空間のみ) |

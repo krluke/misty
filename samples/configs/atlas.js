@@ -162,8 +162,8 @@
             show: true,
             stepX: Math.max(20, Math.round(out.w / vw())),
             stepY: Math.max(20, Math.round(out.h / vh())),
-            color: "#ffffff", alpha: 0.10,
-            fill: "#3a4f9a", fillAlpha: 0.14,
+            color: "#ffffff", alpha: 0.16,
+            fill: "#4a5fb0", fillAlpha: 0.22,
           },
         });
       } else {
@@ -259,8 +259,9 @@
   })();
 
   // ネスト時はCtrl+Alt (実機では ["logo"] 置換でSuper運用)。
-  // XKBコード: T=28 Enter=36 Q=24 M=58 N=57 W=25 D=40 O=32
+  // XKBコード: T=28 Enter=36 Q=24 M=58 N=57 W=25 D=40 O=32 G=42
   // h/j/k/l=43/44/45/46 -/==20/21 1-4=10-13 [/]=34/35
+  // (コードが合わない場合はログの hotkey candidate: code=N で実測すること)
   await Nexus.setKeybinds([
     { mods: ["ctrl", "alt"], code: 28, action: "spawn:foot" },
     { mods: ["ctrl", "alt"], code: 36, action: "spawn:alacritty" },
@@ -269,6 +270,7 @@
     { mods: ["ctrl", "alt"], code: 20, action: "emit:zoom-out" },
     { mods: ["ctrl", "alt"], code: 21, action: "emit:zoom-in" },
     { mods: ["ctrl", "alt"], code: 32, action: "emit:overview" },
+    { mods: ["ctrl", "alt"], code: 42, action: "emit:overview" },
     { mods: ["ctrl", "alt"], code: 43, action: "emit:pan-left" },
     { mods: ["ctrl", "alt"], code: 44, action: "emit:pan-down" },
     { mods: ["ctrl", "alt"], code: 45, action: "emit:pan-up" },

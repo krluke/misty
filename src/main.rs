@@ -2361,6 +2361,13 @@ fn render(
             );
             if state.grid_tex.as_ref().map(|(k, _)| k) != Some(&key) {
                 state.grid_tex = None;
+                tracing::info!(
+                    "grid shown: {}x{} step={}x{}",
+                    size.w,
+                    size.h,
+                    state.grid_config.step_x,
+                    state.grid_config.step_y
+                );
                 if let Some(pm) = effects::grid_pixmap(
                     size.w,
                     size.h,

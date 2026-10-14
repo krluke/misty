@@ -189,6 +189,7 @@ sleep 1
 geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
 ww=$(echo "$geom" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0].get("w",0))' 2>/dev/null)
 if [ -n "$ww" ] && [ -n "$ow" ] && [ "$ww" = "$ow" ] 2>/dev/null; then pass "atlas overview back (w=$ww)"; else fail "atlas overview back (w=$ww/out=$ow)"; fi
+if grep -a 'grid shown' "$LOG" >/dev/null 2>&1; then pass "atlas grid rendered"; else fail "atlas grid rendered (missing)"; fi
 # メニューへ戻る → 全窓除外
 curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
     -d '{"name":"menu"}' "$BASE/api/emit" >/dev/null 2>&1
