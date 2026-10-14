@@ -59,8 +59,8 @@ use smithay::{
         },
     },
     utils::{
-        Clock, IsAlive, Logical, Monotonic, Point, Rectangle, Scale, Serial, Transform,
-        SERIAL_COUNTER,
+        Clock, IsAlive, Logical, Monotonic, Physical, Point, Rectangle, Scale, Serial, Size,
+        Transform, SERIAL_COUNTER,
     },
     wayland::{
         alpha_modifier::AlphaModifierState,
@@ -104,10 +104,35 @@ use smithay::{
 };
 
 /// 描画要素のまとめ。ウィンドウ/カーソルの異種 texture を同一配列で扱う。
+/// `ScaledSurface` は光学ズーム用: 要素を窓原点基準で表示サイズへ縮小する。
 #[allow(clippy::large_enum_variant)]
 enum NexusRenderElement {
     Surface(WaylandSurfaceRenderElement<GlesRenderer>),
+    ScaledSurface(
+        WaylandSurfaceRenderElement<GlesRenderer>,
+        Point<i32, Physical>,
+        f64,
+        f64,
+    ),
     Cursor(TextureRenderElement<GlesTexture>),
+}
+
+/// 原点基準で矩形をスケールする (光学ズーム用)。
+fn scale_rect_about(
+    origin: Point<i32, Physical>,
+    rect: Rectangle<i32, Physical>,
+    fx: f64,
+    fy: f64,
+) -> Rectangle<i32, Physical> {
+    let loc = Point::<i32, Physical>::from((
+        (origin.x as f64 + (rect.loc.x - origin.x) as f64 * fx).round() as i32,
+        (origin.y as f64 + (rect.loc.y - origin.y) as f64 * fy).round() as i32,
+    ));
+    let size = Size::<i32, Physical>::from((
+        ((rect.size.w as f64 * fx).round() as i32).max(1),
+        ((rect.size.h as f64 * fy).round() as i32).max(1),
+    ));
+    Rectangle::new(loc, size)
 }
 
 impl NexusRenderElement {
@@ -120,6 +145,10 @@ impl NexusRenderElement {
         match self {
             Self::Surface(e) => {
                 let geom = e.geometry(scale);
+                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, &[region], &[])
+            }
+            Self::ScaledSurface(e, origin, fx, fy) => {
+                let geom = scale_rect_about(*origin, e.geometry(scale), *fx, *fy);
                 <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, &[region], &[])
             }
             Self::Cursor(e) => {
@@ -374,8 +403,10 @@ struct NexusState {
     /// JSブリッジ用ウィンドウID: 採番カウンタと surface→id 対応
     next_window_id: u32,
     window_ids: HashMap<WlSurface, u32>,
-    /// 最後に適用した配置サイズ surface→(w,h) (JSスナップショット用)
+    /// 最後にconfigureしたcanvasサイズ surface→(w,h)
     window_sizes: HashMap<WlSurface, (i32, i32)>,
+    /// 最後に適用した表示サイズ surface→(w,h) (JSスナップショット・装飾用)
+    window_display: HashMap<WlSurface, (i32, i32)>,
     /// surface→(pid,cmd)キャッシュ (new_toplevel時に取得。/proc再読み防止)
     window_procs: HashMap<WlSurface, (i32, String)>,
     /// trueなら次回pump後にレイアウト再計算する
@@ -608,6 +639,7 @@ impl NexusState {
             next_window_id: 1,
             window_ids: HashMap::new(),
             window_sizes: HashMap::new(),
+            window_display: HashMap::new(),
             window_procs: HashMap::new(),
             layout_dirty: true,
             cursor_status: CursorImageStatus::default_named(),
@@ -788,6 +820,7 @@ impl XdgShellHandler for NexusState {
             }
         }
         self.window_sizes.remove(&dead);
+        self.window_display.remove(&dead);
         self.window_procs.remove(&dead);
         self.window_states.remove(&dead);
         let gone: Vec<Window> = self
@@ -1132,6 +1165,8 @@ fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
                 hidden: false,
                 z: None,
                 output: None,
+                buf_w: None,
+                buf_h: None,
             });
         } else {
             tiled.push(id);
@@ -1157,6 +1192,8 @@ fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
                 hidden: false,
                 z: None,
                 output: None,
+                buf_w: None,
+                buf_h: None,
             });
         } else {
             grid_ids.push(id);
@@ -1184,6 +1221,8 @@ fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
             hidden: false,
             z: None,
             output: None,
+            buf_w: None,
+            buf_h: None,
         }
     }));
     out
@@ -1206,7 +1245,13 @@ fn refresh_snapshot(state: &mut NexusState) {
             let surface = tl.wl_surface().clone();
             let id = *state.window_ids.get(&surface)?;
             let loc = state.space.element_location(&w)?;
-            let (gw, gh) = state.window_sizes.get(&surface).copied().unwrap_or((0, 0));
+            // スナップショットは表示サイズ (canvasとは別。ズーム時は縮小表示値)
+            let (gw, gh) = state
+                .window_display
+                .get(&surface)
+                .copied()
+                .or_else(|| state.window_sizes.get(&surface).copied())
+                .unwrap_or((0, 0));
             let (title, app_id) = NexusState::surface_title_appid(&surface);
             let (pid, cmd) = state
                 .window_procs
@@ -1242,7 +1287,12 @@ fn refresh_snapshot(state: &mut NexusState) {
         };
         let Some(tl) = win.toplevel() else { continue };
         let surface = tl.wl_surface().clone();
-        let (gw, gh) = state.window_sizes.get(&surface).copied().unwrap_or((0, 0));
+        let (gw, gh) = state
+            .window_display
+            .get(&surface)
+            .copied()
+            .or_else(|| state.window_sizes.get(&surface).copied())
+            .unwrap_or((0, 0));
         let (title, app_id) = NexusState::surface_title_appid(&surface);
         let (pid, cmd) = state
             .window_procs
@@ -1394,16 +1444,33 @@ fn apply_placements(
         };
         let now = std::time::Instant::now();
         state.anim.start(p.id, from, (x, y), is_new, &eff_cfg, now);
-        // サイズ変化時のみconfigureを送る (毎レイアウト送信はクライアント負荷になる)
-        let size_changed = state.window_sizes.get(&surface).copied() != Some((p.w, p.h));
+        // canvas追従: bufW/bufH指定時はそちらをconfigureし、表示はGPUスケール
+        // (光学ズーム。省略時は表示サイズ=canvasで従来通り)。
+        // 変化時のみ送る (毎レイアウト送信はクライアント負荷になる)。
+        let buf = match (p.buf_w, p.buf_h) {
+            (Some(bw), Some(bh)) => (bw.max(1), bh.max(1)),
+            _ => (p.w, p.h),
+        };
+        let size_changed = state.window_sizes.get(&surface).copied() != Some(buf);
         if size_changed {
             if let Some(tl) = win.toplevel() {
                 tl.with_pending_state(|s| {
-                    s.size = Some((p.w, p.h).into());
+                    s.size = Some(buf.into());
                 });
                 tl.send_configure();
             }
-            state.window_sizes.insert(surface.clone(), (p.w, p.h));
+            state.window_sizes.insert(surface.clone(), buf);
+        }
+        state.window_display.insert(surface.clone(), (p.w, p.h));
+        if buf != (p.w, p.h) {
+            tracing::info!(
+                "layout: optical id={} buf={}x{} disp={}x{}",
+                p.id,
+                buf.0,
+                buf.1,
+                p.w,
+                p.h
+            );
         }
         if let Some(z) = p.z {
             zorder.push((z, seq, win));
@@ -1453,7 +1520,12 @@ fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
             let surface = tl.wl_surface().clone();
             let id = *state.window_ids.get(&surface)?;
             let loc = state.space.element_location(&w)?;
-            let (gw, gh) = state.window_sizes.get(&surface).copied().unwrap_or((0, 0));
+            let (gw, gh) = state
+                .window_display
+                .get(&surface)
+                .copied()
+                .or_else(|| state.window_sizes.get(&surface).copied())
+                .unwrap_or((0, 0));
             let (title, app_id) = NexusState::surface_title_appid(&surface);
             let (maximized, fullscreen) = toplevel_states(&tl);
             let output = output_name_for(state, &w);
@@ -2197,10 +2269,27 @@ fn render(
                 None => (loc, 1.0),
             };
             let is_active = surface_opt.as_ref() == active_surface.as_ref();
+            // 表示サイズ (装飾用) とcanvasサイズ (configure済み)。不一致時は
+            // 光学スケール描画する (ズームアウトで内容ごと縮小)。
             let (gw, gh) = surface_opt
                 .as_ref()
-                .and_then(|s| state.window_sizes.get(s).copied())
+                .and_then(|s| {
+                    state
+                        .window_display
+                        .get(s)
+                        .copied()
+                        .or_else(|| state.window_sizes.get(s).copied())
+                })
                 .unwrap_or((0, 0));
+            let (bw, bh) = surface_opt
+                .as_ref()
+                .and_then(|s| state.window_sizes.get(s).copied())
+                .unwrap_or((gw.max(1), gh.max(1)));
+            let (fx, fy) = (
+                gw as f64 / bw.max(1) as f64,
+                gh as f64 / bh.max(1) as f64,
+            );
+            let scaled = (fx - 1.0).abs() > 0.001 || (fy - 1.0).abs() > 0.001;
             // シャドウ (窓の背後。色・ブラー・オフセットはJS設定可)
             if state.effects_config.shadows_active() && gw > 0 && gh > 0 {
                 let cfg = state.effects_config;
@@ -2222,12 +2311,19 @@ fn render(
                 }
             }
             let phys = draw_loc.to_physical_precise_round(scale);
-            elements.extend(
-                window
-                    .render_elements(renderer, phys, scale, alpha)
-                    .into_iter()
-                    .map(NexusRenderElement::Surface),
-            );
+            if scaled {
+                // 光学ズーム: 各要素を窓原点基準で表示サイズへスケールする
+                for elem in window.render_elements(renderer, phys, scale, alpha) {
+                    elements.push(NexusRenderElement::ScaledSurface(elem, phys, fx, fy));
+                }
+            } else {
+                elements.extend(
+                    window
+                        .render_elements(renderer, phys, scale, alpha)
+                        .into_iter()
+                        .map(NexusRenderElement::Surface),
+                );
+            }
             // ディム (非アクティブ窓の前面)
             if state.effects_config.dim_active() && !is_active && gw > 0 && gh > 0 {
                 if let Some(buf) = state.effects.dim_tex(renderer) {
@@ -2931,6 +3027,26 @@ mod keybind_tests {
         assert_eq!(v[1].fill, Some(((0, 204, 102), 0.3)));
         assert!(v[1].name.is_none());
         assert!(super::parse_marks("not json").is_empty());
+    }
+
+    #[test]
+    fn scale_rect_about_origin() {
+        use super::scale_rect_about;
+        use smithay::utils::{Physical, Point, Rectangle, Size};
+        let origin = Point::<i32, Physical>::from((100, 100));
+        let rect = Rectangle::<i32, Physical>::new(
+            Point::from((100, 100)),
+            Size::from((800, 600)),
+        );
+        let half = scale_rect_about(origin, rect, 0.5, 0.5);
+        assert_eq!(half.loc, Point::from((100, 100)));
+        assert_eq!(half.size, Size::from((400, 300)));
+        let quarter = scale_rect_about(origin, rect, 0.25, 0.25);
+        assert_eq!(quarter.size, Size::from((200, 150)));
+        // 原点外矩形は原点方向へ寄る
+        let off = Rectangle::<i32, Physical>::new(Point::from((500, 100)), Size::from((400, 600)));
+        let scaled = scale_rect_about(origin, off, 0.5, 0.5);
+        assert_eq!(scaled.loc, Point::from((300, 100)));
     }
 
     #[test]

@@ -11,11 +11,13 @@ JS単一言語で配置・アニメ・装飾・UIを即時リロードし、失�
 # 開発環境に入る (Rust / Wayland / Mesa / weston・foot・alacritty等)
 nix develop
 
-# 起動 (親Wayland上にwinitウィンドウが開く。ソケット: wayland-nexus-0)
+# 起動 (親Wayland上に実画面大で開く。ソケット: wayland-nexus-0)
+# リポジトリ直下では既定でAtlas (タイル・ワークスペース) が起動する
 cargo run
 
-# Atlas (タイル・ワークスペース試作) で起動
+# 明示指定・内蔵グリッド・別設定の例
 NEXUS_CONFIG=samples/configs/atlas.js cargo run
+NEXUS_CONFIG=samples/configs/grid.js cargo run
 
 # 別ターミナルでクライアントを出す
 WAYLAND_DISPLAY=wayland-nexus-0 foot
@@ -77,7 +79,7 @@ NEXUS_CONFIG=samples/configs/atlas.js cargo run
 | Ctrl+Alt+N / D | (メニュー) WS作成 / 削除 |
 | Ctrl+Alt+1..4、`[`/`]` | WS選択・切替 |
 | Ctrl+Alt+-/+ | ズームアウト/イン (全体→1/2→1/4→単一セル) |
-| Ctrl+Alt+O / Ctrl+Alt+G | 単一セル⇔グリッド全体をトグル (2回目で復帰) |
+| Ctrl+Alt+O / Ctrl+Alt+G | 単一セル⇔グリッド全体をトグル (2回目で復帰。光学ズームで内容ごと縮小) |
 | Ctrl+Alt+hjkl | カメラパン (作業空間のみ) |
 | Ctrl+Alt+Shift+hjkl | タイル結合 (幅/高さ±1、作業空間のみ) |
 | Ctrl+Alt+T/Q | 起動/閉じる (作業空間のみ) |

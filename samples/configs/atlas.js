@@ -98,6 +98,9 @@
     return sp;
   };
 
+  // reflow=true: 次レイアウトで表示サイズにconfigureし直す (構造変化時)。
+  // false: canvas維持でGPUスケール表示 (ズーム・パン・WS切替=光学ズーム)。
+  let reflow = true;
   const applyWs = (i) => {
     curWs = (i + workspaces.length) % workspaces.length;
     const w = workspaces[curWs];
@@ -245,6 +248,7 @@
     if (m) {
       const i = Number(m[1]);
       if (i >= 0 && i < workspaces.length) {
+        reflow = false;
         enterWs(i);
         updateOverlay();
         Nexus.relayout();
@@ -334,11 +338,12 @@
           break;
         case "ws-next": menuSel = (menuSel + 1) % (workspaces.length + 1); break;
         case "ws-prev": menuSel = (menuSel + workspaces.length) % (workspaces.length + 1); break;
-        case "ws-1": case "ws-2": case "ws-3": case "ws-4": {
-          const i = Number(e.name.slice(3)) - 1;
-          if (i < workspaces.length) enterWs(i);
-          break;
-        }
+      case "ws-1": case "ws-2": case "ws-3": case "ws-4": {
+        reflow = false;
+        const i = Number(e.name.slice(3)) - 1;
+        if (i < workspaces.length) enterWs(i);
+        break;
+      }
         case "ws-new": createWs(); break;
         case "ws-del": case "menu-del": {
           const target = Math.min(menuSel, workspaces.length - 1);
@@ -367,10 +372,12 @@
       }
       case "zoom-out":
         overviewSaved = null;
+        reflow = false;
         if (cam.z > 0) cam.z--;
         break;
       case "zoom-in":
         overviewSaved = null;
+        reflow = false;
         if (cam.z < ZMAX) cam.z++;
         break;
       case "overview":
@@ -386,13 +393,14 @@
           cam.cy = 0;
           cam.z = 0;
         }
+        reflow = false;
         break;
-      case "pan-left": overviewSaved = null; cam.cx--; break;
-      case "pan-right": overviewSaved = null; cam.cx++; break;
-      case "pan-up": overviewSaved = null; cam.cy--; break;
-      case "pan-down": overviewSaved = null; cam.cy++; break;
-      case "ws-next": overviewSaved = null; applyWs(curWs + 1); break;
-      case "ws-prev": overviewSaved = null; applyWs(curWs - 1); break;
+      case "pan-left": overviewSaved = null; reflow = false; cam.cx--; break;
+      case "pan-right": overviewSaved = null; reflow = false; cam.cx++; break;
+      case "pan-up": overviewSaved = null; reflow = false; cam.cy--; break;
+      case "pan-down": overviewSaved = null; reflow = false; cam.cy++; break;
+      case "ws-next": overviewSaved = null; reflow = false; applyWs(curWs + 1); break;
+      case "ws-prev": overviewSaved = null; reflow = false; applyWs(curWs - 1); break;
       case "ws-new": createWs(); break;
       case "ws-del": {
         overviewSaved = null;
@@ -404,11 +412,13 @@
       }
       case "ws-1": case "ws-2": case "ws-3": case "ws-4": {
         overviewSaved = null;
+        reflow = false;
         const i = Number(e.name.slice(3)) - 1;
         if (i < workspaces.length) applyWs(i);
         break;
       }
       case "grow-w": case "shrink-w": case "grow-h": case "shrink-h": {
+        reflow = true;
         const t = activeSpot();
         if (t && t.sp) {
           const rows = gridRows();
@@ -431,6 +441,7 @@
 
   Nexus.on("window-opened", (e) => {
     spots[e.id] = placeFor(e.appId, e.title);
+    reflow = true;
     updateOverlay();
   });
 
@@ -457,6 +468,8 @@
     const next = nearestFree(ac, Math.min(ar, gridRows() - 1));
     next.auto = false;
     spots[e.id] = next;
+    // ズーム中はcanvas維持 (光学)、単一セル表示時のみ流動化
+    reflow = vw() === 1 && vh() === 1;
     updateOverlay();
     Nexus.relayout();
   });
@@ -471,7 +484,11 @@
     const vr = vh();
     const cw = output.w / vc;
     const ch = output.h / vr;
-    return windows.map((w) => {
+    // 光学ズーム: ズームアウト中はcanvas=単セル全画面相当を維持し表示だけ縮小。
+    // 構造変化 (reflow) 時と単一セル表示では表示サイズにconfigureし直す。
+    const zoomed = vw() > 1 || vh() > 1;
+    const useBuf = zoomed && !reflow;
+    const out = windows.map((w) => {
       let sp = spots[w.id];
       if (!sp) {
         sp = placeFor(w.appId, w.title);
@@ -493,15 +510,25 @@
       if (c0 >= c1 || r0 >= r1) {
         return { id: w.id, x: 0, y: 0, w: 1, h: 1, hidden: true };
       }
-      return {
+      const dw = Math.max(50, Math.round((c1 - c0) * cw));
+      const dh = Math.max(50, Math.round((r1 - r0) * ch));
+      const p = {
         id: w.id,
         x: Math.round((c0 - cam.cx) * cw),
         y: Math.round((r0 - cam.cy) * ch),
-        w: Math.max(50, Math.round((c1 - c0) * cw)),
-        h: Math.max(50, Math.round((r1 - r0) * ch)),
+        w: dw,
+        h: dh,
         z: w.active ? 1 : 0,
       };
+      if (useBuf) {
+        // 単セル全画面相当をcanvasに (結合タイルはスパン倍)
+        p.bufW = Math.max(50, Math.round(sp.cs * output.w));
+        p.bufH = Math.max(50, Math.round(sp.rs * output.h));
+      }
+      return p;
     });
+    reflow = true;
+    return out;
   };
 
   globalThis.__nexus_on_transition = (kind) => {

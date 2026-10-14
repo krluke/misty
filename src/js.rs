@@ -68,6 +68,10 @@ pub struct WindowGeom {
 
 /// JSがレイアウト応答で返す配置1件。
 /// `hidden`/`z`/`output`は省略可 (未指定時は現状維持・既定順・主出力)。
+/// `bufW`/`bufH`は backing canvas サイズ (光学ズーム用)。
+/// 省略時は表示サイズと同値扱い (従来通りconfigureし直す)。
+/// 指定時はconfigureがcanvasに追従し、表示はGPUスケールされる
+/// (ズームアウトしても内容は縮小表示され、再流動しない)。
 #[derive(Debug, Clone, Deserialize)]
 pub struct Placement {
     pub id: u32,
@@ -81,6 +85,10 @@ pub struct Placement {
     pub z: Option<f64>,
     #[serde(default)]
     pub output: Option<String>,
+    #[serde(rename = "bufW", default)]
+    pub buf_w: Option<i32>,
+    #[serde(rename = "bufH", default)]
+    pub buf_h: Option<i32>,
 }
 
 /// JSに公開する出力情報1件 (マルチ出力足場。現状は単一)。
@@ -758,6 +766,12 @@ pub fn config_path() -> Option<PathBuf> {
             return Some(p);
         }
     }
+    // リポジトリ直下での実行はAtlas試作を既定にする (素のcargo runでAtlas起動)。
+    // 存在しなければ内蔵デフォルト設定にフォールバックする。
+    let atlas = PathBuf::from("./samples/configs/atlas.js");
+    if atlas.is_file() {
+        return Some(atlas);
+    }
     None
 }
 
@@ -985,6 +999,14 @@ mod tests {
         assert!(p.hidden);
         assert_eq!(p.z, Some(1.5));
         assert_eq!(p.output.as_deref(), Some("HDMI-1"));
+        assert_eq!(p.buf_w, None);
+        // 光学ズーム形状
+        let p: Placement = serde_json::from_str(
+            r#"{"id":3,"x":0,"y":0,"w":100,"h":100,"bufW":800,"bufH":600}"#,
+        )
+        .expect("parse");
+        assert_eq!(p.buf_w, Some(800));
+        assert_eq!(p.buf_h, Some(600));
     }
 
     #[test]

@@ -44,7 +44,8 @@ cargo build --bin nexus-compositor --quiet || exit 2
 
 echo "== boot =="
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
-"$BIN" >"$LOG" 2>&1 &
+# 第一段は内蔵グリッド検証のためgrid設定で起動 (素のcargo runはAtlas既定)
+NEXUS_CONFIG="$ROOT/samples/configs/grid.js" "$BIN" >"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
 for _ in $(seq 1 50); do
@@ -190,6 +191,8 @@ ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import j
 ww=$(echo "$geom" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0].get("w",0))' 2>/dev/null)
 ok=$(python3 -c "print(abs(${ww:-0}*8-${ow:-0}) <= 16)" 2>/dev/null)
 if [ "$ok" = "True" ]; then pass "atlas overview (w=$ww/out=$ow)"; else fail "atlas overview (w=$ww/out=$ow)"; fi
+# 光学ズーム: canvas維持でGPUスケール (再configureなし)
+if grep -a 'layout: optical' "$LOG" >/dev/null 2>&1; then pass "atlas optical zoom"; else fail "atlas optical zoom (missing)"; fi
 # もう一度で単一セルに戻る (窓w=出力w)
 curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
     -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1

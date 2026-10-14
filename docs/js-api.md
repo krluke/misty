@@ -266,6 +266,12 @@ Nexus.setKeybinds([
 | `hidden` | false | trueで除外 (spaceから外して保持。復帰はfalse指定か`focus`で) |
 | `z` | — | 数値昇順に重ねる (指定がある場合のみ。フォーカスは不変) |
 | `output` | 主出力 | 所属出力名。不明名は警告して主出力扱い |
+| `bufW`/`bufH` | 表示同値 | backing canvasサイズ (光学ズーム用)。指定時はconfigureがcanvasに追従し、表示はGPUスケールされる (内容ごと縮小、再流動なし)。省略時は表示サイズにconfigure |
+
+```js
+// 光学ズーム: canvasは全画面相当を維持し、表示だけタイルに縮小
+{ id: w.id, x: 0, y: 0, w: 240, h: 135, bufW: 1920, bufH: 1080 },
+```
 
 ```js
 globalThis.__nexus_on_layout = (windows, output) => {
