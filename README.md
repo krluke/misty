@@ -278,7 +278,10 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
   - 全キーCtrl+Alt (ネストでniriがSuperを横取りするため。実機ではSuperに置換可)
   - キー: `Ctrl+Alt+-/+`ズーム、`Ctrl+Alt+O`全体表示トグル (Niriの`Super+O`相当)、
     `Ctrl+Alt+hjkl`パン、`Ctrl+Alt+Shift+hjkl`結合、
-    `Ctrl+Alt+1..4`/`Ctrl+Alt+[`/`]` WS切替、`Ctrl+Alt+T/Q`起動/閉じる
+    `Ctrl+Alt+1..4`/`Ctrl+Alt+[`/`]` WS切替、`Ctrl+Alt+N/W` WS作成/削除、
+    `Ctrl+Alt+T/Q`起動/閉じる
+  - 情報バー (センタータイル相当): 時刻・WS一覧 (番号付き)・カメラを
+    オーバーレイ表示し20秒毎に更新。クリック選択は対話化方針決定後に実装
 
 ### 既知の不足 (footが警告する未実装protocol)
 

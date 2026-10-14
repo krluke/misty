@@ -58,21 +58,36 @@
     clampCam();
   };
 
+  const nowHHMM = () => {
+    const d = new Date(Date.now() + 9 * 3600 * 1000);
+    const p = (n) => String(n).padStart(2, "0");
+    return `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+  };
+
+  // センタータイル相当の情報バー: 時刻・WS一覧 (番号付き)・カメラ・操作ヒント
   const updateOverlay = () => {
     const names = workspaces
-      .map((w, i) => (i === curWs ? `[${w.name}]` : w.name))
+      .map((w, i) => (i === curWs ? `[${i + 1}:${w.name}]` : `${i + 1}:${w.name}`))
       .join(" ");
     const html =
       `<div style="display:flex;flex-direction:column;justify-content:flex-end;width:100%;height:100%">` +
       `<div style="display:flex;flex-direction:row;align-items:center;gap:10px;margin:12px;padding:8px 14px;background:#0d1122dd;border-radius:14px;color:#e8ecf8;font-size:14px">` +
-      `<span>⬢ Atlas${overviewSaved ? " OVERVIEW" : ""}</span><span>${names}</span><span>cam(${cam.cx},${cam.cy})x${S()}</span>` +
+      `<span>⬢ Atlas${overviewSaved ? " OVERVIEW" : ""}</span><span>${nowHHMM()}</span><span>${names}</span><span>cam(${cam.cx},${cam.cy})x${S()}</span>` +
       `</div></div>`;
     Nexus.setOverlay(html);
   };
 
+  // 時刻表示の生更新 (20秒毎。内容不変時はcompositor側で再描画スキップ)
+  (async () => {
+    for (;;) {
+      await Nexus.sleep(20000);
+      updateOverlay();
+    }
+  })();
+
   // ネスト時は親コンポジタ (niri等) がSuper系を横取りするため、すべてCtrl+Alt。
   // 実機直起動では ["logo"] に置換すればSuper運用になる。
-  // XKBコード: T=28 Enter=36 Q=24 -/==20/21 h/j/k/l=43/44/45/46 1-4=10-13 [/]=34/35 O=32
+  // XKBコード: T=28 Enter=36 Q=24 -/==20/21 h/j/k/l=43/44/45/46 1-4=10-13 [/]=34/35 O=32 N=57 W=25
   await Nexus.setKeybinds([
     { mods: ["ctrl", "alt"], code: 28, action: "spawn:foot" },
     { mods: ["ctrl", "alt"], code: 36, action: "spawn:alacritty" },
@@ -94,6 +109,8 @@
     { mods: ["ctrl", "alt"], code: 13, action: "emit:ws-4" },
     { mods: ["ctrl", "alt"], code: 34, action: "emit:ws-prev" },
     { mods: ["ctrl", "alt"], code: 35, action: "emit:ws-next" },
+    { mods: ["ctrl", "alt"], code: 57, action: "emit:ws-new" },
+    { mods: ["ctrl", "alt"], code: 25, action: "emit:ws-del" },
   ]);
 
   await Nexus.configure({
@@ -137,6 +154,21 @@
       case "pan-down": overviewSaved = null; cam.cy++; break;
       case "ws-next": overviewSaved = null; applyWs(curWs + 1); break;
       case "ws-prev": overviewSaved = null; applyWs(curWs - 1); break;
+      case "ws-new": {
+        overviewSaved = null;
+        const n = workspaces.length + 1;
+        workspaces.push({ name: `ws${n}`, cx: cam.cx, cy: cam.cy, si: cam.si });
+        applyWs(workspaces.length - 1);
+        break;
+      }
+      case "ws-del": {
+        overviewSaved = null;
+        if (workspaces.length > 1) {
+          workspaces.splice(curWs, 1);
+          applyWs(Math.min(curWs, workspaces.length - 1));
+        }
+        break;
+      }
       case "ws-1": case "ws-2": case "ws-3": case "ws-4": {
         overviewSaved = null;
         const i = Number(e.name.slice(3)) - 1;
