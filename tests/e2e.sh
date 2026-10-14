@@ -173,14 +173,14 @@ if [ "$count" = "1" ]; then pass "atlas spawn (1 window)"; else fail "atlas spaw
 geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
 vis=$(echo "$geom" | python3 -c 'import json,sys; w=json.load(sys.stdin)[0]; print((not w.get("hidden")) and w.get("w",0) > 0)' 2>/dev/null)
 if [ "$vis" = "True" ]; then pass "atlas ws visible"; else fail "atlas ws visible ($geom)"; fi
-# zoom-out疑似発火 → タイル縮小表示 (窓wが出力w以下・0より大)
+# zoom-in疑似発火 → タイル拡大表示 (窓wが出力w以下・0より大)
 curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
-    -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
+    -d '{"name":"zoom-in"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 1
 geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
 ww=$(echo "$geom" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0].get("w",0))' 2>/dev/null)
 ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("w",0))' 2>/dev/null)
-if [ -n "$ww" ] && [ -n "$ow" ] && [ "$ww" -gt 0 ] 2>/dev/null && [ "$ww" -le "$ow" ] 2>/dev/null; then pass "atlas zoom-out (w=$ww/out=$ow)"; else fail "atlas zoom-out (w=$ww/out=$ow)"; fi
+if [ -n "$ww" ] && [ -n "$ow" ] && [ "$ww" -gt 0 ] 2>/dev/null && [ "$ww" -le "$ow" ] 2>/dev/null; then pass "atlas zoom-in (w=$ww/out=$ow)"; else fail "atlas zoom-in (w=$ww/out=$ow)"; fi
 # メニューへ戻る → 全窓除外
 curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
     -d '{"name":"menu"}' "$BASE/api/emit" >/dev/null 2>&1

@@ -13,7 +13,8 @@
 // h/j/k/l=43/44/45/46 -/==20/21 1-4=10-13 [/]=34/35
 (async () => {
   const COLS = 8;
-  const SPANS = [1, 2, 4];
+  // ズーム段 (可視割合)。0=グリッド全体、1=1/2、2=1/4。セルは常に画面一面を埋める
+  const ZMAX = 2;
 
   // 出力アスペクトからグリッド行数を決める (セル正方形目安)
   const gridRows = () => {
@@ -22,21 +23,21 @@
     return Math.max(2, Math.round((COLS * out.h) / out.w));
   };
 
-  const cam = { cx: 0, cy: 0, si: 1 };
-  const spots = {}; // id -> {col,row,cs,rs,auto?}
-  const workspaces = [{ name: "home", cx: 0, cy: 0, si: 1 }];
+  const cam = { cx: 0, cy: 0, z: 0 };
+  const spots = {}; // id -> {col,row,cs,rs,auto?} タイル=セル矩形。アプリはタイル内に1つ
+  const workspaces = [{ name: "home", cx: 0, cy: 0, z: 0 }];
   let curWs = 0;
   // mode: "menu" (センタータイル) | "ws" (作業空間)
   let mode = "menu";
   let menuSel = 0;
   const focusTile = { col: 0, row: 0 };
 
-  const S = () => SPANS[cam.si];
+  // 可視セル数 (矩形)。ズームしてもアスペクトは保たれる
+  const vw = () => Math.max(1, COLS >> cam.z);
+  const vh = () => Math.max(1, gridRows() >> cam.z);
   const clampCam = () => {
-    const s = S();
-    const rows = gridRows();
-    cam.cx = Math.max(0, Math.min(COLS - s, cam.cx));
-    cam.cy = Math.max(0, Math.min(rows - s, cam.cy));
+    cam.cx = Math.max(0, Math.min(COLS - vw(), cam.cx));
+    cam.cy = Math.max(0, Math.min(gridRows() - vh(), cam.cy));
   };
 
   const occupied = (col, row, exceptId) => {
@@ -95,7 +96,7 @@
     const w = workspaces[curWs];
     cam.cx = w.cx;
     cam.cy = w.cy;
-    cam.si = Math.min(w.si, SPANS.length - 1);
+    cam.z = Math.max(0, Math.min(ZMAX, w.z ?? 0));
     clampCam();
   };
 
@@ -122,20 +123,26 @@
   const HEADER_H = 180;
   let lastGrid = "";
 
+  let lastOverlayMode = "";
   const updateOverlay = () => {
     const out = Nexus.output();
+    // モード切替時のみオーバーレイON/OFFを切り替える (作業空間では非表示)
+    if (mode !== lastOverlayMode) {
+      lastOverlayMode = mode;
+      Nexus.configure({ overlay: mode === "menu" });
+    }
     if (mode === "menu") {
       updateMenu(out);
     } else {
       updateBar(out);
     }
     // 方眼: 作業空間のみ (タイル割を薄表示)。メニューでは消す
-    const gridKey = `${mode}:${out.w}x${out.h}:${S()}`;
+    const gridKey = `${mode}:${out.w}x${out.h}:${cam.z}`;
     if (gridKey !== lastGrid) {
       lastGrid = gridKey;
       if (mode === "ws" && out.w > 100) {
         Nexus.configure({
-          grid: { show: true, step: Math.max(20, Math.round(out.w / S())), color: "#ffffff", alpha: 0.08 },
+          grid: { show: true, step: Math.max(20, Math.round(out.w / vw())), color: "#ffffff", alpha: 0.08 },
         });
       } else {
         Nexus.configure({ grid: { show: false, step: 0 } });
@@ -180,17 +187,9 @@
     Nexus.setMarks(marks);
   };
 
+  // 作業空間ではバー非表示 (オーバーレイ描画も止めて軽くする)
   const updateBar = (out) => {
-    const w = workspaces[curWs];
-    const names = workspaces
-      .map((x, i) => (i === curWs ? `[${i + 1}:${x.name}]` : `${i + 1}:${x.name}`))
-      .join(" ");
-    const html =
-      `<div style="display:flex;flex-direction:column;justify-content:flex-end;width:100%;height:100%">` +
-      `<div style="display:flex;flex-direction:row;align-items:center;gap:10px;margin:12px;padding:8px 14px;background:#0d1122dd;border-radius:14px;color:#e8ecf8;font-size:14px">` +
-      `<span>⬢ ${w.name}</span><span>${nowHHMM()}</span><span>${names}</span><span>cam(${cam.cx},${cam.cy})x${S()}</span><span>M: menu</span>` +
-      `</div></div>`;
-    Nexus.setOverlay(html);
+    Nexus.configure({ overlay: false });
     Nexus.setMarks([]);
   };
 
@@ -213,9 +212,10 @@
     }
   });
 
+  // 新規WSはグリッド全体＋単一タイル相当 (最初の1窓が(0,0)に入る) で始める
   const createWs = () => {
     const n = workspaces.length + 1;
-    workspaces.push({ name: `ws${n}`, cx: 0, cy: 0, si: 1 });
+    workspaces.push({ name: `ws${n}`, cx: 0, cy: 0, z: 0 });
     enterWs(workspaces.length - 1);
   };
 
@@ -268,7 +268,7 @@
 
   // メニューでは起動・配置操作を受け付けない (作業空間の作成・選択のみ)
   Nexus.on("key", (e) => {
-    console.log(`[atlas] key=${e.name} mode=${mode} cam=(${cam.cx},${cam.cy})x${S()}`);
+    console.log(`[atlas] key=${e.name} mode=${mode} cam=(${cam.cx},${cam.cy})${vw()}x${vh()}`);
     if (mode === "menu") {
       switch (e.name) {
         case "menu":
@@ -302,16 +302,16 @@
     // 作業空間モード
     switch (e.name) {
       case "menu": {
-        workspaces[curWs] = { name: workspaces[curWs].name, cx: cam.cx, cy: cam.cy, si: cam.si };
+        workspaces[curWs] = { name: workspaces[curWs].name, cx: cam.cx, cy: cam.cy, z: cam.z };
         mode = "menu";
         menuSel = curWs;
         break;
       }
       case "zoom-out":
-        if (cam.si < SPANS.length - 1) cam.si++;
+        if (cam.z > 0) cam.z--;
         break;
       case "zoom-in":
-        if (cam.si > 0) cam.si--;
+        if (cam.z < ZMAX) cam.z++;
         break;
       case "pan-left": cam.cx--; break;
       case "pan-right": cam.cx++; break;
@@ -348,7 +348,7 @@
     }
     clampCam();
     // 作業空間のカメラを保存する
-    workspaces[curWs] = { name: workspaces[curWs].name, cx: cam.cx, cy: cam.cy, si: cam.si };
+    workspaces[curWs] = { name: workspaces[curWs].name, cx: cam.cx, cy: cam.cy, z: cam.z };
     updateOverlay();
     Nexus.relayout();
   });
@@ -383,9 +383,10 @@
       return windows.map((w) => ({ id: w.id, x: 0, y: 0, w: 1, h: 1, hidden: true }));
     }
     const rows = gridRows();
-    const s = S();
-    const cw = output.w / s;
-    const ch = output.h / s;
+    const vc = vw();
+    const vr = vh();
+    const cw = output.w / vc;
+    const ch = output.h / vr;
     return windows.map((w) => {
       let sp = spots[w.id];
       if (!sp) {
@@ -402,9 +403,9 @@
         focusTile.row = sp.row;
       }
       const c0 = Math.max(sp.col, cam.cx);
-      const c1 = Math.min(sp.col + sp.cs, cam.cx + s);
+      const c1 = Math.min(sp.col + sp.cs, cam.cx + vc);
       const r0 = Math.max(sp.row, cam.cy);
-      const r1 = Math.min(sp.row + sp.rs, cam.cy + s);
+      const r1 = Math.min(sp.row + sp.rs, cam.cy + vr);
       if (c0 >= c1 || r0 >= r1) {
         return { id: w.id, x: 0, y: 0, w: 1, h: 1, hidden: true };
       }
