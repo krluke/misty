@@ -100,6 +100,9 @@
       console.log("[mock-nexus] setOverlay:", String(html ?? "").length, "bytes");
       return Promise.resolve(true);
     },
+    relayout() {
+      return Promise.resolve(true);
+    },
     apps: {
       list: () => Promise.resolve(mockApps.map((a) => ({ ...a, categories: [...a.categories] }))),
       search: async (query) => {

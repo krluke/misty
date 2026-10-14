@@ -30,6 +30,8 @@ pub enum JsRequest {
     CloseActive,
     Focus(u32),
     ReloadConfig,
+    /// JSからの再レイアウト要求 (`Nexus.relayout()`)
+    RequestLayout,
     /// `Nexus.configure({...})` のJSONペイロード
     Configure(String),
     /// `Nexus.setOverlay(html)` のHTML (空=内蔵既定に戻す)
@@ -584,6 +586,13 @@ fn op_nexus_keybinds(#[string] json: String) -> bool {
     true
 }
 
+/// レイアウト再計算を要求する (カメラ移動後などに呼ぶ)。
+#[op2(fast)]
+fn op_nexus_relayout() -> bool {
+    bridge().requests.push(JsRequest::RequestLayout);
+    true
+}
+
 extension!(
     nexus_ext,
     ops = [
@@ -600,6 +609,7 @@ extension!(
         op_nexus_sleep,
         op_nexus_overlay_set,
         op_nexus_keybinds,
+        op_nexus_relayout,
         op_nexus_version,
         op_nexus_capabilities,
         op_nexus_apps,

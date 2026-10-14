@@ -391,6 +391,10 @@ fn handle_conn(mut stream: TcpStream) {
             js::push_request(JsRequest::CloseActive);
             ok_json(&mut stream, cors.as_deref());
         }
+        ("POST", "/api/relayout") => {
+            js::push_request(JsRequest::RequestLayout);
+            ok_json(&mut stream, cors.as_deref());
+        }
         ("POST", "/api/launch") => {
             match body_json(&req.body).get("id").and_then(|v| v.as_str()) {
                 Some(id) if !id.is_empty() => {

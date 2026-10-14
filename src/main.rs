@@ -2405,6 +2405,9 @@ fn main() -> anyhow::Result<()> {
                         state.overlay_dirty = true;
                     }
                     js::JsRequest::ReloadConfig => {}
+                    js::JsRequest::RequestLayout => {
+                        state.layout_dirty = true;
+                    }
                 }
             }
         });

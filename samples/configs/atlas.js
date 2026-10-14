@@ -1,0 +1,193 @@
+// Atlas試作 Step2: タイル・グリッド + カメラ・ワークスペース。
+// NEXUS_CONFIG=samples/configs/atlas.js cargo run
+//
+// - 8x8グリッド、窓はセル矩形 {col,row,cs,rs} に所属
+// - カメラ {cx,cy,S} (S=可視スパン)。範囲外は hidden
+// - ワークスペースは名前付きカメラ。キー・選択UI(将来)で切替
+// - Super+R で再読み込み (状態はリセットされる点に注意)
+
+// XKBコード (evdev+8)。h/j/k/l=43/44/45/46、minus=20、equal=21、1-4=10-13
+(async () => {
+  const COLS = 8;
+  const ROWS = 8;
+  const SPANS = [1, 2, 4];
+
+  const cam = { cx: 0, cy: 0, si: 1 };
+  const spots = {}; // id -> {col,row,cs,rs}
+  const workspaces = [
+    { name: "home", cx: 0, cy: 0, si: 1 },
+    { name: "wall", cx: 4, cy: 0, si: 2 },
+  ];
+  let curWs = 0;
+  const focusTile = { col: 0, row: 0 };
+
+  const S = () => SPANS[cam.si];
+  const clampCam = () => {
+    const s = S();
+    cam.cx = Math.max(0, Math.min(COLS - s, cam.cx));
+    cam.cy = Math.max(0, Math.min(ROWS - s, cam.cy));
+  };
+
+  const occupied = (col, row, exceptId) => {
+    return Object.entries(spots).some(([id, sp]) => {
+      if (Number(id) === exceptId) return false;
+      return col >= sp.col && col < sp.col + sp.cs && row >= sp.row && row < sp.row + sp.rs;
+    });
+  };
+
+  const freeSpot = () => {
+    if (!occupied(focusTile.col, focusTile.row, -1)) {
+      return { col: focusTile.col, row: focusTile.row, cs: 1, rs: 1 };
+    }
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        if (!occupied(c, r, -1)) return { col: c, row: r, cs: 1, rs: 1 };
+      }
+    }
+    return { col: 0, row: 0, cs: 1, rs: 1 };
+  };
+
+  const applyWs = (i) => {
+    curWs = (i + workspaces.length) % workspaces.length;
+    const w = workspaces[curWs];
+    cam.cx = w.cx;
+    cam.cy = w.cy;
+    cam.si = w.si;
+    clampCam();
+  };
+
+  const updateOverlay = () => {
+    const names = workspaces
+      .map((w, i) => (i === curWs ? `[${w.name}]` : w.name))
+      .join(" ");
+    const html =
+      `<div style="display:flex;flex-direction:column;justify-content:flex-end;width:100%;height:100%">` +
+      `<div style="display:flex;flex-direction:row;align-items:center;gap:10px;margin:12px;padding:8px 14px;background:#0d1122dd;border-radius:14px;color:#e8ecf8;font-size:14px">` +
+      `<span>⬢ Atlas</span><span>${names}</span><span>cam(${cam.cx},${cam.cy})x${S()}</span>` +
+      `</div></div>`;
+    Nexus.setOverlay(html);
+  };
+
+  await Nexus.setKeybinds([
+    { mods: ["logo"], code: 28, action: "spawn:foot" },
+    { mods: ["logo"], code: 36, action: "spawn:alacritty" },
+    { mods: ["logo"], code: 24, action: "close" },
+    { mods: ["logo"], code: 20, action: "emit:zoom-out" },
+    { mods: ["logo"], code: 21, action: "emit:zoom-in" },
+    { mods: ["logo"], code: 43, action: "emit:pan-left" },
+    { mods: ["logo"], code: 44, action: "emit:pan-down" },
+    { mods: ["logo"], code: 45, action: "emit:pan-up" },
+    { mods: ["logo"], code: 46, action: "emit:pan-right" },
+    { mods: ["logo", "shift"], code: 46, action: "emit:grow-w" },
+    { mods: ["logo", "shift"], code: 43, action: "emit:shrink-w" },
+    { mods: ["logo", "shift"], code: 44, action: "emit:grow-h" },
+    { mods: ["logo", "shift"], code: 45, action: "emit:shrink-h" },
+    { mods: ["logo"], code: 10, action: "emit:ws-1" },
+    { mods: ["logo"], code: 11, action: "emit:ws-2" },
+    { mods: ["logo"], code: 12, action: "emit:ws-3" },
+    { mods: ["logo"], code: 13, action: "emit:ws-4" },
+    { mods: ["logo"], code: 34, action: "emit:ws-prev" },
+    { mods: ["logo"], code: 35, action: "emit:ws-next" },
+  ]);
+
+  await Nexus.configure({
+    animations: { duration: 220, easing: "cubic-out", fade: true, slide: true },
+  });
+
+  const activeSpot = () => {
+    const wins = Nexus.windows();
+    const a = wins.find((w) => w.active);
+    return a ? { id: a.id, sp: spots[a.id] } : null;
+  };
+
+  Nexus.on("key", (e) => {
+    const s = S();
+    switch (e.name) {
+      case "zoom-out":
+        if (cam.si < SPANS.length - 1) cam.si++;
+        break;
+      case "zoom-in":
+        if (cam.si > 0) cam.si--;
+        break;
+      case "pan-left": cam.cx--; break;
+      case "pan-right": cam.cx++; break;
+      case "pan-up": cam.cy--; break;
+      case "pan-down": cam.cy++; break;
+      case "ws-next": applyWs(curWs + 1); break;
+      case "ws-prev": applyWs(curWs - 1); break;
+      case "ws-1": case "ws-2": case "ws-3": case "ws-4": {
+        const i = Number(e.name.slice(3)) - 1;
+        if (i < workspaces.length) applyWs(i);
+        break;
+      }
+      case "grow-w": case "shrink-w": case "grow-h": case "shrink-h": {
+        const t = activeSpot();
+        if (t && t.sp) {
+          if (e.name === "grow-w") t.sp.cs = Math.min(COLS - t.sp.col, t.sp.cs + 1);
+          if (e.name === "shrink-w") t.sp.cs = Math.max(1, t.sp.cs - 1);
+          if (e.name === "grow-h") t.sp.rs = Math.min(ROWS - t.sp.row, t.sp.rs + 1);
+          if (e.name === "shrink-h") t.sp.rs = Math.max(1, t.sp.rs - 1);
+        }
+        break;
+      }
+      default:
+        return;
+    }
+    clampCam();
+    updateOverlay();
+    Nexus.relayout();
+  });
+
+  Nexus.on("window-opened", (e) => {
+    spots[e.id] = freeSpot();
+    updateOverlay();
+  });
+
+  Nexus.on("window-closed", (e) => {
+    delete spots[e.id];
+    updateOverlay();
+  });
+
+  Nexus.on("window-updated", () => {});
+
+  globalThis.__nexus_on_layout = (windows, output) => {
+    const s = S();
+    const cw = output.w / s;
+    const ch = output.h / s;
+    return windows.map((w) => {
+      let sp = spots[w.id];
+      if (!sp) {
+        sp = freeSpot();
+        spots[w.id] = sp;
+      }
+      if (w.active) {
+        focusTile.col = sp.col;
+        focusTile.row = sp.row;
+      }
+      // カメラ範囲との重なり判定
+      const c0 = Math.max(sp.col, cam.cx);
+      const c1 = Math.min(sp.col + sp.cs, cam.cx + s);
+      const r0 = Math.max(sp.row, cam.cy);
+      const r1 = Math.min(sp.row + sp.rs, cam.cy + s);
+      if (c0 >= c1 || r0 >= r1) {
+        return { id: w.id, x: 0, y: 0, w: 1, h: 1, hidden: true };
+      }
+      return {
+        id: w.id,
+        x: Math.round((c0 - cam.cx) * cw),
+        y: Math.round((r0 - cam.cy) * ch),
+        w: Math.max(50, Math.round((c1 - c0) * cw)),
+        h: Math.max(50, Math.round((r1 - r0) * ch)),
+        z: w.active ? 1 : 0,
+      };
+    });
+  };
+
+  globalThis.__nexus_on_transition = (kind) => {
+    if (kind === "open") return { duration: 300, fade: true, slide: true };
+    return { duration: 200, fade: false, slide: true };
+  };
+
+  updateOverlay();
+  console.log("[atlas] ready (8x8 grid, camera+workspaces)");
+})();

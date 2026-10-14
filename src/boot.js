@@ -56,6 +56,9 @@
     setOverlay(html) {
       return immediate(ops.op_nexus_overlay_set(String(html ?? "")));
     },
+    relayout() {
+      return immediate(ops.op_nexus_relayout());
+    },
     // -- 3. アプリ --
     apps: {
       list() {

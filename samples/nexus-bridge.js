@@ -144,6 +144,9 @@
     setOverlay(html) {
       return post("/api/overlay", { html: String(html ?? "") });
     },
+    relayout() {
+      return post("/api/relayout", {});
+    },
     apps: {
       list: () => getJson("/api/apps", []),
       search: async (query) => {

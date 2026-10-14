@@ -168,6 +168,15 @@ Nexus.configure({ effects: { enabled: false } });
 真の窓角丸クリップ・背景ブラーはカスタムシェーダが必要なため将来拡張。
 シャドウは多層角丸テクスチャの重ね描画による簡易実装。
 
+## Nexus.relayout() -> Promise<bool>
+
+レイアウト再計算を要求する。カメラ移動・割当変更など、JS側の状態変化を
+配置に反映したいときに呼ぶ (次のフレームで `__nexus_on_layout` が走る)。
+
+```js
+Nexus.on("key", (e) => { /* cam更新 */ Nexus.relayout(); });
+```
+
 ## Nexus.setOverlay(html)
 
 オーバーレイHTML差し替え。空文字で内蔵既定に戻す。
@@ -278,6 +287,7 @@ Nexus.configure({ layout: { gap: 12, margin: 16 } });
 | POST | `/api/spawn` `{"cmd"}` | 起動 |
 | POST | `/api/focus` `{"id"}` | フォーカス |
 | POST | `/api/close` `{}` | 操作対象を閉じる |
+| POST | `/api/relayout` `{}` | 再レイアウト要求 |
 | POST | `/api/configure` `{...}` | `Nexus.configure` 相当 |
 | POST | `/api/launch` `{"id"}` | アプリID指定起動 |
 | POST | `/api/keybinds` `[...]` | `Nexus.setKeybinds` 相当 |

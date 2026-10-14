@@ -273,6 +273,10 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
   `emit:<name>`キー動作 (JSイベント駆動)。範囲外は`hidden`、ズーム遷移は
   既存スライドで自動アニメ化。センタータイル (時計・WS作成/選択) は
   オーバーレイの延長で段階的に対話化
+- 試作: `samples/configs/atlas.js` (`NEXUS_CONFIG=samples/configs/atlas.js cargo run`)
+  - 8x8グリッド・カメラ・名前付きWS・結合・`key`イベント駆動・WS表示オーバーレイ
+  - キー: `Super+-/+`ズーム、`Super+hjkl`パン、`Super+Shift+hjkl`結合、
+    `Super+1..4`/`Super+[`/`]` WS切替、`Super+T/Q`起動/閉じる
 
 ### 既知の不足 (footが警告する未実装protocol)
 
