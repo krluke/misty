@@ -166,6 +166,7 @@ impl EffectsConfig {
 pub struct EffectsCache {
     shadows: HashMap<(i32, i32, i32, u8, u8, u8, i32), TextureBuffer<GlesTexture>>,
     borders: HashMap<(i32, i32, i32, i32, u8, u8, u8), TextureBuffer<GlesTexture>>,
+    marks: HashMap<(i32, i32, u8, u8, u8, i32), TextureBuffer<GlesTexture>>,
     dim: Option<TextureBuffer<GlesTexture>>,
 }
 
@@ -220,6 +221,30 @@ impl EffectsCache {
             self.borders.insert(key, buf);
         }
         self.borders.get(&key)
+    }
+
+    /// Marks (注釈縁) 用テクスチャ。角丸8固定。失敗時はNone。
+    pub fn mark_border_for(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        w: i32,
+        h: i32,
+        color: Rgb,
+        bw: i32,
+    ) -> Option<&TextureBuffer<GlesTexture>> {
+        if w < 1 || h < 1 || bw < 1 {
+            return None;
+        }
+        if self.marks.len() > 32 {
+            self.marks.clear();
+        }
+        let (r, g, b) = color;
+        let key = (w, h, r, g, b, bw);
+        if !self.marks.contains_key(&key) {
+            let buf = border_texture(renderer, w, h, 8, bw, color)?;
+            self.marks.insert(key, buf);
+        }
+        self.marks.get(&key)
     }
 
     /// 引き伸ばし用1x1黒テクスチャ。失敗時はNone。
@@ -314,11 +339,64 @@ fn build_border(
     h: i32,
     cfg: &EffectsConfig,
 ) -> Option<TextureBuffer<GlesTexture>> {
+    border_texture(renderer, w, h, cfg.radius, cfg.border_width, cfg.border_color)
+}
+
+/// 汎用縁テクスチャ (Marks表示用に公開)。(w,h)の矩形を囲むストローク。
+pub(crate) fn border_texture(
+    renderer: &mut GlesRenderer,
+    w: i32,
+    h: i32,
+    radius: i32,
+    border_width: i32,
+    color: Rgb,
+) -> Option<TextureBuffer<GlesTexture>> {
+    let tex = import_border_gl(renderer, w, h, radius, border_width, color)?;
+    Some(TextureBuffer::from_texture(
+        renderer,
+        tex,
+        1,
+        Transform::Normal,
+        None,
+    ))
+}
+
+/// 縁pixmapを直接GLESテクスチャ化する (frame生成前の準備用)。
+pub(crate) fn import_border_gl(
+    renderer: &mut GlesRenderer,
+    w: i32,
+    h: i32,
+    radius: i32,
+    border_width: i32,
+    color: Rgb,
+) -> Option<GlesTexture> {
+    let pixmap = border_pixmap(w, h, radius, border_width, color)?;
+    let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
+    renderer
+        .import_memory(
+            pixmap.data(),
+            Fourcc::Abgr8888,
+            Size::<i32, BufferCoord>::from((pw, ph)),
+            false,
+        )
+        .ok()
+}
+
+fn border_pixmap(
+    w: i32,
+    h: i32,
+    radius: i32,
+    border_width: i32,
+    color: Rgb,
+) -> Option<tiny_skia::Pixmap> {
     use tiny_skia::{Paint, PathBuilder, Stroke, Transform as SkTransform};
-    let bw = cfg.border_width as f32;
-    let (pw, ph) = (w + cfg.border_width * 2, h + cfg.border_width * 2);
+    let bw = border_width as f32;
+    if bw < 1.0 || w < 1 || h < 1 {
+        return None;
+    }
+    let (pw, ph) = (w + border_width * 2, h + border_width * 2);
     let mut pixmap = tiny_skia::Pixmap::new(pw as u32, ph as u32)?;
-    let r = (cfg.radius as f32 + bw).min(pw as f32 / 2.0).min(ph as f32 / 2.0);
+    let r = (radius as f32 + bw).min(pw as f32 / 2.0).min(ph as f32 / 2.0);
     let inset = bw / 2.0 + 1.0;
     let (bw_w, bw_h) = ((pw as f32) - inset * 2.0, (ph as f32) - inset * 2.0);
     if bw_w <= 0.0 || bw_h <= 0.0 {
@@ -337,7 +415,7 @@ fn build_border(
     pb.quad_to(x, y, x + r, y);
     pb.close();
     let path = pb.finish()?;
-    let (cr, cg, cb) = cfg.border_color;
+    let (cr, cg, cb) = color;
     let mut paint = Paint::default();
     paint.set_color_rgba8(cr, cg, cb, 255);
     paint.anti_alias = true;
@@ -346,21 +424,34 @@ fn build_border(
         ..Default::default()
     };
     pixmap.stroke_path(&path, &paint, &stroke, SkTransform::identity(), None);
-    let tex = renderer
-        .import_memory(
-            pixmap.data(),
-            Fourcc::Abgr8888,
-            Size::<i32, BufferCoord>::from((pw, ph)),
-            false,
-        )
-        .ok()?;
-    Some(TextureBuffer::from_texture(
-        renderer,
-        tex,
-        1,
-        Transform::Normal,
-        None,
-    ))
+    Some(pixmap)
+}
+
+/// 方眼グリッドpixmapを生成する。1px線をstep毎に引く。
+pub(crate) fn grid_pixmap(w: i32, h: i32, step: i32, color: Rgb) -> Option<tiny_skia::Pixmap> {
+    use tiny_skia::{Paint, Rect as SkRect, Transform as SkTransform};
+    if w < 1 || h < 1 || step < 20 {
+        return None;
+    }
+    let mut pixmap = tiny_skia::Pixmap::new(w as u32, h as u32)?;
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(color.0, color.1, color.2, 255);
+    paint.anti_alias = false;
+    let mut x = 0;
+    while x < w {
+        if let Some(rect) = SkRect::from_xywh(x as f32, 0.0, 1.0, h as f32) {
+            pixmap.fill_rect(rect, &paint, SkTransform::identity(), None);
+        }
+        x += step;
+    }
+    let mut y = 0;
+    while y < h {
+        if let Some(rect) = SkRect::from_xywh(0.0, y as f32, w as f32, 1.0) {
+            pixmap.fill_rect(rect, &paint, SkTransform::identity(), None);
+        }
+        y += step;
+    }
+    Some(pixmap)
 }
 
 fn fill_rounded(

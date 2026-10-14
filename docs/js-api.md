@@ -108,6 +108,7 @@ await Nexus.spawn("foot");
 | `window-updated` | `{id,title,appId}` | title/app_id確定・変更時 |
 | `window-closed` | `{id}` | toplevel破棄時 |
 | `key` | `{name}` | キーバインド `emit:<name>` 発火時 |
+| `mark` | `{name}` | Marksホットスポット押下時 |
 | `bridge-ready` | `{}` | HTTPブリッジ初回スナップショット到着時 (ブラウザ用) |
 
 ハンドラ例外はログ化して継続する。
@@ -176,6 +177,42 @@ Nexus.configure({ effects: { enabled: false } });
 ```js
 Nexus.on("key", (e) => { /* cam更新 */ Nexus.relayout(); });
 ```
+
+## Nexus.setMarks(marks) -> Promise<bool>
+
+画面注釈/ホットスポット表の登録。空配列で解除。
+
+```js
+await Nexus.setMarks([
+  { x: 100, y: 200, w: 300, h: 200, border: "#00cc66", border_width: 3, name: "ws:0" },
+  { x: 700, y: 390, w: 520, h: 100, name: "ws:0" }, // 縁なしホットスポット
+]);
+Nexus.on("mark", (e) => { /* e.name === "ws:0" */ });
+```
+
+| フィールド | 説明 |
+|---|---|
+| `x/y/w/h` | 論理px矩形 (w/hは10以上。上限32件、不正は捨てる) |
+| `border` | 縁色 (`#rgb`/`#rrggbb`。省略で縁なし) |
+| `border_width` | 縁幅px (既定2、上限8) |
+| `name` | クリック時に `mark` イベント (`{type:"mark", name}`) を配送。省略時は表示のみでクリック素通し |
+
+名前付き領域のクリックは窓フォーカス・ポインタ転送を行わず消費する。
+
+## Nexus.configure({grid})
+
+方眼グリッド表示 (Atlasのズーム・全体表示用)。
+
+```js
+Nexus.configure({ grid: { show: true, step: 240, color: "#ffffff", alpha: 0.08 } });
+```
+
+| キー | 既定 | 説明 |
+|---|---|---|
+| `show` | false | 表示ON/OFF |
+| `step` | 0 | 間隔px (20以上で有効) |
+| `color` | `#ffffff` | 線色 |
+| `alpha` | 0.10 | 濃度 (上限0.5)。窓の上・オーバーレイの下に描画 |
 
 ## Nexus.setOverlay(html)
 
@@ -288,6 +325,7 @@ Nexus.configure({ layout: { gap: 12, margin: 16 } });
 | POST | `/api/focus` `{"id"}` | フォーカス |
 | POST | `/api/close` `{}` | 操作対象を閉じる |
 | POST | `/api/relayout` `{}` | 再レイアウト要求 |
+| POST | `/api/marks` `[...]` | `Nexus.setMarks` 相当 |
 | POST | `/api/configure` `{...}` | `Nexus.configure` 相当 |
 | POST | `/api/launch` `{"id"}` | アプリID指定起動 |
 | POST | `/api/keybinds` `[...]` | `Nexus.setKeybinds` 相当 |

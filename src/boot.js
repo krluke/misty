@@ -59,6 +59,9 @@
     relayout() {
       return immediate(ops.op_nexus_relayout());
     },
+    setMarks(marks) {
+      return immediate(ops.op_nexus_marks(JSON.stringify(marks ?? [])));
+    },
     // -- 3. アプリ --
     apps: {
       list() {

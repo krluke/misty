@@ -395,6 +395,15 @@ fn handle_conn(mut stream: TcpStream) {
             js::push_request(JsRequest::RequestLayout);
             ok_json(&mut stream, cors.as_deref());
         }
+        ("POST", "/api/marks") => {
+            let raw = String::from_utf8_lossy(&req.body).into_owned();
+            if serde_json::from_str::<serde_json::Value>(&raw).is_ok() {
+                js::push_request(JsRequest::Marks(raw));
+                ok_json(&mut stream, cors.as_deref());
+            } else {
+                err_json(&mut stream, cors.as_deref());
+            }
+        }
         ("POST", "/api/launch") => {
             match body_json(&req.body).get("id").and_then(|v| v.as_str()) {
                 Some(id) if !id.is_empty() => {

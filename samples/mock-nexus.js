@@ -103,6 +103,10 @@
     relayout() {
       return Promise.resolve(true);
     },
+    setMarks(marks) {
+      console.log("[mock-nexus] setMarks:", (marks || []).length, "entries");
+      return Promise.resolve(true);
+    },
     apps: {
       list: () => Promise.resolve(mockApps.map((a) => ({ ...a, categories: [...a.categories] }))),
       search: async (query) => {

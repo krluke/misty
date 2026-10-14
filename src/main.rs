@@ -156,6 +156,7 @@ struct RenderConfigJson {
     animations: Option<anim::AnimConfigJson>,
     effects: Option<effects::EffectsConfigJson>,
     layout: Option<LayoutPolicyJson>,
+    grid: Option<GridConfigJson>,
 }
 
 /// 配置ポリシー (内蔵グリッド用。JS主導レイアウトは自前で解釈する)。
@@ -184,6 +185,101 @@ struct ClosingWindow {
     surface: WlSurface,
     start: std::time::Instant,
     duration_ms: u64,
+}
+
+/// 画面注釈/ホットスポット1件 (`Nexus.setMarks`)。
+/// `name`付きはクリックを捕捉して`mark`イベントを配送する。
+/// `border`付きは縁を描画する (AtlasのWS緑縁・中央タイル等)。
+#[derive(Debug, Clone)]
+struct Mark {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    border: Option<(effects::Rgb, i32)>,
+    name: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct MarkJson {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    border: Option<String>,
+    #[serde(default)]
+    border_width: Option<i32>,
+    name: Option<String>,
+}
+
+/// 注釈表をパースする。不正エントリは警告して捨てる (上限32件)。
+fn parse_marks(json: &str) -> Vec<Mark> {
+    let arr: Vec<MarkJson> = match serde_json::from_str(json) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!("marks: invalid JSON, ignored: {e}");
+            return Vec::new();
+        }
+    };
+    let mut out = Vec::new();
+    for m in arr.into_iter().take(32) {
+        if m.w < 10 || m.h < 10 {
+            tracing::warn!("marks: too small, entry skipped");
+            continue;
+        }
+        let border = match &m.border {
+            Some(s) => match effects::parse_hex_color(s) {
+                Some(c) => Some((c, m.border_width.unwrap_or(2).clamp(1, 8))),
+                None => {
+                    tracing::warn!("marks: invalid color '{s}', entry skipped");
+                    continue;
+                }
+            },
+            None => None,
+        };
+        let name = m.name.filter(|n| !n.is_empty());
+        if border.is_none() && name.is_none() {
+            tracing::warn!("marks: neither border nor name, entry skipped");
+            continue;
+        }
+        out.push(Mark {
+            x: m.x.max(0),
+            y: m.y.max(0),
+            w: m.w,
+            h: m.h,
+            border,
+            name,
+        });
+    }
+    out
+}
+
+/// 方眼グリッド設定 (`Nexus.configure({grid})`)。
+#[derive(Debug, Clone, Copy)]
+struct GridConfig {
+    show: bool,
+    step: i32,
+    color: effects::Rgb,
+    alpha: f32,
+}
+
+impl Default for GridConfig {
+    fn default() -> Self {
+        Self {
+            show: false,
+            step: 0,
+            color: (255, 255, 255),
+            alpha: 0.10,
+        }
+    }
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct GridConfigJson {
+    show: Option<bool>,
+    step: Option<i32>,
+    color: Option<String>,
+    alpha: Option<f32>,
 }
 
 struct NexusState {
@@ -288,6 +384,14 @@ struct NexusState {
     layout_policy: LayoutPolicy,
     /// 除外中 (hidden) の窓: id→(Window, 最終x, 最終y)
     hidden_windows: HashMap<u32, (Window, i32, i32)>,
+    /// 画面注釈/ホットスポット (`Nexus.setMarks`)
+    marks: Vec<Mark>,
+    /// 方眼グリッド設定 (`Nexus.configure({grid})`)
+    grid_config: GridConfig,
+    /// 方眼テクスチャキャッシュ: (w,h,step,r,g,b)
+    grid_tex: Option<((i32, i32, i32, u8, u8, u8), GlesTexture)>,
+    /// Marks縁テクスチャキャッシュ: (w,h,r,g,b,bw)
+    mark_tex: HashMap<(i32, i32, u8, u8, u8, i32), GlesTexture>,
     /// 破棄フェードアウト中 (描画後にunmapする)
     closing: Vec<ClosingWindow>,
     /// toplevel状態変化検出用キャッシュ surface→(maximized,fullscreen)
@@ -473,6 +577,10 @@ impl NexusState {
             hidden_windows: HashMap::new(),
             closing: Vec::new(),
             window_states: HashMap::new(),
+            marks: Vec::new(),
+            grid_config: GridConfig::default(),
+            grid_tex: None,
+            mark_tex: HashMap::new(),
             running: Arc::new(AtomicBool::new(true)),
             socket_name: OsString::new(),
         }
@@ -1457,6 +1565,24 @@ fn apply_render_config(state: &mut NexusState, json: &str) {
                 }
                 state.layout_dirty = true;
             }
+            if let Some(grid) = cfg.grid {
+                if let Some(v) = grid.show {
+                    state.grid_config.show = v;
+                }
+                if let Some(v) = grid.step {
+                    state.grid_config.step = v.clamp(0, 512);
+                }
+                if let Some(s) = grid.color {
+                    if let Some(c) = effects::parse_hex_color(&s) {
+                        state.grid_config.color = c;
+                    } else {
+                        tracing::warn!("grid: invalid color '{s}', ignored");
+                    }
+                }
+                if let Some(v) = grid.alpha {
+                    state.grid_config.alpha = v.clamp(0.0, 0.5);
+                }
+            }
             tracing::info!(
                 "render config applied: draw_cursor={} draw_overlay={} anim(enabled={} {}ms) fx(enabled={} shadows={} dim={}) layout(gap={} margin={})",
                 state.render_flags.draw_cursor,
@@ -1781,9 +1907,27 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
             InputEvent::PointerButton { event, .. } => {
                 let serial = SERIAL_COUNTER.next_serial();
                 let time = Event::time(&event) as u32;
-                // press時に click-to-focus: activate + 最前面化 + キーボードフォーカス
+                // press時に click-to-focus: activate + 最前面化 + キーボードフォーカス。
+                // ただし名前付きMarks上はそちらを優先し、窓操作もポインタ転送もしない。
                 if event.state() == ButtonState::Pressed {
                     let pos = state.pointer_pos;
+                    let mark_hit = state
+                        .marks
+                        .iter()
+                        .rev()
+                        .filter(|m| {
+                            pos.x >= m.x as f64
+                                && pos.x < (m.x + m.w) as f64
+                                && pos.y >= m.y as f64
+                                && pos.y < (m.y + m.h) as f64
+                        })
+                        .find_map(|m| m.name.clone());
+                    if let Some(name) = mark_hit {
+                        js::emit_mark(&name);
+                        let pointer = state.pointer.clone();
+                        pointer.frame(state);
+                        return;
+                    }
                     let clicked = state
                         .space
                         .element_under(pos)
@@ -2118,6 +2262,52 @@ fn render(
             }
         }
 
+        // Marks縁・方眼テクスチャの準備 (frame生成前にimportを済ませる)
+        let mut mark_draws: Vec<(GlesTexture, i32, i32)> = Vec::new();
+        for m in &state.marks {
+            if let Some(((r, g, b), bw)) = m.border {
+                let key = (m.w, m.h, r, g, b, bw);
+                if !state.mark_tex.contains_key(&key) {
+                    if state.mark_tex.len() > 32 {
+                        state.mark_tex.clear();
+                    }
+                    if let Some(t) = effects::import_border_gl(renderer, m.w, m.h, 8, bw, (r, g, b))
+                    {
+                        state.mark_tex.insert(key, t);
+                    }
+                }
+                if let Some(t) = state.mark_tex.get(&key) {
+                    mark_draws.push((t.clone(), m.x - bw, m.y - bw));
+                }
+            }
+        }
+        let mut grid_draw: Option<(GlesTexture, f32)> = None;
+        if state.grid_config.show && state.grid_config.step >= 20 {
+            let (r, g, b) = state.grid_config.color;
+            let key = (size.w, size.h, state.grid_config.step, r, g, b);
+            if state.grid_tex.as_ref().map(|(k, _)| k) != Some(&key) {
+                state.grid_tex = None;
+                if let Some(pm) =
+                    effects::grid_pixmap(size.w, size.h, state.grid_config.step, (r, g, b))
+                {
+                    match renderer.import_memory(
+                        pm.data(),
+                        Fourcc::Abgr8888,
+                        (size.w, size.h).into(),
+                        false,
+                    ) {
+                        Ok(t) => state.grid_tex = Some((key, t)),
+                        Err(e) => tracing::warn!("grid texture import failed: {e:?}"),
+                    }
+                }
+            }
+            if let Some((_, t)) = &state.grid_tex {
+                grid_draw = Some((t.clone(), state.grid_config.alpha));
+            }
+        } else {
+            state.grid_tex = None;
+        }
+
         let mut frame = renderer
             .render(&mut framebuffer, size, transform)
             .map_err(|e| RenderError::Other(anyhow::anyhow!("render start: {e:?}")))?;
@@ -2151,6 +2341,38 @@ fn render(
         } else {
             // 無効化中は古いテクスチャを破棄する
             state.overlay_tex = None;
+        }
+
+        // 方眼グリッド (窓の上・オーバーレイの下)
+        if let Some((tex, alpha)) = grid_draw {
+            frame
+                .render_texture_at(
+                    &tex,
+                    (0, 0).into(),
+                    1,
+                    scale,
+                    Transform::Normal,
+                    &[full],
+                    &[],
+                    alpha,
+                )
+                .map_err(|e| RenderError::Other(anyhow::anyhow!("grid draw: {e:?}")))?;
+        }
+
+        // Marks縁 (注釈。オーバーレイの上・カーソルの下)
+        for (tex, x, y) in &mark_draws {
+            frame
+                .render_texture_at(
+                    tex,
+                    (*x, *y).into(),
+                    1,
+                    scale,
+                    Transform::Normal,
+                    &[full],
+                    &[],
+                    1.0,
+                )
+                .map_err(|e| RenderError::Other(anyhow::anyhow!("mark draw: {e:?}")))?;
         }
 
         // finish()の返すSyncPointは単一バックエンドでは不要なので破棄する
@@ -2408,6 +2630,10 @@ fn main() -> anyhow::Result<()> {
                     js::JsRequest::RequestLayout => {
                         state.layout_dirty = true;
                     }
+                    js::JsRequest::Marks(json) => {
+                        state.marks = parse_marks(&json);
+                        tracing::info!("marks registered: {}", state.marks.len());
+                    }
                 }
             }
         });
@@ -2531,6 +2757,17 @@ mod keybind_tests {
         );
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].code, 28);
+    }
+
+    #[test]
+    fn parse_marks_table() {
+        let v = super::parse_marks(
+            r##"[{"x":10,"y":20,"w":100,"h":50,"border":"#00ff00","border_width":3,"name":"ws:0"},{"x":0,"y":0,"w":5,"h":5},{"x":0,"y":0,"w":100,"h":100,"border":"bogus"}]"##,
+        );
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].name.as_deref(), Some("ws:0"));
+        assert_eq!(v[0].border, Some(((0, 255, 0), 3)));
+        assert!(super::parse_marks("not json").is_empty());
     }
 
     #[test]

@@ -64,18 +64,78 @@
     return `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
   };
 
-  // センタータイル相当の情報バー: 時刻・WS一覧 (番号付き)・カメラ・操作ヒント
+  // センタータイル相当: 中央の大文字 (現WS名。クリックでWorkspace 1へ) +
+  // 下部情報バー (時刻・WS一覧・カメラ)。WS領域は緑縁Marksで表示する。
+  let lastGrid = "";
   const updateOverlay = () => {
+    const out = Nexus.output();
     const names = workspaces
       .map((w, i) => (i === curWs ? `[${i + 1}:${w.name}]` : `${i + 1}:${w.name}`))
       .join(" ");
+    const big = `Workspace ${curWs + 1}: ${workspaces[curWs].name}`;
     const html =
-      `<div style="display:flex;flex-direction:column;justify-content:flex-end;width:100%;height:100%">` +
+      `<div style="display:flex;flex-direction:column;width:100%;height:100%">` +
+      `<div style="display:flex;flex-direction:row;align-items:center;justify-content:center;flex-grow:1">` +
+      `<span style="color:#e8ecf8;font-size:56px">${big}</span></div>` +
       `<div style="display:flex;flex-direction:row;align-items:center;gap:10px;margin:12px;padding:8px 14px;background:#0d1122dd;border-radius:14px;color:#e8ecf8;font-size:14px">` +
       `<span>⬢ Atlas${overviewSaved ? " OVERVIEW" : ""}</span><span>${nowHHMM()}</span><span>${names}</span><span>cam(${cam.cx},${cam.cy})x${S()}</span>` +
       `</div></div>`;
     Nexus.setOverlay(html);
+
+    // 方眼グリッド: 全体表示・ズームアウト時のみ薄く表示
+    const s = S();
+    const gridKey = `${s}:${out.w}x${out.h}`;
+    if (gridKey !== lastGrid) {
+      lastGrid = gridKey;
+      Nexus.configure({
+        grid: s > 1
+          ? { show: true, step: Math.max(20, Math.round(out.w / s)), color: "#ffffff", alpha: 0.08 }
+          : { show: false, step: 0 },
+      });
+    }
+
+    // Marks: 中央大文字ホットスポット (→Workspace 1) + WS緑縁
+    const marks = [];
+    const bw = 520;
+    const bh = 100;
+    marks.push({
+      x: Math.max(0, Math.round((out.w - bw) / 2)),
+      y: Math.max(0, Math.round((out.h - bh) / 2) - 40),
+      w: Math.min(bw, out.w),
+      h: bh,
+      name: "ws:0",
+    });
+    const cw = out.w / s;
+    const ch = out.h / s;
+    workspaces.forEach((w, i) => {
+      const ws = SPANS[w.si];
+      const x = Math.round((w.cx - cam.cx) * cw);
+      const y = Math.round((w.cy - cam.cy) * ch);
+      const ww = Math.round(ws * cw);
+      const hh = Math.round(ws * ch);
+      if (x + ww <= 0 || y + hh <= 0 || x >= out.w || y >= out.h) return;
+      marks.push({
+        x: Math.max(0, x), y: Math.max(0, y),
+        w: Math.min(ww, out.w - Math.max(0, x)),
+        h: Math.min(hh, out.h - Math.max(0, y)),
+        border: "#00cc66", border_width: 3, name: `ws:${i}`,
+      });
+    });
+    Nexus.setMarks(marks);
   };
+
+  // Marksクリック: WS領域・中央大文字からワークスペース移動
+  Nexus.on("mark", (e) => {
+    const m = /^ws:(\d+)$/.exec(e.name || "");
+    if (!m) return;
+    const i = Number(m[1]);
+    if (i >= 0 && i < workspaces.length) {
+      overviewSaved = null;
+      applyWs(i);
+      updateOverlay();
+      Nexus.relayout();
+    }
+  });
 
   // 時刻表示の生更新 (20秒毎。内容不変時はcompositor側で再描画スキップ)
   (async () => {

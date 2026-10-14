@@ -32,6 +32,8 @@ pub enum JsRequest {
     ReloadConfig,
     /// JSからの再レイアウト要求 (`Nexus.relayout()`)
     RequestLayout,
+    /// 注釈/ホットスポット表 (`Nexus.setMarks([...])` のJSON)
+    Marks(String),
     /// `Nexus.configure({...})` のJSONペイロード
     Configure(String),
     /// `Nexus.setOverlay(html)` のHTML (空=内蔵既定に戻す)
@@ -593,6 +595,13 @@ fn op_nexus_relayout() -> bool {
     true
 }
 
+/// 注釈/ホットスポット表を受け取り、そのままRust側へ渡す。
+#[op2(fast)]
+fn op_nexus_marks(#[string] json: String) -> bool {
+    bridge().requests.push(JsRequest::Marks(json));
+    true
+}
+
 extension!(
     nexus_ext,
     ops = [
@@ -610,6 +619,7 @@ extension!(
         op_nexus_overlay_set,
         op_nexus_keybinds,
         op_nexus_relayout,
+        op_nexus_marks,
         op_nexus_version,
         op_nexus_capabilities,
         op_nexus_apps,
@@ -686,6 +696,11 @@ pub fn emit_window_closed(id: u32) {
 /// キーバインド `emit:<name>` の配送 (`Nexus.on("key", e => ...)` で受ける)。
 pub fn emit_key(name: &str) {
     emit(json!({ "type": "key", "name": name }));
+}
+
+/// Marksホットスポットの配送 (`Nexus.on("mark", e => ...)` で受ける)。
+pub fn emit_mark(name: &str) {
+    emit(json!({ "type": "mark", "name": name }));
 }
 
 pub fn emit_window_updated(id: u32, title: &str, app_id: &str, maximized: bool, fullscreen: bool) {

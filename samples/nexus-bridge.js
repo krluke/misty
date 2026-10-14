@@ -147,6 +147,9 @@
     relayout() {
       return post("/api/relayout", {});
     },
+    setMarks(marks) {
+      return post("/api/marks", marks ?? []);
+    },
     apps: {
       list: () => getJson("/api/apps", []),
       search: async (query) => {
