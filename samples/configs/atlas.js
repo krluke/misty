@@ -3,7 +3,8 @@
 //
 // - 8x8グリッド、窓はセル矩形 {col,row,cs,rs} に所属
 // - カメラ {cx,cy,S} (S=可視スパン)。範囲外は hidden
-// - ワークスペースは名前付きカメラ。キー・選択UI(将来)で切替
+// - ワークスペースは名前付きカメラ。キー・Marksクリックで切替
+// - 意味分区: appId/titleで役割ゾーンへ自動吸着、未知は螺旋配置
 // - Super+R で再読み込み (状態はリセットされる点に注意)
 
 // XKBコード (evdev+8)。h/j/k/l=43/44/45/46、minus=20、equal=21、1-4=10-13
@@ -37,17 +38,63 @@
     });
   };
 
-  const freeSpot = () => {
+  // 意味分区: appId/titleで役割ゾーンを決める。未知は螺旋 (生成配置)。
+  const zoneOf = (appId, title) => {
+    const s = `${appId || ""} ${title || ""}`;
+    if (/foot|alacritty|kitty|terminal|wezterm|console/i.test(s)) return "term";
+    if (/firefox|chrom|browser|safari/i.test(s)) return "browser";
+    if (/chat|discord|slack|telegram|mail|thunderbird/i.test(s)) return "dock";
+    if (/mpv|vlc|video|music|spotify|player/i.test(s)) return "stage";
+    return "spiral";
+  };
+  // ゾーンの起点セル (term=左上、browser=右上、dock=右端、stage=中央)
+  const ZONE_ANCHOR = { term: [0, 0], browser: [4, 0], dock: [7, 0], stage: [3, 3] };
+  let spiralN = 0;
+
+  const nearestFree = (ac, ar) => {
+    let best = null;
+    let bestD = 1e9;
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        if (occupied(c, r, -1)) continue;
+        const d = Math.abs(c - ac) + Math.abs(r - ar);
+        if (d < bestD) {
+          bestD = d;
+          best = { col: c, row: r, cs: 1, rs: 1 };
+        }
+      }
+    }
+    return best || { col: 0, row: 0, cs: 1, rs: 1 };
+  };
+
+  // Vogel螺旋で未知アプリを分散配置する
+  const spiralSpot = () => {
+    const cx = (COLS - 1) / 2;
+    const cy = (ROWS - 1) / 2;
+    for (let k = 0; k < 64; k++) {
+      const n = spiralN++;
+      const r = 0.9 * Math.sqrt(n);
+      const t = n * 2.399963;
+      const c = Math.round(cx + r * Math.cos(t));
+      const rr = Math.round(cy + r * Math.sin(t));
+      if (c < 0 || rr < 0 || c >= COLS || rr >= ROWS) continue;
+      if (!occupied(c, rr, -1)) return { col: c, row: rr, cs: 1, rs: 1 };
+    }
+    return nearestFree(focusTile.col, focusTile.row);
+  };
+
+  const placeFor = (appId, title) => {
+    const zone = zoneOf(appId, title);
+    if (zone === "spiral") return spiralSpot();
+    const [ac, ar] = ZONE_ANCHOR[zone];
+    // フォーカスタイルが空いていれば最優先 (連続作業の近接性)
     if (!occupied(focusTile.col, focusTile.row, -1)) {
       return { col: focusTile.col, row: focusTile.row, cs: 1, rs: 1 };
     }
-    for (let r = 0; r < ROWS; r++) {
-      for (let c = 0; c < COLS; c++) {
-        if (!occupied(c, r, -1)) return { col: c, row: r, cs: 1, rs: 1 };
-      }
-    }
-    return { col: 0, row: 0, cs: 1, rs: 1 };
+    return nearestFree(ac, ar);
   };
+
+  const freeSpot = () => nearestFree(focusTile.col, focusTile.row);
 
   const applyWs = (i) => {
     curWs = (i + workspaces.length) % workspaces.length;
@@ -254,7 +301,7 @@
   });
 
   Nexus.on("window-opened", (e) => {
-    spots[e.id] = freeSpot();
+    spots[e.id] = placeFor(e.appId, e.title);
     updateOverlay();
   });
 
@@ -272,7 +319,7 @@
     return windows.map((w) => {
       let sp = spots[w.id];
       if (!sp) {
-        sp = freeSpot();
+        sp = placeFor(w.appId, w.title);
         spots[w.id] = sp;
       }
       if (w.active) {

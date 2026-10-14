@@ -275,6 +275,7 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
   オーバーレイの延長で段階的に対話化
 - 試作: `samples/configs/atlas.js` (`NEXUS_CONFIG=samples/configs/atlas.js cargo run`)
   - 8x8グリッド・カメラ・名前付きWS・結合・`key`イベント駆動・WS表示オーバーレイ
+  - 意味分区 (端末/ブラウザ/チャット/メディアをゾーンへ自動吸着、未知は螺旋配置)
   - 全キーCtrl+Alt (ネストでniriがSuperを横取りするため。実機ではSuperに置換可)
   - キー: `Ctrl+Alt+-/+`ズーム、`Ctrl+Alt+O`全体表示トグル (Niriの`Super+O`相当)、
     `Ctrl+Alt+hjkl`パン、`Ctrl+Alt+Shift+hjkl`結合、
