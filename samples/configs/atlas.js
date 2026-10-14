@@ -118,8 +118,8 @@
   };
 
   // ---- 描画 (センタータイル=メニュー / 作業空間バー) ----
-  const ROW_H = 64;
-  const HEADER_H = 150;
+  const ROW_H = 72;
+  const HEADER_H = 180;
   let lastGrid = "";
 
   const updateOverlay = () => {
@@ -143,29 +143,25 @@
     }
   };
 
-  // センタータイル: 行確定レイアウト (header + N行 + 新規行)。座標計算と一致させる
+  // センタータイル: シンプルな中央メニュー (行確定でMarksと一致)。
+  // 要素は名前・時刻・選択のみに絞る。
   const updateMenu = (out) => {
+    const row = (inner, sel, color) =>
+      `<div style="display:flex;flex-direction:row;align-items:center;gap:14px;margin:0 140px;padding:0 22px;height:${ROW_H}px;background:${sel ? "#2a3358" : "#0d1122aa"};border-radius:14px;color:${color};font-size:22px">` +
+      `<span>${sel ? "▶" : " "} ${inner}</span></div>`;
     const rows = workspaces
-      .map((w, i) => {
-        const sel = i === menuSel;
-        const bg = sel ? "#2a3358" : "#0d1122aa";
-        return `<div style="display:flex;flex-direction:row;align-items:center;gap:12px;margin:0 120px;padding:0 18px;height:${ROW_H}px;background:${bg};border-radius:12px;color:#e8ecf8;font-size:20px">` +
-          `<span>${sel ? "▶" : " "} [${i + 1}] ${w.name}</span><span>cam(${w.cx},${w.cy})x${SPANS[Math.min(w.si, SPANS.length - 1)]}</span></div>`;
-      })
+      .map((w, i) => row(`[${i + 1}] ${w.name}`, i === menuSel, "#e8ecf8"))
       .join("");
     const ni = workspaces.length;
-    const selNew = menuSel === ni;
-    const newRow =
-      `<div style="display:flex;flex-direction:row;align-items:center;gap:12px;margin:0 120px;padding:0 18px;height:${ROW_H}px;background:${selNew ? "#2a3358" : "#0d1122aa"};border-radius:12px;color:#9fe6a0;font-size:20px">` +
-      `<span>${selNew ? "▶" : " "} + New Workspace</span></div>`;
+    const newRow = row("+ New Workspace", menuSel === ni, "#9fe6a0");
     const html =
       `<div style="display:flex;flex-direction:column;width:100%;height:100%">` +
       `<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:${HEADER_H}px">` +
-      `<span style="color:#e8ecf8;font-size:44px">⬢ Nexus</span>` +
-      `<span style="color:#9aa3c0;font-size:24px">${nowHHMM()} — choose a workspace</span></div>` +
+      `<span style="color:#e8ecf8;font-size:48px">⬢ Nexus</span>` +
+      `<span style="color:#9aa3c0;font-size:26px">${nowHHMM()}</span></div>` +
       rows + newRow +
-      `<div style="display:flex;flex-direction:row;align-items:center;justify-content:center;gap:10px;margin:12px;color:#9aa3c0;font-size:14px">` +
-      `<span>[/]/1..4 select · M open · N new · D delete</span></div>` +
+      `<div style="display:flex;flex-direction:row;align-items:center;justify-content:center;margin:14px;color:#9aa3c0;font-size:14px">` +
+      `<span>M open · N new · D delete</span></div>` +
       `</div>`;
     Nexus.setOverlay(html);
 
@@ -173,12 +169,12 @@
     const marks = [];
     workspaces.forEach((w, i) => {
       marks.push({
-        x: 120, y: HEADER_H + i * ROW_H, w: Math.max(10, out.w - 240), h: ROW_H,
+        x: 140, y: HEADER_H + i * ROW_H, w: Math.max(10, out.w - 280), h: ROW_H,
         name: `menu:ws:${i}`,
       });
     });
     marks.push({
-      x: 120, y: HEADER_H + ni * ROW_H, w: Math.max(10, out.w - 240), h: ROW_H,
+      x: 140, y: HEADER_H + ni * ROW_H, w: Math.max(10, out.w - 280), h: ROW_H,
       border: "#9fe6a0", border_width: 2, name: "menu:new",
     });
     Nexus.setMarks(marks);

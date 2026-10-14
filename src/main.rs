@@ -2222,10 +2222,12 @@ fn render(
             );
         }
 
-        // カーソル (最前面)
+        // カーソルは別配列に集める。オーバーレイ・方眼・Marksより後 (最前面) に
+        // 描画し、何にも隠れないようにする。
+        let mut cursor_elements: Vec<NexusRenderElement> = Vec::new();
         match &cursor_draw {
             Some(CursorDraw::ClientSurface(surface, pos)) => {
-                elements.extend(
+                cursor_elements.extend(
                     smithay::desktop::space::SurfaceTree::from_surface(surface)
                         .render_elements(renderer, *pos, scale, 1.0)
                         .into_iter()
@@ -2238,7 +2240,7 @@ fn render(
                     state.cursor_theme.get_or_load(renderer, icon.name(), scale_u32)
                 {
                     let pos = *pos - hotspot;
-                    elements.push(NexusRenderElement::Cursor(
+                    cursor_elements.push(NexusRenderElement::Cursor(
                         TextureRenderElement::from_texture_buffer(
                             pos.to_f64(),
                             buffer,
@@ -2342,7 +2344,7 @@ fn render(
                 .map_err(|e| RenderError::Other(anyhow::anyhow!("draw: {e:?}")))?;
         }
 
-        // 内蔵HTMLオーバーレイ (ウィンドウの上・カーソルの下)
+        // 内蔵HTMLオーバーレイ (窓・方眼の上、Marks・カーソルの下)
         if state.render_flags.draw_overlay {
             if let Some(tex) = state.overlay_tex.as_ref() {
                 frame
@@ -2393,6 +2395,12 @@ fn render(
                     1.0,
                 )
                 .map_err(|e| RenderError::Other(anyhow::anyhow!("mark draw: {e:?}")))?;
+        }
+
+        // カーソル (全レイヤーの最前面。何にも隠れない)
+        for elem in cursor_elements.iter() {
+            elem.draw(&mut frame, full)
+                .map_err(|e| RenderError::Other(anyhow::anyhow!("cursor draw: {e:?}")))?;
         }
 
         // finish()の返すSyncPointは単一バックエンドでは不要なので破棄する
