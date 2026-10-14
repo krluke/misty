@@ -673,6 +673,11 @@ pub fn emit_window_closed(id: u32) {
     emit(json!({ "type": "window-closed", "id": id }));
 }
 
+/// キーバインド `emit:<name>` の配送 (`Nexus.on("key", e => ...)` で受ける)。
+pub fn emit_key(name: &str) {
+    emit(json!({ "type": "key", "name": name }));
+}
+
 pub fn emit_window_updated(id: u32, title: &str, app_id: &str, maximized: bool, fullscreen: bool) {
     emit(json!({ "type": "window-updated", "id": id, "title": title, "appId": app_id, "maximized": maximized, "fullscreen": fullscreen }));
 }

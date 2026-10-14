@@ -107,6 +107,7 @@ await Nexus.spawn("foot");
 | `window-opened` | `{id,title,appId,pid,cmd}` | toplevel生成時 (title等は空の場合あり) |
 | `window-updated` | `{id,title,appId}` | title/app_id確定・変更時 |
 | `window-closed` | `{id}` | toplevel破棄時 |
+| `key` | `{name}` | キーバインド `emit:<name>` 発火時 |
 | `bridge-ready` | `{}` | HTTPブリッジ初回スナップショット到着時 (ブラウザ用) |
 
 ハンドラ例外はログ化して継続する。
@@ -193,7 +194,9 @@ Nexus.setKeybinds([
   列挙分が全て押下で発火 (余分は許容)。XKBコードは押下時の
   `hotkey candidate: code=N` ログで実測できる
 - `action`: `spawn:<cmd>` / `close` / `focus-next` / `focus-prev` /
-  `reload` / `quit`
+  `reload` / `quit` / `emit:<name>`
+- `emit:<name>` はJSへ `key` イベント (`{type:"key", name}`) を配送する
+  (Atlas等のJS駆動操作用。`Nexus.on("key", e => ...)` で受ける)
 - 不正エントリは警告して捨てる。表が空でない間はRust内蔵表は使われない
   (Esc終了は安全のため常時有効)
 

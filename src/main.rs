@@ -1491,6 +1491,8 @@ enum KeyAction {
     FocusPrev,
     Reload,
     Quit,
+    /// JSへ `key` イベント配送 (`Nexus.on("key", ...)` で受けるAtlas用)
+    Emit(String),
 }
 
 #[derive(Debug, Clone)]
@@ -1543,6 +1545,12 @@ fn parse_keybinds(json: &str) -> Vec<Keybind> {
                 continue;
             }
             KeyAction::Spawn(cmd.to_string())
+        } else if let Some(name) = entry.action.strip_prefix("emit:") {
+            if name.is_empty() {
+                tracing::warn!("keybinds: empty emit name, entry skipped");
+                continue;
+            }
+            KeyAction::Emit(name.to_string())
         } else {
             match entry.action.as_str() {
                 "close" => KeyAction::Close,
@@ -1580,6 +1588,7 @@ fn run_key_action(state: &mut NexusState, action: &KeyAction) {
         KeyAction::FocusNext => cycle_focus(state, 1),
         KeyAction::FocusPrev => cycle_focus(state, -1),
         KeyAction::Reload => js::request_reload(),
+        KeyAction::Emit(name) => js::emit_key(name),
         KeyAction::Quit => {
             tracing::info!("quit requested via keybind");
             state.running.store(false, Ordering::SeqCst);
@@ -2513,12 +2522,22 @@ mod keybind_tests {
     fn parse_rejects_bad_entries() {
         // 不正JSON全体
         assert!(parse_keybinds("not json").is_empty());
-        // 未知mod / 未知action / 空spawnは捨てる
+        // 未知mod / 未知action / 空spawn / 空emitは捨てる
         let v = parse_keybinds(
-            r#"[{"mods":["win"],"code":1,"action":"close"},{"mods":[],"code":2,"action":"explode"},{"mods":[],"code":3,"action":"spawn:"},{"mods":["super"],"code":28,"action":"spawn:foot"}]"#,
+            r#"[{"mods":["win"],"code":1,"action":"close"},{"mods":[],"code":2,"action":"explode"},{"mods":[],"code":3,"action":"spawn:"},{"mods":[],"code":6,"action":"emit:"},{"mods":["super"],"code":28,"action":"spawn:foot"}]"#,
         );
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].code, 28);
+    }
+
+    #[test]
+    fn parse_emit_action() {
+        let v = parse_keybinds(
+            r#"[{"mods":["logo"],"code":20,"action":"emit:zoom-out"},{"mods":["logo"],"code":21,"action":"emit:zoom-in"}]"#,
+        );
+        assert_eq!(v.len(), 2);
+        assert!(matches!(v[0].action, KeyAction::Emit(ref n) if n == "zoom-out"));
+        assert!(matches!(v[1].action, KeyAction::Emit(ref n) if n == "zoom-in"));
     }
 
     #[test]
