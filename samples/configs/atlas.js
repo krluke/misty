@@ -10,7 +10,7 @@
 (async () => {
   const COLS = 8;
   const ROWS = 8;
-  const SPANS = [1, 2, 4];
+  const SPANS = [1, 2, 4, 8];
 
   const cam = { cx: 0, cy: 0, si: 1 };
   const spots = {}; // id -> {col,row,cs,rs}
@@ -20,6 +20,8 @@
   ];
   let curWs = 0;
   const focusTile = { col: 0, row: 0 };
+  // Overview (NiriのSuper+O相当): 全体表示と元のカメラをトグルする
+  let overviewSaved = null;
 
   const S = () => SPANS[cam.si];
   const clampCam = () => {
@@ -63,31 +65,35 @@
     const html =
       `<div style="display:flex;flex-direction:column;justify-content:flex-end;width:100%;height:100%">` +
       `<div style="display:flex;flex-direction:row;align-items:center;gap:10px;margin:12px;padding:8px 14px;background:#0d1122dd;border-radius:14px;color:#e8ecf8;font-size:14px">` +
-      `<span>⬢ Atlas</span><span>${names}</span><span>cam(${cam.cx},${cam.cy})x${S()}</span>` +
+      `<span>⬢ Atlas${overviewSaved ? " OVERVIEW" : ""}</span><span>${names}</span><span>cam(${cam.cx},${cam.cy})x${S()}</span>` +
       `</div></div>`;
     Nexus.setOverlay(html);
   };
 
+  // ネスト時は親コンポジタ (niri等) がSuper系を横取りするため、すべてCtrl+Alt。
+  // 実機直起動では ["logo"] に置換すればSuper運用になる。
+  // XKBコード: T=28 Enter=36 Q=24 -/==20/21 h/j/k/l=43/44/45/46 1-4=10-13 [/]=34/35 O=32
   await Nexus.setKeybinds([
-    { mods: ["logo"], code: 28, action: "spawn:foot" },
-    { mods: ["logo"], code: 36, action: "spawn:alacritty" },
-    { mods: ["logo"], code: 24, action: "close" },
-    { mods: ["logo"], code: 20, action: "emit:zoom-out" },
-    { mods: ["logo"], code: 21, action: "emit:zoom-in" },
-    { mods: ["logo"], code: 43, action: "emit:pan-left" },
-    { mods: ["logo"], code: 44, action: "emit:pan-down" },
-    { mods: ["logo"], code: 45, action: "emit:pan-up" },
-    { mods: ["logo"], code: 46, action: "emit:pan-right" },
-    { mods: ["logo", "shift"], code: 46, action: "emit:grow-w" },
-    { mods: ["logo", "shift"], code: 43, action: "emit:shrink-w" },
-    { mods: ["logo", "shift"], code: 44, action: "emit:grow-h" },
-    { mods: ["logo", "shift"], code: 45, action: "emit:shrink-h" },
-    { mods: ["logo"], code: 10, action: "emit:ws-1" },
-    { mods: ["logo"], code: 11, action: "emit:ws-2" },
-    { mods: ["logo"], code: 12, action: "emit:ws-3" },
-    { mods: ["logo"], code: 13, action: "emit:ws-4" },
-    { mods: ["logo"], code: 34, action: "emit:ws-prev" },
-    { mods: ["logo"], code: 35, action: "emit:ws-next" },
+    { mods: ["ctrl", "alt"], code: 28, action: "spawn:foot" },
+    { mods: ["ctrl", "alt"], code: 36, action: "spawn:alacritty" },
+    { mods: ["ctrl", "alt"], code: 24, action: "close" },
+    { mods: ["ctrl", "alt"], code: 20, action: "emit:zoom-out" },
+    { mods: ["ctrl", "alt"], code: 21, action: "emit:zoom-in" },
+    { mods: ["ctrl", "alt"], code: 32, action: "emit:overview" },
+    { mods: ["ctrl", "alt"], code: 43, action: "emit:pan-left" },
+    { mods: ["ctrl", "alt"], code: 44, action: "emit:pan-down" },
+    { mods: ["ctrl", "alt"], code: 45, action: "emit:pan-up" },
+    { mods: ["ctrl", "alt"], code: 46, action: "emit:pan-right" },
+    { mods: ["ctrl", "alt", "shift"], code: 46, action: "emit:grow-w" },
+    { mods: ["ctrl", "alt", "shift"], code: 43, action: "emit:shrink-w" },
+    { mods: ["ctrl", "alt", "shift"], code: 44, action: "emit:grow-h" },
+    { mods: ["ctrl", "alt", "shift"], code: 45, action: "emit:shrink-h" },
+    { mods: ["ctrl", "alt"], code: 10, action: "emit:ws-1" },
+    { mods: ["ctrl", "alt"], code: 11, action: "emit:ws-2" },
+    { mods: ["ctrl", "alt"], code: 12, action: "emit:ws-3" },
+    { mods: ["ctrl", "alt"], code: 13, action: "emit:ws-4" },
+    { mods: ["ctrl", "alt"], code: 34, action: "emit:ws-prev" },
+    { mods: ["ctrl", "alt"], code: 35, action: "emit:ws-next" },
   ]);
 
   await Nexus.configure({
@@ -104,18 +110,35 @@
     const s = S();
     switch (e.name) {
       case "zoom-out":
+        overviewSaved = null;
         if (cam.si < SPANS.length - 1) cam.si++;
         break;
       case "zoom-in":
+        overviewSaved = null;
         if (cam.si > 0) cam.si--;
         break;
-      case "pan-left": cam.cx--; break;
-      case "pan-right": cam.cx++; break;
-      case "pan-up": cam.cy--; break;
-      case "pan-down": cam.cy++; break;
-      case "ws-next": applyWs(curWs + 1); break;
-      case "ws-prev": applyWs(curWs - 1); break;
+      case "overview":
+        // 全体表示⇔元のカメラをトグル (NiriのSuper+O相当)
+        if (overviewSaved) {
+          cam.cx = overviewSaved.cx;
+          cam.cy = overviewSaved.cy;
+          cam.si = overviewSaved.si;
+          overviewSaved = null;
+        } else {
+          overviewSaved = { cx: cam.cx, cy: cam.cy, si: cam.si };
+          cam.cx = 0;
+          cam.cy = 0;
+          cam.si = SPANS.length - 1;
+        }
+        break;
+      case "pan-left": overviewSaved = null; cam.cx--; break;
+      case "pan-right": overviewSaved = null; cam.cx++; break;
+      case "pan-up": overviewSaved = null; cam.cy--; break;
+      case "pan-down": overviewSaved = null; cam.cy++; break;
+      case "ws-next": overviewSaved = null; applyWs(curWs + 1); break;
+      case "ws-prev": overviewSaved = null; applyWs(curWs - 1); break;
       case "ws-1": case "ws-2": case "ws-3": case "ws-4": {
+        overviewSaved = null;
         const i = Number(e.name.slice(3)) - 1;
         if (i < workspaces.length) applyWs(i);
         break;

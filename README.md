@@ -275,8 +275,10 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
   オーバーレイの延長で段階的に対話化
 - 試作: `samples/configs/atlas.js` (`NEXUS_CONFIG=samples/configs/atlas.js cargo run`)
   - 8x8グリッド・カメラ・名前付きWS・結合・`key`イベント駆動・WS表示オーバーレイ
-  - キー: `Super+-/+`ズーム、`Super+hjkl`パン、`Super+Shift+hjkl`結合、
-    `Super+1..4`/`Super+[`/`]` WS切替、`Super+T/Q`起動/閉じる
+  - 全キーCtrl+Alt (ネストでniriがSuperを横取りするため。実機ではSuperに置換可)
+  - キー: `Ctrl+Alt+-/+`ズーム、`Ctrl+Alt+O`全体表示トグル (Niriの`Super+O`相当)、
+    `Ctrl+Alt+hjkl`パン、`Ctrl+Alt+Shift+hjkl`結合、
+    `Ctrl+Alt+1..4`/`Ctrl+Alt+[`/`]` WS切替、`Ctrl+Alt+T/Q`起動/閉じる
 
 ### 既知の不足 (footが警告する未実装protocol)
 
