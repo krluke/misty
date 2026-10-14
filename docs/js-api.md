@@ -210,9 +210,12 @@ Nexus.configure({ grid: { show: true, step: 240, color: "#ffffff", alpha: 0.08 }
 | キー | 既定 | 説明 |
 |---|---|---|
 | `show` | false | 表示ON/OFF |
-| `step` | 0 | 間隔px (20以上で有効) |
+| `step` | 0 | 間隔px旧式 (両軸に適用。20以上で有効) |
+| `stepX`/`stepY` | 0 | 横/縦間隔px (矩形セル対応) |
 | `color` | `#ffffff` | 線色 |
 | `alpha` | 0.10 | 濃度 (上限0.5)。窓の上・オーバーレイの下に描画 |
+| `fill` | — | 市松塗り色 (タイル識別用。省略で塗りなし) |
+| `fillAlpha` | 0.12 | 塗り濃度 (上限0.5) |
 
 ## Nexus.setOverlay(html)
 

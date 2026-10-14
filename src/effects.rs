@@ -402,13 +402,51 @@ fn border_pixmap(
     Some(pixmap)
 }
 
-/// 方眼グリッドpixmapを生成する。1px線をstep毎に引く。
-pub(crate) fn grid_pixmap(w: i32, h: i32, step: i32, color: Rgb) -> Option<tiny_skia::Pixmap> {
+/// 方眼グリッドpixmapを生成する。市松塗り (タイル識別用)＋1px線を引く。
+pub(crate) fn grid_pixmap(
+    w: i32,
+    h: i32,
+    step_x: i32,
+    step_y: i32,
+    color: Rgb,
+    fill: Option<(Rgb, f32)>,
+) -> Option<tiny_skia::Pixmap> {
     use tiny_skia::{Paint, Rect as SkRect, Transform as SkTransform};
-    if w < 1 || h < 1 || step < 20 {
+    if w < 1 || h < 1 || step_x < 20 || step_y < 20 {
         return None;
     }
     let mut pixmap = tiny_skia::Pixmap::new(w as u32, h as u32)?;
+    // 市松塗り (偶数マス目のみ。タイルの区別用)
+    if let Some(((fr, fg, fb), fa)) = fill {
+        let alpha = (fa.clamp(0.0, 0.5) * 255.0) as u8;
+        if alpha > 0 {
+            let mut paint = Paint::default();
+            paint.set_color_rgba8(fr, fg, fb, alpha);
+            paint.anti_alias = false;
+            let mut row = 0;
+            let mut y = 0;
+            while y < h {
+                let mut col = 0;
+                let mut x = 0;
+                while x < w {
+                    if (col + row) % 2 == 0 {
+                        if let Some(rect) = SkRect::from_xywh(
+                            x as f32,
+                            y as f32,
+                            step_x.min(w - x) as f32,
+                            step_y.min(h - y) as f32,
+                        ) {
+                            pixmap.fill_rect(rect, &paint, SkTransform::identity(), None);
+                        }
+                    }
+                    col += 1;
+                    x += step_x;
+                }
+                row += 1;
+                y += step_y;
+            }
+        }
+    }
     let mut paint = Paint::default();
     paint.set_color_rgba8(color.0, color.1, color.2, 255);
     paint.anti_alias = false;
@@ -417,14 +455,14 @@ pub(crate) fn grid_pixmap(w: i32, h: i32, step: i32, color: Rgb) -> Option<tiny_
         if let Some(rect) = SkRect::from_xywh(x as f32, 0.0, 1.0, h as f32) {
             pixmap.fill_rect(rect, &paint, SkTransform::identity(), None);
         }
-        x += step;
+        x += step_x;
     }
     let mut y = 0;
     while y < h {
         if let Some(rect) = SkRect::from_xywh(0.0, y as f32, w as f32, 1.0) {
             pixmap.fill_rect(rect, &paint, SkTransform::identity(), None);
         }
-        y += step;
+        y += step_y;
     }
     Some(pixmap)
 }

@@ -255,21 +255,26 @@ fn parse_marks(json: &str) -> Vec<Mark> {
 }
 
 /// 方眼グリッド設定 (`Nexus.configure({grid})`)。
+/// stepX/stepYで矩形セルに対応し、fillで市松塗り (タイル識別用) ができる。
 #[derive(Debug, Clone, Copy)]
 struct GridConfig {
     show: bool,
-    step: i32,
+    step_x: i32,
+    step_y: i32,
     color: effects::Rgb,
     alpha: f32,
+    fill: Option<(effects::Rgb, f32)>,
 }
 
 impl Default for GridConfig {
     fn default() -> Self {
         Self {
             show: false,
-            step: 0,
+            step_x: 0,
+            step_y: 0,
             color: (255, 255, 255),
             alpha: 0.10,
+            fill: None,
         }
     }
 }
@@ -278,8 +283,15 @@ impl Default for GridConfig {
 struct GridConfigJson {
     show: Option<bool>,
     step: Option<i32>,
+    #[serde(rename = "stepX")]
+    step_x: Option<i32>,
+    #[serde(rename = "stepY")]
+    step_y: Option<i32>,
     color: Option<String>,
     alpha: Option<f32>,
+    fill: Option<String>,
+    #[serde(rename = "fillAlpha")]
+    fill_alpha: Option<f32>,
 }
 
 struct NexusState {
@@ -388,8 +400,8 @@ struct NexusState {
     marks: Vec<Mark>,
     /// 方眼グリッド設定 (`Nexus.configure({grid})`)
     grid_config: GridConfig,
-    /// 方眼テクスチャキャッシュ: (w,h,step,r,g,b)
-    grid_tex: Option<((i32, i32, i32, u8, u8, u8), GlesTexture)>,
+    /// 方眼テクスチャキャッシュ: (w,h,sx,sy,r,g,b,fr,fg,fb,fa8)
+    grid_tex: Option<((i32, i32, i32, i32, u8, u8, u8, u8, u8, u8, u8), GlesTexture)>,
     /// Marks縁テクスチャキャッシュ: (w,h,r,g,b,bw)
     mark_tex: HashMap<(i32, i32, u8, u8, u8, i32), GlesTexture>,
     /// 破棄フェードアウト中 (描画後にunmapする)
@@ -1589,8 +1601,17 @@ fn apply_render_config(state: &mut NexusState, json: &str) {
                 if let Some(v) = grid.show {
                     state.grid_config.show = v;
                 }
+                // 旧stepは両軸に適用 (互換用)
                 if let Some(v) = grid.step {
-                    state.grid_config.step = v.clamp(0, 512);
+                    let v = v.clamp(0, 1024);
+                    state.grid_config.step_x = v;
+                    state.grid_config.step_y = v;
+                }
+                if let Some(v) = grid.step_x {
+                    state.grid_config.step_x = v.clamp(0, 1024);
+                }
+                if let Some(v) = grid.step_y {
+                    state.grid_config.step_y = v.clamp(0, 1024);
                 }
                 if let Some(s) = grid.color {
                     if let Some(c) = effects::parse_hex_color(&s) {
@@ -1598,6 +1619,18 @@ fn apply_render_config(state: &mut NexusState, json: &str) {
                     } else {
                         tracing::warn!("grid: invalid color '{s}', ignored");
                     }
+                }
+                if let Some(s) = grid.fill {
+                    match effects::parse_hex_color(&s) {
+                        Some(c) => {
+                            let a = grid.fill_alpha.unwrap_or(0.12).clamp(0.0, 0.5);
+                            state.grid_config.fill = Some((c, a));
+                        }
+                        None => tracing::warn!("grid: invalid fill '{s}', ignored"),
+                    }
+                } else if grid.fill_alpha.is_some() && state.grid_config.fill.is_some() {
+                    let a = grid.fill_alpha.unwrap_or(0.12).clamp(0.0, 0.5);
+                    state.grid_config.fill = state.grid_config.fill.map(|(c, _)| (c, a));
                 }
                 if let Some(v) = grid.alpha {
                     state.grid_config.alpha = v.clamp(0.0, 0.5);
@@ -2304,14 +2337,38 @@ fn render(
             }
         }
         let mut grid_draw: Option<(GlesTexture, f32)> = None;
-        if state.grid_config.show && state.grid_config.step >= 20 {
+        if state.grid_config.show
+            && state.grid_config.step_x >= 20
+            && state.grid_config.step_y >= 20
+        {
             let (r, g, b) = state.grid_config.color;
-            let key = (size.w, size.h, state.grid_config.step, r, g, b);
+            let (fr, fg, fb, fa8) = match state.grid_config.fill {
+                Some(((fr, fg, fb), fa)) => (fr, fg, fb, (fa.clamp(0.0, 0.5) * 255.0) as u8),
+                None => (0, 0, 0, 0),
+            };
+            let key = (
+                size.w,
+                size.h,
+                state.grid_config.step_x,
+                state.grid_config.step_y,
+                r,
+                g,
+                b,
+                fr,
+                fg,
+                fb,
+                fa8,
+            );
             if state.grid_tex.as_ref().map(|(k, _)| k) != Some(&key) {
                 state.grid_tex = None;
-                if let Some(pm) =
-                    effects::grid_pixmap(size.w, size.h, state.grid_config.step, (r, g, b))
-                {
+                if let Some(pm) = effects::grid_pixmap(
+                    size.w,
+                    size.h,
+                    state.grid_config.step_x,
+                    state.grid_config.step_y,
+                    (r, g, b),
+                    state.grid_config.fill,
+                ) {
                     match renderer.import_memory(
                         pm.data(),
                         Fourcc::Abgr8888,

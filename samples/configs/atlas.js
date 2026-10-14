@@ -13,8 +13,8 @@
 // h/j/k/l=43/44/45/46 -/==20/21 1-4=10-13 [/]=34/35
 (async () => {
   const COLS = 8;
-  // ズーム段 (可視割合)。0=グリッド全体、1=1/2、2=1/4。セルは常に画面一面を埋める
-  const ZMAX = 2;
+  // ズーム段。0=グリッド全体、1=1/2、2=1/4、3=単一セル。セルは常に画面一面を埋める
+  const ZMAX = 3;
 
   // 出力アスペクトからグリッド行数を決める (セル正方形目安)
   const gridRows = () => {
@@ -23,9 +23,9 @@
     return Math.max(2, Math.round((COLS * out.h) / out.w));
   };
 
-  const cam = { cx: 0, cy: 0, z: 0 };
+  const cam = { cx: 3, cy: 1, z: 3 };
   const spots = {}; // id -> {col,row,cs,rs,auto?} タイル=セル矩形。アプリはタイル内に1つ
-  const workspaces = [{ name: "home", cx: 0, cy: 0, z: 0 }];
+  const workspaces = [{ name: "home", cx: 3, cy: 1, z: 3 }];
   let curWs = 0;
   // mode: "menu" (センタータイル) | "ws" (作業空間)
   let mode = "menu";
@@ -38,6 +38,17 @@
   const clampCam = () => {
     cam.cx = Math.max(0, Math.min(COLS - vw(), cam.cx));
     cam.cy = Math.max(0, Math.min(gridRows() - vh(), cam.cy));
+  };
+
+  // グリッド中央の単一セルへ (新規WS・入室時の起点。タイルはここに置かれる)
+  const centerCam = () => {
+    const rows = gridRows();
+    cam.cx = Math.floor((COLS - 1) / 2);
+    cam.cy = Math.floor((rows - 1) / 2);
+    cam.z = ZMAX;
+    clampCam();
+    focusTile.col = cam.cx;
+    focusTile.row = cam.cy;
   };
 
   const occupied = (col, row, exceptId) => {
@@ -96,9 +107,14 @@
     const w = workspaces[curWs];
     cam.cx = w.cx;
     cam.cy = w.cy;
-    cam.z = Math.max(0, Math.min(ZMAX, w.z ?? 0));
+    cam.z = Math.max(0, Math.min(ZMAX, w.z ?? ZMAX));
     clampCam();
+    focusTile.col = cam.cx;
+    focusTile.row = cam.cy;
+    overviewSaved = null;
   };
+
+  centerCam();
 
   const enterWs = (i) => {
     if (i < 0 || i >= workspaces.length) return;
@@ -136,13 +152,19 @@
     } else {
       updateBar(out);
     }
-    // 方眼: 作業空間のみ (タイル割を薄表示)。メニューでは消す
+    // 方眼+市松: 作業空間のみ (タイル割を薄表示)。メニューでは消す
     const gridKey = `${mode}:${out.w}x${out.h}:${cam.z}`;
     if (gridKey !== lastGrid) {
       lastGrid = gridKey;
       if (mode === "ws" && out.w > 100) {
         Nexus.configure({
-          grid: { show: true, step: Math.max(20, Math.round(out.w / vw())), color: "#ffffff", alpha: 0.08 },
+          grid: {
+            show: true,
+            stepX: Math.max(20, Math.round(out.w / vw())),
+            stepY: Math.max(20, Math.round(out.h / vh())),
+            color: "#ffffff", alpha: 0.10,
+            fill: "#3a4f9a", fillAlpha: 0.14,
+          },
         });
       } else {
         Nexus.configure({ grid: { show: false, step: 0 } });
@@ -212,10 +234,19 @@
     }
   });
 
-  // 新規WSはグリッド全体＋単一タイル相当 (最初の1窓が(0,0)に入る) で始める
+  // 新規WSはグリッド中央の単一セル＋単一タイルで始める
+  let overviewSaved = null;
   const createWs = () => {
     const n = workspaces.length + 1;
-    workspaces.push({ name: `ws${n}`, cx: 0, cy: 0, z: 0 });
+    const rows = gridRows();
+    const ws = {
+      name: `ws${n}`,
+      cx: Math.floor((COLS - 1) / 2),
+      cy: Math.floor((rows - 1) / 2),
+      z: ZMAX,
+    };
+    workspaces.push(ws);
+    overviewSaved = null;
     enterWs(workspaces.length - 1);
   };
 
@@ -228,7 +259,7 @@
   })();
 
   // ネスト時はCtrl+Alt (実機では ["logo"] 置換でSuper運用)。
-  // XKBコード: T=28 Enter=36 Q=24 M=58 N=57 W=25 D=40
+  // XKBコード: T=28 Enter=36 Q=24 M=58 N=57 W=25 D=40 O=32
   // h/j/k/l=43/44/45/46 -/==20/21 1-4=10-13 [/]=34/35
   await Nexus.setKeybinds([
     { mods: ["ctrl", "alt"], code: 28, action: "spawn:foot" },
@@ -237,6 +268,7 @@
     { mods: ["ctrl", "alt"], code: 58, action: "emit:menu" },
     { mods: ["ctrl", "alt"], code: 20, action: "emit:zoom-out" },
     { mods: ["ctrl", "alt"], code: 21, action: "emit:zoom-in" },
+    { mods: ["ctrl", "alt"], code: 32, action: "emit:overview" },
     { mods: ["ctrl", "alt"], code: 43, action: "emit:pan-left" },
     { mods: ["ctrl", "alt"], code: 44, action: "emit:pan-down" },
     { mods: ["ctrl", "alt"], code: 45, action: "emit:pan-up" },
@@ -303,24 +335,42 @@
     switch (e.name) {
       case "menu": {
         workspaces[curWs] = { name: workspaces[curWs].name, cx: cam.cx, cy: cam.cy, z: cam.z };
+        overviewSaved = null;
         mode = "menu";
         menuSel = curWs;
         break;
       }
       case "zoom-out":
+        overviewSaved = null;
         if (cam.z > 0) cam.z--;
         break;
       case "zoom-in":
+        overviewSaved = null;
         if (cam.z < ZMAX) cam.z++;
         break;
-      case "pan-left": cam.cx--; break;
-      case "pan-right": cam.cx++; break;
-      case "pan-up": cam.cy--; break;
-      case "pan-down": cam.cy++; break;
-      case "ws-next": applyWs(curWs + 1); break;
-      case "ws-prev": applyWs(curWs - 1); break;
+      case "overview":
+        // 単一セル⇔グリッド全体をトグル (2回目で元の単セルに戻る)
+        if (overviewSaved) {
+          cam.cx = overviewSaved.cx;
+          cam.cy = overviewSaved.cy;
+          cam.z = overviewSaved.z;
+          overviewSaved = null;
+        } else {
+          overviewSaved = { cx: cam.cx, cy: cam.cy, z: cam.z };
+          cam.cx = 0;
+          cam.cy = 0;
+          cam.z = 0;
+        }
+        break;
+      case "pan-left": overviewSaved = null; cam.cx--; break;
+      case "pan-right": overviewSaved = null; cam.cx++; break;
+      case "pan-up": overviewSaved = null; cam.cy--; break;
+      case "pan-down": overviewSaved = null; cam.cy++; break;
+      case "ws-next": overviewSaved = null; applyWs(curWs + 1); break;
+      case "ws-prev": overviewSaved = null; applyWs(curWs - 1); break;
       case "ws-new": createWs(); break;
       case "ws-del": {
+        overviewSaved = null;
         if (workspaces.length > 1) {
           workspaces.splice(curWs, 1);
           applyWs(Math.min(curWs, workspaces.length - 1));
@@ -328,6 +378,7 @@
         break;
       }
       case "ws-1": case "ws-2": case "ws-3": case "ws-4": {
+        overviewSaved = null;
         const i = Number(e.name.slice(3)) - 1;
         if (i < workspaces.length) applyWs(i);
         break;
@@ -363,10 +414,18 @@
     updateOverlay();
   });
 
-  // title/appId確定時: 仮置き (auto) の窓を本来のゾーンへ配置し直す
+  // title/appId確定時: カメラ外の仮置き窓だけ本来のゾーンへ配置し直す。
+  // 可視中の窓は動かさない (確定で画面から消える事故を防ぐ)。
   Nexus.on("window-updated", (e) => {
     const sp = spots[e.id];
     if (!sp || !sp.auto) return;
+    const inView =
+      sp.col >= cam.cx && sp.col < cam.cx + vw() &&
+      sp.row >= cam.cy && sp.row < cam.cy + vh();
+    if (inView) {
+      sp.auto = false;
+      return;
+    }
     const zone = zoneOf(e.appId, e.title);
     if (zone === "unknown") return;
     const [ac, ar] = ZONE_ANCHOR[zone];
