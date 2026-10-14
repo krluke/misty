@@ -198,6 +198,10 @@ geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
 ww=$(echo "$geom" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0].get("w",0))' 2>/dev/null)
 if [ -n "$ww" ] && [ -n "$ow" ] && [ "$ww" = "$ow" ] 2>/dev/null; then pass "atlas overview back (w=$ww)"; else fail "atlas overview back (w=$ww/out=$ow)"; fi
 if grep -a 'grid shown' "$LOG" >/dev/null 2>&1; then pass "atlas grid rendered"; else fail "atlas grid rendered (missing)"; fi
+# 単一セル表示ではグリッド刻みが出力寸法と一致 (アスペクト維持)
+ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("w",0))' 2>/dev/null)
+oh=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("h",0))' 2>/dev/null)
+if grep -a "grid shown: ${ow}x${oh} step=${ow}x${oh}" "$LOG" >/dev/null 2>&1; then pass "atlas grid aspect ($ow/$oh)"; else fail "atlas grid aspect (want step=${ow}x${oh})"; fi
 # メニューへ戻る → 全窓除外
 curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
     -d '{"name":"menu"}' "$BASE/api/emit" >/dev/null 2>&1

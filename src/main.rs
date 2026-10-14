@@ -1630,17 +1630,18 @@ fn apply_render_config(state: &mut NexusState, json: &str) {
                 if let Some(v) = grid.show {
                     state.grid_config.show = v;
                 }
-                // 旧stepは両軸に適用 (互換用)
+                // 旧stepは両軸に適用 (互換用)。上限は8K想定の8192
+                // (単一セル表示では出力寸法そのままが刻みになるため)。
                 if let Some(v) = grid.step {
-                    let v = v.clamp(0, 1024);
+                    let v = v.clamp(0, 8192);
                     state.grid_config.step_x = v;
                     state.grid_config.step_y = v;
                 }
                 if let Some(v) = grid.step_x {
-                    state.grid_config.step_x = v.clamp(0, 1024);
+                    state.grid_config.step_x = v.clamp(0, 8192);
                 }
                 if let Some(v) = grid.step_y {
-                    state.grid_config.step_y = v.clamp(0, 1024);
+                    state.grid_config.step_y = v.clamp(0, 8192);
                 }
                 if let Some(s) = grid.color {
                     if let Some(c) = effects::parse_hex_color(&s) {
