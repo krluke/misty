@@ -326,6 +326,8 @@ Nexus.configure({ layout: { gap: 12, margin: 16 } });
 | POST | `/api/close` `{}` | 操作対象を閉じる |
 | POST | `/api/relayout` `{}` | 再レイアウト要求 |
 | POST | `/api/marks` `[...]` | `Nexus.setMarks` 相当 |
+| GET | `/api/marks` | 最後に適用したMarks表 (デバッグ用) |
+| POST | `/api/emit` `{"name"}` | キー疑似発火 (`emit:<name>`相当。e2e・デバッグ用) |
 | POST | `/api/configure` `{...}` | `Nexus.configure` 相当 |
 | POST | `/api/launch` `{"id"}` | アプリID指定起動 |
 | POST | `/api/keybinds` `[...]` | `Nexus.setKeybinds` 相当 |

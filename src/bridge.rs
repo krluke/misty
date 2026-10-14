@@ -395,6 +395,19 @@ fn handle_conn(mut stream: TcpStream) {
             js::push_request(JsRequest::RequestLayout);
             ok_json(&mut stream, cors.as_deref());
         }
+        ("GET", "/api/marks") => {
+            respond_json(&mut stream, cors.as_deref(), js::snapshot_marks_json())
+        }
+        ("POST", "/api/emit") => {
+            // リモートからのキー疑似発火 (e2e・デバッグ用。emit:<name>と同等)
+            match body_json(&req.body).get("name").and_then(|v| v.as_str()) {
+                Some(name) if !name.is_empty() => {
+                    js::emit_key(name);
+                    ok_json(&mut stream, cors.as_deref());
+                }
+                _ => err_json(&mut stream, cors.as_deref()),
+            }
+        }
         ("POST", "/api/marks") => {
             let raw = String::from_utf8_lossy(&req.body).into_owned();
             if serde_json::from_str::<serde_json::Value>(&raw).is_ok() {

@@ -166,7 +166,6 @@ impl EffectsConfig {
 pub struct EffectsCache {
     shadows: HashMap<(i32, i32, i32, u8, u8, u8, i32), TextureBuffer<GlesTexture>>,
     borders: HashMap<(i32, i32, i32, i32, u8, u8, u8), TextureBuffer<GlesTexture>>,
-    marks: HashMap<(i32, i32, u8, u8, u8, i32), TextureBuffer<GlesTexture>>,
     dim: Option<TextureBuffer<GlesTexture>>,
 }
 
@@ -221,30 +220,6 @@ impl EffectsCache {
             self.borders.insert(key, buf);
         }
         self.borders.get(&key)
-    }
-
-    /// Marks (注釈縁) 用テクスチャ。角丸8固定。失敗時はNone。
-    pub fn mark_border_for(
-        &mut self,
-        renderer: &mut GlesRenderer,
-        w: i32,
-        h: i32,
-        color: Rgb,
-        bw: i32,
-    ) -> Option<&TextureBuffer<GlesTexture>> {
-        if w < 1 || h < 1 || bw < 1 {
-            return None;
-        }
-        if self.marks.len() > 32 {
-            self.marks.clear();
-        }
-        let (r, g, b) = color;
-        let key = (w, h, r, g, b, bw);
-        if !self.marks.contains_key(&key) {
-            let buf = border_texture(renderer, w, h, 8, bw, color)?;
-            self.marks.insert(key, buf);
-        }
-        self.marks.get(&key)
     }
 
     /// 引き伸ばし用1x1黒テクスチャ。失敗時はNone。

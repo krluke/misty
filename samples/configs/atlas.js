@@ -67,31 +67,44 @@
     return best || { col: 0, row: 0, cs: 1, rs: 1 };
   };
 
-  // Vogel螺旋で未知アプリを分散配置する
+  // Vogel螺旋で未知アプリを分散配置する。カメラ内可視セルを優先し、
+  // 画面外に飛ばさない (open時はtitle/appIdが空の場合があるため)。
   const spiralSpot = () => {
-    const cx = (COLS - 1) / 2;
-    const cy = (ROWS - 1) / 2;
+    const s = S();
+    const ccx = cam.cx + s / 2 - 0.5;
+    const ccy = cam.cy + s / 2 - 0.5;
     for (let k = 0; k < 64; k++) {
       const n = spiralN++;
       const r = 0.9 * Math.sqrt(n);
       const t = n * 2.399963;
-      const c = Math.round(cx + r * Math.cos(t));
-      const rr = Math.round(cy + r * Math.sin(t));
+      const c = Math.round(ccx + r * Math.cos(t));
+      const rr = Math.round(ccy + r * Math.sin(t));
       if (c < 0 || rr < 0 || c >= COLS || rr >= ROWS) continue;
-      if (!occupied(c, rr, -1)) return { col: c, row: rr, cs: 1, rs: 1 };
+      if (!occupied(c, rr, -1)) {
+        const inView = c >= cam.cx && c < cam.cx + s && rr >= cam.cy && rr < cam.cy + s;
+        if (inView) return { col: c, row: rr, cs: 1, rs: 1 };
+      }
     }
     return nearestFree(focusTile.col, focusTile.row);
   };
 
+  // auto=true: メタデータ確定時 (window-updated) に配置し直す対象
   const placeFor = (appId, title) => {
     const zone = zoneOf(appId, title);
-    if (zone === "spiral") return spiralSpot();
+    if (zone === "spiral") {
+      // open時はtitle/appIdが空の場合あり。可視優先で仮置きし後で zoned する
+      const sp = spiralSpot();
+      sp.auto = true;
+      return sp;
+    }
     const [ac, ar] = ZONE_ANCHOR[zone];
     // フォーカスタイルが空いていれば最優先 (連続作業の近接性)
     if (!occupied(focusTile.col, focusTile.row, -1)) {
-      return { col: focusTile.col, row: focusTile.row, cs: 1, rs: 1 };
+      return { col: focusTile.col, row: focusTile.row, cs: 1, rs: 1, auto: false };
     }
-    return nearestFree(ac, ar);
+    const sp = nearestFree(ac, ar);
+    sp.auto = false;
+    return sp;
   };
 
   const freeSpot = () => nearestFree(focusTile.col, focusTile.row);
@@ -231,6 +244,7 @@
   };
 
   Nexus.on("key", (e) => {
+    console.log(`[atlas] key=${e.name} cam=(${cam.cx},${cam.cy})x${S()}`);
     const s = S();
     switch (e.name) {
       case "zoom-out":
@@ -310,7 +324,19 @@
     updateOverlay();
   });
 
-  Nexus.on("window-updated", () => {});
+  // title/appId確定時: 仮置き (auto) の窓を本来のゾーンへ配置し直す
+  Nexus.on("window-updated", (e) => {
+    const sp = spots[e.id];
+    if (!sp || !sp.auto) return;
+    const zone = zoneOf(e.appId, e.title);
+    if (zone === "spiral") return;
+    const [ac, ar] = ZONE_ANCHOR[zone];
+    const next = nearestFree(ac, ar);
+    next.auto = false;
+    spots[e.id] = next;
+    updateOverlay();
+    Nexus.relayout();
+  });
 
   globalThis.__nexus_on_layout = (windows, output) => {
     const s = S();

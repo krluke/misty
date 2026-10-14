@@ -132,6 +132,52 @@ else
     echo "SKIP: no Alacritty desktop entry"
 fi
 
+echo "== atlas config =="
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+sleep 1
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+NEXUS_CONFIG="$ROOT/samples/configs/atlas.js" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
+booted=0
+for _ in $(seq 1 50); do
+    if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then
+        booted=1
+        break
+    fi
+    sleep 0.2
+done
+if [ "$booted" -eq 1 ]; then pass "atlas boot (bridge up)"; else fail "atlas boot (bridge up)"; fi
+sleep 1
+if grep -a 'JS config failed' "$LOG" >/dev/null 2>&1; then fail "atlas config (load error)"; else pass "atlas config (loaded)"; fi
+if grep -a '\[atlas\] ready' "$LOG" >/dev/null 2>&1; then pass "atlas config (ready log)"; else fail "atlas config (no ready log)"; fi
+curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+    -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
+count=""
+for _ in $(seq 1 75); do
+    count=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
+    if [ "$count" = "1" ]; then break; fi
+    sleep 0.2
+done
+if [ "$count" = "1" ]; then pass "atlas spawn (1 window)"; else fail "atlas spawn (count=$count)"; fi
+# overview疑似発火 → 全体表示でも窓が見える + marks登録
+curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+    -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 1
+count=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
+if [ "$count" = "1" ]; then pass "atlas overview (still 1 window)"; else fail "atlas overview (count=$count)"; fi
+nmarks=$(curl -sf --max-time 5 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
+if [ -n "$nmarks" ] && [ "$nmarks" -ge 1 ] 2>/dev/null; then pass "atlas marks ($nmarks)"; else fail "atlas marks ($nmarks)"; fi
+if grep -a '\[atlas\] key=overview' "$LOG" >/dev/null 2>&1; then pass "atlas key event"; else fail "atlas key event (missing)"; fi
+# zoom-in疑似発火 → タイル縮小 (窓wが出力w以下・0より大)
+curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+    -d '{"name":"zoom-in"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 1
+geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
+ww=$(echo "$geom" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0].get("w",0))' 2>/dev/null)
+ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("w",0))' 2>/dev/null)
+if [ -n "$ww" ] && [ -n "$ow" ] && [ "$ww" -gt 0 ] 2>/dev/null && [ "$ww" -le "$ow" ] 2>/dev/null; then pass "atlas zoom-in (w=$ww/out=$ow)"; else fail "atlas zoom-in (w=$ww/out=$ow)"; fi
+
 echo "== log hygiene =="
 if grep -aE 'panicked|BAD_ALLOC|BAD_SURFACE' "$LOG" >/dev/null 2>&1; then
     fail "log hygiene (panic/EGL errors found)"

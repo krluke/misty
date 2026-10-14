@@ -105,6 +105,8 @@ struct JsBridge {
     output_wh: (i32, i32),
     /// op_nexus_outputs() が返す出力一覧 (compositorが更新)
     output_infos: Vec<OutputInfo>,
+    /// 最後に適用したMarks表のJSON (観測・デバッグ用)
+    marks_json: String,
     /// __nexus_request_layout応答の一時置き場
     layout_result: Option<String>,
     /// __nexus_request_transition応答の一時置き場
@@ -654,6 +656,19 @@ pub fn take_transition_result() -> Option<String> {
 
 pub fn set_outputs(infos: Vec<OutputInfo>) {
     bridge().output_infos = infos;
+}
+
+pub(crate) fn set_marks_snapshot(json: String) {
+    bridge().marks_json = json;
+}
+
+pub(crate) fn snapshot_marks_json() -> String {
+    let s = bridge().marks_json.clone();
+    if s.is_empty() {
+        "[]".into()
+    } else {
+        s
+    }
 }
 
 pub fn emit(event: Value) {

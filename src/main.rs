@@ -499,6 +499,27 @@ impl NexusState {
         self.closing.iter().any(|c| &c.surface == surface)
     }
 
+    /// 観測用にMarks表をJSON化する。
+    fn marks_debug(&self) -> Vec<serde_json::Value> {
+        self.marks
+            .iter()
+            .map(|m| {
+                let (border, border_width) = match m.border {
+                    Some(((r, g, b), bw)) => (
+                        Some(format!("#{r:02x}{g:02x}{b:02x}")),
+                        Some(bw),
+                    ),
+                    None => (None, None),
+                };
+                serde_json::json!({
+                    "x": m.x, "y": m.y, "w": m.w, "h": m.h,
+                    "border": border, "border_width": border_width,
+                    "name": m.name,
+                })
+            })
+            .collect()
+    }
+
     fn new(display_handle: DisplayHandle, loop_handle: LoopHandle<'static, NexusState>) -> Self {
         let mut seat_state = SeatState::new();
         // new_wl_seat = Seat作成 + wl_seatグローバル広告 (new_seatだけだとglobalが出ない)
@@ -1005,6 +1026,17 @@ fn toplevel_states(tl: &ToplevelSurface) -> (bool, bool) {
     )
 }
 
+/// 窓の所属出力名。関連付けが無い場合は主出力名 (単一出力想定)。
+fn output_name_for(state: &NexusState, win: &Window) -> String {
+    state
+        .space
+        .outputs_for_element(win)
+        .into_iter()
+        .next()
+        .map(|o| o.name())
+        .unwrap_or_else(|| active_output(state).map(|o| o.name()).unwrap_or_default())
+}
+
 /// ID指定で (Window, WlSurface) を解決する。無ければNone。
 fn window_by_id(state: &NexusState, id: u32) -> Option<(Window, WlSurface)> {
     let surface = state
@@ -1150,13 +1182,7 @@ fn refresh_snapshot(state: &mut NexusState) {
                 .cloned()
                 .unwrap_or((0, String::new()));
             let (maximized, fullscreen) = toplevel_states(&tl);
-            let output = state
-                .space
-                .outputs_for_element(&w)
-                .into_iter()
-                .next()
-                .map(|o| o.name())
-                .unwrap_or_default();
+            let output = output_name_for(state, &w);
             Some(js::WindowGeom {
                 id,
                 x: loc.x,
@@ -1393,13 +1419,7 @@ fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
             let (gw, gh) = state.window_sizes.get(&surface).copied().unwrap_or((0, 0));
             let (title, app_id) = NexusState::surface_title_appid(&surface);
             let (maximized, fullscreen) = toplevel_states(&tl);
-            let output = state
-                .space
-                .outputs_for_element(&w)
-                .into_iter()
-                .next()
-                .map(|o| o.name())
-                .unwrap_or_default();
+            let output = output_name_for(state, &w);
             Some((
                 id,
                 serde_json::json!({
@@ -2632,6 +2652,9 @@ fn main() -> anyhow::Result<()> {
                     }
                     js::JsRequest::Marks(json) => {
                         state.marks = parse_marks(&json);
+                        js::set_marks_snapshot(
+                            serde_json::to_string(&state.marks_debug()).unwrap_or_else(|_| "[]".into()),
+                        );
                         tracing::info!("marks registered: {}", state.marks.len());
                     }
                 }
