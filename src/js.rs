@@ -718,6 +718,11 @@ pub fn emit_mark(name: &str) {
     emit(json!({ "type": "mark", "name": name }));
 }
 
+/// フォーカス変更の配送 (`Nexus.on("window-focused", e => ...)` で受ける)。
+pub fn emit_window_focused(id: u32) {
+    emit(json!({ "type": "window-focused", "id": id }));
+}
+
 pub fn emit_window_updated(id: u32, title: &str, app_id: &str, maximized: bool, fullscreen: bool) {
     emit(json!({ "type": "window-updated", "id": id, "title": title, "appId": app_id, "maximized": maximized, "fullscreen": fullscreen }));
 }

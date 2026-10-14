@@ -197,6 +197,7 @@ struct Mark {
     w: i32,
     h: i32,
     border: Option<(effects::Rgb, i32)>,
+    fill: Option<(effects::Rgb, f32)>,
     name: Option<String>,
 }
 
@@ -209,6 +210,9 @@ struct MarkJson {
     border: Option<String>,
     #[serde(default)]
     border_width: Option<i32>,
+    fill: Option<String>,
+    #[serde(default)]
+    fill_alpha: Option<f32>,
     name: Option<String>,
 }
 
@@ -237,9 +241,19 @@ fn parse_marks(json: &str) -> Vec<Mark> {
             },
             None => None,
         };
+        let fill = match &m.fill {
+            Some(s) => match effects::parse_hex_color(s) {
+                Some(c) => Some((c, m.fill_alpha.unwrap_or(0.25).clamp(0.0, 0.8))),
+                None => {
+                    tracing::warn!("marks: invalid fill '{s}', entry skipped");
+                    continue;
+                }
+            },
+            None => None,
+        };
         let name = m.name.filter(|n| !n.is_empty());
-        if border.is_none() && name.is_none() {
-            tracing::warn!("marks: neither border nor name, entry skipped");
+        if border.is_none() && fill.is_none() && name.is_none() {
+            tracing::warn!("marks: neither border, fill nor name, entry skipped");
             continue;
         }
         out.push(Mark {
@@ -248,6 +262,7 @@ fn parse_marks(json: &str) -> Vec<Mark> {
             w: m.w,
             h: m.h,
             border,
+            fill,
             name,
         });
     }
@@ -523,9 +538,14 @@ impl NexusState {
                     ),
                     None => (None, None),
                 };
+                let (fill, fill_alpha) = match m.fill {
+                    Some(((r, g, b), fa)) => (Some(format!("#{r:02x}{g:02x}{b:02x}")), Some(fa)),
+                    None => (None, None),
+                };
                 serde_json::json!({
                     "x": m.x, "y": m.y, "w": m.w, "h": m.h,
                     "border": border, "border_width": border_width,
+                    "fill": fill, "fill_alpha": fill_alpha,
                     "name": m.name,
                 })
             })
@@ -1409,7 +1429,12 @@ fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
     }
     state.layout_dirty = false;
     if state.space.elements().count() == 0 && state.hidden_windows.is_empty() {
-        js::set_snapshot(vec![], (0, 0));
+        // 窓が無くても出力サイズは追従させる (JSの初期配置・Marks計算用)
+        let out_wh = active_output(state)
+            .and_then(|o| o.current_mode())
+            .map(|m| (m.size.w, m.size.h))
+            .unwrap_or((0, 0));
+        js::set_snapshot(vec![], out_wh);
         js::set_outputs(state.output_infos());
         return;
     }
@@ -1533,6 +1558,10 @@ fn set_keyboard_focus(state: &mut NexusState, focus: Option<WlSurface>) {
     let serial = SERIAL_COUNTER.next_serial();
     if let Some(kb) = state.seat.get_keyboard() {
         kb.set_focus(state, focus.clone(), serial);
+    }
+    // JS側へフォーカス通知 (Atlasの緑タイル追従等)
+    if let Some(id) = focus.as_ref().and_then(|s| state.window_ids.get(s).copied()) {
+        js::emit_window_focused(id);
     }
     let client = focus.and_then(|s| state.display_handle.get_client(s.id()).ok());
     set_data_device_focus(&state.display_handle, &state.seat, client.clone());
@@ -2235,6 +2264,27 @@ fn render(
             }
         }
 
+        // Marks塗り (窓の上・オーバーレイの下。タイル表示等)
+        for m in &state.marks {
+            let Some((color, alpha)) = m.fill else {
+                continue;
+            };
+            let Some(buf) = state.effects.fill_buffer(color) else {
+                continue;
+            };
+            let pos = Point::<i32, Physical>::from((m.x, m.y));
+            elements.push(NexusRenderElement::Cursor(
+                TextureRenderElement::from_texture_buffer(
+                    pos.to_f64(),
+                    buf,
+                    Some(alpha),
+                    None,
+                    Some((m.w, m.h).into()),
+                    Kind::Unspecified,
+                ),
+            ));
+        }
+
         // 破棄フェードアウト中: 減衰alphaで描画する (失敗時は黙って消える)
         for c in state.closing.clone() {
             let elapsed = now.duration_since(c.start).as_millis() as f32;
@@ -2319,6 +2369,12 @@ fn render(
 
         // Marks縁・方眼テクスチャの準備 (frame生成前にimportを済ませる)
         let mut mark_draws: Vec<(GlesTexture, i32, i32)> = Vec::new();
+        // Marks塗りバッファの準備 (描画は窓ループの後で要素化する)
+        for m in &state.marks {
+            if let Some((color, _)) = m.fill {
+                state.effects.ensure_fill(renderer, color);
+            }
+        }
         for m in &state.marks {
             if let Some(((r, g, b), bw)) = m.border {
                 let key = (m.w, m.h, r, g, b, bw);
@@ -2866,11 +2922,13 @@ mod keybind_tests {
     #[test]
     fn parse_marks_table() {
         let v = super::parse_marks(
-            r##"[{"x":10,"y":20,"w":100,"h":50,"border":"#00ff00","border_width":3,"name":"ws:0"},{"x":0,"y":0,"w":5,"h":5},{"x":0,"y":0,"w":100,"h":100,"border":"bogus"}]"##,
+            r##"[{"x":10,"y":20,"w":100,"h":50,"border":"#00ff00","border_width":3,"name":"ws:0"},{"x":0,"y":0,"w":100,"h":100,"fill":"#00cc66","fill_alpha":0.3},{"x":0,"y":0,"w":5,"h":5},{"x":0,"y":0,"w":100,"h":100,"border":"bogus"}]"##,
         );
-        assert_eq!(v.len(), 1);
+        assert_eq!(v.len(), 2);
         assert_eq!(v[0].name.as_deref(), Some("ws:0"));
         assert_eq!(v[0].border, Some(((0, 255, 0), 3)));
+        assert_eq!(v[1].fill, Some(((0, 204, 102), 0.3)));
+        assert!(v[1].name.is_none());
         assert!(super::parse_marks("not json").is_empty());
     }
 

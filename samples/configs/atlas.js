@@ -12,20 +12,17 @@
 // XKBコード (evdev+8)。T=28 Enter=36 Q=24 M=58 N=57 W=25
 // h/j/k/l=43/44/45/46 -/==20/21 1-4=10-13 [/]=34/35
 (async () => {
+  // 正方グリッド (セルは画面アスペクト比と同形で画面にフィット)
   const COLS = 8;
+  const ROWS = 8;
   // ズーム段。0=グリッド全体、1=1/2、2=1/4、3=単一セル。セルは常に画面一面を埋める
   const ZMAX = 3;
 
-  // 出力アスペクトからグリッド行数を決める (セル正方形目安)
-  const gridRows = () => {
-    const out = Nexus.output();
-    if (!out.w || !out.h) return 4;
-    return Math.max(2, Math.round((COLS * out.h) / out.w));
-  };
+  const gridRows = () => ROWS;
 
-  const cam = { cx: 3, cy: 1, z: 3 };
+  const cam = { cx: 3, cy: 3, z: 3 };
   const spots = {}; // id -> {col,row,cs,rs,auto?} タイル=セル矩形。アプリはタイル内に1つ
-  const workspaces = [{ name: "home", cx: 3, cy: 1, z: 3 }];
+  const workspaces = [{ name: "home", cx: 3, cy: 3, z: 3 }];
   let curWs = 0;
   // mode: "menu" (センタータイル) | "ws" (作業空間)
   let mode = "menu";
@@ -42,9 +39,8 @@
 
   // グリッド中央の単一セルへ (新規WS・入室時の起点。タイルはここに置かれる)
   const centerCam = () => {
-    const rows = gridRows();
     cam.cx = Math.floor((COLS - 1) / 2);
-    cam.cy = Math.floor((rows - 1) / 2);
+    cam.cy = Math.floor((ROWS - 1) / 2);
     cam.z = ZMAX;
     clampCam();
     focusTile.col = cam.cx;
@@ -209,11 +205,39 @@
     Nexus.setMarks(marks);
   };
 
-  // 作業空間ではバー非表示 (オーバーレイ描画も止めて軽くする)
+  // 作業空間ではバー非表示。代わりにフォーカスタイルへ半透明の緑タイルを置く
+  // (アプリの起動先がわかる)。クリック素通しのため窓操作の邪魔にならない。
   const updateBar = (out) => {
     Nexus.configure({ overlay: false });
-    Nexus.setMarks([]);
+    // 出力サイズ確定前はMarksに触らない (空表で上書きしない)
+    if (out.w < 100 || out.h < 100) return;
+    const wins = Nexus.windows();
+    const a = wins.find((w) => w.active);
+    const sp = (a && spots[a.id]) || focusTile;
+    const cs = sp.cs || 1;
+    const rs = sp.rs || 1;
+    const cw = out.w / vw();
+    const ch = out.h / vh();
+    const x = Math.round((sp.col - cam.cx) * cw);
+    const y = Math.round((sp.row - cam.cy) * ch);
+    const w = Math.round(cs * cw);
+    const h = Math.round(rs * ch);
+    if (x + w <= 0 || y + h <= 0 || x >= out.w || y >= out.h || w < 10 || h < 10) {
+      Nexus.setMarks([]);
+      return;
+    }
+    Nexus.setMarks([{
+      x: Math.max(0, x), y: Math.max(0, y),
+      w: Math.min(w, out.w - Math.max(0, x)),
+      h: Math.min(h, out.h - Math.max(0, y)),
+      fill: "#00cc66", fill_alpha: 0.22,
+    }]);
   };
+
+  // フォーカス移動に緑タイルを追従させる
+  Nexus.on("window-focused", () => {
+    if (mode === "ws") updateOverlay();
+  });
 
   // Marksクリック: メニュー行→入室・作成
   Nexus.on("mark", (e) => {
@@ -238,11 +262,10 @@
   let overviewSaved = null;
   const createWs = () => {
     const n = workspaces.length + 1;
-    const rows = gridRows();
     const ws = {
       name: `ws${n}`,
       cx: Math.floor((COLS - 1) / 2),
-      cy: Math.floor((rows - 1) / 2),
+      cy: Math.floor((ROWS - 1) / 2),
       z: ZMAX,
     };
     workspaces.push(ws);

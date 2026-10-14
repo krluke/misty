@@ -173,6 +173,14 @@ if [ "$count" = "1" ]; then pass "atlas spawn (1 window)"; else fail "atlas spaw
 geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
 vis=$(echo "$geom" | python3 -c 'import json,sys; w=json.load(sys.stdin)[0]; print((not w.get("hidden")) and w.get("w",0) > 0)' 2>/dev/null)
 if [ "$vis" = "True" ]; then pass "atlas ws visible"; else fail "atlas ws visible ($geom)"; fi
+# フォーカスタイルの緑タイル (fill付きmarks。出力確定待ちでポーリング)
+hasfill=""
+for _ in $(seq 1 30); do
+    hasfill=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(any(m.get("fill") for m in json.load(sys.stdin)))' 2>/dev/null)
+    if [ "$hasfill" = "True" ]; then break; fi
+    sleep 0.2
+done
+if [ "$hasfill" = "True" ]; then pass "atlas focus tile"; else fail "atlas focus tile"; fi
 # overview疑似発火 → グリッド全体 (1タイル=1/8幅)
 curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
     -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1

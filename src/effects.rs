@@ -167,6 +167,7 @@ pub struct EffectsCache {
     shadows: HashMap<(i32, i32, i32, u8, u8, u8, i32), TextureBuffer<GlesTexture>>,
     borders: HashMap<(i32, i32, i32, i32, u8, u8, u8), TextureBuffer<GlesTexture>>,
     dim: Option<TextureBuffer<GlesTexture>>,
+    fills: HashMap<Rgb, TextureBuffer<GlesTexture>>,
 }
 
 impl EffectsCache {
@@ -220,6 +221,33 @@ impl EffectsCache {
             self.borders.insert(key, buf);
         }
         self.borders.get(&key)
+    }
+
+    /// 引き伸ばし用1x1単色バッファの準備 (Marks塗り用)。
+    pub fn ensure_fill(&mut self, renderer: &mut GlesRenderer, color: Rgb) {
+        if self.fills.contains_key(&color) {
+            return;
+        }
+        if self.fills.len() > 16 {
+            self.fills.clear();
+        }
+        let (r, g, b) = color;
+        // tiny-skiaはABGR順のため並べ替えに注意 (importはAbgr8888指定)
+        let px = [b, g, r, 255];
+        let Ok(tex) = renderer.import_memory(
+            &px,
+            Fourcc::Abgr8888,
+            Size::<i32, BufferCoord>::from((1, 1)),
+            false,
+        ) else {
+            return;
+        };
+        let buf = TextureBuffer::from_texture(renderer, tex, 1, Transform::Normal, None);
+        self.fills.insert(color, buf);
+    }
+
+    pub fn fill_buffer(&self, color: Rgb) -> Option<&TextureBuffer<GlesTexture>> {
+        self.fills.get(&color)
     }
 
     /// 引き伸ばし用1x1黒テクスチャ。失敗時はNone。

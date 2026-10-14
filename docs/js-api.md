@@ -109,6 +109,7 @@ await Nexus.spawn("foot");
 | `window-closed` | `{id}` | toplevel破棄時 |
 | `key` | `{name}` | キーバインド `emit:<name>` 発火時 |
 | `mark` | `{name}` | Marksホットスポット押下時 |
+| `window-focused` | `{id}` | キーボードフォーカス変更時 |
 | `bridge-ready` | `{}` | HTTPブリッジ初回スナップショット到着時 (ブラウザ用) |
 
 ハンドラ例外はログ化して継続する。
@@ -195,6 +196,8 @@ Nexus.on("mark", (e) => { /* e.name === "ws:0" */ });
 | `x/y/w/h` | 論理px矩形 (w/hは10以上。上限32件、不正は捨てる) |
 | `border` | 縁色 (`#rgb`/`#rrggbb`。省略で縁なし) |
 | `border_width` | 縁幅px (既定2、上限8) |
+| `fill` | 塗り色 (`#rgb`/`#rrggbb`。タイル表示等。省略で塗りなし) |
+| `fill_alpha` | 塗り濃度 (既定0.25、上限0.8)。窓の上・縁の下に描画 |
 | `name` | クリック時に `mark` イベント (`{type:"mark", name}`) を配送。省略時は表示のみでクリック素通し |
 
 名前付き領域のクリックは窓フォーカス・ポインタ転送を行わず消費する。
