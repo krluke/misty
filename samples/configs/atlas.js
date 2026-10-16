@@ -230,11 +230,12 @@
       Nexus.setMarks([]);
       return;
     }
-    const pad = 8;
+    // タイルはグリッド枠に正確一致 (はみ出しなし)。窓 (余白8px内側) の
+    // 背後に基盤として見える。
     Nexus.setMarks([{
-      x: Math.max(0, x - pad), y: Math.max(0, y - pad),
-      w: Math.min(w + pad, out.w - Math.max(0, x - pad)),
-      h: Math.min(h + pad, out.h - Math.max(0, y - pad)),
+      x: Math.max(0, x), y: Math.max(0, y),
+      w: Math.min(w, out.w - Math.max(0, x)),
+      h: Math.min(h, out.h - Math.max(0, y)),
       fill: "#f3ebe0", fill_alpha: 1.0,
     }]);
   };
