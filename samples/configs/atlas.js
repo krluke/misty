@@ -208,8 +208,9 @@
     Nexus.setMarks(marks);
   };
 
-  // 作業空間ではバー非表示。代わりにフォーカスタイルへ半透明の緑タイルを置く
-  // (アプリの起動先がわかる)。クリック素通しのため窓操作の邪魔にならない。
+  // 作業空間ではバー非表示。代わりにフォーカスタイルの背後へタイル基盤を置く
+  // (窓より一回り大きく、不透明クリーム色。起動先がわかり、窓を覆わない)。
+  // クリック素通しのため窓操作の邪魔にならない。
   const updateBar = (out) => {
     Nexus.configure({ overlay: false });
     // 出力サイズ確定前はMarksに触らない (空表で上書きしない)
@@ -229,11 +230,12 @@
       Nexus.setMarks([]);
       return;
     }
+    const pad = 8;
     Nexus.setMarks([{
-      x: Math.max(0, x), y: Math.max(0, y),
-      w: Math.min(w, out.w - Math.max(0, x)),
-      h: Math.min(h, out.h - Math.max(0, y)),
-      fill: "#00cc66", fill_alpha: 0.22,
+      x: Math.max(0, x - pad), y: Math.max(0, y - pad),
+      w: Math.min(w + pad, out.w - Math.max(0, x - pad)),
+      h: Math.min(h + pad, out.h - Math.max(0, y - pad)),
+      fill: "#f3ebe0", fill_alpha: 1.0,
     }]);
   };
 

@@ -272,7 +272,7 @@ fn parse_marks(json: &str) -> Vec<Mark> {
         };
         let fill = match &m.fill {
             Some(s) => match effects::parse_hex_color(s) {
-                Some(c) => Some((c, m.fill_alpha.unwrap_or(0.25).clamp(0.0, 0.8))),
+                Some(c) => Some((c, m.fill_alpha.unwrap_or(0.25).clamp(0.0, 1.0))),
                 None => {
                     tracing::warn!("marks: invalid fill '{s}', entry skipped");
                     continue;
@@ -2253,6 +2253,26 @@ fn render(
             .as_ref()
             .and_then(|w| w.toplevel().map(|t| t.wl_surface().clone()));
         let mut elements: Vec<NexusRenderElement> = Vec::new();
+        // Marks塗りは全窓の背後に描く (配置基盤タイル等。窓を覆わない)
+        for m in &state.marks {
+            let Some((color, alpha)) = m.fill else {
+                continue;
+            };
+            let Some(buf) = state.effects.fill_buffer(color) else {
+                continue;
+            };
+            let pos = Point::<i32, Physical>::from((m.x, m.y));
+            elements.push(NexusRenderElement::Cursor(
+                TextureRenderElement::from_texture_buffer(
+                    pos.to_f64(),
+                    buf,
+                    Some(alpha),
+                    None,
+                    Some((m.w, m.h).into()),
+                    Kind::Unspecified,
+                ),
+            ));
+        }
         for window in state.space.elements().cloned().collect::<Vec<_>>() {
             let Some(loc) = state.space.element_location(&window) else {
                 continue;
@@ -2359,27 +2379,6 @@ fn render(
                     ));
                 }
             }
-        }
-
-        // Marks塗り (窓の上・オーバーレイの下。タイル表示等)
-        for m in &state.marks {
-            let Some((color, alpha)) = m.fill else {
-                continue;
-            };
-            let Some(buf) = state.effects.fill_buffer(color) else {
-                continue;
-            };
-            let pos = Point::<i32, Physical>::from((m.x, m.y));
-            elements.push(NexusRenderElement::Cursor(
-                TextureRenderElement::from_texture_buffer(
-                    pos.to_f64(),
-                    buf,
-                    Some(alpha),
-                    None,
-                    Some((m.w, m.h).into()),
-                    Kind::Unspecified,
-                ),
-            ));
         }
 
         // 破棄フェードアウト中: 減衰alphaで描画する (失敗時は黙って消える)
