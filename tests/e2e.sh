@@ -157,11 +157,18 @@ nmarks=$(curl -sf --max-time 5 "$BASE/api/marks" 2>/dev/null | python3 -c 'impor
 hasnew=$(curl -sf --max-time 5 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(any(m.get("name")=="menu:new" for m in json.load(sys.stdin)))' 2>/dev/null)
 if [ -n "$nmarks" ] && [ "$nmarks" -ge 1 ] 2>/dev/null; then pass "atlas menu marks ($nmarks)"; else fail "atlas menu marks ($nmarks)"; fi
 if [ "$hasnew" = "True" ]; then pass "atlas menu (new row)"; else fail "atlas menu (no new row)"; fi
-# WS1へ入室 → foot起動 → 可視・サイズ正常
+# WS1へ入室 → 空きフォーカスタイルにタイル基盤 (fill付きmarks)
 curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
     -d '{"name":"ws-1"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 1
 if grep -a '\[atlas\] key=ws-1' "$LOG" >/dev/null 2>&1; then pass "atlas key event"; else fail "atlas key event (missing)"; fi
+hasfill=""
+for _ in $(seq 1 30); do
+    hasfill=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(any(m.get("fill") for m in json.load(sys.stdin)))' 2>/dev/null)
+    if [ "$hasfill" = "True" ]; then break; fi
+    sleep 0.2
+done
+if [ "$hasfill" = "True" ]; then pass "atlas empty tile"; else fail "atlas empty tile"; fi
 curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
     -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
 count=""
@@ -174,14 +181,10 @@ if [ "$count" = "1" ]; then pass "atlas spawn (1 window)"; else fail "atlas spaw
 geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
 vis=$(echo "$geom" | python3 -c 'import json,sys; w=json.load(sys.stdin)[0]; print((not w.get("hidden")) and w.get("w",0) > 0)' 2>/dev/null)
 if [ "$vis" = "True" ]; then pass "atlas ws visible"; else fail "atlas ws visible ($geom)"; fi
-# フォーカスタイルの緑タイル (fill付きmarks。出力確定待ちでポーリング)
-hasfill=""
-for _ in $(seq 1 30); do
-    hasfill=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(any(m.get("fill") for m in json.load(sys.stdin)))' 2>/dev/null)
-    if [ "$hasfill" = "True" ]; then break; fi
-    sleep 0.2
-done
-if [ "$hasfill" = "True" ]; then pass "atlas focus tile"; else fail "atlas focus tile"; fi
+# 使用中タイルの基盤は消える (窓上の帯に見せない)
+sleep 1
+hasfill=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(any(m.get("fill") for m in json.load(sys.stdin)))' 2>/dev/null)
+if [ "$hasfill" = "False" ]; then pass "atlas tile hidden when occupied"; else fail "atlas tile hidden when occupied"; fi
 # overview疑似発火 → グリッド全体 (1タイル=1/8幅)
 curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
     -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1

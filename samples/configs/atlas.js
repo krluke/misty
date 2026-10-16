@@ -208,9 +208,17 @@
     Nexus.setMarks(marks);
   };
 
-  // 作業空間ではバー非表示。代わりにフォーカスタイルの背後へタイル基盤を置く
-  // (窓より一回り大きく、不透明クリーム色。起動先がわかり、窓を覆わない)。
-  // クリック素通しのため窓操作の邪魔にならない。
+  // 作業空間ではバー非表示。空きフォーカスタイルにだけタイル基盤を置く
+  // (「ここに起動できる」の目印。不透明クリーム色、グリッド枠に正確一致)。
+  // 使用中タイルには置かず、窓上の帯に見せない。クリック素通しのため
+  // 窓操作の邪魔にならない。
+  const tileOccupied = (col, row) => {
+    return Object.values(spots).some(
+      (sp) =>
+        col >= sp.col && col < sp.col + (sp.cs || 1) &&
+        row >= sp.row && row < sp.row + (sp.rs || 1),
+    );
+  };
   const updateBar = (out) => {
     Nexus.configure({ overlay: false });
     // 出力サイズ確定前はMarksに触らない (空表で上書きしない)
@@ -218,20 +226,22 @@
     const wins = Nexus.windows();
     const a = wins.find((w) => w.active);
     const sp = (a && spots[a.id]) || focusTile;
-    const cs = sp.cs || 1;
-    const rs = sp.rs || 1;
+    const fc = sp.col ?? focusTile.col;
+    const fr = sp.row ?? focusTile.row;
+    if (tileOccupied(fc, fr)) {
+      Nexus.setMarks([]);
+      return;
+    }
     const cw = out.w / vw();
     const ch = out.h / vh();
-    const x = Math.round((sp.col - cam.cx) * cw);
-    const y = Math.round((sp.row - cam.cy) * ch);
-    const w = Math.round(cs * cw);
-    const h = Math.round(rs * ch);
+    const x = Math.round((fc - cam.cx) * cw);
+    const y = Math.round((fr - cam.cy) * ch);
+    const w = Math.round(cw);
+    const h = Math.round(ch);
     if (x + w <= 0 || y + h <= 0 || x >= out.w || y >= out.h || w < 10 || h < 10) {
       Nexus.setMarks([]);
       return;
     }
-    // タイルはグリッド枠に正確一致 (はみ出しなし)。窓 (余白8px内側) の
-    // 背後に基盤として見える。
     Nexus.setMarks([{
       x: Math.max(0, x), y: Math.max(0, y),
       w: Math.min(w, out.w - Math.max(0, x)),
