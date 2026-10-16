@@ -147,6 +147,7 @@ Nexus.configure({ grid: { show: true, step: 240, color: "#ffffff", alpha: 0.08 }
 | `animations.*` | — | スライド+フェード (`enabled/duration/easing/fade/slide/reduceMotion`) |
 | `effects.*` | — | シャドウ (`shadows/shadowColor/shadowOpacity/shadowBlur/shadowOffsetX\|Y`)、ディム (`dim/dimStrength`)、角丸 (`radius`)、選択縁 (`borderWidth/borderColor`) |
 | `layout.*` | — | 内蔵グリッドの `gap`(8)/`margin`(0) |
+| `window.*` | — | 窓余白 `margin`(0)と名前欄 `titlebar`(false) |
 | `grid.*` | — | 方眼グリッド (`show/step/color/alpha`)。窓の上・オーバーレイの下 |
 
 ## 画面注釈 (`Nexus.setMarks`)

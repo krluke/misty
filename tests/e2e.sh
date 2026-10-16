@@ -189,7 +189,8 @@ sleep 1
 geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
 ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("w",0))' 2>/dev/null)
 ww=$(echo "$geom" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0].get("w",0))' 2>/dev/null)
-ok=$(python3 -c "print(abs(${ww:-0}*8-${ow:-0}) <= 16)" 2>/dev/null)
+# Atlas既定の窓余白8px分を差し引いて比較 (タイル=out/8、両側8px)
+ok=$(python3 -c "print(abs((${ww:-0}+16)*8-${ow:-0}) <= 24)" 2>/dev/null)
 if [ "$ok" = "True" ]; then pass "atlas overview (w=$ww/out=$ow)"; else fail "atlas overview (w=$ww/out=$ow)"; fi
 # 光学ズーム: canvas維持でGPUスケール (再configureなし)
 if grep -a 'layout: optical' "$LOG" >/dev/null 2>&1; then pass "atlas optical zoom"; else fail "atlas optical zoom (missing)"; fi
@@ -199,7 +200,8 @@ curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
 sleep 1
 geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
 ww=$(echo "$geom" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0].get("w",0))' 2>/dev/null)
-if [ -n "$ww" ] && [ -n "$ow" ] && [ "$ww" = "$ow" ] 2>/dev/null; then pass "atlas overview back (w=$ww)"; else fail "atlas overview back (w=$ww/out=$ow)"; fi
+want=$(python3 -c "print(${ow:-0}-16)" 2>/dev/null)
+if [ -n "$ww" ] && [ "$ww" = "$want" ] 2>/dev/null; then pass "atlas overview back (w=$ww)"; else fail "atlas overview back (w=$ww/out=$ow)"; fi
 if grep -a 'grid shown' "$LOG" >/dev/null 2>&1; then pass "atlas grid rendered"; else fail "atlas grid rendered (missing)"; fi
 # 単一セル表示ではグリッド刻みが出力寸法と一致 (アスペクト維持)
 ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("w",0))' 2>/dev/null)

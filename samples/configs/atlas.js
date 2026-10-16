@@ -321,6 +321,8 @@
 
   await Nexus.configure({
     animations: { duration: 220, easing: "cubic-out", fade: true, slide: true },
+    // タイル内に窓余白を付け、下のタイル基盤を見せる。名前欄は出さない
+    window: { margin: 8, titlebar: false },
   });
 
   const activeSpot = () => {

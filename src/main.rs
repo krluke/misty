@@ -31,7 +31,7 @@ use smithay::{
             element::{
                 AsRenderElements, Element, Kind, RenderElement,
                 surface::WaylandSurfaceRenderElement,
-                texture::TextureRenderElement,
+                texture::{TextureBuffer, TextureRenderElement},
             },
             gles::{GlesRenderer, GlesTexture},
         },
@@ -186,6 +186,7 @@ struct RenderConfigJson {
     effects: Option<effects::EffectsConfigJson>,
     layout: Option<LayoutPolicyJson>,
     grid: Option<GridConfigJson>,
+    window: Option<WindowConfigJson>,
 }
 
 /// 配置ポリシー (内蔵グリッド用。JS主導レイアウトは自前で解釈する)。
@@ -205,6 +206,33 @@ impl Default for LayoutPolicy {
 struct LayoutPolicyJson {
     gap: Option<i32>,
     margin: Option<i32>,
+}
+
+/// タイトルバーの高さpx (表示時のみ窓上部に描く。領域確保はしない)。
+pub(crate) const TITLEBAR_H: i32 = 28;
+
+/// 窓装飾設定 (`Nexus.configure({window})`)。
+#[derive(Debug, Clone, Copy)]
+struct WindowConfig {
+    /// 窓周囲の余白px (タイル内に収める。既定0)
+    margin: i32,
+    /// 窓上部に名前欄 (タイトルバー) を描くか (既定false=描かない)
+    titlebar: bool,
+}
+
+impl Default for WindowConfig {
+    fn default() -> Self {
+        Self {
+            margin: 0,
+            titlebar: false,
+        }
+    }
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct WindowConfigJson {
+    margin: Option<i32>,
+    titlebar: Option<bool>,
 }
 
 /// 破棄フェードアウト中の窓 (unmapを遅延する)。
@@ -442,6 +470,10 @@ struct NexusState {
     layout_policy: LayoutPolicy,
     /// 除外中 (hidden) の窓: id→(Window, 最終x, 最終y)
     hidden_windows: HashMap<u32, (Window, i32, i32)>,
+    /// 窓装飾設定 (`Nexus.configure({window})`)
+    window_config: WindowConfig,
+    /// タイトルバーテクスチャキャッシュ: (w,title)
+    title_tex: HashMap<(i32, String), TextureBuffer<GlesTexture>>,
     /// 画面注釈/ホットスポット (`Nexus.setMarks`)
     marks: Vec<Mark>,
     /// 方眼グリッド設定 (`Nexus.configure({grid})`)
@@ -660,6 +692,8 @@ impl NexusState {
             effects_config: effects::EffectsConfig::default(),
             layout_policy: LayoutPolicy::default(),
             hidden_windows: HashMap::new(),
+            window_config: WindowConfig::default(),
+            title_tex: HashMap::new(),
             closing: Vec::new(),
             window_states: HashMap::new(),
             marks: Vec::new(),
@@ -1412,8 +1446,18 @@ fn apply_placements(
                 }),
             None => (0, 0),
         };
-        let x = (p.x + ox).max(0);
-        let y = (p.y + oy).max(0);
+        let mut x = (p.x + ox).max(0);
+        let mut y = (p.y + oy).max(0);
+        let mut dw = p.w;
+        let mut dh = p.h;
+        // 窓余白: タイル内に収め、下のタイル基盤を見せる
+        let m = state.window_config.margin;
+        if m > 0 {
+            x += m;
+            y += m;
+            dw = (dw - m * 2).max(1);
+            dh = (dh - m * 2).max(1);
+        }
         let loc = Point::<i32, Logical>::from((x, y));
         let is_new = !state.window_sizes.contains_key(&surface);
         let from = state
@@ -1428,7 +1472,7 @@ fn apply_placements(
         let kind = if is_new { "open" } else { "move" };
         let (title, app_id) = NexusState::surface_title_appid(&surface);
         let win_json = serde_json::json!({
-            "id": p.id, "x": x, "y": y, "w": p.w, "h": p.h,
+            "id": p.id, "x": x, "y": y, "w": dw, "h": dh,
             "title": title, "appId": app_id,
         })
         .to_string();
@@ -1449,7 +1493,7 @@ fn apply_placements(
         // 変化時のみ送る (毎レイアウト送信はクライアント負荷になる)。
         let buf = match (p.buf_w, p.buf_h) {
             (Some(bw), Some(bh)) => (bw.max(1), bh.max(1)),
-            _ => (p.w, p.h),
+            _ => (dw, dh),
         };
         let size_changed = state.window_sizes.get(&surface).copied() != Some(buf);
         if size_changed {
@@ -1461,15 +1505,15 @@ fn apply_placements(
             }
             state.window_sizes.insert(surface.clone(), buf);
         }
-        state.window_display.insert(surface.clone(), (p.w, p.h));
-        if buf != (p.w, p.h) {
+        state.window_display.insert(surface.clone(), (dw, dh));
+        if buf != (dw, dh) {
             tracing::info!(
                 "layout: optical id={} buf={}x{} disp={}x{}",
                 p.id,
                 buf.0,
                 buf.1,
-                p.w,
-                p.h
+                dw,
+                dh
             );
         }
         if let Some(z) = p.z {
@@ -1698,6 +1742,15 @@ fn apply_render_config(state: &mut NexusState, json: &str) {
                 }
                 state.layout_dirty = true;
             }
+            if let Some(win) = cfg.window {
+                if let Some(m) = win.margin {
+                    state.window_config.margin = m.clamp(0, 128);
+                    state.layout_dirty = true;
+                }
+                if let Some(t) = win.titlebar {
+                    state.window_config.titlebar = t;
+                }
+            }
             if let Some(grid) = cfg.grid {
                 if let Some(v) = grid.show {
                     state.grid_config.show = v;
@@ -1739,7 +1792,7 @@ fn apply_render_config(state: &mut NexusState, json: &str) {
                 }
             }
             tracing::info!(
-                "render config applied: draw_cursor={} draw_overlay={} anim(enabled={} {}ms) fx(enabled={} shadows={} dim={}) layout(gap={} margin={})",
+                "render config applied: draw_cursor={} draw_overlay={} anim(enabled={} {}ms) fx(enabled={} shadows={} dim={}) layout(gap={} margin={}) window(margin={} titlebar={})",
                 state.render_flags.draw_cursor,
                 state.render_flags.draw_overlay,
                 state.anim_config.enabled,
@@ -1749,6 +1802,8 @@ fn apply_render_config(state: &mut NexusState, json: &str) {
                 state.effects_config.dim,
                 state.layout_policy.gap,
                 state.layout_policy.margin,
+                state.window_config.margin,
+                state.window_config.titlebar,
             );
         }
         Err(e) => tracing::warn!("render config: invalid JSON, ignored: {e}"),
@@ -2354,6 +2409,55 @@ fn render(
                             Some(state.effects_config.dim_strength * alpha),
                             None,
                             Some((gw, gh).into()),
+                            Kind::Unspecified,
+                        ),
+                    ));
+                }
+            }
+            // タイトルバー (窓上部の名前欄。既定OFF。領域確保はしない)
+            if state.window_config.titlebar && gw > 0 {
+                let title = surface_opt
+                    .as_ref()
+                    .map(|s| {
+                        let (t, a) = NexusState::surface_title_appid(s);
+                        if t.is_empty() { a } else { t }
+                    })
+                    .unwrap_or_default();
+                let key = (gw, title.clone());
+                if !state.title_tex.contains_key(&key) {
+                    if state.title_tex.len() > 32 {
+                        state.title_tex.clear();
+                    }
+                    if let Some(pm) = state.webui.render_titlebar(gw as u32, &title) {
+                        let (pw, ph) = (pm.width() as i32, pm.height() as i32);
+                        if let Ok(tex) = renderer.import_memory(
+                            pm.data(),
+                            Fourcc::Abgr8888,
+                            (pw, ph).into(),
+                            false,
+                        ) {
+                            let buf = TextureBuffer::from_texture(
+                                renderer,
+                                tex,
+                                1,
+                                Transform::Normal,
+                                None,
+                            );
+                            state.title_tex.insert(key.clone(), buf);
+                        }
+                    }
+                }
+                if let Some(buf) = state.title_tex.get(&key) {
+                    let tpos: Point<i32, Physical> = (draw_loc.to_f64()
+                        - Point::<i32, Logical>::from((0, TITLEBAR_H)).to_f64())
+                    .to_physical_precise_round(scale);
+                    elements.push(NexusRenderElement::Cursor(
+                        TextureRenderElement::from_texture_buffer(
+                            tpos.to_f64(),
+                            buf,
+                            Some(alpha),
+                            None,
+                            None,
                             Kind::Unspecified,
                         ),
                     ));
@@ -3046,6 +3150,21 @@ mod keybind_tests {
         let off = Rectangle::<i32, Physical>::new(Point::from((500, 100)), Size::from((400, 600)));
         let scaled = scale_rect_about(origin, off, 0.5, 0.5);
         assert_eq!(scaled.loc, Point::from((300, 100)));
+    }
+
+    #[test]
+    fn parse_window_config() {
+        let cfg: super::RenderConfigJson =
+            serde_json::from_str(r#"{"window":{"margin":8,"titlebar":true},"cursor":false}"#)
+                .expect("parse");
+        let w = cfg.window.expect("window key");
+        assert_eq!(w.margin, Some(8));
+        assert_eq!(w.titlebar, Some(true));
+        assert_eq!(cfg.cursor, Some(false));
+        // 未知キーは無視される
+        let cfg: super::RenderConfigJson =
+            serde_json::from_str(r#"{"window":{"unknown":1}}"#).expect("parse");
+        assert!(cfg.window.unwrap().margin.is_none());
     }
 
     #[test]

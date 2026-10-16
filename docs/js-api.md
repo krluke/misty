@@ -133,7 +133,19 @@ Nexus.configure({ overlay: false }); // HTMLオーバーレイ非描画
 Nexus.configure({ animations: { duration: 220, easing: "cubic-out", fade: true, slide: true } });
 Nexus.configure({ animations: { enabled: false } }); // アニメ無効化
 Nexus.configure({ animations: { reduceMotion: true } }); // テーマ由来の非常停止
+Nexus.configure({ window: { margin: 8, titlebar: false } });
 ```
+
+## Nexus.configure({window})
+
+窓装飾。余白はタイル内に収め、下のタイル基盤を見せる。名前欄は
+コンポジタ描画の上部帯 (既定OFF)。領域確保はしないため画面端では
+内容に被る場合がある。
+
+| キー | 既定 | 説明 |
+|---|---|---|
+| `margin` | 0 | 窓周囲の余白px (上限128) |
+| `titlebar` | false | 窓上部に名前欄を描く |
 
 | キー | 既定 | 説明 |
 |---|---|---|
@@ -165,7 +177,13 @@ Nexus.configure({ effects: {
   borderWidth: 3, borderColor: "#ff5555",
 } });
 Nexus.configure({ effects: { enabled: false } });
+Nexus.configure({ window: { margin: 8, titlebar: false } });
 ```
+
+| キー | 既定 | 説明 |
+|---|---|---|
+| `window.margin` | 0 | 窓周囲の余白px (上限128。タイル基盤を見せる) |
+| `window.titlebar` | false | 窓上部に名前欄を描く (高さ28px、領域確保なし) |
 
 真の窓角丸クリップ・背景ブラーはカスタムシェーダが必要なため将来拡張。
 シャドウは多層角丸テクスチャの重ね描画による簡易実装。

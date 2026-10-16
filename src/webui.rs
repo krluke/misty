@@ -566,6 +566,37 @@ impl WebUi {
         }
     }
 
+    /// タイトルバー用pixmapを生成する (背景+タイトル文字1行)。
+    /// 幅w・高さはTITLEBAR_H固定。空タイトルは"(untitled)"表示。
+    pub fn render_titlebar(&mut self, w: u32, title: &str) -> Option<Pixmap> {
+        const H: u32 = super::TITLEBAR_H as u32;
+        if w < 1 {
+            return None;
+        }
+        let mut pixmap = Pixmap::new(w, H)?;
+        let mut bg = Paint::default();
+        bg.set_color_rgba8(0x1a, 0x21, 0x38, 255);
+        bg.anti_alias = false;
+        if let Some(rect) = SkRect::from_xywh(0.0, 0.0, w as f32, H as f32) {
+            pixmap.fill_rect(rect, &bg, SkTransform::identity(), None);
+        }
+        let text = if title.is_empty() { "(untitled)" } else { title };
+        let mut fonts = self.fonts.borrow_mut();
+        draw_text(
+            &mut fonts,
+            &mut self.swash,
+            &mut pixmap,
+            text,
+            Rgba::rgb(0xe8, 0xec, 0xf8),
+            13.0,
+            true,
+            10.0,
+            6.0,
+            (w as f32) - 20.0,
+        );
+        Some(pixmap)
+    }
+
     /// HTMLをviewportサイズで描画し、透過Pixmapを返す。
     pub fn render(
         &mut self,
