@@ -301,3 +301,206 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 
 - `Cargo.toml` のsmithay featuresに `backend_drm, backend_udev, backend_session_libseat, backend_libinput, renderer_multi` を追加
 - `flake.nix` には既に `libdrm, seatd, systemd(libudev), libinput, vulkan-loader` を含めてある
+
+## 現状評価 (2026-10)
+
+実測 (コード量・プロトコル面・テスト・実行ログ) に基づく自己評価。
+**位置づけ: 実験的Alpha。設計は堅実だが、入力・描画ループ・安全性が実運用の阻塞点。**
+
+| 観点 | 評価 | 根拠 |
+|---|---|---|
+| アーキテクチャ | ◎ | JS駆動設定＋HTTPブリッジで挙動を1ファイル (`nexus.js`) に記述できる |
+| プロトコル実装量 | ○ | 30+を委譲。ただし IME/layer-shell/screencopy/xwayland/session-lock/explicit-sync が欠落 |
+| ウィンドウ管理 | △ | 配置はJS委託。フォーカス追従・窓巡回・WS毎窓集合・フロート・常に前面が無い |
+| 入力 | ✕ | キー自動繰り返し・Caps/Numロック・IME・タッチ/ペン/ジェスチャー無し。`thread::sleep` で遅延最大50ms |
+| 描画性能 | ✕ | damage無しの毎フレーム全面再描画、vsync無しの固定pacing、pixmapをCPU生成→GPU転送 |
+| 安定性/防御 | △ | 非テストコードに `unwrap/expect` 25箇所。ブリッジは既定トークン無し＋任意プロセス実行に直結 |
+| テスト | ○ | 単体31＋e2e 39。ただしピクセル検証・入力系ゼロ、CI無し |
+| 構造 | △ | `NexusState` 125フィールドのゴッドオブジェクト、`main.rs` 3,263行にWM/描画/設定が同居 |
+
+**要約**: 「設計 (作曲) は良いが実運用 (演奏) が未達」。特に**入力**と**描画ループ**が
+実機デプロイ (Phase 5) の前に必ず塞ぐべき項目。
+
+## 改善ロードマップ
+
+各段階に完了条件 (DoD) を付す。P0は安全のため即着手。
+
+### P0: 安全・クラッシュ防止 (1〜2週間)
+
+| # | タスク | 対象 | DoD |
+|---|---|---|---|
+| P0-1 | `Origin` 検査を完全一致化。`contains` 廃止 | `bridge.rs:117-124` | `http://evil.com/?x=127.0.0.1` が403 |
+| P0-2 | ブリッジを既定で unix socket＋トークン必須化 (TCPは明示時のみ) | `bridge.rs:109-130` | トークン無しで `spawn/keybinds/overlay` が拒否 |
+| P0-3 | `expect/unwrap` 撤廃 (特に `html parse failed`) | `webui.rs:277` 他25箇所 | 不正HTMLでもパニックしない (e2e追加) |
+| P0-4 | キー自動繰り返し対応 (押下フラグ＋タイマーで合成) | `main.rs:2040` | 押しっぱなしでWS移動が連続 |
+| P0-5 | `thread::sleep` を calloop の idle/timer ソースに置換 | `main.rs:3058,3093,3122` | Idle時入力レイテンシ <10ms |
+| P0-6 | 設定リロード時にRust側状態を明示初期化 | `main.rs:3039` | リロードで古いキー割当が残存しない |
+| P0-7 | `/api/*` の監査ログ (呼び出し元・引数) と rate limit | `bridge.rs` 全体 | spawn/launch/overlay が全て記録される |
+
+### P1: 本物のデスクトップ環境化 (1〜2ヶ月)
+
+| # | タスク |
+|---|---|
+| P1-1 | text-input-v3 + input-method 実装 (日本語IME必須) |
+| P1-2 | 日本語フォント/合成テキストの再描画経路 |
+| P1-3 | フォーカス管理 (focus_follows_mouse、窓巡回、raise_on_click) |
+| P1-4 | WS毎の窓集合・復元 (現状WS切替はカメラ移動のみ) |
+| P1-5 | フロート窓 (自由移動・最小化・常に前面) |
+| P1-6 | CapsLock/NumLock/AltGr のキーボード状態管理 |
+| P1-7 | アイドル/画面消灯防止 (`inhibitors` が書かれるだけで未使用) |
+| P1-8 | かな/英数切替などのキーsymbol反映 |
+| P1-9 | xdg_popup 位置解決の完全化 |
+
+### P2: 描画性能・体験 (1〜2ヶ月、P0-5と同時進行)
+
+| # | タスク |
+|---|---|
+| P2-1 | damage tracking / 部分再描画 |
+| P2-2 | calloop + vsync (PresentationFeedback 利用) |
+| P2-3 | overlay/grid pixmap の再生成を変更時のみに |
+| P2-4 | テクスチャキャッシュのキー改善 (タイトル本文をキーから除去) |
+| P2-5 | O(n²) 除去 (`window_by_id`/`refresh_snapshot`/`is_closing` の逆引き) |
+| P2-6 | レイアウト時のJSラウンドトリップを1回にバッチ化 |
+| P2-7 | `/api/debug` のJSON生成をプレビュー時のみに |
+| P2-8 | `space.elements().cloned()` を1フレーム1回へ |
+| P2-9 | `tracing` 既定を WARN へ、ホットパスの INFO 削除 |
+
+### P3: マルチMonitor・出力 (1ヶ月)
+
+- 複数output対応 (現状 `active_output()` が単一前提)
+- 出力ごとのスケール/回転/独立WS、`xdg-output` の完全実装
+
+### P4: 実機デプロイ / Wayland on DRM (1〜2ヶ月)
+
+- `backend_drm` + libseat/udev (Phase 5)
+- `session-lock` (ロック画面)、greeter の分離
+
+### P5: 出荷準備 (1ヶ月)
+
+- ブリッジ認証のデフォルト有効化
+- CI導入 (`nix develop` 下で `cargo test`＋e2e、Clippy/fmt gate)
+- README の記述を実態に合わせる (虚記載の削除)
+
+## 改善案リスト (分野別)
+
+### A. 入力・IME
+1. text-input-v3 (compose/preedit/commit) 実装 — IME対応に必須
+2. キー自動繰り返し (押下＋タイマー合成)
+3. Caps/Num/Scroll ロック状態の管理と修飾キー状態機械
+4. タッチ/ペン入力とタッチスクロール慣性
+5. 画面端スワイプ (WS切替/Overview)、3本指/4本指ジェスチャー
+6. pointer-constraints の活用 (locked-pointer)
+7. キーボード焦点の追従ポリシー (`focus_new_windows`)
+8. IME候補ウィンドウの配置
+
+### B. 描画・性能
+9. damage-based 部分再描画
+10. calloop + frame pacing (sleep禁止)
+11. ピクセルフォーマット/Alpha Mode の明示 (Opaque/Prefer)
+12. シャドウ/縁のキャッシュキー安定化 (サイズでなく角丸radius基準＋LUT)
+13. オーバーレイを変更時のみ再生成 (GPU texture化)
+14. タイトル描画をフォントアトラス化 (タイトル本文をキーにしない)
+15. マルチMonitor時の出力別renderパス
+16. `OverlayMode`/`lastMode` のリファクタ
+17. `closing` を Vec→HashSet 化、per-frame線形走査の排除
+
+### C. ウィンドウ管理
+18. フロート窓/最小化/常に手前
+19. alt-tab相当の窓巡回 (候補は `apps.list` を利用)
+20. WS毎の窓集合・復元
+21. override-redirect / 親追従popup
+22. min/max size・aspect制約の適用
+23. 窓のwatchdog (kill/oom監視)
+24. xdg-toplevel transaction frame 対応 (複数surface同時アニメ)
+25. app icon (xdg_toplevel_icon) の描画利用
+
+### D. プロトコル追加
+26. text-input-v3 / input-method (最重要)
+27. wlr-layer-shell (パネル/dock/通知)
+28. wlr-screencopy (正当な画面キャプチャ手段)
+29. data-control (アプリ間コピペ)
+30. xdg-output 完全版
+31. linux-dmabuf v3 + explicit sync
+32. tearing-control
+33. security-context / ext-session-lock-v1
+34. wl-color-management (HDR/正確色)
+35. presentation-time の completeイベント送出
+36. xdg-foreign 系
+
+### E. 配布・運用
+37. systemd user unit + 自動起動
+38. 単体実行可能な portable バイナリ
+39. flake.lock 固定＋再現ビルド (CIでnix build)
+40. journald 統合とログローテーション
+41. Verbosity の実行時切替 (reload)
+42. 設定バリデータ (syntax error時のfallback明示)
+43. クラッシュレポート (panic時のlog/core保存)
+
+### F. 安全性
+44. unix socket + トークン必須をデフォルトに
+45. spawn/launch の allow-list または明示確認
+46. Origin 完全一致 + Host header 検証
+47. `/ui/` のパストラバーサル再監査
+48. ブリッジAPIのschema validation (型強制)
+49. 接続数上限のper-IP化、SSEクライアントのリーク防止
+50. loopback バインドの強制 (`0.0.0.0` 拒否)
+
+### G. テスト・品質
+51. CI導入 (README記載と実態の乖離を解消)
+52. ピクセル回帰テスト (`NEXUS_UI_TEST` をe2eに組込、PNG比較)
+53. 入力e2e (合成キーでのキー押下テスト)
+54. 負荷テスト (50窓同時commit、巨大バッファ、slow client)
+55. ファズ (不正protocolメッセージ、壊れたdmabuf)
+56. Clippy `-D warnings` gate
+57. `/api/stats` に frame/paint time、texture数を追加
+58. 配置アルゴリズムのproperty test (矩形非重複の保証)
+
+### H. 構造・設計
+59. `main.rs` を `wm/`, `input/`, `render/`, `ipc/`, `config/` に分割
+60. `NexusState` をサブステートへ分割
+61. `window_by_id` を `HashMap<u32, WlSurface>` に
+62. `bridge.rs` を独立クレート化
+63. エラー型の統一 (`RenderError` → `CompositorError`)
+64. `refresh_snapshot` と `layout_step` の重複JSON生成を単一関数化
+65. `#[allow(dead_code)]` 13箇所の握りつぶしを設計で解消
+66. 未使用の `TableseatHandler`/`commit_timing_state`/`overlay_tex_size` 削除
+67. `use_system_lib` のバージョン差異テスト
+
+### I. Atlas固有のUX
+68. タイルのツールチップ (ホバーでタイトル・アイコン)
+69. ドラッグ&ドロップでタイル移動
+70. 端スナップで colspan/rowspan 自動拡張
+71. Pan時の隣WSゴースト表示
+72. メニューでのアプリ検索
+73. タイル状態 (空き/使用中/閉じた) の視覚表現
+74. WS移動の継続的アニメーション
+75. タイル結合/分割のガイド表示
+76. CPU/RAM/バッテリーのタイル埋込 (`stats.*` 利用)
+
+### J. 観測可能性
+77. `/api/debug` 拡張 (frame時間、texture数、cache hit/miss、layer境界)
+78. Performance overlay (F3でFPS/layer queue表示)
+79. レイアウトInspector (JS指示と最終配置のdiff表示)
+80. tracing の構造化出力 (OpenTelemetry/JSON) とjournald連携
+
+## 推奨着手順 (1スプリント単位)
+
+```
+Sprint 1 (安全・体感):  P0-1,2,3,4,5,6,7
+Sprint 2 (速さ):        P2-1(部分), P2-5, P2-7, P2-9
+Sprint 3 (日本語):      P1-1 (text-input), P1-6
+Sprint 4 (WM本質):      P1-3,4,5, P2-3
+Sprint 5 (出荷準備):    P4, P5(CI), README実態合わせ
+```
+
+費用対効果の高い順:
+1. **P0-5** (sleep→calloop): レイテンシ/電力を一括改善
+2. **P1-1** (IME): 日本語入力を解決し実用性を一段引き上げる
+3. **P2-1** (damage): 発熱/電力の根本改善
+
+## 現時点では不要なもの
+
+- 3D/美麗エフェクト (blur等): CPU raster化がボトルネックのためP2が先
+- Rustプラグイン機構: JSで十分、費用対効果が低い
+- XWayland互換: 実装が巨大、純Wayland前提で問題なし
+- 汎用WMの完全再現: niri/Swayと競わず、JS駆動＋空間認知 (Atlas) に特化
