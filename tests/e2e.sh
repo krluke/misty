@@ -13,11 +13,20 @@ LOG="$(mktemp /tmp/nexus-e2e.XXXXXX.log)"
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 SOCK="wayland-nexus-0"
 BASE="http://127.0.0.1:3939"
+# ブリッジの状態変更系APIはトークン必須 (P0-2)。e2eは明示トークンを渡す。
+export NEXUS_BRIDGE_TOKEN="e2e-token-$$-$RANDOM"
+TOKEN="$NEXUS_BRIDGE_TOKEN"
 PASS=0
 FAIL=0
 
 pass() { PASS=$((PASS + 1)); echo "PASS: $1"; }
 fail() { FAIL=$((FAIL + 1)); echo "FAIL: $1"; }
+# 認証付きPOST (状態変更系)
+post() { curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+    -H "X-Nexus-Token: $TOKEN" "$@"; }
+# 認証なしPOST (拒否されることを検証する用)
+post_anon() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST \
+    -H 'Content-Type: text/plain' "$@" 2>/dev/null; }
 need() {
     command -v "$1" >/dev/null 2>&1 || {
         echo "missing required tool: $1 (run inside \`nix develop\`)"
@@ -57,6 +66,21 @@ for _ in $(seq 1 50); do
 done
 if [ "$booted" -eq 1 ]; then pass "boot (bridge up)"; else fail "boot (bridge up)"; fi
 
+echo "== bridge auth =="
+# 状態変更系(POST /api/*)はトークン必須 (P0-2)
+code=$(post_anon -d '{}' "$BASE/api/close")
+if [ "$code" = "403" ]; then pass "mutation without token rejected (403)"; else fail "mutation without token rejected (got $code)"; fi
+# 読み取り系(GET)はトークン不要
+if curl -sf --max-time 2 "$BASE/api/version" >/dev/null 2>&1; then pass "read without token allowed"; else fail "read without token allowed"; fi
+# unix socketは0600で作られる (既定のローカル経路)
+SOCKPATH="$RUNTIME_DIR/nexus-bridge.sock"
+if [ -S "$SOCKPATH" ]; then
+    perm=$(stat -c '%a' "$SOCKPATH" 2>/dev/null)
+    if [ "$perm" = "600" ]; then pass "unix bridge socket 0600"; else fail "unix bridge socket 0600 (perm=$perm)"; fi
+else
+    fail "unix bridge socket exists"
+fi
+
 echo "== globals =="
 if command -v wayland-info >/dev/null 2>&1; then
     n=$(WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null | grep -cE '^interface:')
@@ -66,7 +90,7 @@ else
 fi
 
 echo "== spawn round-trip =="
-curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+post \
     -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
 count=""
 for _ in $(seq 1 75); do
@@ -102,7 +126,7 @@ if [ "$cmd" = "foot" ]; then pass "cmd ($cmd)"; else fail "cmd ($cmd)"; fi
 
 echo "== close round-trip =="
 sleep 0.5
-curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' -d '{}' "$BASE/api/close" >/dev/null 2>&1
+post -d '{}' "$BASE/api/close" >/dev/null 2>&1
 count="?"
 for _ in $(seq 1 50); do
     count=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
@@ -135,7 +159,7 @@ if [ "$mem" = "True" ]; then pass "stats.memory"; else fail "stats.memory"; fi
 
 echo "== launch via app id =="
 if echo "$apps" | grep -q '"id": *"Alacritty"'; then
-    curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+    post \
         -d '{"id":"Alacritty"}' "$BASE/api/launch" >/dev/null 2>&1
     count=""
     for _ in $(seq 1 75); do
@@ -144,7 +168,7 @@ if echo "$apps" | grep -q '"id": *"Alacritty"'; then
         sleep 0.2
     done
     if [ "$count" = "1" ]; then pass "launch Alacritty via app id"; else fail "launch Alacritty (count=$count)"; fi
-    curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' -d '{}' "$BASE/api/close" >/dev/null 2>&1
+    post -d '{}' "$BASE/api/close" >/dev/null 2>&1
     sleep 1
 else
     echo "SKIP: no Alacritty desktop entry"
@@ -175,7 +199,7 @@ hasnew=$(curl -sf --max-time 5 "$BASE/api/marks" 2>/dev/null | python3 -c 'impor
 if [ -n "$nmarks" ] && [ "$nmarks" -ge 1 ] 2>/dev/null; then pass "atlas menu marks ($nmarks)"; else fail "atlas menu marks ($nmarks)"; fi
 if [ "$hasnew" = "True" ]; then pass "atlas menu (new row)"; else fail "atlas menu (no new row)"; fi
 # WS1へ入室 → 空きフォーカスタイルにタイル基盤 (fill付きmarks)
-curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+post \
     -d '{"name":"ws-1"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 1
 if grep -a '\[atlas\] key=ws-1' "$LOG" >/dev/null 2>&1; then pass "atlas key event"; else fail "atlas key event (missing)"; fi
@@ -186,7 +210,7 @@ for _ in $(seq 1 30); do
     sleep 0.2
 done
 if [ "$hasfill" = "True" ]; then pass "atlas empty tile"; else fail "atlas empty tile"; fi
-curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+post \
     -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
 count=""
 for _ in $(seq 1 75); do
@@ -203,7 +227,7 @@ sleep 1
 hasfill=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(any(m.get("fill") for m in json.load(sys.stdin)))' 2>/dev/null)
 if [ "$hasfill" = "False" ]; then pass "atlas tile hidden when occupied"; else fail "atlas tile hidden when occupied"; fi
 # overview疑似発火 → グリッド全体 (1タイル=1/8幅)
-curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+post \
     -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 1
 geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
@@ -215,7 +239,7 @@ if [ "$ok" = "True" ]; then pass "atlas overview (w=$ww/out=$ow)"; else fail "at
 # 光学ズーム: canvas維持でGPUスケール (再configureなし)
 if grep -a 'layout: optical' "$LOG" >/dev/null 2>&1; then pass "atlas optical zoom"; else fail "atlas optical zoom (missing)"; fi
 # もう一度で単一セルに戻る (窓w=出力w)
-curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+post \
     -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 1
 geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
@@ -228,7 +252,7 @@ ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import j
 oh=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("h",0))' 2>/dev/null)
 if grep -a "grid shown: ${ow}x${oh} step=${ow}x${oh}" "$LOG" >/dev/null 2>&1; then pass "atlas grid aspect ($ow/$oh)"; else fail "atlas grid aspect (want step=${ow}x${oh})"; fi
 # メニューへ戻る → 全窓除外
-curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+post \
     -d '{"name":"menu"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 1
 hid=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(all(w.get("hidden") for w in json.load(sys.stdin)))' 2>/dev/null)

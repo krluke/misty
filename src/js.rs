@@ -40,6 +40,8 @@ pub enum JsRequest {
     Overlay(String),
     /// `Nexus.setKeybinds([...])` のJSON (宣言的キーバインド表)
     Keybinds(String),
+    /// 設定リロード時にRust側の設定由来状態を初期化する内部通知
+    ResetAppliedState,
 }
 
 /// JSに公開するウィンドウの幾何情報スナップショット1件。
@@ -128,7 +130,8 @@ struct JsBridge {
 static BRIDGE: LazyLock<Mutex<JsBridge>> = LazyLock::new(|| Mutex::new(JsBridge::default()));
 
 fn bridge() -> std::sync::MutexGuard<'static, JsBridge> {
-    BRIDGE.lock().unwrap()
+    // パニック時のpoisonでも致命化させない (状態は次回更新で上書きされる)
+    BRIDGE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 // ---------------------------------------------------------------------------
@@ -386,7 +389,7 @@ const APPS_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(10);
 /// 10秒TTLでキャッシュする (ランチャーのポーリング対策)。
 pub(crate) fn scan_apps() -> Vec<AppEntry> {
     {
-        let cache = APPS_CACHE.lock().unwrap();
+        let cache = APPS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(at) = cache.fetched_at {
             if at.elapsed() < APPS_CACHE_TTL {
                 return cache.apps.clone();
@@ -394,7 +397,7 @@ pub(crate) fn scan_apps() -> Vec<AppEntry> {
         }
     }
     let apps = scan_apps_uncached();
-    *APPS_CACHE.lock().unwrap() = AppsCache {
+    *APPS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = AppsCache {
         apps: apps.clone(),
         fetched_at: Some(std::time::Instant::now()),
     };
@@ -511,7 +514,7 @@ fn read_cpu_sample() -> Option<(u64, u64)> {
 pub(crate) fn stats_cpu_json() -> String {
     let (usage, total, idle) = match read_cpu_sample() {
         Some((total, idle)) => {
-            let mut last = CPU_LAST.lock().unwrap();
+            let mut last = CPU_LAST.lock().unwrap_or_else(|e| e.into_inner());
             let usage = if total > last.total && total - last.total > 0 {
                 let dt = (total - last.total) as f64;
                 let di = idle.saturating_sub(last.idle) as f64;
@@ -955,7 +958,7 @@ impl NexusJs {
         // 1. JS→Rust (リロードはランタイム所有者が直接処理する)
         let requests = std::mem::take(&mut bridge().requests);
         let mut reload = false;
-        let rest: Vec<JsRequest> = requests
+        let mut rest: Vec<JsRequest> = requests
             .into_iter()
             .filter(|r| {
                 if matches!(r, JsRequest::ReloadConfig) {
@@ -968,6 +971,8 @@ impl NexusJs {
             .collect();
         if reload {
             self.reload_config();
+            // 新設定が要求する状態を再適用する前に、旧設定由来の状態を消す
+            rest.insert(0, JsRequest::ResetAppliedState);
         }
         if !rest.is_empty() {
             apply(rest);

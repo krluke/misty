@@ -271,10 +271,20 @@ fn remove_child_recursive(parent: &DomHandle, target: &DomHandle) {
 fn parse_html(html: &str) -> DomHandle {
     let sink = DomSink::default();
     let mut input = html.as_bytes();
-    parse_document(sink, ParseOpts::default())
+    match parse_document(sink, ParseOpts::default())
         .from_utf8()
         .read_from(&mut input)
-        .expect("html parse failed")
+    {
+        Ok(root) => root,
+        Err(e) => {
+            // 不正HTMLでもパニックさせない (空のdocumentを返す)
+            tracing::warn!("overlay html parse failed: {e}");
+            DomHandle(Rc::new(RefCell::new(DomTree {
+                node: DomNode::Document,
+                children: Vec::new(),
+            })))
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -442,6 +442,8 @@ struct NexusState {
     window_procs: HashMap<WlSurface, (i32, String)>,
     /// trueなら次回pump後にレイアウト再計算する
     layout_dirty: bool,
+    /// 押しっぱなしのホットキー (自前repeat用)
+    held_hotkey: Option<HeldHotkey>,
     /// クライアントが要求するカーソル画像 (None相当はdefault_named)
     cursor_status: CursorImageStatus,
     /// 描画機能のトグル群 (JSのNexus.configureで変更可能)
@@ -502,7 +504,7 @@ impl NexusState {
                 .data_map
                 .get::<XdgToplevelSurfaceData>()
                 .map(|d| {
-                    let data = d.lock().unwrap();
+                    let data = d.lock().unwrap_or_else(|e| e.into_inner());
                     (
                         data.title.clone().unwrap_or_default(),
                         data.app_id.clone().unwrap_or_default(),
@@ -622,9 +624,14 @@ impl NexusState {
         let mut seat_state = SeatState::new();
         // new_wl_seat = Seat作成 + wl_seatグローバル広告 (new_seatだけだとglobalが出ない)
         let mut seat = seat_state.new_wl_seat(&display_handle, "nexus-seat-0");
-        let _keyboard = seat
-            .add_keyboard(XkbConfig::default(), 200, 25)
-            .expect("keyboard init");
+        // キーボード初期化失敗でもコンポジタを落とさない (入力のみ退化)
+        let _keyboard = match seat.add_keyboard(XkbConfig::default(), 200, 25) {
+            Ok(k) => Some(k),
+            Err(e) => {
+                tracing::error!("keyboard init failed; keyboard input disabled: {e}");
+                None
+            }
+        };
         let pointer = seat.add_pointer();
 
         Self {
@@ -678,6 +685,7 @@ impl NexusState {
             window_display: HashMap::new(),
             window_procs: HashMap::new(),
             layout_dirty: true,
+            held_hotkey: None,
             cursor_status: CursorImageStatus::default_named(),
             render_flags: RenderFlags::enabled(),
             cursor_theme: cursor::CursorThemeCache::new(),
@@ -725,7 +733,17 @@ impl CompositorHandler for NexusState {
         &mut self.compositor_state
     }
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
-        &client.get_data::<ClientState>().unwrap().compositor_state
+        // insert_client時に必ずClientStateを入れるため通常はSome。
+        // 万一欠けてもパニックさせず共有フォールバックを返す。
+        static FALLBACK: std::sync::LazyLock<CompositorClientState> =
+            std::sync::LazyLock::new(CompositorClientState::default);
+        match client.get_data::<ClientState>() {
+            Some(s) => &s.compositor_state,
+            None => {
+                tracing::warn!("client without ClientState; using fallback compositor state");
+                &FALLBACK
+            }
+        }
     }
     fn commit(&mut self, surface: &WlSurface) {
         // 必須: バッファをRendererSurfaceStateに取り込まないと
@@ -1872,6 +1890,76 @@ struct Keybind {
     action: KeyAction,
 }
 
+impl KeyAction {
+    /// 長押しで連続実行する動作のみ繰り返す (起動/終了/リロード等は1回だけ)。
+    fn is_repeatable(&self) -> bool {
+        matches!(
+            self,
+            KeyAction::FocusNext | KeyAction::FocusPrev | KeyAction::Emit(_)
+        )
+    }
+}
+
+/// 押しっぱなしのホットキー。repeatを自前合成する (P0-4)。
+struct HeldHotkey {
+    code: u32,
+    action: KeyAction,
+    next: std::time::Instant,
+}
+
+/// 長押し検出までの待ち時間と、以降の繰り返し間隔。
+const HOTKEY_REPEAT_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
+const HOTKEY_REPEAT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(45);
+
+/// 設定リロード時に、旧設定が適用したRust側状態を初期化する (P0-6)。
+/// 新設定の要求は次回pumpで再適用される。
+fn reset_applied_state(state: &mut NexusState) {
+    state.marks.clear();
+    state.keybinds.clear();
+    state.overlay_custom = None;
+    state.overlay_dirty = true;
+    state.overlay_tex = None;
+    state.grid_config = GridConfig::default();
+    state.grid_tex = None;
+    state.mark_tex.clear();
+    state.title_tex.clear();
+    state.render_flags = RenderFlags::enabled();
+    state.layout_policy = LayoutPolicy::default();
+    state.effects_config = effects::EffectsConfig::default();
+    state.window_config = WindowConfig::default();
+    state.anim_config = anim::AnimConfig::default();
+    state.layout_dirty = true;
+    js::set_marks_snapshot("[]".into());
+    tracing::info!("config reload: applied state reset");
+}
+
+/// ホットキー押下をアクションへ解決する。JS宣言表を優先し、無ければRust内蔵。
+fn resolve_hotkey(state: &NexusState, code: u32, held: &KeyMods) -> Option<KeyAction> {
+    if !state.keybinds.is_empty() {
+        return state
+            .keybinds
+            .iter()
+            .find(|kb| kb.code == code && mods_match(&kb.mods, held))
+            .map(|kb| kb.action.clone());
+    }
+    // 内蔵既定 (XKBコード = evdev + 8)
+    const KEY_ENTER: u32 = 36;
+    const KEY_Q: u32 = 24;
+    const KEY_T: u32 = 28;
+    const KEY_J: u32 = 44;
+    const KEY_K: u32 = 45;
+    const KEY_R: u32 = 27;
+    match code {
+        KEY_T => Some(KeyAction::Spawn("foot".into())),
+        KEY_ENTER => Some(KeyAction::Spawn("alacritty".into())),
+        KEY_Q => Some(KeyAction::Close),
+        KEY_J => Some(KeyAction::FocusNext),
+        KEY_K => Some(KeyAction::FocusPrev),
+        KEY_R => Some(KeyAction::Reload),
+        _ => None,
+    }
+}
+
 #[derive(Debug, serde::Deserialize)]
 struct KeybindJson {
     #[serde(default)]
@@ -2018,12 +2106,6 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                 // winitのscancodeはevdev値、smithayが+8してXKBコードになる。
                 // よってここではXKBコード (= evdev + 8) で比較する。
                 // 実測: T=28, J=44, K=45, Q=24, Enter=36, R=27, Esc=9
-                const KEY_ENTER: u32 = 36;
-                const KEY_Q: u32 = 24;
-                const KEY_T: u32 = 28;
-                const KEY_J: u32 = 44;
-                const KEY_K: u32 = 45;
-                const KEY_R: u32 = 27;
                 const KEY_ESC: u32 = 9;
                 let code = event.key_code().raw();
                 let is_press = event.state() == KeyState::Pressed;
@@ -2036,58 +2118,34 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                     .map(|kb| kb.modifier_state())
                     .unwrap_or_default();
                 let hotkey_mod = mods.logo || (mods.ctrl && mods.alt);
+                let held = KeyMods {
+                    logo: mods.logo,
+                    ctrl: mods.ctrl,
+                    alt: mods.alt,
+                    shift: mods.shift,
+                };
+                // ホットキーの解放: 長押し状態を解除しクライアントへは流さない
+                if !is_press && state.held_hotkey.as_ref().map(|h| h.code) == Some(code) {
+                    state.held_hotkey = None;
+                    return;
+                }
                 // Super+? / Ctrl+Alt+? はクライアントに転送せずコンポジタが横取りする
                 if hotkey_mod && is_press {
-                    // 診断用: 修飾キー付きの押下はコードを記録する (低頻度)
-                    tracing::info!("hotkey candidate: code={code}");
-                    // JS宣言表があればそれを優先し、無ければRust内蔵既定を使う
-                    if !state.keybinds.is_empty() {
-                        let held = KeyMods {
-                            logo: mods.logo,
-                            ctrl: mods.ctrl,
-                            alt: mods.alt,
-                            shift: mods.shift,
-                        };
-                        let matched = state
-                            .keybinds
-                            .iter()
-                            .find(|kb| kb.code == code && mods_match(&kb.mods, &held))
-                            .map(|kb| kb.action.clone());
-                        if let Some(action) = matched {
-                            run_key_action(state, &action);
-                            return;
-                        }
-                    } else {
-                        let handled = match code {
-                            KEY_T => {
-                                spawn_client(state, "foot");
-                                true
-                            }
-                            KEY_ENTER => {
-                                spawn_client(state, "alacritty");
-                                true
-                            }
-                            KEY_Q => {
-                                close_active(state);
-                                true
-                            }
-                            KEY_J => {
-                                cycle_focus(state, 1);
-                                true
-                            }
-                            KEY_K => {
-                                cycle_focus(state, -1);
-                                true
-                            }
-                            KEY_R => {
-                                js::request_reload();
-                                true
-                            }
-                            _ => false,
-                        };
-                        if handled {
-                            return;
-                        }
+                    // 長押し中の再イベント (winit repeat等) はタイマー側で処理済み
+                    if state.held_hotkey.as_ref().map(|h| h.code) == Some(code) {
+                        return;
+                    }
+                    // 解決できたアクションのみ実行 (未割当はクライアントへ転送)
+                    if let Some(action) = resolve_hotkey(state, code, &held) {
+                        tracing::debug!("hotkey: code={code}");
+                        run_key_action(state, &action);
+                        // 長押しrepeatのため保持 (repeatableのみタイマーが再実行)
+                        state.held_hotkey = Some(HeldHotkey {
+                            code,
+                            action,
+                            next: std::time::Instant::now() + HOTKEY_REPEAT_DELAY,
+                        });
+                        return;
                     }
                 }
                 let serial = SERIAL_COUNTER.next_serial();
@@ -2263,7 +2321,7 @@ fn render(
                     states
                         .data_map
                         .get::<Mutex<CursorImageAttributes>>()
-                        .map(|attrs| attrs.lock().unwrap().hotspot)
+                        .map(|attrs| attrs.lock().unwrap_or_else(|e| e.into_inner()).hotspot)
                 })
                 .unwrap_or_else(|| (0, 0).into());
                 let pos =
@@ -2955,14 +3013,14 @@ fn main() -> anyhow::Result<()> {
     }
 
     event_loop.handle().insert_source(socket, |stream, _, s| {
-        s.display_handle
-            .insert_client(
-                stream,
-                Arc::new(ClientState {
-                    compositor_state: CompositorClientState::default(),
-                }),
-            )
-            .unwrap();
+        if let Err(e) = s.display_handle.insert_client(
+            stream,
+            Arc::new(ClientState {
+                compositor_state: CompositorClientState::default(),
+            }),
+        ) {
+            tracing::error!("insert_client failed: {e}");
+        }
     })?;
 
     tracing::info!("==============================================");
@@ -3000,11 +3058,33 @@ fn main() -> anyhow::Result<()> {
             other => process_winit_event(&mut state, other),
         });
 
-        event_loop.dispatch(Some(Duration::from_millis(1)), &mut state)?;
+        // 待機はsleepではなくdispatchのタイムアウトで行う (P0-5)。
+        // イベント到着時は即座にdispatchが返るため入力レイテンシが増えない。
+        let timeout = if idle_frames > 60 {
+            Duration::from_millis(50)
+        } else {
+            Duration::from_millis(16)
+        };
+        event_loop.dispatch(Some(timeout), &mut state)?;
         display.dispatch_clients(&mut state)?;
         display.flush_clients()?;
         state.space.refresh();
         state.popups.cleanup();
+
+        // ホットキーの自前repeat: 長押し中なら間隔ごとに再実行する (P0-4)
+        let repeat_due = state.held_hotkey.as_ref().and_then(|h| {
+            if h.action.is_repeatable() && std::time::Instant::now() >= h.next {
+                Some(h.action.clone())
+            } else {
+                None
+            }
+        });
+        if let Some(action) = repeat_due {
+            run_key_action(&mut state, &action);
+            if let Some(h) = state.held_hotkey.as_mut() {
+                h.next = std::time::Instant::now() + HOTKEY_REPEAT_INTERVAL;
+            }
+        }
 
         // Phase 2: JSブリッジの駆動 (JS→Rust要求の適用 + Rust→JSイベント配送)
         // ReloadConfigはpump内部で処理されるためここには来ない
@@ -3023,6 +3103,7 @@ fn main() -> anyhow::Result<()> {
                         state.keybinds = parse_keybinds(&json);
                         tracing::info!("keybinds registered: {}", state.keybinds.len());
                     }
+                    js::JsRequest::ResetAppliedState => reset_applied_state(&mut state),
                     js::JsRequest::Overlay(html) => {
                         if html.is_empty() {
                             state.overlay_custom = None;
@@ -3055,7 +3136,8 @@ fn main() -> anyhow::Result<()> {
         layout_step(&mut state, &mut js);
 
         let Some(output) = active_output(&state) else {
-            std::thread::sleep(Duration::from_millis(50));
+            // 出力未確定: 次回dispatchで50ms待つ (sleepしない)
+            idle_frames = 61;
             continue;
         };
         // 描画サスペンド中はプロトコル処理だけ回してスキップ
@@ -3089,10 +3171,12 @@ fn main() -> anyhow::Result<()> {
                         render_suspended_until =
                             std::time::Instant::now() + Duration::from_secs(2);
                     } else {
-                        // ドライバを60fpsでビジーループさせないためのバックオフ
-                        std::thread::sleep(Duration::from_millis(
-                            (consecutive_render_errors.min(20) * 25) as u64,
-                        ));
+                        // ドライバをビジーループさせないためのバックオフ
+                        // (sleepせず次回描画を遅らせる)
+                        render_suspended_until = std::time::Instant::now()
+                            + Duration::from_millis(
+                                (consecutive_render_errors.min(20) * 25) as u64,
+                            );
                     }
                 }
             }
@@ -3114,12 +3198,7 @@ fn main() -> anyhow::Result<()> {
         last_commits_seen = state.commits;
         last_pointer_seen = state.pointer_pos;
         last_windows_seen = windows_now;
-        let pace = if idle_frames > 60 {
-            Duration::from_millis(50)
-        } else {
-            Duration::from_millis(16)
-        };
-        std::thread::sleep(pace);
+        // 待機は次回ループ先頭のdispatchタイムアウトが担う (P0-5)
     }
 
     tracing::info!("Nexus Compositor 終了");
@@ -3183,6 +3262,17 @@ mod keybind_tests {
         assert_eq!(v[1].fill, Some(((0, 204, 102), 0.3)));
         assert!(v[1].name.is_none());
         assert!(super::parse_marks("not json").is_empty());
+    }
+
+    #[test]
+    fn repeatable_actions() {
+        assert!(KeyAction::FocusNext.is_repeatable());
+        assert!(KeyAction::FocusPrev.is_repeatable());
+        assert!(KeyAction::Emit("overview".into()).is_repeatable());
+        assert!(!KeyAction::Close.is_repeatable());
+        assert!(!KeyAction::Spawn("foot".into()).is_repeatable());
+        assert!(!KeyAction::Reload.is_repeatable());
+        assert!(!KeyAction::Quit.is_repeatable());
     }
 
     #[test]

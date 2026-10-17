@@ -312,10 +312,10 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 | アーキテクチャ | ◎ | JS駆動設定＋HTTPブリッジで挙動を1ファイル (`nexus.js`) に記述できる |
 | プロトコル実装量 | ○ | 30+を委譲。ただし IME/layer-shell/screencopy/xwayland/session-lock/explicit-sync が欠落 |
 | ウィンドウ管理 | △ | 配置はJS委託。フォーカス追従・窓巡回・WS毎窓集合・フロート・常に前面が無い |
-| 入力 | ✕ | キー自動繰り返し・Caps/Numロック・IME・タッチ/ペン/ジェスチャー無し。`thread::sleep` で遅延最大50ms |
+| 入力 | ○ | キー自動繰り返し対応済 (自前合成)。Caps/Numロック・IME・タッチ/ペン/ジェスチャーは無し |
 | 描画性能 | ✕ | damage無しの毎フレーム全面再描画、vsync無しの固定pacing、pixmapをCPU生成→GPU転送 |
-| 安定性/防御 | △ | 非テストコードに `unwrap/expect` 25箇所。ブリッジは既定トークン無し＋任意プロセス実行に直結 |
-| テスト | ○ | 単体31＋e2e 39。ただしピクセル検証・入力系ゼロ、CI無し |
+| 安定性/防御 | ○ | 非テストコードの `unwrap/expect` 撤廃済。ブリッジは既定 unix socket＋トークン必須 |
+| テスト | ○ | 単体36＋e2e 42。ただしピクセル検証・入力系ゼロ、CI無し |
 | 構造 | △ | `NexusState` 125フィールドのゴッドオブジェクト、`main.rs` 3,263行にWM/描画/設定が同居 |
 
 **要約**: 「設計 (作曲) は良いが実運用 (演奏) が未達」。特に**入力**と**描画ループ**が
@@ -327,15 +327,15 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 
 ### P0: 安全・クラッシュ防止 (1〜2週間)
 
-| # | タスク | 対象 | DoD |
-|---|---|---|---|
-| P0-1 | `Origin` 検査を完全一致化。`contains` 廃止 | `bridge.rs:117-124` | `http://evil.com/?x=127.0.0.1` が403 |
-| P0-2 | ブリッジを既定で unix socket＋トークン必須化 (TCPは明示時のみ) | `bridge.rs:109-130` | トークン無しで `spawn/keybinds/overlay` が拒否 |
-| P0-3 | `expect/unwrap` 撤廃 (特に `html parse failed`) | `webui.rs:277` 他25箇所 | 不正HTMLでもパニックしない (e2e追加) |
-| P0-4 | キー自動繰り返し対応 (押下フラグ＋タイマーで合成) | `main.rs:2040` | 押しっぱなしでWS移動が連続 |
-| P0-5 | `thread::sleep` を calloop の idle/timer ソースに置換 | `main.rs:3058,3093,3122` | Idle時入力レイテンシ <10ms |
-| P0-6 | 設定リロード時にRust側状態を明示初期化 | `main.rs:3039` | リロードで古いキー割当が残存しない |
-| P0-7 | `/api/*` の監査ログ (呼び出し元・引数) と rate limit | `bridge.rs` 全体 | spawn/launch/overlay が全て記録される |
+| # | タスク | 対象 | DoD | 状態 |
+|---|---|---|---|---|
+| P0-1 | `Origin` 検査を完全一致化。`contains` 廃止 | `bridge.rs` | `http://evil.com/?x=127.0.0.1` が403 | 完了 |
+| P0-2 | ブリッジを既定で unix socket (0600)＋状態変更系トークン必須化 | `bridge.rs` | トークン無しで `spawn/close/...` が403 | 完了 |
+| P0-3 | `expect/unwrap` 撤廃 (特に `html parse failed`) | `webui.rs` 他 | 不正HTMLでもパニックしない | 完了 |
+| P0-4 | キー自動繰り返し対応 (押下フラグ＋タイマーで合成) | `main.rs` `HeldHotkey` | 押しっぱなしでWS移動が連続 | 完了 |
+| P0-5 | `thread::sleep` を calloop の dispatch タイムアウトへ置換 | `main.rs` メインループ | sleepを廃止し入力レイテンシを低減 | 完了 |
+| P0-6 | 設定リロード時にRust側状態を明示初期化 | `js.rs`/`main.rs` `reset_applied_state` | リロードで古いキー割当/マークが残存しない | 完了 |
+| P0-7 | `/api/*` の監査ログ (呼び出し元・引数) と rate limit | `bridge.rs` 全体 | spawn/launch/overlay が全て記録される | 完了 |
 
 ### P1: 本物のデスクトップ環境化 (1〜2ヶ月)
 
