@@ -88,6 +88,9 @@ NEXUS_CONFIG=samples/configs/atlas.js cargo run
 - 意味分区: 端末/ブラウザ/チャット/メディアをゾーンへ自動吸着、未知は可視優先仮置き＋確定時再配置
 - センタータイル: 行確定メニュー (⬢ Nexus＋時刻、WS行＋新規行)。行クリックで入室・作成
 - 方眼グリッドは作業空間のみ薄表示。メニュー中は全窓除外
+- `xdg-decoration` を実装し常にサーバ側装飾 (`server_side`) を返す。winit系
+  (Alacritty/foot 等) が自前のタイトルバーと✕ボタンを窓の上に被せてこない
+- 窓上部にCompositor描画の名前欄を出す場合は `Nexus.configure({window:{titlebar:true}})`
 
 ## JS設定ファイルの例
 
@@ -191,9 +194,12 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
   (`file://` では従来通りモック)。参照系は直近スナップショットの
   同期返却＋SSE受信で更新する (stale-while-revalidate)
 - API: `GET /api/windows /api/output /api/outputs /api/version /api/capabilities
-  /api/apps /api/theme /api/stats/cpu /api/stats/memory /events(SSE) /ui/<path>`、
+  /api/apps /api/theme /api/stats/cpu /api/stats/memory /api/debug /events(SSE) /ui/<path>`、
   `POST /api/spawn /api/focus /api/close /api/relayout /api/launch /api/keybinds
   /api/overlay /api/configure /api/marks`
+- `GET /api/debug` は最終フレームで有効な描画レイヤー
+  (overlay/grid/titlebar/marks/shadow/border) を返す。窓の上に謎の帯が出る時の
+  切り分けに使う
 - 127.0.0.1のみ。`NEXUS_BRIDGE_TOKEN`設定時は全APIに`Authorization: Bearer <token>`必須。
   外部Originからのリクエストは403。CORSはローカルOriginのみエコー。同時64接続上限
 
@@ -201,8 +207,8 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
 
 ```bash
 nix develop
-cargo test          # 単体テスト29件 (anim/effects/js/bridge/webui/keybind)
-./tests/e2e.sh      # headless統合テスト (起動・spawn・メタデータ・close・Stage1 API・outputs・ログ検査)
+cargo test          # 単体テスト31件 (anim/effects/js/bridge/webui/keybind)
+./tests/e2e.sh      # headless統合テスト39件 (起動・spawn・装飾・メタデータ・close・API・ログ検査)
 cargo run
 ```
 

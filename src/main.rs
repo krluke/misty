@@ -90,6 +90,7 @@ use smithay::{
         shell::xdg::{
             PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
             XdgToplevelSurfaceData,
+            decoration::{XdgDecorationHandler, XdgDecorationState},
             dialog::{XdgDialogHandler, XdgDialogState},
         },
         shm::{ShmHandler, ShmState},
@@ -374,6 +375,8 @@ struct NexusState {
     clock: Clock<Monotonic>,
     compositor_state: CompositorState,
     xdg_shell_state: XdgShellState,
+    /// xdg-decoration (サーバ側装飾)。無いとクライアントが自前タイトルバーを描く
+    xdg_decoration_state: XdgDecorationState,
     shm_state: ShmState,
     dmabuf_state: DmabufState,
     /// Dropされるとzwp_linux_dmabuf_v1グローバルが消えるため保持する
@@ -631,6 +634,7 @@ impl NexusState {
             clock: Clock::new(),
             compositor_state: CompositorState::new::<Self>(&display_handle),
             xdg_shell_state: XdgShellState::new::<Self>(&display_handle),
+            xdg_decoration_state: XdgDecorationState::new::<Self>(&display_handle),
             shm_state: ShmState::new::<Self>(&display_handle, vec![]),
             dmabuf_state: DmabufState::new(),
             dmabuf_global: None,
@@ -1055,12 +1059,41 @@ impl ClientDndGrabHandler for NexusState {}
 impl ServerDndGrabHandler for NexusState {}
 impl OutputHandler for NexusState {}
 
+/// サーバ側装飾を常 時 ServerSide で应答する。
+/// 応答しないと winit 等が *クライアント側装飾* を自分で描き、白いタイトルバーと
+/// ✕ボタンが窓の上に被さる (Barが窓上にはみ出す原因)。
+impl XdgDecorationHandler for NexusState {
+    fn new_decoration(&mut self, toplevel: ToplevelSurface) {
+        toplevel.with_pending_state(|state| {
+            state.decoration_mode = Some(DecorationMode::ServerSide);
+        });
+        toplevel.send_configure();
+        tracing::info!("decoration: server-side advertised");
+    }
+    fn request_mode(&mut self, toplevel: ToplevelSurface, _mode: DecorationMode) {
+        // クライアント希望を無視してサーバ側装飾を維持 (Atlasは装飾を描かない)
+        toplevel.with_pending_state(|state| {
+            state.decoration_mode = Some(DecorationMode::ServerSide);
+        });
+        toplevel.send_configure();
+    }
+    fn unset_mode(&mut self, toplevel: ToplevelSurface) {
+        toplevel.with_pending_state(|state| {
+            state.decoration_mode = Some(DecorationMode::ServerSide);
+        });
+        toplevel.send_configure();
+    }
+}
+
+use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
+
 use smithay::{
     delegate_alpha_modifier, delegate_commit_timing, delegate_compositor, delegate_data_device,
     delegate_dmabuf, delegate_fifo, delegate_foreign_toplevel_list, delegate_fractional_scale,
     delegate_output, delegate_primary_selection, delegate_seat, delegate_shm,
     delegate_single_pixel_buffer, delegate_viewporter, delegate_xdg_activation,
     delegate_xdg_dialog, delegate_xdg_shell, delegate_xdg_system_bell, delegate_xdg_toplevel_icon,
+    delegate_xdg_decoration,
     delegate_cursor_shape, delegate_relative_pointer, delegate_content_type, delegate_idle_inhibit,
     delegate_presentation,
 };
@@ -1078,6 +1111,7 @@ delegate_single_pixel_buffer!(NexusState);
 delegate_xdg_activation!(NexusState);
 delegate_xdg_system_bell!(NexusState);
 delegate_xdg_toplevel_icon!(NexusState);
+delegate_xdg_decoration!(NexusState);
 delegate_xdg_dialog!(NexusState);
 delegate_presentation!(NexusState);
 delegate_relative_pointer!(NexusState);
@@ -2648,6 +2682,25 @@ fn render(
             }
         } else {
             state.grid_tex = None;
+        }
+
+        // 描画レイヤー状態を公開 (デバッグ・UI診断用)
+        {
+            let dbg = serde_json::json!({
+                "output": { "w": size.w, "h": size.h },
+                "layers": {
+                    "overlay": state.render_flags.draw_overlay,
+                    "grid": state.grid_config.show,
+                    "cursor": state.render_flags.draw_cursor,
+                    "titlebar": state.window_config.titlebar,
+                    "window_margin": state.window_config.margin,
+                    "marks": state.marks.len(),
+                    "shadows": state.effects_config.shadows,
+                    "border": state.effects_config.border_active(),
+                },
+                "marks": state.marks_debug(),
+            });
+            js::set_debug_snapshot(dbg.to_string());
         }
 
         let mut frame = renderer

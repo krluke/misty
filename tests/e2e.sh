@@ -76,6 +76,23 @@ for _ in $(seq 1 75); do
 done
 if [ "$count" = "1" ]; then pass "spawn foot (1 window)"; else fail "spawn foot (count=$count)"; fi
 
+echo "== server-side decorations =="
+# xdg-decoration が無いとクライアントが自前タイトルバー (白いバー) を描く
+if command -v wayland-info >/dev/null 2>&1; then
+    if WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null | grep -q 'xdg_decoration_manager_v1'; then
+        pass "xdg_decoration_manager_v1 advertised"
+    else
+        fail "xdg_decoration_manager_v1 advertised"
+    fi
+else
+    echo "SKIP: wayland-info not installed"
+fi
+if grep -a 'decoration: server-side advertised' "$LOG" >/dev/null 2>&1; then
+    pass "server-side decoration negotiated"
+else
+    fail "server-side decoration negotiated"
+fi
+
 echo "== metadata =="
 meta=$(curl -sf --max-time 5 "$BASE/api/windows" 2>/dev/null)
 appid=$(echo "$meta" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0].get("appId",""))' 2>/dev/null)

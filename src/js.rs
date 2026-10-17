@@ -115,6 +115,8 @@ struct JsBridge {
     output_infos: Vec<OutputInfo>,
     /// 最後に適用したMarks表のJSON (観測・デバッグ用)
     marks_json: String,
+    /// 最後の描画フレームで有効だったレイヤー状態JSON (デバッグ用)
+    debug_json: String,
     /// __nexus_request_layout応答の一時置き場
     layout_result: Option<String>,
     /// __nexus_request_transition応答の一時置き場
@@ -674,6 +676,20 @@ pub(crate) fn snapshot_marks_json() -> String {
     let s = bridge().marks_json.clone();
     if s.is_empty() {
         "[]".into()
+    } else {
+        s
+    }
+}
+
+/// 最後の描画フレームで有効だったレイヤー状態を保存 (デバッグ用)
+pub(crate) fn set_debug_snapshot(json: String) {
+    bridge().debug_json = json;
+}
+
+pub(crate) fn snapshot_debug_json() -> String {
+    let s = bridge().debug_json.clone();
+    if s.is_empty() {
+        "{}".into()
     } else {
         s
     }

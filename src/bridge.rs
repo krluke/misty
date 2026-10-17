@@ -398,6 +398,9 @@ fn handle_conn(mut stream: TcpStream) {
         ("GET", "/api/marks") => {
             respond_json(&mut stream, cors.as_deref(), js::snapshot_marks_json())
         }
+        ("GET", "/api/debug") => {
+            respond_json(&mut stream, cors.as_deref(), js::snapshot_debug_json())
+        }
         ("POST", "/api/emit") => {
             // リモートからのキー疑似発火 (e2e・デバッグ用。emit:<name>と同等)
             match body_json(&req.body).get("name").and_then(|v| v.as_str()) {
