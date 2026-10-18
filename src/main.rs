@@ -40,11 +40,12 @@ use smithay::{
     desktop::{
         PopupKind, PopupManager, Space, Window, find_popup_root_surface,
         get_popup_toplevel_coords,
+        space::SpaceElement,
     },
     input::{
         Seat, SeatHandler, SeatState,
         keyboard::{FilterResult, XkbConfig},
-        pointer::{CursorIcon, CursorImageAttributes, CursorImageStatus, PointerHandle, RelativeMotionEvent},
+        pointer::{AxisFrame, CursorIcon, CursorImageAttributes, CursorImageStatus, PointerHandle, RelativeMotionEvent},
     },
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
@@ -1204,15 +1205,74 @@ delegate_cursor_shape!(NexusState);
 
 // --- input ---
 
-/// カーソル位置にあるtoplevelの (surface, surface内相対座標) を返す。
-///  inputリージョン外 (透明部分など) ではNoneになる。
-fn surface_under(
-    space: &Space<Window>,
-    pos: Point<f64, Logical>,
-) -> Option<(WlSurface, Point<f64, Logical>)> {
-    let (window, render_loc) = space.element_under(pos)?;
-    let surface = window.toplevel()?.wl_surface().clone();
-    Some((surface, pos - render_loc.to_f64()))
+/// カーソル下のtoplevelと、Smithayの `pointer.motion` に渡す座標情報。
+struct PointerTarget {
+    window: Window,
+    surface: WlSurface,
+    /// focus原点 (surface座標系の原点。グローバル座標)
+    origin: Point<f64, Logical>,
+    /// Smithayへ渡す`MotionEvent.location`。
+    /// 光学ズーム中は原点基準でバッファ座標系へ逆スケールした点。
+    location: Point<f64, Logical>,
+}
+
+/// カーソル位置にあるtoplevelを返す。光学ズーム中は「表示矩形」で判定し、
+/// input region判定と座標はバッファ座標系へ逆スケールする。
+/// (Smithayは `event.location - origin` をsurfaceローカル座標にするため、
+///  originにはグローバル原点、locationには逆スケール済みの点を渡す)
+fn pointer_target(state: &NexusState, pos: Point<f64, Logical>) -> Option<PointerTarget> {
+    for win in state.space.elements().rev() {
+        let Some(surface) = win.toplevel().map(|t| t.wl_surface().clone()) else {
+            continue;
+        };
+        if state.is_closing(&surface) {
+            continue;
+        }
+        let Some(loc) = state.space.element_location(win) else {
+            continue;
+        };
+        let origin = loc.to_f64();
+        // canvas (configure済みバッファ) と表示サイズ。光学ズーム時は前者が大きい。
+        let buf_size = win.geometry().size;
+        let buf = (buf_size.w, buf_size.h);
+        let disp = state
+            .window_display
+            .get(&surface)
+            .copied()
+            .or_else(|| state.window_sizes.get(&surface).copied())
+            .unwrap_or(buf);
+        if disp.0 <= 0 || disp.1 <= 0 {
+            continue;
+        }
+        // 表示矩形でヒットテスト (光学ズームではバッファbboxより小さい)
+        if !Rectangle::new(loc, Size::from(disp)).to_f64().contains(pos) {
+            continue;
+        }
+        let scaled = inverse_scaled(pos - origin, buf, disp);
+        if !SpaceElement::is_in_input_region(win, &scaled) {
+            continue;
+        }
+        return Some(PointerTarget {
+            window: win.clone(),
+            surface,
+            origin,
+            location: origin + scaled,
+        });
+    }
+    None
+}
+
+/// 光学ズーム時の座標変換。表示上の原点相対座標 `rel` をバッファ座標系へ
+/// 逆スケールする (canvas==display のときは恒等)。Smithayへ渡す
+/// `MotionEvent.location` は「原点 + この戻り値」で作る。
+fn inverse_scaled(
+    rel: Point<f64, Logical>,
+    buf: (i32, i32),
+    disp: (i32, i32),
+) -> Point<f64, Logical> {
+    let sx = if disp.0 > 0 { buf.0 as f64 / disp.0 as f64 } else { 1.0 };
+    let sy = if disp.1 > 0 { buf.1 as f64 / disp.1 as f64 } else { 1.0 };
+    Point::from((rel.x * sx, rel.y * sy))
 }
 
 /// 指定ウィンドウだけをActivatedにし、他をDeactivatedにして最前面化する。
@@ -2196,8 +2256,8 @@ fn publish_keyboard_state(state: &NexusState) {
 fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
     state.redraw_dirty = true;
     use smithay::backend::input::{
-        AbsolutePositionEvent, ButtonState, Event, InputEvent, KeyState, KeyboardKeyEvent,
-        PointerButtonEvent,
+        AbsolutePositionEvent, Axis, ButtonState, Event, InputEvent, KeyState, KeyboardKeyEvent,
+        PointerAxisEvent, PointerButtonEvent,
     };
 
     match event {
@@ -2304,16 +2364,16 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                 let delta = location - state.pointer_pos;
                 state.pointer_pos = location;
                 // カーソル下のsurfaceにpointer enter/leaveを流す
-                // (closing中は対象外にする)
-                let focus = surface_under(&state.space, location).filter(|(s, _)| {
-                    !state.is_closing(s)
-                });
+                // (closing中・光学ズーム時の逆スケールはpointer_targetが処理)
+                let target = pointer_target(state, location);
+                let focus = target.as_ref().map(|t| (t.surface.clone(), t.origin));
+                let motion_location = target.as_ref().map(|t| t.location).unwrap_or(location);
                 let pointer = state.pointer.clone();
                 pointer.motion(
                     state,
                     focus.clone(),
                     &smithay::input::pointer::MotionEvent {
-                        location,
+                        location: motion_location,
                         serial,
                         time,
                     },
@@ -2354,15 +2414,7 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                         pointer.frame(state);
                         return;
                     }
-                    let clicked = state
-                        .space
-                        .element_under(pos)
-                        .map(|(w, _)| w.clone())
-                        .filter(|w| {
-                            w.toplevel()
-                                .map(|t| !state.is_closing(t.wl_surface()))
-                                .unwrap_or(false)
-                        });
+                    let clicked = pointer_target(state, pos).map(|t| t.window);
                     match clicked {
                         Some(window) => {
                             activate_window(state, &window);
@@ -2388,7 +2440,45 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                 );
                 pointer.frame(state);
             }
-            // Phase 1ではスクロール/ジェスチャーは無視
+            InputEvent::PointerAxis { event, .. } => {
+                let time = Event::time(&event) as u32;
+                let source = event.source();
+                // マウスホイールはLineDelta (v120)、タッチパッドはPixelDelta (amount)。
+                // v120しか無い場合は1ノッチ=15px相当として値を補完する。
+                let h = event
+                    .amount(Axis::Horizontal)
+                    .or_else(|| event.amount_v120(Axis::Horizontal).map(|v| v * 15.0 / 120.0))
+                    .unwrap_or(0.0);
+                let v = event
+                    .amount(Axis::Vertical)
+                    .or_else(|| event.amount_v120(Axis::Vertical).map(|v| v * 15.0 / 120.0))
+                    .unwrap_or(0.0);
+                let mut frame = AxisFrame::new(time)
+                    .source(source)
+                    .relative_direction(
+                        Axis::Horizontal,
+                        event.relative_direction(Axis::Horizontal),
+                    )
+                    .relative_direction(
+                        Axis::Vertical,
+                        event.relative_direction(Axis::Vertical),
+                    );
+                if h != 0.0 {
+                    frame = frame.value(Axis::Horizontal, h);
+                    if let Some(s) = event.amount_v120(Axis::Horizontal) {
+                        frame = frame.v120(Axis::Horizontal, s.round() as i32);
+                    }
+                }
+                if v != 0.0 {
+                    frame = frame.value(Axis::Vertical, v);
+                    if let Some(s) = event.amount_v120(Axis::Vertical) {
+                        frame = frame.v120(Axis::Vertical, s.round() as i32);
+                    }
+                }
+                let pointer = state.pointer.clone();
+                pointer.axis(state, frame);
+                pointer.frame(state);
+            }
             _ => {}
             }
         }
@@ -3540,5 +3630,35 @@ mod keybind_tests {
         assert!(!mods_match(&req2, &held(false, true, false, false)));
         // 空要求は常に発火
         assert!(mods_match(&KeyMods::default(), &held(false, false, false, false)));
+    }
+}
+
+#[cfg(test)]
+mod pointer_tests {
+    use super::inverse_scaled;
+    use smithay::utils::{Logical, Point};
+
+    fn p(x: f64, y: f64) -> Point<f64, Logical> {
+        Point::from((x, y))
+    }
+
+    #[test]
+    fn identity_when_not_zoomed() {
+        // canvas==display: 表示座標がそのままバッファ座標
+        assert_eq!(inverse_scaled(p(10.0, 20.0), (800, 600), (800, 600)), p(10.0, 20.0));
+    }
+
+    #[test]
+    fn doubles_when_display_is_half_canvas() {
+        // 光学ズーム: 表示800x600はcanvas1600x1200の縮小。表示座標は2倍する
+        assert_eq!(
+            inverse_scaled(p(400.0, 300.0), (1600, 1200), (800, 600)),
+            p(800.0, 600.0)
+        );
+    }
+
+    #[test]
+    fn degenerate_display_is_identity() {
+        assert_eq!(inverse_scaled(p(5.0, 5.0), (0, 0), (0, 0)), p(5.0, 5.0));
     }
 }
