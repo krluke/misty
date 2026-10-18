@@ -312,6 +312,12 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 - Low: 単一出力ヘルパー、CSS拡充、CIテスト、flake.lock運用、LICENSE、`RUST_LOG`対応
 - Atlas Step 6: タイル基盤の単色バッファ取込のチャンネル順を修正
   (cream `#f3ebe0` が青系に化けていた。`effects.rs::ensure_fill`)
+- P1-7: `ext-idle-notify-v1` を実装。`idle-inhibit` を `set_is_inhibited` へ反映し、
+  入力のたびにアイドルタイマーをリセット
+- P1-6: CapsLock/NumLock/AltGr をキーバインド条件 (`mods`) に追加し、
+  `Nexus.modifiers()` で現在状態を公開
+- P1-9: xdg_popup の位置を出力矩形に対して `ConstraintAdjustment`
+  (flip/slide/resize) で補正してから configure するよう修正
 
 ### Phase 5に向けた拡張ポイント
 
@@ -365,7 +371,7 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 | P1-6 | CapsLock/NumLock/AltGr のキーボード状態管理 | 完了 |
 | P1-7 | アイドル/画面消灯防止 (`inhibitors` が書かれるだけで未使用) | 完了 |
 | P1-8 | かな/英数切替などのキーsymbol反映 | |
-| P1-9 | xdg_popup 位置解決の完全化 | |
+| P1-9 | xdg_popup 位置解決の完全化 | 完了 |
 
 ### P2: 描画性能・体験 (1〜2ヶ月、P0-5と同時進行)
 

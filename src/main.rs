@@ -37,7 +37,10 @@ use smithay::{
         },
         winit::{self, WinitEvent},
     },
-    desktop::{PopupKind, PopupManager, Space, Window, find_popup_root_surface},
+    desktop::{
+        PopupKind, PopupManager, Space, Window, find_popup_root_surface,
+        get_popup_toplevel_coords,
+    },
     input::{
         Seat, SeatHandler, SeatState,
         keyboard::{FilterResult, XkbConfig},
@@ -792,6 +795,34 @@ impl ShmHandler for NexusState {
     }
 }
 
+/// ポップアップの位置を出力内に収まるようConstraintAdjustmentで補正する (P1-9)。
+/// 親ウィンドウの出力内位置を基準に、positionerの制約を適用したgeometryを設定する。
+fn unconstrain_popup(state: &NexusState, popup: &PopupSurface) {
+    let kind = PopupKind::Xdg(popup.clone());
+    let Ok(root) = find_popup_root_surface(&kind) else {
+        return;
+    };
+    // 親ウィンドウの出力内位置 (単一出力想定)
+    let parent_loc = state
+        .space
+        .elements()
+        .find(|w| w.wl_surface().map(|s| *s == root).unwrap_or(false))
+        .and_then(|w| state.space.element_location(&w));
+    let Some(parent_loc) = parent_loc else {
+        return;
+    };
+    let Some(out_geo) = active_output(state).and_then(|o| state.space.output_geometry(&o)) else {
+        return;
+    };
+    // positionerの座標系 (親surface基準) に合わせ、親ポップアップの累積も差し引く
+    let mut target = out_geo;
+    target.loc -= parent_loc;
+    target.loc -= get_popup_toplevel_coords(&kind);
+    popup.with_pending_state(|s| {
+        s.geometry = s.positioner.get_unconstrained_geometry(target);
+    });
+}
+
 impl XdgShellHandler for NexusState {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.xdg_shell_state
@@ -833,6 +864,8 @@ impl XdgShellHandler for NexusState {
             state.geometry = positioner.get_geometry();
             state.positioner = positioner;
         });
+        // 出力外に出ないよう制約調整してからconfigureを送る
+        unconstrain_popup(self, &surface);
         if let Err(e) = surface.send_configure() {
             tracing::warn!("popup initial configure failed: {e:?}");
             return;
@@ -865,6 +898,7 @@ impl XdgShellHandler for NexusState {
             state.geometry = positioner.get_geometry();
             state.positioner = positioner;
         });
+        unconstrain_popup(self, &surface);
         if let Err(e) = surface.send_configure() {
             tracing::warn!("popup reposition configure failed: {e:?}");
         }
