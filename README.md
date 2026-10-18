@@ -318,6 +318,8 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
   `Nexus.modifiers()` で現在状態を公開
 - P1-9: xdg_popup の位置を出力矩形に対して `ConstraintAdjustment`
   (flip/slide/resize) で補正してから configure するよう修正
+- P2: 視覚変化 (commit数・ポインタ・ウィンドウ数・dirtyフラグ・アニメ中) を検出し、
+  無変化時は `render()` をスキップ。grimで無変化2枚がバイト一致、変化時は再描画を確認
 
 ### Phase 5に向けた拡張ポイント
 
@@ -335,7 +337,7 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 | プロトコル実装量 | ○ | 30+を委譲。ただし IME/layer-shell/screencopy/xwayland/session-lock/explicit-sync が欠落 |
 | ウィンドウ管理 | △ | 配置はJS委託。フォーカス追従・窓巡回・WS毎窓集合・フロート・常に前面が無い |
 | 入力 | ○ | キー自動繰り返し対応済 (自前合成)。Caps/Num/AltGr をキーバインド条件に反映し `Nexus.modifiers()` で公開。IME・タッチ/ペン/ジェスチャーは無し |
-| 描画性能 | ✕ | damage無しの毎フレーム全面再描画、vsync無しの固定pacing、pixmapをCPU生成→GPU転送 |
+| 描画性能 | △ | 変化検出で無変化時は描画スキップ (P2)。要素単位damage・vsyncは未対応、pixmapはCPU生成 |
 | 安定性/防御 | ○ | 非テストコードの `unwrap/expect` 撤廃済。ブリッジは既定 unix socket＋トークン必須 |
 | テスト | ○ | 単体39＋e2e 53 (Atlasタイル・idle-notify・キーボード状態含む)。ただしピクセル検証・入力系ゼロ、CI無し |
 | 構造 | △ | `NexusState` 125フィールドのゴッドオブジェクト、`main.rs` 3,263行にWM/描画/設定が同居 |
@@ -375,17 +377,17 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 
 ### P2: 描画性能・体験 (1〜2ヶ月、P0-5と同時進行)
 
-| # | タスク |
-|---|---|
-| P2-1 | damage tracking / 部分再描画 |
-| P2-2 | calloop + vsync (PresentationFeedback 利用) |
-| P2-3 | overlay/grid pixmap の再生成を変更時のみに |
-| P2-4 | テクスチャキャッシュのキー改善 (タイトル本文をキーから除去) |
-| P2-5 | O(n²) 除去 (`window_by_id`/`refresh_snapshot`/`is_closing` の逆引き) |
-| P2-6 | レイアウト時のJSラウンドトリップを1回にバッチ化 |
-| P2-7 | `/api/debug` のJSON生成をプレビュー時のみに |
-| P2-8 | `space.elements().cloned()` を1フレーム1回へ |
-| P2-9 | `tracing` 既定を WARN へ、ホットパスの INFO 削除 |
+| # | タスク | 状態 |
+|---|---|---|
+| P2-1 | damage tracking / 部分再描画 | 一部 (無変化時は描画スキップ。要素単位damageは未対応) |
+| P2-2 | calloop + vsync (PresentationFeedback 利用) | |
+| P2-3 | overlay/grid pixmap の再生成を変更時のみに | 完了 (dirty/hashキャッシュ) |
+| P2-4 | テクスチャキャッシュのキー改善 (タイトル本文をキーから除去) | |
+| P2-5 | O(n²) 除去 (`window_by_id`/`refresh_snapshot`/`is_closing` の逆引き) | |
+| P2-6 | レイアウト時のJSラウンドトリップを1回にバッチ化 | |
+| P2-7 | `/api/debug` のJSON生成をプレビュー時のみに | |
+| P2-8 | `space.elements().cloned()` を1フレーム1回へ | |
+| P2-9 | `tracing` 既定を WARN へ、ホットパスの INFO 削除 | |
 
 ### P3: マルチMonitor・出力 (1ヶ月)
 

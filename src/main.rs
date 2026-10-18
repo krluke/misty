@@ -469,6 +469,8 @@ struct NexusState {
     overlay_tex_size: (i32, i32),
     overlay_dirty: bool,
     overlay_frame: u64,
+    /// 何らかの視覚変化があり次フレームの描画が必要 (P2: 無変化時は描画スキップ)
+    redraw_dirty: bool,
     /// 前回描画したHTMLのハッシュ (内容不変の再生成スキップ用)
     overlay_html_hash: u64,
     /// Phase 4: ウィンドウトランジション管理と設定
@@ -706,6 +708,7 @@ impl NexusState {
             overlay_tex: None,
             overlay_tex_size: (0, 0),
             overlay_dirty: true,
+            redraw_dirty: true,
             overlay_frame: 0,
             overlay_html_hash: 0,
             anim: anim::AnimManager::new(),
@@ -1040,6 +1043,7 @@ impl SeatHandler for NexusState {
     fn focus_changed(&mut self, _seat: &Seat<Self>, _focused: Option<&Self::KeyboardFocus>) {}
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
         self.cursor_status = image;
+        self.redraw_dirty = true;
     }
 }
 
@@ -1467,6 +1471,7 @@ fn refresh_snapshot(state: &mut NexusState) {
             if state.window_states.get(&surface).copied() != Some(key) {
                 state.window_states.insert(surface, key);
                 js::emit_window_updated(g.id, &g.title, &g.app_id, key.0, key.1);
+                state.redraw_dirty = true;
             }
         }
     }
@@ -1633,6 +1638,7 @@ fn apply_placements(
         }
     }
     refresh_snapshot(state);
+    state.redraw_dirty = true;
     tracing::info!("layout applied ({source}): {applied} window(s)");
 }
 
@@ -1823,6 +1829,7 @@ fn focus_window_by_id(state: &mut NexusState, id: u32) {
 
 /// JSの `Nexus.configure({...})` を描画フラグに反映する。省略時は現状維持。
 fn apply_render_config(state: &mut NexusState, json: &str) {
+    state.redraw_dirty = true;
     match serde_json::from_str::<RenderConfigJson>(json) {
         Ok(cfg) => {
             if let Some(draw_cursor) = cfg.cursor {
@@ -2182,6 +2189,7 @@ fn publish_keyboard_state(state: &NexusState) {
 }
 
 fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
+    state.redraw_dirty = true;
     use smithay::backend::input::{
         AbsolutePositionEvent, ButtonState, Event, InputEvent, KeyState, KeyboardKeyEvent,
         PointerButtonEvent,
@@ -3161,6 +3169,8 @@ fn main() -> anyhow::Result<()> {
     let mut last_pointer_seen = Point::<f64, Logical>::from((0.0, 0.0));
     let mut last_windows_seen = 0usize;
     let mut idle_frames: u32 = 0;
+    // 前フレームにアニメ等の時間依存描画が動いていたか (終了時の最終フレーム用)
+    let mut was_busy = true;
 
     while state.running.load(Ordering::SeqCst) {
         winit_events.dispatch_new_events(|event| match event {
@@ -3228,6 +3238,7 @@ fn main() -> anyhow::Result<()> {
                             state.overlay_custom = Some(html);
                         }
                         state.overlay_dirty = true;
+                        state.redraw_dirty = true;
                     }
                     js::JsRequest::ReloadConfig => {}
                     js::JsRequest::RequestLayout => {
@@ -3239,6 +3250,7 @@ fn main() -> anyhow::Result<()> {
                             serde_json::to_string(&state.marks_debug()).unwrap_or_else(|_| "[]".into()),
                         );
                         tracing::info!("marks registered: {}", state.marks.len());
+                        state.redraw_dirty = true;
                     }
                 }
             }
@@ -3252,10 +3264,24 @@ fn main() -> anyhow::Result<()> {
             idle_frames = 61;
             continue;
         };
+        // 視覚変化の有無を判定し、無変化なら描画をスキップする (P2: 無駄な全面再描画の抑制)。
+        // 変化検出はcommit数・ポインタ位置・ウィンドウ数・明示dirtyフラグ。
+        // アニメ/フェード/長押しrepeat中は時間依存で毎フレーム描画する。
+        let windows_now = state.space.elements().count();
+        let time_busy = state.anim.has_active()
+            || !state.closing.is_empty()
+            || state.held_hotkey.is_some();
+        let needs_redraw = state.redraw_dirty
+            || state.commits != last_commits_seen
+            || state.pointer_pos != last_pointer_seen
+            || windows_now != last_windows_seen
+            || time_busy
+            || was_busy;
         // 描画サスペンド中はプロトコル処理だけ回してスキップ
-        if std::time::Instant::now() >= render_suspended_until {
+        if needs_redraw && std::time::Instant::now() >= render_suspended_until {
             match render(&mut state, &mut backend, &output) {
                 Ok(()) => {
+                    state.redraw_dirty = false;
                     if consecutive_render_errors > 0 {
                         tracing::info!(
                             "render recovered after {} failures",
@@ -3294,19 +3320,12 @@ fn main() -> anyhow::Result<()> {
             }
         }
         // アイドル時は約20fpsまで落としてCPU/GPUを休める。
-        // 変化検出はcommit数・ポインタ位置・ウィンドウ数 (見逃しは次フレームで拾う)。
-        let windows_now = state.space.elements().count();
-        if state.commits != last_commits_seen
-            || state.pointer_pos != last_pointer_seen
-            || windows_now != last_windows_seen
-            || state.layout_dirty
-            || state.overlay_dirty
-            || state.anim.has_active()
-        {
+        if needs_redraw {
             idle_frames = 0;
         } else {
             idle_frames = idle_frames.saturating_add(1);
         }
+        was_busy = time_busy;
         last_commits_seen = state.commits;
         last_pointer_seen = state.pointer_pos;
         last_windows_seen = windows_now;
