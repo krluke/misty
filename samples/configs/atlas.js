@@ -13,7 +13,11 @@
 //   WS入場直後は非表示。全体表示 (Ctrl+Alt+O) 中はEnter無効。
 //   ズーム段は 1→2→3→4→8 セル。ズームでタイルは表示領域に追従
 //   (2x2表示の縦長1x2→単一セルで1x1→縮小で1x2へ復帰)
-//   ズーム/フォーカス移動のたびフォーカスタイルを画面中央に表示する。
+//   ズームのたびフォーカスタイルを画面中央に表示する。
+//   ←→↑↓ は無限キャンバス航行: 可視領域内をフォーカス移動し、フォーカスタイルが
+//   押下方向の可視端に接していると、フォーカスは据え置きでビューポートを
+//   (可視セル数−1) だけ押下方向へシフトする。画面外にタイルがあっても端はパン優先。
+//   1x1表示・全体表示は通常移動 (カメラはフォーカスへ追従)。
 //   拡大縮小は animations.zoom で時間・easing を設定できる。
 //   Qはタイルが無ければ従来どおり最前面の窓を閉じる
 // - Ctrl+Alt+左ドラッグ: 窓を掴んで離した位置のセルへスナップ (window-drag-drop)
@@ -334,22 +338,67 @@
     syncSpots();
   };
 
-  // 指定方向の近いタイルへフォーカス移動 (主軸距離＋直交ずれのペナルティ)
+  // タイルが現在の可視領域 (ビューポート) 内に収まっているか。
+  const tileInView = (t) => {
+    const b = baseOf(t);
+    return (
+      t.col >= cam.cx &&
+      t.col + b.cs <= cam.cx + vw() &&
+      t.row >= cam.cy &&
+      t.row + b.rs <= cam.cy + vh()
+    );
+  };
+
+  // フォーカスタイルが画面外にあるときだけ中央寄せする (端パン導入後の追従用)。
+  const ensureSelVisible = () => {
+    const t = selTile();
+    if (t && !tileInView(t)) centerOnSel();
+  };
+
+  // 方向キーによるフォーカス移動 (無限キャンバス航行モデル)。
+  //  - 通常: 可視領域内の最寄りタイルへフォーカス移動。カメラは動かさない。
+  //  - 端: フォーカスタイルが押下方向の可視端に接しているときは、フォーカスは据え置きで
+  //        ビューポートを (可視セル数−1) だけ押下方向へシフトする。先頭側に1セル分
+  //        (=可視セル数−1) 新たに現れ、末尾側は同数が画面外へ出る。
+  //        画面外にタイルがあっても端では常にパン優先。
+  //  - 1x1表示・全体表示: 常に通常移動 (カメラはフォーカスへ追従)。
   const moveSel = (dx, dy) => {
     const t = selTile();
     if (!t) {
       if (tiles.length) sel = 0;
       focusSel();
+      centerOnSel();
       return;
     }
-    const tcx = t.col + t.cs / 2;
-    const tcy = t.row + t.rs / 2;
+    const b = baseOf(t);
+    const panMode = cam.z > 0 && (vw() > 1 || vh() > 1);
+    const atEdge =
+      dx > 0
+        ? t.col + b.cs >= cam.cx + vw()
+        : dx < 0
+          ? t.col <= cam.cx
+          : dy > 0
+            ? t.row + b.rs >= cam.cy + vh()
+            : t.row <= cam.cy;
+    if (panMode && atEdge) {
+      if (dx > 0) cam.cx += Math.max(1, vw() - b.cs);
+      else if (dx < 0) cam.cx -= Math.max(1, vw() - b.cs);
+      else if (dy > 0) cam.cy += Math.max(1, vh() - b.rs);
+      else cam.cy -= Math.max(1, vh() - b.rs);
+      clampCam();
+      overviewSaved = null;
+      reflow = false;
+      return;
+    }
+    const tcx = t.col + b.cs / 2;
+    const tcy = t.row + b.rs / 2;
     let best = -1;
     let bestD = 1e9;
     tiles.forEach((o, i) => {
       if (o === t) return;
-      const ddx = o.col + o.cs / 2 - tcx;
-      const ddy = o.row + o.rs / 2 - tcy;
+      const ob = baseOf(o);
+      const ddx = o.col + ob.cs / 2 - tcx;
+      const ddy = o.row + ob.rs / 2 - tcy;
       if (dx > 0 && ddx <= 0) return;
       if (dx < 0 && ddx >= 0) return;
       if (dy > 0 && ddy <= 0) return;
@@ -363,7 +412,8 @@
     });
     if (best >= 0) sel = best;
     focusSel();
-    centerOnSel();
+    // 通常移動では中央寄せしない。1x1/全体、または目標が画面外のときだけ追従する。
+    if (!panMode || (best >= 0 && !tileInView(tiles[best]))) centerOnSel();
   };
 
   const occupied = (col, row, exceptId) => {
@@ -601,8 +651,8 @@
         sel = ti;
         saveWs();
       }
-      // フォーカスされたタイルを中央に表示する
-      centerOnSel();
+      // 画面外のタイルへフォーカスが移った時だけ追従する (通常は動かさない)
+      ensureSelVisible();
     }
     if (mode === "ws") updateOverlay();
   });
@@ -616,7 +666,7 @@
         if (i >= 0 && i < tiles.length) {
           sel = i;
           focusSel();
-          centerOnSel();
+          ensureSelVisible();
           updateOverlay();
           Nexus.relayout();
         }

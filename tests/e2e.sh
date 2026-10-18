@@ -470,6 +470,62 @@ sleep 0.5
 n2=$(tcount)
 if [ -n "$n1" ] && [ "$n2" -gt "$n1" ] 2>/dev/null; then pass "add: another free cell added ($n1->$n2)"; else fail "add: another free cell ($n1->$n2)"; fi
 
+echo "== atlas edge pan =="
+# 2x2表示でフォーカスタイルを可視端に置き、方向キーでビューポートがパンし窓は反対端へ移る
+tile_x() {
+    curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(m[0]["x"] if m else -1)' 2>/dev/null
+}
+tile_y() {
+    curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(m[0]["y"] if m else -1)' 2>/dev/null
+}
+post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.7
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+# タイルは可視領域の左上端。左端で←→ ビューポートが左へパンし、窓は右端へ移る
+bx=$(tile_x)
+post -d '{"name":"tile-left"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+ax=$(tile_x)
+ok=$(python3 -c "print(abs((${ax:--1}-${bx:--1})-(${ow:-0}/2)) <= 12)" 2>/dev/null)
+if [ "$ok" = "True" ]; then pass "edge pan: left pans viewport, window to right ($bx->$ax)"; else fail "edge pan: left ($bx->$ax, ow=$ow)"; fi
+n=$(tcount)
+if [ "$n" = "1" ]; then pass "edge pan: focus tile unchanged"; else fail "edge pan: focus tile changed ($n)"; fi
+# 上端で↑→ ビューポートが上へパンし、窓は下端へ移る
+by=$(tile_y)
+post -d '{"name":"tile-up"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+ay=$(tile_y)
+ok=$(python3 -c "print(abs((${ay:--1}-${by:--1})-(${oh:-0}/2)) <= 12)" 2>/dev/null)
+if [ "$ok" = "True" ]; then pass "edge pan: up pans viewport, window to bottom ($by->$ay)"; else fail "edge pan: up ($by->$ay, oh=$oh)"; fi
+
+# 通常移動 (可視領域内) ではカメラが動かずフォーカスだけ移る
+post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.7
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+geom() {
+    curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=sorted((x["x"],x["y"]) for x in json.load(sys.stdin) if x.get("fill")); print(m)'
+}
+border_y() {
+    curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill") and x.get("border")]; print(m[0]["y"] if m else -1)'
+}
+g0=$(geom)
+by0=$(border_y)
+post -d '{"name":"tile-up"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+g1=$(geom)
+by1=$(border_y)
+if [ -n "$g0" ] && [ "$g0" = "$g1" ]; then pass "normal move: camera stays ($g0)"; else fail "normal move: camera moved ($g0 -> $g1)"; fi
+ok=$(python3 -c "print(${by1:--1} < ${by0:--1})" 2>/dev/null)
+if [ "$ok" = "True" ]; then pass "normal move: focus moved up ($by0->$by1)"; else fail "normal move: focus ($by0->$by1)"; fi
+
 echo "== atlas tile-window =="
 post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.7
