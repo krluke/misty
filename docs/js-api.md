@@ -147,6 +147,8 @@ Nexus.configure({ animations: { enabled: false } }); // アニメ無効化
 Nexus.configure({ animations: { reduceMotion: true } }); // テーマ由来の非常停止
 // 拡大縮小 (サイズ変化) 専用の時間・easing。enabled:false で即時切替
 Nexus.configure({ animations: { zoom: { enabled: true, duration: 260, easing: "cubic-out" } } });
+// カメラ移動時のタイル基盤 (marks) アニメ品質: "low" | "medium" | "high"
+Nexus.configure({ animations: { marks: "high" } });
 Nexus.configure({ window: { margin: 8, titlebar: false } });
 ```
 
@@ -174,6 +176,7 @@ Nexus.configure({ window: { margin: 8, titlebar: false } });
 | `animations.zoom.duration` | 240 | ズームの期間ms (上限2000) |
 | `animations.zoom.easing` | `cubic-out` | ズームのイージング |
 | `animations.reduceMotion` | — | trueで全体無効 (設定時のみ) |
+| `animations.marks` | `medium` | カメラ移動時のタイル基盤アニメ品質 `low`/`medium`/`high` |
 | `effects.enabled` | true | エフェクト全体 |
 | `effects.shadows` | true | 窓背後のドロップシャドウ |
 | `effects.shadowColor` | `#000000` | シャドウ色 (`#rgb`/`#rrggbb`) |
@@ -243,6 +246,12 @@ Nexus.on("mark", (e) => { /* e.name === "ws:0" */ });
 (カメラ移動。位置・サイズとも `animations` の時間・easing)。
 `opts.camera` を省略した場合は即時配置する (構造編集など)。
 旧形式の配列のみの呼び出しも受け付ける。
+
+品質は `Nexus.configure({animations:{marks}})` で切替:
+- `low`: 補間しない (即時配置)
+- `medium`: 目標サイズの角丸テクスチャを縮尺描画 (軽量。既定)
+- `high`: サイズが変化する間だけ補間サイズの角丸を毎フレーム生成して等倍描画
+  (滑らか・滲みなし。負荷高め)。平行移動は`medium`と同じ等倍描画。
 
 ## Nexus.configure({grid})
 

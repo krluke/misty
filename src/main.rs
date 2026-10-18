@@ -2832,26 +2832,51 @@ fn render(
         // Phase 4.2: 各窓の背後にシャドウ、非アクティブ窓の前面にディムを重ねる
         let now = std::time::Instant::now();
         // 名前付きMarksの補間矩形 (カメラ移動・ズーム時のタイル基盤アニメ)。
-        // 補間中でない/名前なしは目標矩形を使う。浮動小数のまま保持し、
-        // 描画時に端を丸めることで隣接タイルの継ぎ目を揃える。
-        let mark_rect: std::collections::HashMap<usize, (f64, f64, f64, f64)> = state
+        // 補間中でない/名前なしは目標矩形を使う。端を丸めて幅を導出し、
+        // 隣接タイルの継ぎ目を揃える。
+        let round_rect = |x: f64, y: f64, w: f64, h: f64| -> (i32, i32, i32, i32) {
+            let x0 = x.round() as i32;
+            let y0 = y.round() as i32;
+            (
+                x0,
+                y0,
+                ((x + w).round() as i32 - x0).max(1),
+                ((y + h).round() as i32 - y0).max(1),
+            )
+        };
+        let mark_rect: std::collections::HashMap<usize, (i32, i32, i32, i32)> = state
             .marks
             .iter()
             .enumerate()
             .filter_map(|(i, m)| {
                 let name = m.name.as_deref()?;
-                state.mark_anim.sample(name, now).map(|(x, y, w, h)| (i, (x, y, w, h)))
+                state
+                    .mark_anim
+                    .sample(name, now)
+                    .map(|(x, y, w, h)| (i, round_rect(x, y, w, h)))
             })
             .collect();
+        // Marksアニメ品質: High は補間サイズで角丸テクスチャを毎フレーム生成する
+        let high_marks = state.anim_config.marks == anim::MarkQuality::High;
+        // High用の使い捨て角丸塗りは毎フレーム作り直す
+        if high_marks {
+            state.effects.clear_anim_fills();
+        }
         let active_surface = state
             .active_window
             .as_ref()
             .and_then(|w| w.toplevel().map(|t| t.wl_surface().clone()));
         let mut elements: Vec<NexusRenderElement> = Vec::new();
         // Marks塗りテクスチャを用意 (要素化より前に必要。初回フレーム取りこぼし防止)
-        for m in &state.marks {
+        for (i, m) in state.marks.iter().enumerate() {
             if let Some((color, _)) = m.fill {
+                let (_, _, mw, mh) = mark_rect.get(&i).copied().unwrap_or((m.x, m.y, m.w, m.h));
                 match m.radius.filter(|r| *r > 0) {
+                    // High: サイズが変化している間だけ補間サイズで角丸を生成する
+                    // (平行移動はサイズ不変なので通常キャッシュを等倍描画)。
+                    Some(r) if high_marks && (mw, mh) != (m.w, m.h) => {
+                        state.effects.ensure_anim_round_fill(renderer, mw, mh, r, color)
+                    }
                     Some(r) => state.effects.ensure_round_fill(renderer, m.w, m.h, r, color),
                     None => state.effects.ensure_fill(renderer, color),
                 }
@@ -2862,26 +2887,21 @@ fn render(
             let Some((color, alpha)) = m.fill else {
                 continue;
             };
-            // radius指定時は窓と同じ角丸形状で塗る (タイルとウィンドウの形を一致させる)
+            // 補間中は補間矩形で位置・サイズを描く (カメラ移動のアニメ)
+            let (mx, my, mw, mh) =
+                mark_rect.get(&i).copied().unwrap_or((m.x, m.y, m.w, m.h));
+            // radius指定時は窓と同じ角丸形状で塗る (タイルとウィンドウの形を一致させる)。
+            // High はサイズ変化中だけ補間サイズのテクスチャを等倍で描く (滲みなし)。
             let buf = match m.radius.filter(|r| *r > 0) {
+                Some(r) if high_marks && (mw, mh) != (m.w, m.h) => {
+                    state.effects.anim_round_fill_buffer(mw, mh, r, color)
+                }
                 Some(r) => state.effects.round_fill_buffer(m.w, m.h, r, color),
                 None => state.effects.fill_buffer(color),
             };
             let Some(buf) = buf else {
                 continue;
             };
-            // 補間中は補間矩形で位置・サイズを描く (カメラ移動のアニメ)。
-            // 端を丸めて幅を導出し、隣接タイルの継ぎ目を揃える。
-            let (fx, fy, fw, fh) = mark_rect
-                .get(&i)
-                .copied()
-                .unwrap_or((m.x as f64, m.y as f64, m.w as f64, m.h as f64));
-            let x0 = fx.round() as i32;
-            let y0 = fy.round() as i32;
-            let mx = x0;
-            let my = y0;
-            let mw = ((fx + fw).round() as i32 - x0).max(1);
-            let mh = ((fy + fh).round() as i32 - y0).max(1);
             let pos = Point::<i32, Physical>::from((mx, my));
             elements.push(NexusRenderElement::Cursor(
                 TextureRenderElement::from_texture_buffer(
@@ -3146,22 +3166,19 @@ fn render(
         for (i, m) in state.marks.iter().enumerate() {
             if let Some(((r, g, b), bw)) = m.border {
                 let base_radius = m.radius.unwrap_or(8);
-                // 補間中は補間矩形で縁も位置・サイズを合わせる (タイル基盤のアニメ)。
-                // 端を丸めて幅を導出し、塗りと継ぎ目を揃える。
-                let (fx, fy, fw, fh) = mark_rect
-                    .get(&i)
-                    .copied()
-                    .unwrap_or((m.x as f64, m.y as f64, m.w as f64, m.h as f64));
-                let x0 = fx.round() as i32;
-                let y0 = fy.round() as i32;
-                let mx = x0;
-                let my = y0;
-                let mw = (((fx + fw).round() as i32 - x0).max(bw * 2 + 2)).max(1);
-                let mh = (((fy + fh).round() as i32 - y0).max(bw * 2 + 2)).max(1);
-                // 塗りは目標サイズのテクスチャを縮尺描画するため、縁の角丸も
-                // 同じ比率でスケールさせて塗りと縁の角を一致させる。
-                let scale_w = mw as f64 / (m.w.max(1) as f64);
-                let radius = ((base_radius as f64) * scale_w).round().max(1.0) as i32;
+                // 補間中は補間矩形で縁も位置・サイズを合わせる (タイル基盤のアニメ)
+                let (mx, my, mw, mh) =
+                    mark_rect.get(&i).copied().unwrap_or((m.x, m.y, m.w, m.h));
+                let (mw, mh) = (mw.max(bw * 2 + 2), mh.max(bw * 2 + 2));
+                // Medium: 塗りは目標サイズのテクスチャを縮尺描画するため、縁の角丸も
+                // 同じ比率でスケールさせて角を一致させる。Highは等倍描画なので固定。
+                let radius = if high_marks {
+                    base_radius
+                } else {
+                    ((base_radius as f64) * (mw as f64 / m.w.max(1) as f64))
+                        .round()
+                        .max(1.0) as i32
+                };
                 let key = (mw, mh, radius, r, g, b, bw);
                 if !state.mark_tex.contains_key(&key) {
                     if state.mark_tex.len() > 32 {
@@ -3250,6 +3267,7 @@ fn render(
                     "shadows": state.effects_config.shadows,
                     "border": state.effects_config.border_active(),
                     "mark_anim": state.mark_anim.total(),
+                    "mark_anim_quality": state.anim_config.marks.as_str(),
                 },
                 "marks": state.marks_debug(),
             });
@@ -3626,7 +3644,12 @@ fn main() -> anyhow::Result<()> {
                     js::JsRequest::Marks(json) => {
                         let (new_marks, affine) = parse_marks_message(&json);
                         // カメラ移動なら全Marksを同じ変換でまとめて補間する。
-                        // 変換なし (構造編集・同一カメラ) はスナップ。
+                        // 品質Lowは補間せず即時。変換なし (構造編集・同一カメラ) も即時。
+                        let affine = if state.anim_config.marks == anim::MarkQuality::Low {
+                            None
+                        } else {
+                            affine
+                        };
                         let targets: Vec<(String, anim::Rect)> = new_marks
                             .iter()
                             .filter_map(|m| {

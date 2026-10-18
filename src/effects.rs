@@ -168,6 +168,8 @@ pub struct EffectsCache {
     borders: HashMap<(i32, i32, i32, i32, u8, u8, u8), TextureBuffer<GlesTexture>>,
     fills: HashMap<Rgb, TextureBuffer<GlesTexture>>,
     round_fills: HashMap<(i32, i32, i32, u8, u8, u8), TextureBuffer<GlesTexture>>,
+    /// カメラアニメHigh用: 補間サイズの角丸塗り。毎フレーム破棄する。
+    anim_fills: HashMap<(i32, i32, i32, u8, u8, u8), TextureBuffer<GlesTexture>>,
 }
 
 impl EffectsCache {
@@ -304,6 +306,64 @@ impl EffectsCache {
     ) -> Option<&TextureBuffer<GlesTexture>> {
         let (r, g, b) = color;
         self.round_fills.get(&(w, h, radius, r, g, b))
+    }
+
+    /// カメラアニメHigh用: 補間サイズの角丸塗りをその場で生成する。
+    /// キャッシュは毎フレーム `clear_anim_fills` で破棄する前提で容量制限しない。
+    pub fn ensure_anim_round_fill(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        w: i32,
+        h: i32,
+        radius: i32,
+        color: Rgb,
+    ) {
+        if w < 1 || h < 1 {
+            return;
+        }
+        let (r, g, b) = color;
+        let key = (w, h, radius, r, g, b);
+        if self.anim_fills.contains_key(&key) {
+            return;
+        }
+        let Some(mut pixmap) = tiny_skia::Pixmap::new(w as u32, h as u32) else {
+            return;
+        };
+        fill_rounded(
+            &mut pixmap,
+            0.0,
+            0.0,
+            w as f32,
+            h as f32,
+            radius.max(0) as f32,
+            (r, g, b, 255),
+        );
+        let Ok(tex) = renderer.import_memory(
+            pixmap.data(),
+            Fourcc::Abgr8888,
+            Size::<i32, BufferCoord>::from((w, h)),
+            false,
+        ) else {
+            return;
+        };
+        let buf = TextureBuffer::from_texture(renderer, tex, 1, Transform::Normal, None);
+        self.anim_fills.insert(key, buf);
+    }
+
+    pub fn anim_round_fill_buffer(
+        &self,
+        w: i32,
+        h: i32,
+        radius: i32,
+        color: Rgb,
+    ) -> Option<&TextureBuffer<GlesTexture>> {
+        let (r, g, b) = color;
+        self.anim_fills.get(&(w, h, radius, r, g, b))
+    }
+
+    /// カメラアニメHigh用の使い捨てテクスチャを破棄する (毎フレーム先頭で呼ぶ)。
+    pub fn clear_anim_fills(&mut self) {
+        self.anim_fills.clear();
     }
 }
 

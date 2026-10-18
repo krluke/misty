@@ -123,6 +123,9 @@ NEXUS_CONFIG=samples/configs/atlas.js cargo run
   サイズとも補間。JSが `setMarks(marks,{camera})` で前フレーム→今回の変換を渡す)。
   変換の無い構造編集 (追加/分割/合成/削除/ドラッグ/新規窓) は即時配置。
   `Nexus.configure({animations})` の `enabled`/`duration`/`easing` に従う
+- カメラ移動アニメの品質は `Nexus.configure({animations:{marks}})` で切替:
+  `low`=即時 / `medium`=拡縮描画 (軽量・既定) / `high`=サイズ変化中だけ角丸を
+  毎フレーム生成して等倍描画 (滑らか・滲みなし、負荷高め)。平行移動は共通の等倍描画
 - タイル基盤の角丸は塗り・縁とも端を丸めて幅を導出し、隣接タイルの継ぎ目を揃える。
   カメラ移動 (パン) ではサイズが変わらないため、合成タイルが変形しない
 - 意味分区: 端末/ブラウザ/チャット/メディアをゾーンへ自動吸着、未知は可視優先仮置き＋確定時再配置
@@ -187,7 +190,7 @@ Nexus.configure({ grid: { show: true, step: 240, color: "#ffffff", alpha: 0.08 }
 |---|---|---|
 | `cursor` | true | クライアントカーソル面を描画 |
 | `overlay` | true | 内蔵HTMLオーバーレイを描画 |
-| `animations.*` | — | スライド+フェード (`enabled/duration/easing/fade/slide/reduceMotion`) と拡大縮小 (`zoom.enabled/duration/easing`) |
+| `animations.*` | — | スライド+フェード (`enabled/duration/easing/fade/slide/reduceMotion`)、拡大縮小 (`zoom.enabled/duration/easing`)、カメラ移動品質 (`marks: low/medium/high`) |
 | `effects.*` | — | シャドウ (`shadows/shadowColor/shadowOpacity/shadowBlur/shadowOffsetX\|Y`)、ディム (`dim/dimStrength`)、角丸 (`radius`)、選択縁 (`borderWidth/borderColor`) |
 | `layout.*` | — | 内蔵グリッドの `gap`(8)/`margin`(0) |
 | `window.*` | — | 窓余白 `margin`(0)と名前欄 `titlebar`(false) |
@@ -248,8 +251,8 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
 
 ```bash
 nix develop
-cargo test          # 単体テスト48件 (anim/effects/js/bridge/webui/keybind)
-./tests/e2e.sh      # headless統合テスト83件 (起動・spawn・装飾・メタデータ・close・API・ブリッジ認証・idle-notify・Atlasタイル/航行/リフロー/カメラアニメ・ログ検査)
+cargo test          # 単体テスト49件 (anim/effects/js/bridge/webui/keybind)
+./tests/e2e.sh      # headless統合テスト86件 (起動・spawn・装飾・メタデータ・close・API・ブリッジ認証・idle-notify・Atlasタイル/航行/リフロー/カメラアニメ品質・ログ検査)
 cargo run
 ```
 
@@ -319,7 +322,8 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
   `Ctrl+Alt+Shift+R` で切替)。編集時は記憶を破棄して現在形を正とする
 - [x] Atlas Step 13: カメラ移動のアニメーション。パン/ズームで全タイル基盤
   (Marks) を1つのカメラ変換でまとめて補間 (位置・サイズ)。JSが前フレーム→
-  今回の変換を `setMarks(marks,{camera})` で渡す。構造編集は即時配置
+  今回の変換を `setMarks(marks,{camera})` で渡す。構造編集は即時配置。
+  品質 `animations.marks` (low/medium/high、既定medium) を追加
 - [ ] Phase 5: 実機NixOSデプロイ (DRM/udev/libseatバックエンド追加)
 
 ### 構想：タイル・ワークスペース (Atlas、決定)
@@ -425,7 +429,7 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 | 入力 | ○ | ポインタ座標をsurface原点基準に修正し、光学ズーム時は表示矩形でヒットテスト＋バッファ座標へ逆スケール。ホイール/タッチパッドのスクロール転送 (Ctrl+Alt同時押下時はズーム)。キー自動繰り返し、Caps/Num/AltGr。IME・タッチ/ペン/ジェスチャーは無し |
 | 描画性能 | △ | 変化検出で無変化時は描画スキップ (P2)。要素単位damage・vsyncは未対応、pixmapはCPU生成 |
 | 安定性/防御 | ○ | 非テストコードの `unwrap/expect` 撤廃済。ブリッジは既定 unix socket＋トークン必須 |
-| テスト | ○ | 単体48＋e2e 83 (Atlasタイル/航行/リフロー/カメラアニメ・タイル×窓・idle-notify・キーボード状態・ポインタ座標変換含む)。ただしピクセル検証・入力系e2eゼロ、CI無し |
+| テスト | ○ | 単体49＋e2e 86 (Atlasタイル/航行/リフロー/カメラアニメ・タイル×窓・idle-notify・キーボード状態・ポインタ座標変換含む)。ただしピクセル検証・入力系e2eゼロ、CI無し |
 | 構造 | △ | `NexusState` 125フィールドのゴッドオブジェクト、`main.rs` 3,263行にWM/描画/設定が同居 |
 
 **要約**: 「設計 (作曲) は良いが実運用 (演奏) が未達」。特に**入力**と**描画ループ**が

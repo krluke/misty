@@ -62,6 +62,42 @@ impl Default for ZoomAnim {
     }
 }
 
+/// カメラ移動時のタイル基盤 (Marks) アニメーション品質。
+/// - `Low`: 補間しない (即時配置)
+/// - `Medium`: 目標サイズの角丸テクスチャを縮尺して描く (軽い。既定)
+/// - `High`: 補間サイズの角丸テクスチャを毎フレーム生成する (重いが滑らかで滲まない)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkQuality {
+    Low,
+    Medium,
+    High,
+}
+
+impl MarkQuality {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "low" | "off" | "none" | "false" => Some(MarkQuality::Low),
+            "medium" | "med" | "mid" | "normal" => Some(MarkQuality::Medium),
+            "high" | "quality" => Some(MarkQuality::High),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MarkQuality::Low => "low",
+            MarkQuality::Medium => "medium",
+            MarkQuality::High => "high",
+        }
+    }
+}
+
+impl Default for MarkQuality {
+    fn default() -> Self {
+        MarkQuality::Medium
+    }
+}
+
 /// JS (`Nexus.configure({animations})`) からの設定。省略時は現状維持。
 #[derive(Debug, Clone, Copy)]
 pub struct AnimConfig {
@@ -72,6 +108,8 @@ pub struct AnimConfig {
     pub slide: bool,
     /// 拡大縮小 (サイズ変化) 専用の期間・easing・ON/OFF
     pub zoom: ZoomAnim,
+    /// カメラ移動時のタイル基盤 (Marks) アニメーション品質
+    pub marks: MarkQuality,
 }
 
 impl Default for AnimConfig {
@@ -83,6 +121,7 @@ impl Default for AnimConfig {
             fade: true,
             slide: true,
             zoom: ZoomAnim::default(),
+            marks: MarkQuality::default(),
         }
     }
 }
@@ -99,6 +138,8 @@ pub struct AnimConfigJson {
     #[serde(rename = "reduceMotion")]
     pub reduce_motion: Option<bool>,
     pub zoom: Option<ZoomAnimJson>,
+    /// `animations.marks`: "low" | "medium" | "high"
+    pub marks: Option<String>,
 }
 
 /// `animations.zoom` のJSON形。
@@ -154,6 +195,13 @@ impl AnimConfig {
         }
         if let Some(v) = j.slide {
             self.slide = v;
+        }
+        if let Some(s) = &j.marks {
+            if let Some(q) = MarkQuality::parse(s) {
+                self.marks = q;
+            } else {
+                tracing::warn!("animations.marks: unknown quality '{s}', ignored");
+            }
         }
         // reduceMotionはテーマ由来の非常停止: trueなら全体を無効化する
         if j.reduce_motion == Some(true) {
@@ -568,6 +616,29 @@ mod tests {
         };
         cfg.apply_json(&j);
         assert!(!cfg.enabled);
+    }
+
+    #[test]
+    fn config_json_marks_quality() {
+        use super::{AnimConfig, AnimConfigJson, MarkQuality};
+        assert_eq!(AnimConfig::default().marks, MarkQuality::Medium);
+        let mut cfg = AnimConfig::default();
+        cfg.apply_json(&AnimConfigJson {
+            marks: Some("high".into()),
+            ..Default::default()
+        });
+        assert_eq!(cfg.marks, MarkQuality::High);
+        cfg.apply_json(&AnimConfigJson {
+            marks: Some("LOW".into()),
+            ..Default::default()
+        });
+        assert_eq!(cfg.marks, MarkQuality::Low);
+        // 未知の値は無視して現状維持
+        cfg.apply_json(&AnimConfigJson {
+            marks: Some("bogus".into()),
+            ..Default::default()
+        });
+        assert_eq!(cfg.marks, MarkQuality::Low);
     }
 
     #[test]

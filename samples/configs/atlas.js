@@ -858,6 +858,9 @@
       duration: 220, easing: "cubic-out", fade: true, slide: true,
       // 拡大縮小 (ズーム・リサイズ) 専用。enabled:false で即時切替
       zoom: { enabled: true, duration: 260, easing: "cubic-out" },
+      // カメラ移動時のタイル基盤アニメ品質:
+      //   "low"=即時 / "medium"=拡縮 (軽量) / "high"=毎フレーム生成 (滑らか)
+      marks: "medium",
     },
     // タイル内に窓余白を付け、下のタイル基盤を見せる。名前欄は出さない
     window: { margin: WIN_MARGIN, titlebar: false },

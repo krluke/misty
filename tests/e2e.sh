@@ -545,6 +545,29 @@ sleep 0.5
 a1=$(mark_anim_total)
 if [ -n "$a0" ] && [ "$a1" -gt "$a0" ] 2>/dev/null; then pass "camera anim: marks interpolated on pan ($a0->$a1)"; else fail "camera anim: pan ($a0->$a1)"; fi
 
+echo "== atlas camera anim quality =="
+# marks:low ではパンしても補間しない (mark_anim が増えない)
+mark_anim_quality() {
+    curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("layers",{}).get("mark_anim_quality",""))' 2>/dev/null
+}
+post -d '{"animations":{"marks":"low"}}' "$BASE/api/configure" >/dev/null 2>&1
+sleep 0.3
+ql=$(mark_anim_quality)
+if [ "$ql" = "low" ]; then pass "anim quality: reported low"; else fail "anim quality: reported ($ql)"; fi
+q0=$(mark_anim_total)
+post -d '{"name":"pan-left"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+q1=$(mark_anim_total)
+if [ -n "$q0" ] && [ "$q1" = "$q0" ]; then pass "anim quality low: no interpolation ($q0)"; else fail "anim quality low: interpolated ($q0->$q1)"; fi
+# marks:medium に戻すと再び補間する
+post -d '{"animations":{"marks":"medium"}}' "$BASE/api/configure" >/dev/null 2>&1
+sleep 0.3
+m0=$(mark_anim_total)
+post -d '{"name":"pan-right"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+m1=$(mark_anim_total)
+if [ -n "$m0" ] && [ "$m1" -gt "$m0" ] 2>/dev/null; then pass "anim quality medium: interpolated ($m0->$m1)"; else fail "anim quality medium: pan ($m0->$m1)"; fi
+
 echo "== atlas camera reflow =="
 # 2x2合成タイルがパンで可視部分へ縮み、元のカメラへ戻ると復元する
 post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
