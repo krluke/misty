@@ -870,10 +870,15 @@ impl NexusJs {
                 return disabled;
             }
         };
-        let runtime = deno_core::JsRuntime::new(deno_core::RuntimeOptions {
-            extensions: vec![nexus_ext::init()],
-            ..Default::default()
-        });
+        // deno_coreはアイソレート生成時にtokioコンテキスト有無を記録し、無いと
+        // 遅延タスク (Nexus.sleep等) でpanicする。生成前にリアクタへ入っておく。
+        let runtime = {
+            let _guard = tokio_rt.enter();
+            deno_core::JsRuntime::new(deno_core::RuntimeOptions {
+                extensions: vec![nexus_ext::init()],
+                ..Default::default()
+            })
+        };
         let mut this = Self {
             runtime: Some(runtime),
             tokio_rt: Some(tokio_rt),

@@ -225,7 +225,7 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
 ```bash
 nix develop
 cargo test          # 単体テスト39件 (anim/effects/js/bridge/webui/keybind)
-./tests/e2e.sh      # headless統合テスト53件 (起動・spawn・装飾・メタデータ・close・API・ブリッジ認証・idle-notify・Atlasタイル・ログ検査)
+./tests/e2e.sh      # headless統合テスト71件 (起動・spawn・装飾・メタデータ・close・API・ブリッジ認証・idle-notify・Atlasタイル・ログ検査)
 cargo run
 ```
 
@@ -351,6 +351,10 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
   で窓フォーカスも追従。フォーカスタイルはreflow、非フォーカスは光学ズーム
 - タイル合成の整合性修正: 構造操作を正準サイズ `base` で行い、単一セル表示時に
   縦合成タイルへ横合成してしまう不整合 (重なり/L字) を解消
+- タイル追加の配置修正: 縮小表示では列優先で最初の空きセルを探し、その下方向の
+  連続空きを縦タイル化 (従来は空の列が無いと何も追加されなかった)
+- JS実行時クラッシュ修正: deno_coreアイソレートをtokioリアクタ内で生成し、
+  遅延タスク (`Nexus.sleep` 等) でのabort ("V8 posted a delayed task") を解消
 
 ### Phase 5に向けた拡張ポイント
 
@@ -370,7 +374,7 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 | 入力 | ○ | ポインタ座標をsurface原点基準に修正し、光学ズーム時は表示矩形でヒットテスト＋バッファ座標へ逆スケール。ホイール/タッチパッドのスクロール転送。キー自動繰り返し、Caps/Num/AltGr。IME・タッチ/ペン/ジェスチャーは無し |
 | 描画性能 | △ | 変化検出で無変化時は描画スキップ (P2)。要素単位damage・vsyncは未対応、pixmapはCPU生成 |
 | 安定性/防御 | ○ | 非テストコードの `unwrap/expect` 撤廃済。ブリッジは既定 unix socket＋トークン必須 |
-| テスト | ○ | 単体42＋e2e 68 (Atlasタイル/タイル×窓・idle-notify・キーボード状態・ポインタ座標変換含む)。ただしピクセル検証・入力系e2eゼロ、CI無し |
+| テスト | ○ | 単体42＋e2e 71 (Atlasタイル/タイル×窓・idle-notify・キーボード状態・ポインタ座標変換含む)。ただしピクセル検証・入力系e2eゼロ、CI無し |
 | 構造 | △ | `NexusState` 125フィールドのゴッドオブジェクト、`main.rs` 3,263行にWM/描画/設定が同居 |
 
 **要約**: 「設計 (作曲) は良いが実運用 (演奏) が未達」。特に**入力**と**描画ループ**が

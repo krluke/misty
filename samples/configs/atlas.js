@@ -78,7 +78,9 @@
   };
 
   // 可視グリッドに新しいタイルを1つ追加する。
-  // 単一セル表示: そのセルに1x1。縮小表示: 左端から順に「可視高さいっぱいの縦タイル」。
+  // 単一セル表示: そのセルに1x1。
+  // 縮小表示: 列優先で最初の空きセルを探し、その下方向の連続空きを高さいっぱいの
+  //   縦タイルにする (空の列なら可視高さいっぱい)。空きセルが無ければ追加しない。
   const addTile = () => {
     // 全体表示 (グリッド全体) ではタイルを生成しない
     if (cam.z === 0) return;
@@ -90,8 +92,11 @@
       return;
     }
     for (let c = cam.cx; c < cam.cx + vw(); c++) {
-      if (!overlaps(c, cam.cy, 1, vh())) {
-        tiles.push({ col: c, row: cam.cy, cs: 1, rs: vh(), win: null, base: { cs: 1, rs: vh() } });
+      for (let r = cam.cy; r < cam.cy + vh(); r++) {
+        if (overlaps(c, r, 1, 1)) continue;
+        let rs = 1;
+        while (r + rs < cam.cy + vh() && !overlaps(c, r + rs, 1, 1)) rs++;
+        tiles.push({ col: c, row: r, cs: 1, rs, win: null, base: { cs: 1, rs } });
         sel = tiles.length - 1;
         return;
       }

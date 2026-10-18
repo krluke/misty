@@ -419,6 +419,39 @@ bad=any(m[i]["x"]<m[j]["x"]+m[j]["w"] and m[j]["x"]<m[i]["x"]+m[i]["w"]
 print("overlap" if bad else "ok")' 2>/dev/null)
 if [ "$ovl" = "ok" ]; then pass "tiles: no overlapping tile rects"; else fail "tiles: overlapping tiles ($ovl)"; fi
 
+echo "== atlas add into free cell =="
+# 4x4表示で最初のタイルを左上に置き、その下の空きセルへ追加できること
+post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.7
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+# 単一セル追加のタイルを可視領域の左上へ寄せる (ズームは選択タイル中心に寄るため)
+post -d '{"name":"pan-right"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.4
+post -d '{"name":"pan-down"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.4
+before=$(tcount)
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+after=$(tcount)
+if [ -n "$before" ] && [ "$after" = "$((before + 1))" ]; then pass "add: fills a partial column ($before->$after)"; else fail "add: fills a partial column ($before->$after)"; fi
+below=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c '
+import json,sys
+m=[x for x in json.load(sys.stdin) if x.get("fill")]
+top=min(m, key=lambda z: z["y"])
+print("True" if any(z is not top and z["x"]==top["x"] and z["y"]>top["y"] for z in m) else "False")' 2>/dev/null)
+if [ "$below" = "True" ]; then pass "add: new tile appears below-left"; else fail "add: new tile below-left ($below)"; fi
+# さらに追加しても空きが無くなるまで必ず増える (埋まっている列しか無くても空きセルへ)
+n1=$(tcount)
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+n2=$(tcount)
+if [ -n "$n1" ] && [ "$n2" -gt "$n1" ] 2>/dev/null; then pass "add: another free cell added ($n1->$n2)"; else fail "add: another free cell ($n1->$n2)"; fi
+
 echo "== atlas tile-window =="
 post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.7
