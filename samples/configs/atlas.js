@@ -8,10 +8,11 @@
 //   グリッド内自由配置の体験が始まる
 // - グリッド寸法は画面アスペクト比に従う (COLSxROWS、セルは正方形に近い)
 // - Mキー (Ctrl+Alt+M) でメニュー⇔作業空間を往復する
-// - タイル (作業空間のみ): Enter=追加 / ←→↑↓=フォーカス移動 /
+// - タイル (作業空間のみ): Enter=追加 / Q=削除 / ←→↑↓=フォーカス移動 /
 //   \=長辺分割 / [=縦合成 ]=横合成 / -+ でズーム。WS入場直後は非表示。
 //   全体表示 (Ctrl+Alt+O) 中はEnter無効。ズームでタイルは表示領域に追従
 //   (2x2表示の縦長1x2→単一セルで1x1→縮小で1x2へ復帰)
+//   Qはタイルが無ければ従来どおり最前面の窓を閉じる
 //
 // XKBコード (evdev+8)。T=28 Enter=36 Q=24 M=58 N=57 W=25
 // h/j/k/l=43/44/45/46 -/==20/21 1-4=10-13 [/]=34/35 \=51
@@ -167,6 +168,16 @@
     tiles.splice(i, 1);
     sel = tiles.indexOf(t);
     setBase(t);
+  };
+
+  // フォーカス中タイルを削除する。タイルが無ければ窓を閉じる (従来のQ動作)。
+  const delTile = () => {
+    if (!selTile()) {
+      Nexus.closeActive();
+      return;
+    }
+    tiles.splice(sel, 1);
+    clampSel();
   };
 
   // 指定方向の近いタイルへフォーカス移動 (主軸距離＋直交ずれのペナルティ)
@@ -483,7 +494,8 @@
     { mods: ["ctrl", "alt"], code: 28, action: "spawn:foot" },
     // Enter: タイルを1つ追加 (連続実行しない)
     { mods: ["ctrl", "alt"], code: 36, action: "emit:tile-add", repeat: false },
-    { mods: ["ctrl", "alt"], code: 24, action: "close" },
+    // Q: フォーカス中タイルを削除 (タイルが無ければ窓を閉じる)
+    { mods: ["ctrl", "alt"], code: 24, action: "emit:tile-del", repeat: false },
     { mods: ["ctrl", "alt"], code: 58, action: "emit:menu" },
     { mods: ["ctrl", "alt"], code: 20, action: "emit:zoom-out" },
     { mods: ["ctrl", "alt"], code: 21, action: "emit:zoom-in" },
@@ -625,6 +637,9 @@
       case "tile-add":
         addTile();
         clampSel();
+        break;
+      case "tile-del":
+        delTile();
         break;
       case "tile-left": moveSel(-1, 0); break;
       case "tile-right": moveSel(1, 0); break;

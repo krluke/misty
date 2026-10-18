@@ -368,6 +368,11 @@ sleep 0.6
 rw=$(markw)
 ok=$(python3 -c "print(abs(${rw:-0}-(${ow:-0}/2-2*${wm:-0})) <= 8)" 2>/dev/null)
 if [ "$ok" = "True" ]; then pass "tiles: restored to 1x2 on zoom-out ($rw)"; else fail "tiles: restored to 1x2 ($rw/$ow)"; fi
+# Ctrl+Alt+Q: フォーカスタイルを削除
+post -d '{"name":"tile-del"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+n=$(tcount)
+if [ "$n" = "0" ]; then pass "tiles: delete focused tile (Q)"; else fail "tiles: delete focused tile (got $n)"; fi
 
 echo "== log hygiene =="
 if grep -aE 'panicked|BAD_ALLOC|BAD_SURFACE' "$LOG" >/dev/null 2>&1; then
