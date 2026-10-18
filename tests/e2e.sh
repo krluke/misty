@@ -304,11 +304,12 @@ post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.6
 n=$(tcount)
 if [ "$n" = "2" ]; then pass "tiles: 2 tall tiles side by side"; else fail "tiles: 2 tall tiles (got $n)"; fi
-# 2x2表示なので各タイルは出力の半幅・全高
+# 2x2表示なので各タイルは出力の半幅・全高から窓余白ぶん内側 (窓と同じ形)
 tw=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(m[0].get("w",0) if m else 0)' 2>/dev/null)
 ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("w",0))' 2>/dev/null)
-ok=$(python3 -c "print(abs(${tw:-0}-${ow:-0}/2) <= 8)" 2>/dev/null)
-if [ "$ok" = "True" ]; then pass "tiles: tall tile width = out/2 ($tw/$ow)"; else fail "tiles: tall tile width ($tw/$ow)"; fi
+wm=$(curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("layers",{}).get("window_margin",0))' 2>/dev/null)
+ok=$(python3 -c "print(abs(${tw:-0}-(${ow:-0}/2-2*${wm:-0})) <= 8)" 2>/dev/null)
+if [ "$ok" = "True" ]; then pass "tiles: tall tile width = out/2 - margins ($tw/$ow)"; else fail "tiles: tall tile width ($tw/$ow)"; fi
 # フォーカス中 (右) を分割 → 3タイル
 post -d '{"name":"tile-split"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.6

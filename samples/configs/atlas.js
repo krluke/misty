@@ -20,6 +20,10 @@
   const ROWS = 8;
   // ズーム段。0=グリッド全体、1=1/2、2=1/4、3=単一セル。セルは常に画面一面を埋める
   const ZMAX = 3;
+  // 窓の形。タイル基盤 (空きタイルの塗り・選択枠) も同じ余白・角丸で描き、
+  // 実ウィンドウと見分けが付かないようにする (Rust側 window.margin と一致させる)
+  const WIN_MARGIN = 8;
+  const WIN_RADIUS = 12;
 
   const gridRows = () => ROWS;
 
@@ -352,16 +356,18 @@
       const r0 = Math.max(t.row, cam.cy);
       const r1 = Math.min(t.row + t.rs, cam.cy + vh());
       if (c0 >= c1 || r0 >= r1) return;
-      const x = Math.round((c0 - cam.cx) * cw);
-      const y = Math.round((r0 - cam.cy) * ch);
-      const w = Math.round((c1 - c0) * cw);
-      const h = Math.round((r1 - r0) * ch);
+      // 窓と同じ形にする: 配置矩形を余白ぶん内側へ寄せ、角を窓と同じ半径で丸める
+      const x = Math.round((c0 - cam.cx) * cw) + WIN_MARGIN;
+      const y = Math.round((r0 - cam.cy) * ch) + WIN_MARGIN;
+      const w = Math.round((c1 - c0) * cw) - WIN_MARGIN * 2;
+      const h = Math.round((r1 - r0) * ch) - WIN_MARGIN * 2;
       if (w < 10 || h < 10 || x >= out.w || y >= out.h || x + w <= 0 || y + h <= 0) return;
       const m = {
         x: Math.max(0, x),
         y: Math.max(0, y),
         w: Math.min(w, out.w - Math.max(0, x)),
         h: Math.min(h, out.h - Math.max(0, y)),
+        radius: WIN_RADIUS,
       };
       const covered = Object.entries(spots).some(([id, sp]) => {
         // 非表示 (メニュー等) の窓は無視する
@@ -481,7 +487,9 @@
   await Nexus.configure({
     animations: { duration: 220, easing: "cubic-out", fade: true, slide: true },
     // タイル内に窓余白を付け、下のタイル基盤を見せる。名前欄は出さない
-    window: { margin: 8, titlebar: false },
+    window: { margin: WIN_MARGIN, titlebar: false },
+    // 窓の角丸半径 (タイル基盤もこの値で揃える)
+    effects: { radius: WIN_RADIUS },
   });
 
   const activeSpot = () => {

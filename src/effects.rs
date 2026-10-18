@@ -168,6 +168,7 @@ pub struct EffectsCache {
     borders: HashMap<(i32, i32, i32, i32, u8, u8, u8), TextureBuffer<GlesTexture>>,
     dim: Option<TextureBuffer<GlesTexture>>,
     fills: HashMap<Rgb, TextureBuffer<GlesTexture>>,
+    round_fills: HashMap<(i32, i32, i32, u8, u8, u8), TextureBuffer<GlesTexture>>,
 }
 
 impl EffectsCache {
@@ -248,6 +249,62 @@ impl EffectsCache {
 
     pub fn fill_buffer(&self, color: Rgb) -> Option<&TextureBuffer<GlesTexture>> {
         self.fills.get(&color)
+    }
+
+    /// 角丸塗りテクスチャの準備 (Marks塗り用)。窓と同じ角丸形状でタイルを塗る。
+    /// radius<=0は ensure_fill を使う想定。
+    pub fn ensure_round_fill(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        w: i32,
+        h: i32,
+        radius: i32,
+        color: Rgb,
+    ) {
+        if w < 1 || h < 1 {
+            return;
+        }
+        let (r, g, b) = color;
+        let key = (w, h, radius, r, g, b);
+        if self.round_fills.contains_key(&key) {
+            return;
+        }
+        if self.round_fills.len() > 32 {
+            self.round_fills.clear();
+        }
+        let Some(mut pixmap) = tiny_skia::Pixmap::new(w as u32, h as u32) else {
+            return;
+        };
+        fill_rounded(
+            &mut pixmap,
+            0.0,
+            0.0,
+            w as f32,
+            h as f32,
+            radius.max(0) as f32,
+            (r, g, b, 255),
+        );
+        let Ok(tex) = renderer.import_memory(
+            pixmap.data(),
+            Fourcc::Abgr8888,
+            Size::<i32, BufferCoord>::from((w, h)),
+            false,
+        ) else {
+            return;
+        };
+        let buf = TextureBuffer::from_texture(renderer, tex, 1, Transform::Normal, None);
+        self.round_fills.insert(key, buf);
+    }
+
+    pub fn round_fill_buffer(
+        &self,
+        w: i32,
+        h: i32,
+        radius: i32,
+        color: Rgb,
+    ) -> Option<&TextureBuffer<GlesTexture>> {
+        let (r, g, b) = color;
+        self.round_fills.get(&(w, h, radius, r, g, b))
     }
 
     /// 引き伸ばし用1x1黒テクスチャ。失敗時はNone。

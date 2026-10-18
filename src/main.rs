@@ -261,6 +261,8 @@ struct Mark {
     border: Option<(effects::Rgb, i32)>,
     fill: Option<(effects::Rgb, f32)>,
     name: Option<String>,
+    /// 角丸半径。指定時は塗り・縁を窓と同じ角丸形状にする (未指定は従来=塗り四角/縁8)。
+    radius: Option<i32>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -276,6 +278,8 @@ struct MarkJson {
     #[serde(default)]
     fill_alpha: Option<f32>,
     name: Option<String>,
+    #[serde(default)]
+    radius: Option<i32>,
 }
 
 /// 注釈表をパースする。不正エントリは警告して捨てる (上限32件)。
@@ -326,6 +330,7 @@ fn parse_marks(json: &str) -> Vec<Mark> {
             border,
             fill,
             name,
+            radius: m.radius.map(|v| v.clamp(0, 64)),
         });
     }
     out
@@ -493,8 +498,8 @@ struct NexusState {
     grid_config: GridConfig,
     /// 方眼テクスチャキャッシュ: (w,h,sx,sy,r,g,b,fr,fg,fb,fa8)
     grid_tex: Option<((i32, i32, i32, i32, u8, u8, u8, u8, u8, u8, u8), GlesTexture)>,
-    /// Marks縁テクスチャキャッシュ: (w,h,r,g,b,bw)
-    mark_tex: HashMap<(i32, i32, u8, u8, u8, i32), GlesTexture>,
+    /// Marks縁テクスチャキャッシュ: (w,h,radius,r,g,b,bw)
+    mark_tex: HashMap<(i32, i32, i32, u8, u8, u8, i32), GlesTexture>,
     /// 破棄フェードアウト中 (描画後にunmapする)
     closing: Vec<ClosingWindow>,
     /// toplevel状態変化検出用キャッシュ surface→(maximized,fullscreen)
@@ -622,7 +627,7 @@ impl NexusState {
                     "x": m.x, "y": m.y, "w": m.w, "h": m.h,
                     "border": border, "border_width": border_width,
                     "fill": fill, "fill_alpha": fill_alpha,
-                    "name": m.name,
+                    "name": m.name, "radius": m.radius,
                 })
             })
             .collect()
@@ -2520,12 +2525,26 @@ fn render(
             .as_ref()
             .and_then(|w| w.toplevel().map(|t| t.wl_surface().clone()));
         let mut elements: Vec<NexusRenderElement> = Vec::new();
+        // Marks塗りテクスチャを用意 (要素化より前に必要。初回フレーム取りこぼし防止)
+        for m in &state.marks {
+            if let Some((color, _)) = m.fill {
+                match m.radius.filter(|r| *r > 0) {
+                    Some(r) => state.effects.ensure_round_fill(renderer, m.w, m.h, r, color),
+                    None => state.effects.ensure_fill(renderer, color),
+                }
+            }
+        }
         // Marks塗りは全窓の背後に描く (配置基盤タイル等。窓を覆わない)
         for m in &state.marks {
             let Some((color, alpha)) = m.fill else {
                 continue;
             };
-            let Some(buf) = state.effects.fill_buffer(color) else {
+            // radius指定時は窓と同じ角丸形状で塗る (タイルとウィンドウの形を一致させる)
+            let buf = match m.radius.filter(|r| *r > 0) {
+                Some(r) => state.effects.round_fill_buffer(m.w, m.h, r, color),
+                None => state.effects.fill_buffer(color),
+            };
+            let Some(buf) = buf else {
                 continue;
             };
             let pos = Point::<i32, Physical>::from((m.x, m.y));
@@ -2781,20 +2800,16 @@ fn render(
 
         // Marks縁・方眼テクスチャの準備 (frame生成前にimportを済ませる)
         let mut mark_draws: Vec<(GlesTexture, i32, i32)> = Vec::new();
-        // Marks塗りバッファの準備 (描画は窓ループの後で要素化する)
-        for m in &state.marks {
-            if let Some((color, _)) = m.fill {
-                state.effects.ensure_fill(renderer, color);
-            }
-        }
         for m in &state.marks {
             if let Some(((r, g, b), bw)) = m.border {
-                let key = (m.w, m.h, r, g, b, bw);
+                let radius = m.radius.unwrap_or(8);
+                let key = (m.w, m.h, radius, r, g, b, bw);
                 if !state.mark_tex.contains_key(&key) {
                     if state.mark_tex.len() > 32 {
                         state.mark_tex.clear();
                     }
-                    if let Some(t) = effects::import_border_gl(renderer, m.w, m.h, 8, bw, (r, g, b))
+                    if let Some(t) =
+                        effects::import_border_gl(renderer, m.w, m.h, radius, bw, (r, g, b))
                     {
                         state.mark_tex.insert(key, t);
                     }
@@ -3386,12 +3401,14 @@ mod keybind_tests {
     #[test]
     fn parse_marks_table() {
         let v = super::parse_marks(
-            r##"[{"x":10,"y":20,"w":100,"h":50,"border":"#00ff00","border_width":3,"name":"ws:0"},{"x":0,"y":0,"w":100,"h":100,"fill":"#00cc66","fill_alpha":0.3},{"x":0,"y":0,"w":5,"h":5},{"x":0,"y":0,"w":100,"h":100,"border":"bogus"}]"##,
+            r##"[{"x":10,"y":20,"w":100,"h":50,"border":"#00ff00","border_width":3,"name":"ws:0"},{"x":0,"y":0,"w":100,"h":100,"fill":"#00cc66","fill_alpha":0.3,"radius":12},{"x":0,"y":0,"w":5,"h":5},{"x":0,"y":0,"w":100,"h":100,"border":"bogus"}]"##,
         );
         assert_eq!(v.len(), 2);
         assert_eq!(v[0].name.as_deref(), Some("ws:0"));
         assert_eq!(v[0].border, Some(((0, 255, 0), 3)));
+        assert!(v[0].radius.is_none());
         assert_eq!(v[1].fill, Some(((0, 204, 102), 0.3)));
+        assert_eq!(v[1].radius, Some(12));
         assert!(v[1].name.is_none());
         assert!(super::parse_marks("not json").is_empty());
     }
