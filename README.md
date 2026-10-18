@@ -80,7 +80,6 @@ NEXUS_CONFIG=samples/configs/atlas.js cargo run
 | Ctrl+Alt+1..4 | WS選択・切替 |
 | Ctrl+Alt+-/+ または Ctrl+Alt+スクロール | ズームアウト/イン (全体→1/2→1/3→1/4→単一セル。フォーカスタイル基準) |
 | Ctrl+Alt+O / Ctrl+Alt+G | 単一セル⇔グリッド全体をトグル (2回目で復帰。光学ズームで内容ごと縮小) |
-| Ctrl+Alt+hjkl | カメラパン (作業空間のみ) |
 | Ctrl+Alt+Enter | タイルを1つ追加 (単一セル表示=そのセル、縮小表示=左から縦長タイル。全体表示中は無効) |
 | Ctrl+Alt+Q | フォーカスタイルを削除 (タイルが無ければ最前面の窓を閉じる) |
 | Ctrl+Alt+T | アプリ起動 (作業空間のみ) |
