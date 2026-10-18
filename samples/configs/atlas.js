@@ -8,14 +8,19 @@
 //   グリッド内自由配置の体験が始まる
 // - グリッド寸法は画面アスペクト比に従う (COLSxROWS、セルは正方形に近い)
 // - Mキー (Ctrl+Alt+M) でメニュー⇔作業空間を往復する
-// - タイル (作業空間のみ): Enter=追加 / Q=削除 / ←→↑↓ または h j k l=フォーカス移動 /
+// - タイル (作業空間のみ): Enter=追加 / Q=削除 / ←→↑↓=フォーカス移動 /
 //   \=長辺分割 / [=縦合成 ]=横合成 / -+ または Ctrl+Alt+スクロールでズーム。
 //   WS入場直後は非表示。全体表示 (Ctrl+Alt+O) 中はEnter無効。
 //   ズーム段は 1→2→3→4→8 セル。ズームでタイルは表示領域に追従
 //   (2x2表示の縦長1x2→単一セルで1x1→縮小で1x2へ復帰)
 //   ズームのたびフォーカスタイルを画面中央に表示する。
-//   ←→↑↓ / hjkl はフォーカス移動。カメラはフォーカスタイルへ常に追従する
-//   (カメラだけを動かす操作は無い)。タイルは常にカメラの中心に映る。
+//   ←→↑↓ は無限キャンバス航行: 可視領域内をフォーカス移動し、フォーカスタイルが
+//   押下方向の可視端に接していると、フォーカスは据え置きでビューポートを
+//   (可視セル数−1) だけ押下方向へシフトする。画面外にタイルがあっても端はパン優先。
+//   1x1表示・全体表示は通常移動 (カメラはフォーカスへ追従)。
+//   パンで可視域からはみ出したタイルは可視部分だけの形に自動調整し (合成タイルは
+//   境界で分割相当)、元のカメラへ戻ると元の合成形へ復元する (cameraReflow。既定ON。
+//   Ctrl+Alt+Shift+R でON/OFF、または cameraReflow を false に)
 //   拡大縮小は animations.zoom で時間・easing を設定できる。
 //   Qはタイルが無ければ従来どおり最前面の窓を閉じる
 // - Ctrl+Alt+左ドラッグ: 窓を掴んで離した位置のセルへスナップ (window-drag-drop)
@@ -54,8 +59,9 @@
   let curWs = 0;
   let tiles = workspaces[0].tiles;
   let sel = -1;
-  // カメラはユーザーが自由に動かすものではなく、常にフォーカスタイルを映す。
-  // 「カメラだけを動かす」操作は存在しない (フォーカスを移せばカメラが追従する)。
+  // カメラパンで可視域からはみ出したタイルを可視部分へ自動調整し、元のカメラへ
+  // 戻ると合成前の形へ復元する (ユーザー設定。falseで無効=従来のクリップ表示)
+  let cameraReflow = true;
   // mode: "menu" (センタータイル) | "ws" (作業空間)
   let mode = "menu";
   let menuSel = 0;
@@ -103,12 +109,12 @@
     else if (sel >= tiles.length) sel = tiles.length - 1;
   };
 
-  // 可視グリッドに新しいタイルを1つ追加する (カメラ追従なので追加先は可視域内)。
+  // 可視グリッドに新しいタイルを1つ追加する。
   // 単一セル表示: そのセルに1x1。
   // 縮小表示: 列優先で最初の空きセルを探し、その下方向の連続空きを高さいっぱいの
   //   縦タイルにする (空の列なら可視高さいっぱい)。空きセルが無ければ追加しない。
-  //   ※「カメラだけを動かす」操作が無いため、追加先は常にフォーカス周辺になる。
   const addTile = () => {
+    commitCameraReflow();
     // 全体表示 (グリッド全体) ではタイルを生成しない
     if (cam.z === 0) return;
     if (vw() === 1 && vh() === 1) {
@@ -146,7 +152,64 @@
     for (const t of tiles) fitTile(t);
   };
 
-  // base矩形が (col,row,cs,rs) と重なるか。合成・リサイズの妥当性検査に使う。
+  // ---- カメラ・リフロー (パンで切れたタイルを可視部分へ) ----
+  // パンで可視域からはみ出したタイルは、可視部分だけを残して元の矩形を saved に
+  // 記憶する。元のカメラへ戻り saved 矩形が可視域へ完全に入ると元の形へ復元する。
+  // 構造編集 (追加/分割/合成/削除/リサイズ/ドラッグ/新規窓) は commitCameraReflow で
+  // 記憶を破棄し、その時点の形を正とする。
+  const commitCameraReflow = () => {
+    for (const t of tiles) t.saved = null;
+  };
+  // saved を元の形へ戻す。all=false なら可視域に完全に入るものだけ復元する。
+  const restoreCameraReflow = (all) => {
+    const vc = vw();
+    const vr = vh();
+    for (const t of tiles) {
+      const s = t.saved;
+      if (!s) continue;
+      if (
+        !all &&
+        !(
+          s.col >= cam.cx &&
+          s.col + s.cs <= cam.cx + vc &&
+          s.row >= cam.cy &&
+          s.row + s.rs <= cam.cy + vr
+        )
+      ) {
+        continue;
+      }
+      t.col = s.col;
+      t.row = s.row;
+      t.base = { cs: s.cs, rs: s.rs };
+      t.saved = null;
+      fitTile(t);
+      console.log(`[atlas] camera-reflow restore ${s.col},${s.row} ${s.cs}x${s.rs}`);
+    }
+  };
+  const reflowViewportTiles = () => {
+    if (!cameraReflow) return;
+    restoreCameraReflow(false);
+    for (const t of tiles) {
+      const b = baseOf(t);
+      const c0 = Math.max(t.col, cam.cx);
+      const c1 = Math.min(t.col + b.cs, cam.cx + vw());
+      const r0 = Math.max(t.row, cam.cy);
+      const r1 = Math.min(t.row + b.rs, cam.cy + vh());
+      if (c0 >= c1 || r0 >= r1) continue; // 完全に可視域外 (残す)
+      if (c0 === t.col && r0 === t.row && c1 === t.col + b.cs && r1 === t.row + b.rs) {
+        continue; // 完全に可視 (変更なし)
+      }
+      if (!t.saved) t.saved = { col: t.col, row: t.row, cs: b.cs, rs: b.rs };
+      console.log(`[atlas] camera-reflow clip ${t.col},${t.row} ${b.cs}x${b.rs}`);
+      t.col = c0;
+      t.row = r0;
+      t.base = { cs: c1 - c0, rs: r1 - r0 };
+      fitTile(t);
+    }
+    syncSpots();
+  };
+
+  // base矩形が (col,row,cs,rs) と重なるか。合成の妥当性検査に使う。
   const overlaps = (col, row, cs, rs) =>
     tiles.some((t) => {
       const b = baseOf(t);
@@ -158,6 +221,7 @@
   const splitTile = () => {
     const t = selTile();
     if (!t) return;
+    commitCameraReflow();
     const b = baseOf(t);
     if (b.cs >= b.rs) {
       if (b.cs < 2) return;
@@ -197,6 +261,7 @@
   const mergeTileVert = () => {
     const t = selTile();
     if (!t) return;
+    commitCameraReflow();
     const b = baseOf(t);
     const same = (o) => o !== t && o.col === t.col && baseOf(o).cs === b.cs;
     let i = tiles.findIndex((o) => same(o) && o.row === t.row + b.rs);
@@ -217,6 +282,7 @@
   const mergeTileHoriz = () => {
     const t = selTile();
     if (!t) return;
+    commitCameraReflow();
     const b = baseOf(t);
     const same = (o) => o !== t && o.row === t.row && baseOf(o).rs === b.rs;
     let i = tiles.findIndex((o) => same(o) && o.col === t.col + b.cs);
@@ -281,6 +347,7 @@
   // それも無ければ最寄り空きセルに1x1タイルを作って割り当てる。
   const assignTile = (id) => {
     if (tileOfWin(id)) return;
+    commitCameraReflow();
     const cur = selTile();
     if (cur && cur.win == null) {
       cur.win = id;
@@ -291,7 +358,6 @@
     if (fi >= 0) {
       tiles[fi].win = id;
       sel = fi;
-      followSel();
       syncSpots();
       return;
     }
@@ -300,7 +366,6 @@
       const t = { col: cell.col, row: cell.row, cs: 1, rs: 1, win: id, base: { cs: 1, rs: 1 } };
       tiles.push(t);
       sel = tiles.indexOf(t);
-      followSel();
       syncSpots();
     }
   };
@@ -335,30 +400,66 @@
       Nexus.closeActive();
       return;
     }
+    commitCameraReflow();
     detachWin(t.win);
     tiles.splice(sel, 1);
     clampSel();
     syncSpots();
   };
 
-  // カメラをフォーカスタイルへ追従させる。全体表示 (cam.z=0) はグリッド全体を
-  // 映すので追従しない。フォーカスが無ければ現在の中心を保つ (centerOnSel の仕様)。
-  const followSel = () => {
-    if (cam.z > 0) centerOnSel();
+  // タイルが現在の可視領域 (ビューポート) 内に収まっているか。
+  const tileInView = (t) => {
+    const b = baseOf(t);
+    return (
+      t.col >= cam.cx &&
+      t.col + b.cs <= cam.cx + vw() &&
+      t.row >= cam.cy &&
+      t.row + b.rs <= cam.cy + vh()
+    );
   };
 
-  // 方向キー/hjkl によるフォーカス移動 (カメラ追従モデル)。
-  // フォーカスタイルから押下方向にある最寄りタイルへ sel を移し、カメラを追従させる。
-  // その方向にタイルが無ければ何もしない (カメラだけを動かすことはできない)。
+  // フォーカスタイルが画面外にあるときだけ中央寄せする (端パン導入後の追従用)。
+  const ensureSelVisible = () => {
+    const t = selTile();
+    if (t && !tileInView(t)) centerOnSel();
+  };
+
+  // 方向キーによるフォーカス移動 (無限キャンバス航行モデル)。
+  //  - 通常: 可視領域内の最寄りタイルへフォーカス移動。カメラは動かさない。
+  //  - 端: フォーカスタイルが押下方向の可視端に接しているときは、フォーカスは据え置きで
+  //        ビューポートを (可視セル数−1) だけ押下方向へシフトする。先頭側に1セル分
+  //        (=可視セル数−1) 新たに現れ、末尾側は同数が画面外へ出る。
+  //        画面外にタイルがあっても端では常にパン優先。
+  //  - 1x1表示・全体表示: 常に通常移動 (カメラはフォーカスへ追従)。
   const moveSel = (dx, dy) => {
     const t = selTile();
     if (!t) {
       if (tiles.length) sel = 0;
       focusSel();
-      followSel();
-      return;
+      centerOnSel();
+      return false;
     }
     const b = baseOf(t);
+    const panMode = cam.z > 0 && (vw() > 1 || vh() > 1);
+    const atEdge =
+      dx > 0
+        ? t.col + b.cs >= cam.cx + vw()
+        : dx < 0
+          ? t.col <= cam.cx
+          : dy > 0
+            ? t.row + b.rs >= cam.cy + vh()
+            : t.row <= cam.cy;
+    if (panMode && atEdge) {
+      if (dx > 0) cam.cx += Math.max(1, vw() - b.cs);
+      else if (dx < 0) cam.cx -= Math.max(1, vw() - b.cs);
+      else if (dy > 0) cam.cy += Math.max(1, vh() - b.rs);
+      else cam.cy -= Math.max(1, vh() - b.rs);
+      clampCam();
+      overviewSaved = null;
+      reflow = false;
+      reflowViewportTiles();
+      return true;
+    }
     const tcx = t.col + b.cs / 2;
     const tcy = t.row + b.rs / 2;
     let best = -1;
@@ -381,7 +482,9 @@
     });
     if (best >= 0) sel = best;
     focusSel();
-    followSel();
+    // 通常移動では中央寄せしない。1x1/全体、または目標が画面外のときだけ追従する。
+    if (!panMode || (best >= 0 && !tileInView(tiles[best]))) centerOnSel();
+    return false;
   };
 
   const occupied = (col, row, exceptId) => {
@@ -436,7 +539,7 @@
   };
 
   // reflow=true: 次レイアウトで表示サイズにconfigureし直す (構造変化時)。
-  // false: canvas維持でGPUスケール表示 (ズーム・WS切替=光学ズーム)。
+  // false: canvas維持でGPUスケール表示 (ズーム・パン・WS切替=光学ズーム)。
   let reflow = true;
   const applyWs = (i) => {
     curWs = (i + workspaces.length) % workspaces.length;
@@ -453,8 +556,6 @@
     overviewSaved = null;
     // 保存されたズーム段に合わせて各タイルを表示領域へ収める
     applyTilesFit();
-    // カメラはフォーカスタイルへ追従する (タイルが無ければ保存した中心を保つ)
-    if (sel >= 0) followSel();
     syncSpots();
   };
 
@@ -484,8 +585,6 @@
   let lastGrid = "";
 
   let lastOverlayMode = "";
-  // タイル枚数の変化をログに出す (テスト・デバッグ用。可視域外も含む総数)。
-  let lastTiles = -1;
   // 直近にMarksを登録したときのカメラ。カメラ移動時に前フレーム位置へ戻すための
   // 変換 (affine) を Rust に渡し、全タイルをまとめて補間させる。
   let marksCam = null;
@@ -565,10 +664,6 @@
   // - フォーカス中タイルは青枠で示す
   const updateBar = (out) => {
     Nexus.configure({ overlay: false });
-    if (tiles.length !== lastTiles) {
-      lastTiles = tiles.length;
-      console.log(`[atlas] tiles ${tiles.length}`);
-    }
     // 出力サイズ確定前はMarksに触らない (空表で上書きしない)
     if (out.w < 100 || out.h < 100) return;
     if (tiles.length === 0) {
@@ -648,8 +743,8 @@
         sel = ti;
         saveWs();
       }
-      // ウィンドウフォーカスが移ったタイルへカメラを追従させる
-      followSel();
+      // 画面外のタイルへフォーカスが移った時だけ追従する (通常は動かさない)
+      ensureSelVisible();
     }
     if (mode === "ws") updateOverlay();
   });
@@ -663,7 +758,7 @@
         if (i >= 0 && i < tiles.length) {
           sel = i;
           focusSel();
-          followSel();
+          ensureSelVisible();
           updateOverlay();
           Nexus.relayout();
         }
@@ -730,16 +825,15 @@
     { mods: ["ctrl", "alt"], code: 21, action: "emit:zoom-in" },
     { mods: ["ctrl", "alt"], code: 32, action: "emit:overview" },
     { mods: ["ctrl", "alt"], code: 42, action: "emit:overview" },
-    // hjkl: フォーカス移動 (カメラはフォーカスへ追従。vim風)
-    { mods: ["ctrl", "alt"], code: 43, action: "emit:tile-left" },
-    { mods: ["ctrl", "alt"], code: 44, action: "emit:tile-down" },
-    { mods: ["ctrl", "alt"], code: 45, action: "emit:tile-up" },
-    { mods: ["ctrl", "alt"], code: 46, action: "emit:tile-right" },
+    { mods: ["ctrl", "alt"], code: 43, action: "emit:pan-left" },
+    { mods: ["ctrl", "alt"], code: 44, action: "emit:pan-down" },
+    { mods: ["ctrl", "alt"], code: 45, action: "emit:pan-up" },
+    { mods: ["ctrl", "alt"], code: 46, action: "emit:pan-right" },
     { mods: ["ctrl", "alt", "shift"], code: 46, action: "emit:grow-w" },
     { mods: ["ctrl", "alt", "shift"], code: 43, action: "emit:shrink-w" },
     { mods: ["ctrl", "alt", "shift"], code: 44, action: "emit:grow-h" },
     { mods: ["ctrl", "alt", "shift"], code: 45, action: "emit:shrink-h" },
-    // タイルのフォーカス移動 (矢印。長押しで連続)
+    // タイルのフォーカス移動 (長押しで連続)
     { mods: ["ctrl", "alt"], code: 113, action: "emit:tile-left" },
     { mods: ["ctrl", "alt"], code: 114, action: "emit:tile-right" },
     { mods: ["ctrl", "alt"], code: 111, action: "emit:tile-up" },
@@ -748,6 +842,8 @@
     { mods: ["ctrl", "alt"], code: 51, action: "emit:tile-split", repeat: false },
     { mods: ["ctrl", "alt"], code: 34, action: "emit:tile-merge-v", repeat: false },
     { mods: ["ctrl", "alt"], code: 35, action: "emit:tile-merge-h", repeat: false },
+    // カメラ・リフロー (パンで切れたタイルの可視部分化と復元) のON/OFF
+    { mods: ["ctrl", "alt", "shift"], code: 27, action: "emit:tile-reflow-toggle", repeat: false },
     { mods: ["ctrl", "alt"], code: 10, action: "emit:ws-1" },
     { mods: ["ctrl", "alt"], code: 11, action: "emit:ws-2" },
     { mods: ["ctrl", "alt"], code: 12, action: "emit:ws-3" },
@@ -813,6 +909,7 @@
       return;
     }
     // 作業空間モード
+    let panned = false;
     switch (e.name) {
       case "menu": {
         workspaces[curWs].cx = cam.cx;
@@ -858,7 +955,10 @@
         applyTilesFit();
         reflow = false;
         break;
-      // カメラだけを動かす操作は無い。フォーカス移動でカメラが追従する。
+      case "pan-left": overviewSaved = null; reflow = false; cam.cx--; panned = true; break;
+      case "pan-right": overviewSaved = null; reflow = false; cam.cx++; panned = true; break;
+      case "pan-up": overviewSaved = null; reflow = false; cam.cy--; panned = true; break;
+      case "pan-down": overviewSaved = null; reflow = false; cam.cy++; panned = true; break;
       // ---- タイル編集 ----
       case "tile-add":
         addTile();
@@ -867,10 +967,20 @@
       case "tile-del":
         delTile();
         break;
-      case "tile-left": moveSel(-1, 0); break;
-      case "tile-right": moveSel(1, 0); break;
-      case "tile-up": moveSel(0, -1); break;
-      case "tile-down": moveSel(0, 1); break;
+      case "tile-left": panned = moveSel(-1, 0) || panned; break;
+      case "tile-right": panned = moveSel(1, 0) || panned; break;
+      case "tile-up": panned = moveSel(0, -1) || panned; break;
+      case "tile-down": panned = moveSel(0, 1) || panned; break;
+      case "tile-reflow-toggle": {
+        cameraReflow = !cameraReflow;
+        if (cameraReflow) reflowViewportTiles();
+        else {
+          restoreCameraReflow(true);
+          syncSpots();
+        }
+        console.log(`[atlas] camera-reflow ${cameraReflow ? "on" : "off"}`);
+        break;
+      }
       case "tile-split":
         splitTile();
         clampSel();
@@ -903,6 +1013,7 @@
       }
       case "grow-w": case "shrink-w": case "grow-h": case "shrink-h": {
         reflow = true;
+        commitCameraReflow();
         const t = selTile();
         if (t) {
           const b = baseOf(t);
@@ -926,9 +1037,9 @@
       default:
         return;
     }
-    // カメラは常にフォーカスタイルへ追従する (全体表示では追従しない)
-    followSel();
     clampCam();
+    // パン時: 可視域からはみ出すタイルを可視部分へ (元のカメラで復元)
+    if (panned) reflowViewportTiles();
     // 作業空間のカメラ・タイルを保存する
     workspaces[curWs].cx = cam.cx;
     workspaces[curWs].cy = cam.cy;
@@ -959,6 +1070,7 @@
   Nexus.on("window-drag-drop", (e) => {
     const out = Nexus.output();
     if (!out || out.w < 100 || out.h < 100) return;
+    commitCameraReflow();
     const cw = out.w / vw();
     const ch = out.h / vh();
     const col = Math.max(0, Math.min(COLS - 1, cam.cx + Math.floor(e.x / cw)));
@@ -988,10 +1100,6 @@
       }
     }
     reflow = true;
-    // 落としたタイルを選択し、カメラを追従させる
-    const landed = tileOfWin(e.id);
-    if (landed) sel = tiles.indexOf(landed);
-    followSel();
     syncSpots();
     updateOverlay();
     Nexus.relayout();

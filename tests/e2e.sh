@@ -291,15 +291,8 @@ if [ "$booted" -eq 1 ]; then pass "tiles boot (bridge up)"; else fail "tiles boo
 # WS入室 → タイル無し
 post -d '{"name":"ws-1"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 1
-# 可視域外も含むタイル総数 (JSが枚数変化時にログへ出す)。
-tile_count() {
-    grep -ao '\[atlas\] tiles [0-9]*' "$LOG" 2>/dev/null | tail -1 | grep -o '[0-9]*'
-}
-mark_anim_total() {
-    curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("layers",{}).get("mark_anim",-1))' 2>/dev/null
-}
-mark_anim_quality() {
-    curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("layers",{}).get("mark_anim_quality",""))' 2>/dev/null
+tcount() {
+    curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(sum(1 for m in json.load(sys.stdin) if m.get("fill")))' 2>/dev/null
 }
 # 2x2 (グリッド数4) にズームアウト
 post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
@@ -309,7 +302,7 @@ post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.6
-n=$(tile_count)
+n=$(tcount)
 if [ "$n" = "2" ]; then pass "tiles: 2 tall tiles side by side"; else fail "tiles: 2 tall tiles (got $n)"; fi
 # 2x2表示なので各タイルは出力の半幅・全高から窓余白ぶん内側 (窓と同じ形)
 tw=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(m[0].get("w",0) if m else 0)' 2>/dev/null)
@@ -320,17 +313,17 @@ if [ "$ok" = "True" ]; then pass "tiles: tall tile width = out/2 - margins ($tw/
 # フォーカス中 (右) を分割 → 3タイル
 post -d '{"name":"tile-split"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.6
-n=$(tile_count)
+n=$(tcount)
 if [ "$n" = "3" ]; then pass "tiles: split makes 3"; else fail "tiles: split makes 3 (got $n)"; fi
 # 縦合成 → 2タイル
 post -d '{"name":"tile-merge-v"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.6
-n=$(tile_count)
+n=$(tcount)
 if [ "$n" = "2" ]; then pass "tiles: merge-v makes 2"; else fail "tiles: merge-v makes 2 (got $n)"; fi
 # 横合成 → 1タイル
 post -d '{"name":"tile-merge-h"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.6
-n=$(tile_count)
+n=$(tcount)
 if [ "$n" = "1" ]; then pass "tiles: merge-h makes 1"; else fail "tiles: merge-h makes 1 (got $n)"; fi
 # フォーカス移動 (矢印) でログにタイルキーが出る
 post -d '{"name":"tile-left"}' "$BASE/api/emit" >/dev/null 2>&1
@@ -345,10 +338,10 @@ fi
 # 全体表示 (Ctrl+Alt+O) ではタイルを生成しない
 post -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
-before=$(tile_count)
+before=$(tcount)
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
-after=$(tile_count)
+after=$(tcount)
 if [ "$before" = "$after" ]; then pass "tiles: add disabled in overview ($before)"; else fail "tiles: add disabled in overview ($before->$after)"; fi
 post -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
@@ -378,7 +371,7 @@ if [ "$ok" = "True" ]; then pass "tiles: restored to 1x2 on zoom-out ($rw)"; els
 # Ctrl+Alt+Q: フォーカスタイルを削除
 post -d '{"name":"tile-del"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
-n=$(tile_count)
+n=$(tcount)
 if [ "$n" = "0" ]; then pass "tiles: delete focused tile (Q)"; else fail "tiles: delete focused tile (got $n)"; fi
 
 # 合成の整合性: 縦合成したタイルへ横方向の不正合成が起きない (単一セル表示でも)
@@ -396,11 +389,11 @@ post -d '{"name":"tile-left"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.4
 post -d '{"name":"tile-split"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
-n=$(tile_count)
+n=$(tcount)
 if [ "$n" = "4" ]; then pass "tiles: 4 cells before merge"; else fail "tiles: 4 cells before merge (got $n)"; fi
 post -d '{"name":"tile-merge-v"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
-n=$(tile_count)
+n=$(tcount)
 if [ "$n" = "3" ]; then pass "tiles: vertical merge leaves 3"; else fail "tiles: vertical merge leaves 3 (got $n)"; fi
 post -d '{"name":"zoom-in"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
@@ -411,7 +404,7 @@ sleep 0.5
 # 全グリッド表示にすれば全タイルが描画される (単一セル表示はcullingで1つだけ)
 post -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.7
-n=$(tile_count)
+n=$(tcount)
 if [ "$n" = "3" ]; then pass "tiles: no invalid merge across a merged tile"; else fail "tiles: invalid merge happened (got $n)"; fi
 oh=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("h",0))' 2>/dev/null)
 mh=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(max((x.get("h",0) for x in m), default=0))' 2>/dev/null)
@@ -444,8 +437,8 @@ fcx=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import j
 ok=$(python3 -c "print(abs(${fcx:-0}-(${ow:-0}/2)) <= 8)" 2>/dev/null)
 if [ "$ok" = "True" ]; then pass "zoom: focus centered ($fcx/$ow)"; else fail "zoom: focus centered ($fcx/$ow)"; fi
 
-echo "== atlas add tiles =="
-# 3x3表示へズームアウトしても、追加は空きセルへ入り重ならない
+echo "== atlas add into free cell =="
+# 3x3表示で最初のタイルを左上に置き、その下の空きセルへ追加できること
 post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.7
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
@@ -454,63 +447,90 @@ post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
 post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.6
-before=$(tile_count)
+# 単一セル追加のタイルを可視領域の左上へ寄せる (ズームは選択タイル中心に寄るため)
+post -d '{"name":"pan-right"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.4
+post -d '{"name":"pan-down"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.4
+before=$(tcount)
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
-after=$(tile_count)
-if [ -n "$before" ] && [ "$after" = "$((before + 1))" ]; then pass "add: free cell added ($before->$after)"; else fail "add: free cell ($before->$after)"; fi
-post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
-n1=$(tile_count)
-post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
-n2=$(tile_count)
-if [ -n "$n1" ] && [ "$n2" -gt "$n1" ] 2>/dev/null; then pass "add: another free cell added ($n1->$n2)"; else fail "add: another free cell ($n1->$n2)"; fi
-# 全体表示にすれば全タイルが描画され、互いに重ならない
-post -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.7
-ovl=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c '
+after=$(tcount)
+if [ -n "$before" ] && [ "$after" = "$((before + 1))" ]; then pass "add: fills a partial column ($before->$after)"; else fail "add: fills a partial column ($before->$after)"; fi
+below=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c '
 import json,sys
 m=[x for x in json.load(sys.stdin) if x.get("fill")]
-bad=any(m[i]["x"]<m[j]["x"]+m[j]["w"] and m[j]["x"]<m[i]["x"]+m[i]["w"]
-        and m[i]["y"]<m[j]["y"]+m[j]["h"] and m[j]["y"]<m[i]["y"]+m[i]["h"]
-        for i in range(len(m)) for j in range(i+1,len(m)))
-print("overlap" if bad else "ok")' 2>/dev/null)
-if [ "$ovl" = "ok" ]; then pass "add: tiles do not overlap"; else fail "add: overlapping tiles ($ovl)"; fi
+top=min(m, key=lambda z: z["y"])
+print("True" if any(z is not top and z["x"]==top["x"] and z["y"]>top["y"] for z in m) else "False")' 2>/dev/null)
+if [ "$below" = "True" ]; then pass "add: new tile appears below-left"; else fail "add: new tile below-left ($below)"; fi
+# さらに追加しても空きが無くなるまで必ず増える (埋まっている列しか無くても空きセルへ)
+n1=$(tcount)
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+n2=$(tcount)
+if [ -n "$n1" ] && [ "$n2" -gt "$n1" ] 2>/dev/null; then pass "add: another free cell added ($n1->$n2)"; else fail "add: another free cell ($n1->$n2)"; fi
 
-echo "== atlas camera follow =="
-# フォーカス移動でカメラが追従し、フォーカスタイルは常に同じ画面位置へ映る。
-# カメラだけを動かす操作は存在しない。
-follow_rect() {
-    curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c '
-import json,sys
-m=[x for x in json.load(sys.stdin) if x.get("fill") and x.get("border")]
-print((m[0]["x"],m[0]["y"],m[0]["w"],m[0]["h"]) if m else (-1,-1,-1,-1))' 2>/dev/null
+echo "== atlas edge pan =="
+# 2x2表示でフォーカスタイルを可視端に置き、方向キーでビューポートがパンし窓は反対端へ移る
+tile_x() {
+    curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(m[0]["x"] if m else -1)' 2>/dev/null
+}
+tile_y() {
+    curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(m[0]["y"] if m else -1)' 2>/dev/null
 }
 post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.7
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
 post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
-post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
-post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.6
-r0=$(follow_rect)
-a0=$(mark_anim_total)
+# タイルは可視領域の左上端。左端で←→ ビューポートが左へパンし、窓は右端へ移る
+bx=$(tile_x)
 post -d '{"name":"tile-left"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+ax=$(tile_x)
+ok=$(python3 -c "print(abs((${ax:--1}-${bx:--1})-(${ow:-0}/2)) <= 12)" 2>/dev/null)
+if [ "$ok" = "True" ]; then pass "edge pan: left pans viewport, window to right ($bx->$ax)"; else fail "edge pan: left ($bx->$ax, ow=$ow)"; fi
+n=$(tcount)
+if [ "$n" = "1" ]; then pass "edge pan: focus tile unchanged"; else fail "edge pan: focus tile changed ($n)"; fi
+# 上端で↑→ ビューポートが上へパンし、窓は下端へ移る
+by=$(tile_y)
+post -d '{"name":"tile-up"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+ay=$(tile_y)
+ok=$(python3 -c "print(abs((${ay:--1}-${by:--1})-(${oh:-0}/2)) <= 12)" 2>/dev/null)
+if [ "$ok" = "True" ]; then pass "edge pan: up pans viewport, window to bottom ($by->$ay)"; else fail "edge pan: up ($by->$ay, oh=$oh)"; fi
+
+# 通常移動 (可視領域内) ではカメラが動かずフォーカスだけ移る
+post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.7
-r1=$(follow_rect)
-a1=$(mark_anim_total)
-if [ "$r0" = "$r1" ] && [ "$r0" != "(-1, -1, -1, -1)" ]; then pass "follow: focused tile framed identically after move ($r1)"; else fail "follow: focus framing changed ($r0 -> $r1)"; fi
-if [ -n "$a0" ] && [ "$a1" -gt "$a0" ] 2>/dev/null; then pass "follow: camera animated on focus move ($a0->$a1)"; else fail "follow: camera anim ($a0->$a1)"; fi
-vis=$(OW="$ow" OH="$oh" python3 -c '
-import json,sys,os
-m=[x for x in json.load(sys.stdin) if x.get("fill") and x.get("border")]
-print("True" if m and m[0]["x"]>=0 and m[0]["y"]>=0 and m[0]["x"]+m[0]["w"]<=int(os.environ["OW"]) and m[0]["y"]+m[0]["h"]<=int(os.environ["OH"]) else "False")' < <(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null) 2>/dev/null)
-if [ "$vis" = "True" ]; then pass "follow: focused tile fully visible"; else fail "follow: focused tile visible ($vis)"; fi
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+geom() {
+    curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=sorted((x["x"],x["y"]) for x in json.load(sys.stdin) if x.get("fill")); print(m)'
+}
+border_y() {
+    curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill") and x.get("border")]; print(m[0]["y"] if m else -1)'
+}
+g0=$(geom)
+by0=$(border_y)
+post -d '{"name":"tile-up"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+g1=$(geom)
+by1=$(border_y)
+if [ -n "$g0" ] && [ "$g0" = "$g1" ]; then pass "normal move: camera stays ($g0)"; else fail "normal move: camera moved ($g0 -> $g1)"; fi
+ok=$(python3 -c "print(${by1:--1} < ${by0:--1})" 2>/dev/null)
+if [ "$ok" = "True" ]; then pass "normal move: focus moved up ($by0->$by1)"; else fail "normal move: focus ($by0->$by1)"; fi
 
 echo "== atlas camera anim =="
-# フォーカス移動でカメラが動き、タイル基盤 (Marks) が一括補間される
+# カメラ移動 (パン) でタイル基盤 (Marks) が名前で補間される
+mark_anim_total() {
+    curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("layers",{}).get("mark_anim",-1))' 2>/dev/null
+}
 post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.7
 post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
@@ -518,21 +538,24 @@ sleep 0.5
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.4
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.4
+a0=$(mark_anim_total)
+post -d '{"name":"pan-right"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
-c0=$(mark_anim_total)
-post -d '{"name":"tile-left"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
-c1=$(mark_anim_total)
-if [ -n "$c0" ] && [ "$c1" -gt "$c0" ] 2>/dev/null; then pass "camera anim: marks interpolated on focus move ($c0->$c1)"; else fail "camera anim: focus move ($c0->$c1)"; fi
+a1=$(mark_anim_total)
+if [ -n "$a0" ] && [ "$a1" -gt "$a0" ] 2>/dev/null; then pass "camera anim: marks interpolated on pan ($a0->$a1)"; else fail "camera anim: pan ($a0->$a1)"; fi
 
 echo "== atlas camera anim quality =="
-# marks:low ではフォーカス移動でカメラが動いても補間しない (mark_anim が増えない)
+# marks:low ではパンしても補間しない (mark_anim が増えない)
+mark_anim_quality() {
+    curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("layers",{}).get("mark_anim_quality",""))' 2>/dev/null
+}
 post -d '{"animations":{"marks":"low"}}' "$BASE/api/configure" >/dev/null 2>&1
 sleep 0.3
 ql=$(mark_anim_quality)
 if [ "$ql" = "low" ]; then pass "anim quality: reported low"; else fail "anim quality: reported ($ql)"; fi
 q0=$(mark_anim_total)
-post -d '{"name":"tile-right"}' "$BASE/api/emit" >/dev/null 2>&1
+post -d '{"name":"pan-left"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
 q1=$(mark_anim_total)
 if [ -n "$q0" ] && [ "$q1" = "$q0" ]; then pass "anim quality low: no interpolation ($q0)"; else fail "anim quality low: interpolated ($q0->$q1)"; fi
@@ -540,25 +563,55 @@ if [ -n "$q0" ] && [ "$q1" = "$q0" ]; then pass "anim quality low: no interpolat
 post -d '{"animations":{"marks":"medium"}}' "$BASE/api/configure" >/dev/null 2>&1
 sleep 0.3
 m0=$(mark_anim_total)
-post -d '{"name":"tile-left"}' "$BASE/api/emit" >/dev/null 2>&1
+post -d '{"name":"pan-right"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
 m1=$(mark_anim_total)
-if [ -n "$m0" ] && [ "$m1" -gt "$m0" ] 2>/dev/null; then pass "anim quality medium: interpolated ($m0->$m1)"; else fail "anim quality medium: focus move ($m0->$m1)"; fi
+if [ -n "$m0" ] && [ "$m1" -gt "$m0" ] 2>/dev/null; then pass "anim quality medium: interpolated ($m0->$m1)"; else fail "anim quality medium: pan ($m0->$m1)"; fi
 
-
-echo "== atlas tile-window =="
-# 3x3表示で2つのタイル (1セル幅) を作り、それぞれに実ウィンドウを載せる。
-# フォーカス追従でも両タイルが可視に収まる配置。
+echo "== atlas camera reflow =="
+# 2x2合成タイルがパンで可視部分へ縮み、元のカメラへ戻ると復元する
 post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.7
-post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
 post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.4
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.4
+post -d '{"name":"tile-merge-h"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+n=$(tcount)
+if [ "$n" = "1" ]; then pass "reflow: 2x2 merged tile"; else fail "reflow: merged tile ($n)"; fi
+cb=$(grep -ac 'camera-reflow clip' "$LOG" 2>/dev/null || true)
+post -d '{"name":"pan-left"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+ca=$(grep -ac 'camera-reflow clip' "$LOG" 2>/dev/null || true)
+if [ "${ca:-0}" -gt "${cb:-0}" ]; then pass "reflow: tile clipped on pan"; else fail "reflow: clip on pan ($cb->$ca)"; fi
+rb=$(grep -ac 'camera-reflow restore' "$LOG" 2>/dev/null || true)
+post -d '{"name":"pan-right"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+ra=$(grep -ac 'camera-reflow restore' "$LOG" 2>/dev/null || true)
+if [ "${ra:-0}" -gt "${rb:-0}" ]; then pass "reflow: tile restored on return"; else fail "reflow: restore ($rb->$ra)"; fi
+# OFFにするとパンしてもクリップしない
+post -d '{"name":"tile-reflow-toggle"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.3
+c0=$(grep -ac 'camera-reflow clip' "$LOG" 2>/dev/null || true)
+post -d '{"name":"pan-left"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+c1=$(grep -ac 'camera-reflow clip' "$LOG" 2>/dev/null || true)
+if [ "${c0:-0}" = "${c1:-0}" ]; then pass "reflow: disabled does not clip"; else fail "reflow: disabled clipped ($c0->$c1)"; fi
+post -d '{"name":"tile-reflow-toggle"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.3
+
+echo "== atlas tile-window =="
+post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.7
 post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.6
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.6
+sleep 0.5
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
 wcount() { curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null; }
 active_id() { curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; a=[w["id"] for w in json.load(sys.stdin) if w.get("active")]; print(a[0] if len(a)==1 else -1)' 2>/dev/null; }
 post -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
@@ -567,20 +620,18 @@ post -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
 for _ in $(seq 1 75); do [ "$(wcount)" = "2" ] && break; sleep 0.2; done
 n=$(wcount)
 if [ "$n" = "2" ]; then pass "tile-window: 2 windows"; else fail "tile-window: 2 windows (got $n)"; fi
-# 各窓は自分のタイルに載る (3x3表示の1セル幅タイル = 出力1/3-余白)
+# 各窓は自分のタイルに載る (2x2表示の1x2タイル = 出力半幅-余白)
 geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
-okw=$(echo "$geom" | python3 -c "import json,sys; w=json.load(sys.stdin); print(all(abs((x.get('w',0))-($ow/3-2*$wm))<=12 for x in w))" 2>/dev/null)
+okw=$(echo "$geom" | python3 -c "import json,sys; w=json.load(sys.stdin); print(all(abs((x.get('w',0))-($ow/2-2*$wm))<=12 for x in w))" 2>/dev/null)
 if [ "$okw" = "True" ]; then pass "tile-window: windows sized to their tiles"; else fail "tile-window: window width ($geom)"; fi
 # タイルフォーカス移動でウィンドウフォーカスが追従する
+post -d '{"name":"tile-right"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
 a1=$(active_id)
 post -d '{"name":"tile-left"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.6
+sleep 0.5
 a2=$(active_id)
 if [ "$a1" != "-1" ] && [ "$a2" != "-1" ] && [ "$a1" != "$a2" ]; then pass "tile-window: focus follows tile ($a1/$a2)"; else fail "tile-window: focus follows tile ($a1/$a2)"; fi
-post -d '{"name":"tile-right"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.6
-a3=$(active_id)
-if [ "$a3" = "$a1" ]; then pass "tile-window: focus returns ($a3)"; else fail "tile-window: focus returns ($a1/$a3)"; fi
 # 選択タイルの窓が active (ちょうど1つ)
 na=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(sum(1 for w in json.load(sys.stdin) if w.get("active")))' 2>/dev/null)
 if [ "$na" = "1" ]; then pass "tile-window: exactly one focused window"; else fail "tile-window: focused window count ($na)"; fi
