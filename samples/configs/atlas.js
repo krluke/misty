@@ -9,7 +9,9 @@
 // - グリッド寸法は画面アスペクト比に従う (COLSxROWS、セルは正方形に近い)
 // - Mキー (Ctrl+Alt+M) でメニュー⇔作業空間を往復する
 // - タイル (作業空間のみ): Enter=追加 / ←→↑↓=フォーカス移動 /
-//   \=長辺分割 / [=縦合成 ]=横合成 / -+ でズーム。WS入場直後は非表示
+//   \=長辺分割 / [=縦合成 ]=横合成 / -+ でズーム。WS入場直後は非表示。
+//   全体表示 (Ctrl+Alt+O) 中はEnter無効。ズームでタイルは表示領域に追従
+//   (2x2表示の縦長1x2→単一セルで1x1→縮小で1x2へ復帰)
 //
 // XKBコード (evdev+8)。T=28 Enter=36 Q=24 M=58 N=57 W=25
 // h/j/k/l=43/44/45/46 -/==20/21 1-4=10-13 [/]=34/35 \=51
@@ -74,11 +76,13 @@
   // 可視グリッドに新しいタイルを1つ追加する。
   // 単一セル表示: そのセルに1x1。縮小表示: 左端から順に「可視高さいっぱいの縦タイル」。
   const addTile = () => {
+    // 全体表示 (グリッド全体) ではタイルを生成しない
+    if (cam.z === 0) return;
     if (vw() === 1 && vh() === 1) {
       const dup = tiles.find(
         (t) => t.col === cam.cx && t.row === cam.cy && t.cs === 1 && t.rs === 1,
       );
-      if (!dup) tiles.push({ col: cam.cx, row: cam.cy, cs: 1, rs: 1 });
+      if (!dup) tiles.push({ col: cam.cx, row: cam.cy, cs: 1, rs: 1, base: { cs: 1, rs: 1 } });
       sel = tiles.length - 1;
       return;
     }
@@ -87,10 +91,26 @@
         (t) => t.col === c && t.row === cam.cy && t.cs === 1 && t.rs === vh(),
       );
       if (!exists) {
-        tiles.push({ col: c, row: cam.cy, cs: 1, rs: vh() });
+        const rs = vh();
+        tiles.push({ col: c, row: cam.cy, cs: 1, rs, base: { cs: 1, rs } });
         sel = tiles.length - 1;
         return;
       }
+    }
+  };
+
+  // タイルの「本来の大きさ」baseを現在サイズに合わせる (生成・分割・合成の直後)。
+  const setBase = (t) => {
+    t.base = { cs: t.cs, rs: t.rs };
+  };
+
+  // ズーム・WS切替時: 各タイルを本来の大きさ base を上限に現在の表示領域へ収める。
+  // 2x2表示の縦長タイル(1x2)は単一セル表示で1x1になり、縮小で元の1x2へ戻る。
+  const applyTilesFit = () => {
+    for (const t of tiles) {
+      const b = t.base || (t.base = { cs: t.cs, rs: t.rs });
+      t.cs = Math.min(b.cs, vw());
+      t.rs = Math.min(b.rs, vh());
     }
   };
 
@@ -101,13 +121,19 @@
     if (t.cs >= t.rs) {
       if (t.cs < 2) return;
       const half = t.cs >> 1;
-      tiles.push({ col: t.col + half, row: t.row, cs: t.cs - half, rs: t.rs });
+      const nt = { col: t.col + half, row: t.row, cs: t.cs - half, rs: t.rs };
+      tiles.push(nt);
       t.cs = half;
+      setBase(t);
+      setBase(nt);
     } else {
       if (t.rs < 2) return;
       const half = t.rs >> 1;
-      tiles.push({ col: t.col, row: t.row + half, cs: t.cs, rs: t.rs - half });
+      const nt = { col: t.col, row: t.row + half, cs: t.cs, rs: t.rs - half };
+      tiles.push(nt);
       t.rs = half;
+      setBase(t);
+      setBase(nt);
     }
   };
 
@@ -124,6 +150,7 @@
     t.rs += o.rs;
     tiles.splice(i, 1);
     sel = tiles.indexOf(t);
+    setBase(t);
   };
 
   // 右隣 (無ければ左隣) の同寸タイルと横合成
@@ -139,6 +166,7 @@
     t.cs += o.cs;
     tiles.splice(i, 1);
     sel = tiles.indexOf(t);
+    setBase(t);
   };
 
   // 指定方向の近いタイルへフォーカス移動 (主軸距離＋直交ずれのペナルティ)
@@ -237,6 +265,8 @@
     sel = w.sel ?? -1;
     clampSel();
     overviewSaved = null;
+    // 保存されたズーム段に合わせて各タイルを表示領域へ収める
+    applyTilesFit();
   };
 
   centerCam();
@@ -420,6 +450,7 @@
 
   // 新規WSはグリッド中央の単一セルから始める (タイルは未作成=非表示)
   let overviewSaved = null;
+
   const createWs = () => {
     const n = workspaces.length + 1;
     const ws = {
@@ -547,11 +578,12 @@
       case "zoom-out": {
         overviewSaved = null;
         reflow = false;
-        // フォーカスタイル (無ければ可視中央) を保ったままズームする
+        if (cam.z > 0) cam.z--;
+        // 縮小: 各タイルを本来の大きさへ戻し、フォーカスタイル中心に表示
+        applyTilesFit();
         const t = selTile();
         const fx = t ? t.col + t.cs / 2 : cam.cx + vw() / 2;
         const fy = t ? t.row + t.rs / 2 : cam.cy + vh() / 2;
-        if (cam.z > 0) cam.z--;
         cam.cx = Math.round(fx - vw() / 2);
         cam.cy = Math.round(fy - vh() / 2);
         break;
@@ -559,10 +591,12 @@
       case "zoom-in": {
         overviewSaved = null;
         reflow = false;
+        if (cam.z < ZMAX) cam.z++;
+        // 拡大: 各タイルを表示領域に収める (元サイズはbaseに保持)
+        applyTilesFit();
         const t = selTile();
         const fx = t ? t.col + t.cs / 2 : cam.cx + vw() / 2;
         const fy = t ? t.row + t.rs / 2 : cam.cy + vh() / 2;
-        if (cam.z < ZMAX) cam.z++;
         cam.cx = Math.round(fx - vw() / 2);
         cam.cy = Math.round(fy - vh() / 2);
         break;
@@ -580,6 +614,7 @@
           cam.cy = 0;
           cam.z = 0;
         }
+        applyTilesFit();
         reflow = false;
         break;
       case "pan-left": overviewSaved = null; reflow = false; cam.cx--; break;

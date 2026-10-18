@@ -335,6 +335,40 @@ else
     fail "tiles: arrow focus keys delivered"
 fi
 
+# 全体表示 (Ctrl+Alt+O) ではタイルを生成しない
+post -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+before=$(tcount)
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+after=$(tcount)
+if [ "$before" = "$after" ]; then pass "tiles: add disabled in overview ($before)"; else fail "tiles: add disabled in overview ($before->$after)"; fi
+post -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+# ズームでタイルが表示領域に追従: 2x2表示の縦長(1x2)→単一セル表示で1x1→縮小で1x2へ戻る
+post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+markw() {
+    curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(m[0].get("w",0) if m else 0)' 2>/dev/null
+}
+zw=$(markw)
+ok=$(python3 -c "print(abs(${zw:-0}-(${ow:-0}/2-2*${wm:-0})) <= 8)" 2>/dev/null)
+if [ "$ok" = "True" ]; then pass "tiles: 1x2 at 2x2 view ($zw)"; else fail "tiles: 1x2 at 2x2 view ($zw/$ow)"; fi
+post -d '{"name":"zoom-in"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+sw=$(markw)
+ok=$(python3 -c "print(abs(${sw:-0}-(${ow:-0}-2*${wm:-0})) <= 8)" 2>/dev/null)
+if [ "$ok" = "True" ]; then pass "tiles: shrinks to 1x1 at single cell ($sw)"; else fail "tiles: shrinks to 1x1 ($sw/$ow)"; fi
+post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+rw=$(markw)
+ok=$(python3 -c "print(abs(${rw:-0}-(${ow:-0}/2-2*${wm:-0})) <= 8)" 2>/dev/null)
+if [ "$ok" = "True" ]; then pass "tiles: restored to 1x2 on zoom-out ($rw)"; else fail "tiles: restored to 1x2 ($rw/$ow)"; fi
+
 echo "== log hygiene =="
 if grep -aE 'panicked|BAD_ALLOC|BAD_SURFACE' "$LOG" >/dev/null 2>&1; then
     fail "log hygiene (panic/EGL errors found)"
