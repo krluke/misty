@@ -2753,14 +2753,17 @@ fn render(
             }
             // ディム (非アクティブ窓の前面)
             if state.effects_config.dim_active() && !is_active && gw > 0 && gh > 0 {
-                if let Some(buf) = state.effects.dim_tex(renderer) {
+                // 角丸でクリップするため、1x1伸長ではなく窓と同形の黒塗りを使う
+                let cfg = state.effects_config;
+                state.effects.ensure_round_fill(renderer, gw, gh, cfg.radius, (0, 0, 0));
+                if let Some(buf) = state.effects.round_fill_buffer(gw, gh, cfg.radius, (0, 0, 0)) {
                     elements.push(NexusRenderElement::Cursor(
                         TextureRenderElement::from_texture_buffer(
                             phys.to_f64(),
                             buf,
-                            Some(state.effects_config.dim_strength * alpha),
+                            Some(cfg.dim_strength * alpha),
                             None,
-                            Some((gw, gh).into()),
+                            None,
                             Kind::Unspecified,
                         ),
                     ));
@@ -3026,6 +3029,22 @@ fn render(
             .clear([0.05, 0.06, 0.12, 1.0].into(), &[full])
             .map_err(|e| RenderError::Other(anyhow::anyhow!("clear: {e:?}")))?;
 
+        // 方眼グリッド (背景。Marks・窓より背面に敷く)
+        if let Some((tex, alpha)) = grid_draw {
+            frame
+                .render_texture_at(
+                    &tex,
+                    (0, 0).into(),
+                    1,
+                    scale,
+                    Transform::Normal,
+                    &[full],
+                    &[],
+                    alpha,
+                )
+                .map_err(|e| RenderError::Other(anyhow::anyhow!("grid draw: {e:?}")))?;
+        }
+
         for elem in elements.iter() {
             elem.draw(&mut frame, full)
                 .map_err(|e| RenderError::Other(anyhow::anyhow!("draw: {e:?}")))?;
@@ -3052,21 +3071,8 @@ fn render(
             state.overlay_tex = None;
         }
 
-        // 方眼グリッド (窓の上・オーバーレイの下)
-        if let Some((tex, alpha)) = grid_draw {
-            frame
-                .render_texture_at(
-                    &tex,
-                    (0, 0).into(),
-                    1,
-                    scale,
-                    Transform::Normal,
-                    &[full],
-                    &[],
-                    alpha,
-                )
-                .map_err(|e| RenderError::Other(anyhow::anyhow!("grid draw: {e:?}")))?;
-        }
+        // 方眼グリッド (背景。Marks・窓より前面には出さない)
+        // 上のclear直後に描画するため、ここでは何もしない。
 
         // Marks縁 (注釈。オーバーレイの上・カーソルの下)
         for (tex, x, y) in &mark_draws {

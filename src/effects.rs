@@ -166,7 +166,6 @@ impl EffectsConfig {
 pub struct EffectsCache {
     shadows: HashMap<(i32, i32, i32, u8, u8, u8, i32), TextureBuffer<GlesTexture>>,
     borders: HashMap<(i32, i32, i32, i32, u8, u8, u8), TextureBuffer<GlesTexture>>,
-    dim: Option<TextureBuffer<GlesTexture>>,
     fills: HashMap<Rgb, TextureBuffer<GlesTexture>>,
     round_fills: HashMap<(i32, i32, i32, u8, u8, u8), TextureBuffer<GlesTexture>>,
 }
@@ -305,31 +304,6 @@ impl EffectsCache {
     ) -> Option<&TextureBuffer<GlesTexture>> {
         let (r, g, b) = color;
         self.round_fills.get(&(w, h, radius, r, g, b))
-    }
-
-    /// 引き伸ばし用1x1黒テクスチャ。失敗時はNone。
-    pub fn dim_tex(
-        &mut self,
-        renderer: &mut GlesRenderer,
-    ) -> Option<&TextureBuffer<GlesTexture>> {
-        if self.dim.is_none() {
-            let tex = renderer
-                .import_memory(
-                    &[0, 0, 0, 255],
-                    Fourcc::Abgr8888,
-                    Size::<i32, BufferCoord>::from((1, 1)),
-                    false,
-                )
-                .ok()?;
-            self.dim = Some(TextureBuffer::from_texture(
-                renderer,
-                tex,
-                1,
-                Transform::Normal,
-                None,
-            ));
-        }
-        self.dim.as_ref()
     }
 }
 
