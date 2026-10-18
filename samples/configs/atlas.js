@@ -14,6 +14,8 @@
 //   (2x2表示の縦長1x2→単一セルで1x1→縮小で1x2へ復帰)
 //   Qはタイルが無ければ従来どおり最前面の窓を閉じる
 // - Ctrl+Alt+左ドラッグ: 窓を掴んで離した位置のセルへスナップ (window-drag-drop)
+// - 窓はタイルの「中身」。窓を開くとフォーカスタイル(無ければ最寄り空き)へ割当て、
+//   フォーカス移動・タイルクリックで窓フォーカスも追従する (Tiles↔Windows 統合)
 //
 // XKBコード (evdev+8)。T=28 Enter=36 Q=24 M=58 N=57 W=25
 // h/j/k/l=43/44/45/46 -/==20/21 1-4=10-13 [/]=34/35 \=51
@@ -82,14 +84,14 @@
     if (cam.z === 0) return;
     if (vw() === 1 && vh() === 1) {
       if (!overlaps(cam.cx, cam.cy, 1, 1)) {
-        tiles.push({ col: cam.cx, row: cam.cy, cs: 1, rs: 1, base: { cs: 1, rs: 1 } });
+        tiles.push({ col: cam.cx, row: cam.cy, cs: 1, rs: 1, win: null, base: { cs: 1, rs: 1 } });
       }
       sel = tiles.length - 1;
       return;
     }
     for (let c = cam.cx; c < cam.cx + vw(); c++) {
       if (!overlaps(c, cam.cy, 1, vh())) {
-        tiles.push({ col: c, row: cam.cy, cs: 1, rs: vh(), base: { cs: 1, rs: vh() } });
+        tiles.push({ col: c, row: cam.cy, cs: 1, rs: vh(), win: null, base: { cs: 1, rs: vh() } });
         sel = tiles.length - 1;
         return;
       }
@@ -133,6 +135,7 @@
         row: t.row,
         cs: b.cs - half,
         rs: b.rs,
+        win: null,
         base: { cs: b.cs - half, rs: b.rs },
       };
       tiles.push(nt);
@@ -147,6 +150,7 @@
         row: t.row + half,
         cs: b.cs,
         rs: b.rs - half,
+        win: null,
         base: { cs: b.cs, rs: b.rs - half },
       };
       tiles.push(nt);
@@ -154,6 +158,7 @@
       fitTile(t);
       fitTile(nt);
     }
+    syncSpots();
   };
 
   // 直下 (無ければ直上) の同寸タイルと縦合成。base寸法が一致し隙間なく接する場合のみ。
@@ -166,11 +171,14 @@
     if (i < 0) i = tiles.findIndex((o) => same(o) && o.row + baseOf(o).rs === t.row);
     if (i < 0) return;
     const o = tiles[i];
+    if (t.win != null && o.win != null && t.win !== o.win) return;
+    t.win = t.win != null ? t.win : o.win;
     t.row = Math.min(t.row, o.row);
     b.rs += baseOf(o).rs;
     tiles.splice(i, 1);
     sel = tiles.indexOf(t);
     fitTile(t);
+    syncSpots();
   };
 
   // 右隣 (無ければ左隣) の同寸タイルと横合成。base寸法が一致し隙間なく接する場合のみ。
@@ -183,21 +191,120 @@
     if (i < 0) i = tiles.findIndex((o) => same(o) && o.col + baseOf(o).cs === t.col);
     if (i < 0) return;
     const o = tiles[i];
+    if (t.win != null && o.win != null && t.win !== o.win) return;
+    t.win = t.win != null ? t.win : o.win;
     t.col = Math.min(t.col, o.col);
     b.cs += baseOf(o).cs;
     tiles.splice(i, 1);
     sel = tiles.indexOf(t);
     fitTile(t);
+    syncSpots();
+  };
+
+  // ---- タイル↔窓 統合 (docs/atlas-tile-window.md) ----
+  // 窓は必ずいずれかのタイルに属する。タイル矩形(base)が窓の配置を決める。
+  const tileOfWin = (id) => tiles.find((t) => t.win === id) || null;
+
+  // 窓付きタイルの矩形を窓配置(spots)へ写す。spots は全WS共有のため、
+  // 別WSの窓の spot は保持したままにする (削除は detachWin が担う)。
+  const syncSpots = () => {
+    for (const t of tiles) {
+      if (t.win == null) continue;
+      const b = baseOf(t);
+      spots[t.win] = { col: t.col, row: t.row, cs: b.cs, rs: b.rs };
+    }
+  };
+
+  const nearestFreeTile = (col, row) => {
+    let best = -1;
+    let bestD = 1e9;
+    tiles.forEach((t, i) => {
+      if (t.win != null) return;
+      const d = Math.abs(t.col - col) + Math.abs(t.row - row);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    });
+    return best;
+  };
+
+  const nearestFreeCell = (col, row) => {
+    let best = null;
+    let bestD = 1e9;
+    for (let r = 0; r < gridRows(); r++) {
+      for (let c = 0; c < COLS; c++) {
+        if (overlaps(c, r, 1, 1)) continue;
+        const d = Math.abs(c - col) + Math.abs(r - row);
+        if (d < bestD) {
+          bestD = d;
+          best = { col: c, row: r };
+        }
+      }
+    }
+    return best;
+  };
+
+  // 窓をタイルへ割り当てる。フォーカスタイルが空ならそこ、無ければ最寄り空き、
+  // それも無ければ最寄り空きセルに1x1タイルを作って割り当てる。
+  const assignTile = (id) => {
+    if (tileOfWin(id)) return;
+    const cur = selTile();
+    if (cur && cur.win == null) {
+      cur.win = id;
+      syncSpots();
+      return;
+    }
+    const fi = nearestFreeTile(focusTile.col, focusTile.row);
+    if (fi >= 0) {
+      tiles[fi].win = id;
+      sel = fi;
+      syncSpots();
+      return;
+    }
+    const cell = nearestFreeCell(focusTile.col, focusTile.row);
+    if (cell) {
+      const t = { col: cell.col, row: cell.row, cs: 1, rs: 1, win: id, base: { cs: 1, rs: 1 } };
+      tiles.push(t);
+      sel = tiles.indexOf(t);
+      syncSpots();
+    }
+  };
+
+  const detachWin = (id) => {
+    const t = tileOfWin(id);
+    if (t) t.win = null;
+    delete spots[id];
+  };
+
+  // 選択タイルの窓へキーボードフォーカスを合わせる (空きタイルなら解除)。
+  const focusSel = () => {
+    const t = selTile();
+    if (t && t.win != null) Nexus.focus(t.win);
+    else Nexus.blur();
+  };
+
+  // タイルが他タイルと重なるか (リサイズ時の妥当性検査)。
+  const overlapsTile = (t) => {
+    const b = baseOf(t);
+    return tiles.some((o) => {
+      if (o === t) return false;
+      const ob = baseOf(o);
+      return t.col < o.col + ob.cs && o.col < t.col + b.cs && t.row < o.row + ob.rs && o.row < t.row + b.rs;
+    });
   };
 
   // フォーカス中タイルを削除する。タイルが無ければ窓を閉じる (従来のQ動作)。
   const delTile = () => {
-    if (!selTile()) {
+    const t = selTile();
+    if (!t) {
       Nexus.closeActive();
       return;
     }
+    detachWin(t.win);
     tiles.splice(sel, 1);
     clampSel();
+    syncSpots();
   };
 
   // 指定方向の近いタイルへフォーカス移動 (主軸距離＋直交ずれのペナルティ)
@@ -205,6 +312,7 @@
     const t = selTile();
     if (!t) {
       if (tiles.length) sel = 0;
+      focusSel();
       return;
     }
     const tcx = t.col + t.cs / 2;
@@ -227,6 +335,7 @@
       }
     });
     if (best >= 0) sel = best;
+    focusSel();
   };
 
   const occupied = (col, row, exceptId) => {
@@ -298,6 +407,7 @@
     overviewSaved = null;
     // 保存されたズーム段に合わせて各タイルを表示領域へ収める
     applyTilesFit();
+    syncSpots();
   };
 
   centerCam();
@@ -429,6 +539,7 @@
         w: Math.min(w, out.w - Math.max(0, x)),
         h: Math.min(h, out.h - Math.max(0, y)),
         radius: WIN_RADIUS,
+        name: "tile:" + ti,
       };
       const covered = Object.entries(spots).some(([id, sp]) => {
         // 非表示 (メニュー等) の窓は無視する
@@ -449,18 +560,36 @@
         m.border = "#6ea8ff";
         m.border_width = 3;
       }
-      if (m.fill || m.border) marks.push(m);
+      if (m.fill || m.border || m.name) marks.push(m);
     });
     Nexus.setMarks(marks);
   };
 
-  // フォーカス移動に緑タイルを追従させる
-  Nexus.on("window-focused", () => {
+  // フォーカス窓 ↔ 選択タイル を同期する (フォーカス統合)。
+  Nexus.on("window-focused", (e) => {
+    const ti = tiles.findIndex((t) => t.win === e.id);
+    if (mode === "ws" && ti >= 0 && ti !== sel) {
+      sel = ti;
+      saveWs();
+    }
     if (mode === "ws") updateOverlay();
   });
 
-  // Marksクリック: メニュー行→入室・作成
+  // Marksクリック: メニュー行→入室・作成 / タイル→選択＋窓フォーカス
   Nexus.on("mark", (e) => {
+    if (mode === "ws") {
+      const tm = /^tile:(\d+)$/.exec(e.name || "");
+      if (tm) {
+        const i = Number(tm[1]);
+        if (i >= 0 && i < tiles.length) {
+          sel = i;
+          focusSel();
+          updateOverlay();
+          Nexus.relayout();
+        }
+        return;
+      }
+    }
     const m = /^menu:ws:(\d+)$/.exec(e.name || "");
     if (m) {
       const i = Number(m[1]);
@@ -697,13 +826,23 @@
       }
       case "grow-w": case "shrink-w": case "grow-h": case "shrink-h": {
         reflow = true;
-        const t = activeSpot();
-        if (t && t.sp) {
+        const t = selTile();
+        if (t) {
+          const b = baseOf(t);
           const rows = gridRows();
-          if (e.name === "grow-w") t.sp.cs = Math.min(COLS - t.sp.col, t.sp.cs + 1);
-          if (e.name === "shrink-w") t.sp.cs = Math.max(1, t.sp.cs - 1);
-          if (e.name === "grow-h") t.sp.rs = Math.min(rows - t.sp.row, t.sp.rs + 1);
-          if (e.name === "shrink-h") t.sp.rs = Math.max(1, t.sp.rs - 1);
+          const pc = b.cs;
+          const pr = b.rs;
+          if (e.name === "grow-w") b.cs = Math.min(COLS - t.col, b.cs + 1);
+          if (e.name === "shrink-w") b.cs = Math.max(1, b.cs - 1);
+          if (e.name === "grow-h") b.rs = Math.min(rows - t.row, b.rs + 1);
+          if (e.name === "shrink-h") b.rs = Math.max(1, b.rs - 1);
+          if (overlapsTile(t)) {
+            b.cs = pc;
+            b.rs = pr;
+          } else {
+            fitTile(t);
+            syncSpots();
+          }
         }
         break;
       }
@@ -720,54 +859,57 @@
     Nexus.relayout();
   });
 
+  // 新規窓はタイルへ割り当てる (フォーカスタイル優先、無ければ最寄り空き/新規タイル)。
   Nexus.on("window-opened", (e) => {
-    spots[e.id] = placeFor(e.appId, e.title);
+    assignTile(e.id);
     reflow = true;
     updateOverlay();
   });
 
   Nexus.on("window-closed", (e) => {
-    delete spots[e.id];
+    detachWin(e.id);
     updateOverlay();
   });
 
-  // title/appId確定時: カメラ外の仮置き窓だけ本来のゾーンへ配置し直す。
-  // 可視中の窓は動かさない (確定で画面から消える事故を防ぐ)。
-  Nexus.on("window-updated", (e) => {
-    const sp = spots[e.id];
-    if (!sp || !sp.auto) return;
-    const inView =
-      sp.col >= cam.cx && sp.col < cam.cx + vw() &&
-      sp.row >= cam.cy && sp.row < cam.cy + vh();
-    if (inView) {
-      sp.auto = false;
-      return;
-    }
-    const zone = zoneOf(e.appId, e.title);
-    if (zone === "unknown") return;
-    const [ac, ar] = ZONE_ANCHOR[zone];
-    const next = nearestFree(ac, Math.min(ar, gridRows() - 1));
-    next.auto = false;
-    spots[e.id] = next;
-    // ズーム中はcanvas維持 (光学)、単一セル表示時のみ流動化
-    reflow = vw() === 1 && vh() === 1;
+  // title/appId確定時: タイル所属は変えない (配置はタイルが決める)。
+  Nexus.on("window-updated", () => {
     updateOverlay();
-    Nexus.relayout();
   });
 
-  // Ctrl+Alt+左ドラッグの終了: 離した位置のセルへ窓をスナップする
+  // Ctrl+Alt+左ドラッグの終了: 離した位置のタイルへ窓を移す (占有なら交換)。
   Nexus.on("window-drag-drop", (e) => {
     const out = Nexus.output();
     if (!out || out.w < 100 || out.h < 100) return;
     const cw = out.w / vw();
     const ch = out.h / vh();
-    const sp = spots[e.id] || { cs: 1, rs: 1 };
-    const cs = Math.max(1, Math.min(COLS, sp.cs));
-    const rs = Math.max(1, Math.min(gridRows(), sp.rs));
-    const col = Math.max(0, Math.min(COLS - cs, cam.cx + Math.floor(e.x / cw)));
-    const row = Math.max(0, Math.min(gridRows() - rs, cam.cy + Math.floor(e.y / ch)));
-    spots[e.id] = { col, row, cs, rs };
+    const col = Math.max(0, Math.min(COLS - 1, cam.cx + Math.floor(e.x / cw)));
+    const row = Math.max(0, Math.min(gridRows() - 1, cam.cy + Math.floor(e.y / ch)));
+    const src = tileOfWin(e.id);
+    const dst = tiles.find(
+      (t) =>
+        col >= t.col &&
+        col < t.col + baseOf(t).cs &&
+        row >= t.row &&
+        row < t.row + baseOf(t).rs,
+    );
+    if (dst && dst !== src) {
+      const other = dst.win;
+      dst.win = e.id;
+      if (src) src.win = other;
+    } else if (!dst && !overlaps(col, row, 1, 1)) {
+      const sb = src ? baseOf(src) : null;
+      if (src && sb.cs === 1 && sb.rs === 1) {
+        src.col = col;
+        src.row = row;
+      } else {
+        detachWin(e.id);
+        const t = { col, row, cs: 1, rs: 1, win: e.id, base: { cs: 1, rs: 1 } };
+        tiles.push(t);
+        sel = tiles.indexOf(t);
+      }
+    }
     reflow = true;
+    syncSpots();
     updateOverlay();
     Nexus.relayout();
   });
@@ -783,15 +925,15 @@
     const cw = output.w / vc;
     const ch = output.h / vr;
     // 光学ズーム: ズームアウト中はcanvas=単セル全画面相当を維持し表示だけ縮小。
-    // 構造変化 (reflow) 時と単一セル表示では表示サイズにconfigureし直す。
+    // 構造変化 (reflow) 時・単一セル表示は表示サイズでconfigureする。
     const zoomed = vw() > 1 || vh() > 1;
-    const useBuf = zoomed && !reflow;
     const out = windows.map((w) => {
       let sp = spots[w.id];
       if (!sp) {
-        sp = placeFor(w.appId, w.title);
-        spots[w.id] = sp;
+        assignTile(w.id);
+        sp = spots[w.id];
       }
+      if (!sp) return { id: w.id, x: 0, y: 0, w: 1, h: 1, hidden: true };
       // グリッド外にはみ出す割当は収める
       sp.col = Math.max(0, Math.min(COLS - 1, sp.col));
       sp.row = Math.max(0, Math.min(rows - 1, sp.row));
@@ -801,6 +943,9 @@
         focusTile.col = sp.col;
         focusTile.row = sp.row;
       }
+      // 光学ズーム: ズームアウト中はcanvas=単セル全画面相当を維持し表示だけ縮小。
+      // フォーカスタイルは reflow (読める)。ただし全体表示 (cam.z=0) では全タイル光学。
+      const useBuf = zoomed && !reflow && (!w.active || cam.z === 0);
       const c0 = Math.max(sp.col, cam.cx);
       const c1 = Math.min(sp.col + sp.cs, cam.cx + vc);
       const r0 = Math.max(sp.row, cam.cy);

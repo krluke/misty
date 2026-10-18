@@ -419,6 +419,39 @@ bad=any(m[i]["x"]<m[j]["x"]+m[j]["w"] and m[j]["x"]<m[i]["x"]+m[i]["w"]
 print("overlap" if bad else "ok")' 2>/dev/null)
 if [ "$ovl" = "ok" ]; then pass "tiles: no overlapping tile rects"; else fail "tiles: overlapping tiles ($ovl)"; fi
 
+echo "== atlas tile-window =="
+post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.7
+post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+wcount() { curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null; }
+active_id() { curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; a=[w["id"] for w in json.load(sys.stdin) if w.get("active")]; print(a[0] if len(a)==1 else -1)' 2>/dev/null; }
+post -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
+for _ in $(seq 1 75); do [ "$(wcount)" = "1" ] && break; sleep 0.2; done
+post -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
+for _ in $(seq 1 75); do [ "$(wcount)" = "2" ] && break; sleep 0.2; done
+n=$(wcount)
+if [ "$n" = "2" ]; then pass "tile-window: 2 windows"; else fail "tile-window: 2 windows (got $n)"; fi
+# 各窓は自分のタイルに載る (2x2表示の1x2タイル = 出力半幅-余白)
+geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
+okw=$(echo "$geom" | python3 -c "import json,sys; w=json.load(sys.stdin); print(all(abs((x.get('w',0))-($ow/2-2*$wm))<=12 for x in w))" 2>/dev/null)
+if [ "$okw" = "True" ]; then pass "tile-window: windows sized to their tiles"; else fail "tile-window: window width ($geom)"; fi
+# タイルフォーカス移動でウィンドウフォーカスが追従する
+post -d '{"name":"tile-right"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+a1=$(active_id)
+post -d '{"name":"tile-left"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+a2=$(active_id)
+if [ "$a1" != "-1" ] && [ "$a2" != "-1" ] && [ "$a1" != "$a2" ]; then pass "tile-window: focus follows tile ($a1/$a2)"; else fail "tile-window: focus follows tile ($a1/$a2)"; fi
+# 選択タイルの窓が active (ちょうど1つ)
+na=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(sum(1 for w in json.load(sys.stdin) if w.get("active")))' 2>/dev/null)
+if [ "$na" = "1" ]; then pass "tile-window: exactly one focused window"; else fail "tile-window: focused window count ($na)"; fi
+
 echo "== log hygiene =="
 if grep -aE 'panicked|BAD_ALLOC|BAD_SURFACE' "$LOG" >/dev/null 2>&1; then
     fail "log hygiene (panic/EGL errors found)"

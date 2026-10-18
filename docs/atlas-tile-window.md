@@ -92,8 +92,20 @@ Nexus 本体 (Rust) は「窓ID と配置の適用」だけを担い、**タイ�
 
 ## 7. 段階的実装
 
-1. [設計] 本ドキュメント
-2. Rust: `window-drag-drop` と `Nexus.blur()`
-3. Atlas JS: タイルへの窓割当 + フォーカス統合 + reflow/optical 使い分け
-4. Atlas JS: tile named mark + drag-drop ハンドラ
-5. e2e: 割当・フォーカス往復・drag-dropの検証
+1. [完了] 設計: 本ドキュメント
+2. [完了] Rust: `window-drag-drop` と `Nexus.blur()`
+3. [完了] Atlas JS: タイルへの窓割当 + フォーカス統合 + reflow/optical 使い分け
+   - `Tile.win`、`assignTile`/`syncSpots`/`detachWin`、`window-opened/closed`
+   - `←→↑↓` で `Nexus.focus`/`blur`、`window-focused` で `sel` 同期
+   - フォーカスタイル reflow / それ以外 optical (cam.z=0 は全 optical)
+4. [完了] Atlas JS: tile named mark (`tile:<i>`) + drag-drop ハンドラ
+   - 空きタイルへ移動、占有タイルとは窓を交換、無ければ1x1タイル生成
+5. [完了] e2e: 合成整合・窓割当・フォーカス往復の検証
+
+### 実装上の注意
+- `cs/rs` は表示サイズ (ズームで `applyTilesFit` が上限clamp)、
+  `base.{cs,rs}` が正準サイズ。**構造操作 (分割/合成/リサイズ/重なり判定) は必ず base**
+  で行う (表示サイズで行うと単一セル表示時に不正合成が起きた)。
+- `spots` は窓→矩形の配置キャッシュで全WS共有。窓付きタイルから `syncSpots()` で
+  書き戻す。窓の所属は `Tile.win`、キャッシュ失効は `detachWin` が担う。
+
