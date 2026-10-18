@@ -194,6 +194,116 @@ pub enum TransitionKind {
     Zoom,
 }
 
+/// 画面上の整数矩形 (Marksの位置・サイズ補間用)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RectTransition {
+    from: Rect,
+    to: Rect,
+    start: Instant,
+    duration_ms: u64,
+    easing: Easing,
+}
+
+/// 名前付き矩形 (Marks等) の補間。カメラ移動やズームで動く/サイズが変わる
+/// 注釈を、名前が一致する前回フレームの矩形から滑らかに動かす。
+/// 名前が一致しない (新規) 矩形は補間せず即時配置する。
+#[derive(Debug, Default)]
+pub struct RectAnim {
+    active: HashMap<String, RectTransition>,
+    last: HashMap<String, Rect>,
+    /// これまでに開始した補間の累計 (診断・テスト用)
+    total: u64,
+}
+
+impl RectAnim {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn has_active(&self) -> bool {
+        !self.active.is_empty()
+    }
+
+    /// これまでに開始した補間の累計数。
+    pub fn total(&self) -> u64 {
+        self.total
+    }
+
+    /// 完了した補間を除去する (毎フレーム呼ぶ)。
+    pub fn tick(&mut self, now: Instant) {
+        self.active
+            .retain(|_, t| now.duration_since(t.start).as_millis() < t.duration_ms as u128);
+    }
+
+    /// 現在の補間矩形。補間が無ければNone (呼び出し側は目標矩形を使う)。
+    pub fn sample(&self, name: &str, now: Instant) -> Option<(f64, f64, f64, f64)> {
+        let t = self.active.get(name)?;
+        let elapsed = now.duration_since(t.start).as_millis() as f64;
+        let total = t.duration_ms.max(1) as f64;
+        if elapsed >= total {
+            return Some((t.to.x as f64, t.to.y as f64, t.to.w as f64, t.to.h as f64));
+        }
+        let p = t.easing.apply((elapsed / total) as f32) as f64;
+        let lerp = |a: i32, b: i32| a as f64 + (b - a) as f64 * p;
+        Some((
+            lerp(t.from.x, t.to.x),
+            lerp(t.from.y, t.to.y),
+            lerp(t.from.w, t.to.w),
+            lerp(t.from.h, t.to.h),
+        ))
+    }
+
+    /// 新しい目標集合を登録する。名前一致で前回位置 (進行中なら現在値) から補間を張り直す。
+    /// `animate=false` または無効時は補間せず即時 (active を空にする)。
+    pub fn set(
+        &mut self,
+        targets: &[(String, Rect)],
+        animate: bool,
+        cfg: &AnimConfig,
+        now: Instant,
+    ) {
+        let mut next: HashMap<String, RectTransition> = HashMap::new();
+        if animate && cfg.enabled && cfg.slide && cfg.duration_ms > 0 {
+            for (name, to) in targets {
+                let from = self
+                    .sample(name, now)
+                    .map(|(x, y, w, h)| Rect {
+                        x: x.round() as i32,
+                        y: y.round() as i32,
+                        w: w.round() as i32,
+                        h: h.round() as i32,
+                    })
+                    .or_else(|| self.last.get(name).copied());
+                let Some(from) = from else { continue };
+                if from == *to {
+                    continue;
+                }
+                next.insert(
+                    name.clone(),
+                    RectTransition {
+                        from,
+                        to: *to,
+                        start: now,
+                        duration_ms: cfg.duration_ms,
+                        easing: cfg.easing,
+                    },
+                );
+            }
+        }
+        self.total += next.len() as u64;
+        self.active = next;
+        self.last = targets.iter().cloned().collect();
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Transition {
     from_x: f64,
@@ -408,5 +518,40 @@ mod tests {
         };
         cfg.apply_json(&j);
         assert!(!cfg.enabled);
+    }
+
+    #[test]
+    fn rect_anim_interpolates_named_marks() {
+        use super::{AnimConfig, Rect, RectAnim};
+        let mut m = RectAnim::new();
+        let cfg = AnimConfig::default();
+        let t0 = Instant::now();
+        // 新規は補間せず登録のみ
+        m.set(&[("a".into(), Rect { x: 0, y: 0, w: 10, h: 10 })], true, &cfg, t0);
+        assert!(!m.has_active());
+        // 同サイズで位置が動く → 補間開始
+        m.set(&[("a".into(), Rect { x: 100, y: 0, w: 10, h: 10 })], true, &cfg, t0);
+        assert!(m.has_active());
+        let mid = t0 + Duration::from_millis(cfg.duration_ms / 2);
+        let (x, _, _, _) = m.sample("a", mid).expect("active");
+        assert!(x > 0.0 && x < 100.0, "x={x}");
+        // 名前が無い/一致しない新規は補間対象外 (即時)
+        let end = t0 + Duration::from_millis(cfg.duration_ms + 50);
+        m.tick(end);
+        assert!(!m.has_active());
+        m.set(&[("b".into(), Rect { x: 5, y: 5, w: 5, h: 5 })], true, &cfg, end);
+        assert!(!m.has_active());
+    }
+
+    #[test]
+    fn rect_anim_disabled_is_instant() {
+        use super::{AnimConfig, Rect, RectAnim};
+        let mut m = RectAnim::new();
+        let mut cfg = AnimConfig::default();
+        cfg.slide = false;
+        let t0 = Instant::now();
+        m.set(&[("a".into(), Rect { x: 0, y: 0, w: 10, h: 10 })], true, &cfg, t0);
+        m.set(&[("a".into(), Rect { x: 100, y: 0, w: 10, h: 10 })], true, &cfg, t0);
+        assert!(!m.has_active());
     }
 }

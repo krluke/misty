@@ -118,6 +118,10 @@ NEXUS_CONFIG=samples/configs/atlas.js cargo run
   (無効時は従来どおりはみ出しをクリップ表示)
 - 拡大縮小はアニメーションし、`Nexus.configure({animations:{zoom:{...}}})` で
   時間・easing・ON/OFF を設定できる (既定 240ms / `cubic-out`)
+- **カメラ移動のアニメーション**: パン/ズームに伴いタイル基盤 (Marks) も窓と
+  同じ時間・easingでスライドしサイズも補間される。補間は名前付きMarksのみを
+  対象に、前フレームで同名だった矩形から動かす (新規・消えるものは即時)。
+  `Nexus.configure({animations})` の `enabled`/`duration`/`easing` に従う
 - 意味分区: 端末/ブラウザ/チャット/メディアをゾーンへ自動吸着、未知は可視優先仮置き＋確定時再配置
 - センタータイル: 行確定メニュー (⬢ Nexus＋時刻、WS行＋新規行)。行クリックで入室・作成
 - 方眼グリッドは作業空間のみ薄表示。メニュー中は全窓除外
@@ -241,8 +245,8 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
 
 ```bash
 nix develop
-cargo test          # 単体テスト46件 (anim/effects/js/bridge/webui/keybind)
-./tests/e2e.sh      # headless統合テスト82件 (起動・spawn・装飾・メタデータ・close・API・ブリッジ認証・idle-notify・Atlasタイル/航行/リフロー・ログ検査)
+cargo test          # 単体テスト48件 (anim/effects/js/bridge/webui/keybind)
+./tests/e2e.sh      # headless統合テスト83件 (起動・spawn・装飾・メタデータ・close・API・ブリッジ認証・idle-notify・Atlasタイル/航行/リフロー/カメラアニメ・ログ検査)
 cargo run
 ```
 
@@ -310,6 +314,9 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 - [x] Atlas Step 12: カメラ・リフロー。パンで可視域からはみ出した合成タイルを
   可視部分へ自動調整し、元のカメラへ戻ると元の形へ復元 (`cameraReflow`、既定ON、
   `Ctrl+Alt+Shift+R` で切替)。編集時は記憶を破棄して現在形を正とする
+- [x] Atlas Step 13: カメラ移動のアニメーション。パン/ズームで動くタイル基盤
+  (Marks) を窓と同じ時間・easingでスライドさせ、サイズも補間する
+  (名前付きMarksのみ。前フレームで同名だった矩形から補間)
 - [ ] Phase 5: 実機NixOSデプロイ (DRM/udev/libseatバックエンド追加)
 
 ### 構想：タイル・ワークスペース (Atlas、決定)
@@ -393,6 +400,9 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 - カメラ・リフロー: パンで切れた合成タイルを可視部分だけの形へ自動調整し、元の
   カメラへ戻ると元の合成形へ復元する (`cameraReflow`、既定ON、`Ctrl+Alt+Shift+R`)。
   追加/分割/合成/削除/リサイズ/ドラッグ/新規窓などの編集で記憶を破棄
+- カメラ移動アニメーション: パン/ズームで動くタイル基盤 (Marks) を、窓と同じ
+  時間・easingでスライドさせサイズも補間 (`anim.rs` の `RectAnim`。名前付きMarksを
+  前フレームの同名矩形から補間し、新規/消えるものは即時)
 
 ### Phase 5に向けた拡張ポイント
 
@@ -412,7 +422,7 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 | 入力 | ○ | ポインタ座標をsurface原点基準に修正し、光学ズーム時は表示矩形でヒットテスト＋バッファ座標へ逆スケール。ホイール/タッチパッドのスクロール転送 (Ctrl+Alt同時押下時はズーム)。キー自動繰り返し、Caps/Num/AltGr。IME・タッチ/ペン/ジェスチャーは無し |
 | 描画性能 | △ | 変化検出で無変化時は描画スキップ (P2)。要素単位damage・vsyncは未対応、pixmapはCPU生成 |
 | 安定性/防御 | ○ | 非テストコードの `unwrap/expect` 撤廃済。ブリッジは既定 unix socket＋トークン必須 |
-| テスト | ○ | 単体46＋e2e 82 (Atlasタイル/航行/リフロー・タイル×窓・idle-notify・キーボード状態・ポインタ座標変換含む)。ただしピクセル検証・入力系e2eゼロ、CI無し |
+| テスト | ○ | 単体48＋e2e 83 (Atlasタイル/航行/リフロー/カメラアニメ・タイル×窓・idle-notify・キーボード状態・ポインタ座標変換含む)。ただしピクセル検証・入力系e2eゼロ、CI無し |
 | 構造 | △ | `NexusState` 125フィールドのゴッドオブジェクト、`main.rs` 3,263行にWM/描画/設定が同居 |
 
 **要約**: 「設計 (作曲) は良いが実運用 (演奏) が未達」。特に**入力**と**描画ループ**が

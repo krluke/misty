@@ -486,6 +486,8 @@ struct NexusState {
     /// Phase 4: ウィンドウトランジション管理と設定
     anim: anim::AnimManager,
     anim_config: anim::AnimConfig,
+    /// 名前付きMarks (タイル基盤等) の位置・サイズ補間 (カメラ移動のアニメ)
+    mark_anim: anim::RectAnim,
     /// Phase 4.2: エフェクト設定とテクスチャキャッシュ
     effects: effects::EffectsCache,
     effects_config: effects::EffectsConfig,
@@ -725,6 +727,7 @@ impl NexusState {
             overlay_html_hash: 0,
             anim: anim::AnimManager::new(),
             anim_config: anim::AnimConfig::default(),
+            mark_anim: anim::RectAnim::new(),
             effects: effects::EffectsCache::new(),
             effects_config: effects::EffectsConfig::default(),
             layout_policy: LayoutPolicy::default(),
@@ -2791,6 +2794,27 @@ fn render(
         // Phase 4: 進行中トランジションがあれば補間位置・alphaで描画する
         // Phase 4.2: 各窓の背後にシャドウ、非アクティブ窓の前面にディムを重ねる
         let now = std::time::Instant::now();
+        // 名前付きMarksの補間矩形 (カメラ移動・ズーム時のタイル基盤アニメ)。
+        // 補間中でない/名前なしは目標矩形を使う。
+        let mark_rect: std::collections::HashMap<usize, (i32, i32, i32, i32)> = state
+            .marks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| {
+                let name = m.name.as_deref()?;
+                state.mark_anim.sample(name, now).map(|(x, y, w, h)| {
+                    (
+                        i,
+                        (
+                            x.round() as i32,
+                            y.round() as i32,
+                            w.round() as i32,
+                            h.round() as i32,
+                        ),
+                    )
+                })
+            })
+            .collect();
         let active_surface = state
             .active_window
             .as_ref()
@@ -2806,7 +2830,7 @@ fn render(
             }
         }
         // Marks塗りは全窓の背後に描く (配置基盤タイル等。窓を覆わない)
-        for m in &state.marks {
+        for (i, m) in state.marks.iter().enumerate() {
             let Some((color, alpha)) = m.fill else {
                 continue;
             };
@@ -2818,14 +2842,17 @@ fn render(
             let Some(buf) = buf else {
                 continue;
             };
-            let pos = Point::<i32, Physical>::from((m.x, m.y));
+            // 補間中は補間矩形で位置・サイズを描く (カメラ移動のアニメ)
+            let (mx, my, mw, mh) = mark_rect.get(&i).copied().unwrap_or((m.x, m.y, m.w, m.h));
+            let (mw, mh) = (mw.max(1), mh.max(1));
+            let pos = Point::<i32, Physical>::from((mx, my));
             elements.push(NexusRenderElement::Cursor(
                 TextureRenderElement::from_texture_buffer(
                     pos.to_f64(),
                     buf,
                     Some(alpha),
                     None,
-                    Some((m.w, m.h).into()),
+                    Some((mw, mh).into()),
                     Kind::Unspecified,
                 ),
             ));
@@ -3079,22 +3106,26 @@ fn render(
 
         // Marks縁・方眼テクスチャの準備 (frame生成前にimportを済ませる)
         let mut mark_draws: Vec<(GlesTexture, i32, i32)> = Vec::new();
-        for m in &state.marks {
+        for (i, m) in state.marks.iter().enumerate() {
             if let Some(((r, g, b), bw)) = m.border {
                 let radius = m.radius.unwrap_or(8);
-                let key = (m.w, m.h, radius, r, g, b, bw);
+                // 補間中は補間矩形で縁も位置・サイズを合わせる (タイル基盤のアニメ)
+                let (mx, my, mw, mh) =
+                    mark_rect.get(&i).copied().unwrap_or((m.x, m.y, m.w, m.h));
+                let (mw, mh) = (mw.max(bw * 2 + 2), mh.max(bw * 2 + 2));
+                let key = (mw, mh, radius, r, g, b, bw);
                 if !state.mark_tex.contains_key(&key) {
                     if state.mark_tex.len() > 32 {
                         state.mark_tex.clear();
                     }
                     if let Some(t) =
-                        effects::import_border_gl(renderer, m.w, m.h, radius, bw, (r, g, b))
+                        effects::import_border_gl(renderer, mw, mh, radius, bw, (r, g, b))
                     {
                         state.mark_tex.insert(key, t);
                     }
                 }
                 if let Some(t) = state.mark_tex.get(&key) {
-                    mark_draws.push((t.clone(), m.x - bw, m.y - bw));
+                    mark_draws.push((t.clone(), mx - bw, my - bw));
                 }
             }
         }
@@ -3169,6 +3200,7 @@ fn render(
                     "marks": state.marks.len(),
                     "shadows": state.effects_config.shadows,
                     "border": state.effects_config.border_active(),
+                    "mark_anim": state.mark_anim.total(),
                 },
                 "marks": state.marks_debug(),
             });
@@ -3543,7 +3575,28 @@ fn main() -> anyhow::Result<()> {
                         state.layout_dirty = true;
                     }
                     js::JsRequest::Marks(json) => {
-                        state.marks = parse_marks(&json);
+                        let new_marks = parse_marks(&json);
+                        // 名前付きMarks (タイル基盤等) を前回位置から補間する。
+                        // 名前が一致するものだけ動かし、新規/消えるものは即時
+                        // (構造編集でインデックスがずれても存在する名前は補間される)。
+                        let targets: Vec<(String, anim::Rect)> = new_marks
+                            .iter()
+                            .filter_map(|m| {
+                                m.name.as_ref().map(|n| {
+                                    (
+                                        n.clone(),
+                                        anim::Rect { x: m.x, y: m.y, w: m.w, h: m.h },
+                                    )
+                                })
+                            })
+                            .collect();
+                        state.mark_anim.set(
+                            &targets,
+                            true,
+                            &state.anim_config,
+                            std::time::Instant::now(),
+                        );
+                        state.marks = new_marks;
                         js::set_marks_snapshot(
                             serde_json::to_string(&state.marks_debug()).unwrap_or_else(|_| "[]".into()),
                         );
@@ -3566,7 +3619,9 @@ fn main() -> anyhow::Result<()> {
         // 変化検出はcommit数・ポインタ位置・ウィンドウ数・明示dirtyフラグ。
         // アニメ/フェード/長押しrepeat中は時間依存で毎フレーム描画する。
         let windows_now = state.space.elements().count();
+        state.mark_anim.tick(std::time::Instant::now());
         let time_busy = state.anim.has_active()
+            || state.mark_anim.has_active()
             || !state.closing.is_empty()
             || state.held_hotkey.is_some();
         let needs_redraw = state.redraw_dirty

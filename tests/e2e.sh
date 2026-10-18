@@ -526,6 +526,25 @@ if [ -n "$g0" ] && [ "$g0" = "$g1" ]; then pass "normal move: camera stays ($g0)
 ok=$(python3 -c "print(${by1:--1} < ${by0:--1})" 2>/dev/null)
 if [ "$ok" = "True" ]; then pass "normal move: focus moved up ($by0->$by1)"; else fail "normal move: focus ($by0->$by1)"; fi
 
+echo "== atlas camera anim =="
+# カメラ移動 (パン) でタイル基盤 (Marks) が名前で補間される
+mark_anim_total() {
+    curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("layers",{}).get("mark_anim",-1))' 2>/dev/null
+}
+post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.7
+post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.4
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.4
+a0=$(mark_anim_total)
+post -d '{"name":"pan-right"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+a1=$(mark_anim_total)
+if [ -n "$a0" ] && [ "$a1" -gt "$a0" ] 2>/dev/null; then pass "camera anim: marks interpolated on pan ($a0->$a1)"; else fail "camera anim: pan ($a0->$a1)"; fi
+
 echo "== atlas camera reflow =="
 # 2x2合成タイルがパンで可視部分へ縮み、元のカメラへ戻ると復元する
 post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
