@@ -76,6 +76,7 @@ use smithay::{
         foreign_toplevel_list::{ForeignToplevelHandle, ForeignToplevelListHandler, ForeignToplevelListState},
         fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState},
         idle_inhibit::{IdleInhibitHandler, IdleInhibitManagerState},
+        idle_notify::{IdleNotifierHandler, IdleNotifierState},
         output::{OutputHandler, OutputManagerState},
         presentation::{PresentationFeedbackCachedState, PresentationState, Refresh},
         relative_pointer::RelativePointerManagerState,
@@ -402,7 +403,9 @@ struct NexusState {
     relative_pointer_state: RelativePointerManagerState,
     #[allow(dead_code)]
     idle_inhibit_state: IdleInhibitManagerState,
-    /// idle-inhibit中のsurface (自らはアイドルしないが追跡は正確に行う)
+    /// ext-idle-notify: idle-inhibit を反映してクライアントへ idle/resumed を通知
+    idle_notifier_state: IdleNotifierState<Self>,
+    /// idle-inhibit中のsurface
     inhibitors: std::collections::HashSet<WlSurface>,
     #[allow(dead_code)]
     content_type_state: ContentTypeState,
@@ -634,6 +637,9 @@ impl NexusState {
         };
         let pointer = seat.add_pointer();
 
+        let idle_notifier_state =
+            IdleNotifierState::new(&display_handle, loop_handle.clone());
+
         Self {
             display_handle: display_handle.clone(),
             space: Space::default(),
@@ -660,6 +666,7 @@ impl NexusState {
             presentation_seq: 0,
             relative_pointer_state: RelativePointerManagerState::new::<Self>(&display_handle),
             idle_inhibit_state: IdleInhibitManagerState::new::<Self>(&display_handle),
+            idle_notifier_state,
             inhibitors: std::collections::HashSet::new(),
             content_type_state: ContentTypeState::new::<Self>(&display_handle),
             cursor_shape_state: CursorShapeManagerState::new::<Self>(&display_handle),
@@ -1025,9 +1032,18 @@ impl IdleInhibitHandler for NexusState {
     fn inhibit(&mut self, surface: WlSurface) {
         tracing::info!("idle inhibited by a surface");
         self.inhibitors.insert(surface);
+        let inhibited = !self.inhibitors.is_empty();
+        self.idle_notifier_state.set_is_inhibited(inhibited);
     }
     fn uninhibit(&mut self, surface: WlSurface) {
         self.inhibitors.remove(&surface);
+        let inhibited = !self.inhibitors.is_empty();
+        self.idle_notifier_state.set_is_inhibited(inhibited);
+    }
+}
+impl IdleNotifierHandler for NexusState {
+    fn idle_notifier_state(&mut self) -> &mut IdleNotifierState<Self> {
+        &mut self.idle_notifier_state
     }
 }
 impl XdgToplevelIconHandler for NexusState {}
@@ -1113,6 +1129,7 @@ use smithay::{
     delegate_xdg_dialog, delegate_xdg_shell, delegate_xdg_system_bell, delegate_xdg_toplevel_icon,
     delegate_xdg_decoration,
     delegate_cursor_shape, delegate_relative_pointer, delegate_content_type, delegate_idle_inhibit,
+    delegate_idle_notify,
     delegate_presentation,
 };
 delegate_compositor!(NexusState);
@@ -1134,6 +1151,7 @@ delegate_xdg_dialog!(NexusState);
 delegate_presentation!(NexusState);
 delegate_relative_pointer!(NexusState);
 delegate_idle_inhibit!(NexusState);
+delegate_idle_notify!(NexusState);
 delegate_content_type!(NexusState);
 delegate_alpha_modifier!(NexusState);
 delegate_commit_timing!(NexusState);
@@ -2116,7 +2134,11 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
             state.layout_dirty = true;
             state.overlay_dirty = true;
         }
-        WinitEvent::Input(event) => match event {
+        WinitEvent::Input(event) => {
+            // あらゆる入力で idle タイマーをリセット (ext-idle-notify)
+            let seat = state.seat.clone();
+            state.idle_notifier_state.notify_activity(&seat);
+            match event {
             InputEvent::Keyboard { event, .. } => {
                 // winitのscancodeはevdev値、smithayが+8してXKBコードになる。
                 // よってここではXKBコード (= evdev + 8) で比較する。
@@ -2283,7 +2305,8 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
             }
             // Phase 1ではスクロール/ジェスチャーは無視
             _ => {}
-        },
+            }
+        }
         _ => {}
     }
 }

@@ -219,7 +219,7 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
 ```bash
 nix develop
 cargo test          # 単体テスト37件 (anim/effects/js/bridge/webui/keybind)
-./tests/e2e.sh      # headless統合テスト50件 (起動・spawn・装飾・メタデータ・close・API・ブリッジ認証・Atlasタイル・ログ検査)
+./tests/e2e.sh      # headless統合テスト51件 (起動・spawn・装飾・メタデータ・close・API・ブリッジ認証・idle-notify・Atlasタイル・ログ検査)
 cargo run
 ```
 
@@ -227,7 +227,7 @@ cargo run
 # プロトコル側の検証
 WAYLAND_DISPLAY=wayland-nexus-0 wayland-info
 # wl_compositor / xdg_wm_base / wl_shm / wl_seat(nexus-seat-0) /
-# wl_output(nexus-winit-0) / wl_data_device_manager が出ればOK (26グローバル)
+# wl_output(nexus-winit-0) / wl_data_device_manager が出ればOK (27グローバル)
 
 # 実クライアントの検証
 WAYLAND_DISPLAY=wayland-nexus-0 foot
@@ -331,7 +331,7 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 | 入力 | ○ | キー自動繰り返し対応済 (自前合成)。Caps/Numロック・IME・タッチ/ペン/ジェスチャーは無し |
 | 描画性能 | ✕ | damage無しの毎フレーム全面再描画、vsync無しの固定pacing、pixmapをCPU生成→GPU転送 |
 | 安定性/防御 | ○ | 非テストコードの `unwrap/expect` 撤廃済。ブリッジは既定 unix socket＋トークン必須 |
-| テスト | ○ | 単体37＋e2e 50 (Atlasタイル含む)。ただしピクセル検証・入力系ゼロ、CI無し |
+| テスト | ○ | 単体37＋e2e 51 (Atlasタイル・idle-notify含む)。ただしピクセル検証・入力系ゼロ、CI無し |
 | 構造 | △ | `NexusState` 125フィールドのゴッドオブジェクト、`main.rs` 3,263行にWM/描画/設定が同居 |
 
 **要約**: 「設計 (作曲) は良いが実運用 (演奏) が未達」。特に**入力**と**描画ループ**が
@@ -355,17 +355,17 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 
 ### P1: 本物のデスクトップ環境化 (1〜2ヶ月)
 
-| # | タスク |
-|---|---|
-| P1-1 | text-input-v3 + input-method 実装 (日本語IME必須) |
-| P1-2 | 日本語フォント/合成テキストの再描画経路 |
-| P1-3 | フォーカス管理 (focus_follows_mouse、窓巡回、raise_on_click) |
-| P1-4 | WS毎の窓集合・復元 (現状WS切替はカメラ移動のみ) |
-| P1-5 | フロート窓 (自由移動・最小化・常に前面) |
-| P1-6 | CapsLock/NumLock/AltGr のキーボード状態管理 |
-| P1-7 | アイドル/画面消灯防止 (`inhibitors` が書かれるだけで未使用) |
-| P1-8 | かな/英数切替などのキーsymbol反映 |
-| P1-9 | xdg_popup 位置解決の完全化 |
+| # | タスク | 状態 |
+|---|---|---|
+| P1-1 | text-input-v3 + input-method 実装 (日本語IME必須) | |
+| P1-2 | 日本語フォント/合成テキストの再描画経路 | |
+| P1-3 | フォーカス管理 (focus_follows_mouse、窓巡回、raise_on_click) | |
+| P1-4 | WS毎の窓集合・復元 (現状WS切替はカメラ移動のみ) | |
+| P1-5 | フロート窓 (自由移動・最小化・常に前面) | |
+| P1-6 | CapsLock/NumLock/AltGr のキーボード状態管理 | |
+| P1-7 | アイドル/画面消灯防止 (`inhibitors` が書かれるだけで未使用) | 完了 |
+| P1-8 | かな/英数切替などのキーsymbol反映 | |
+| P1-9 | xdg_popup 位置解決の完全化 | |
 
 ### P2: 描画性能・体験 (1〜2ヶ月、P0-5と同時進行)
 

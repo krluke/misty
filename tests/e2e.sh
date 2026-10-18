@@ -89,6 +89,17 @@ else
     echo "SKIP: wayland-info not installed"
 fi
 
+echo "== idle-notify global =="
+if command -v wayland-info >/dev/null 2>&1; then
+    if WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null | grep -q 'ext_idle_notifier_v1'; then
+        pass "ext_idle_notifier_v1 advertised"
+    else
+        fail "ext_idle_notifier_v1 advertised"
+    fi
+else
+    echo "SKIP: wayland-info not installed"
+fi
+
 echo "== spawn round-trip =="
 post \
     -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
