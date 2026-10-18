@@ -945,6 +945,7 @@ impl XdgShellHandler for NexusState {
         } else {
             0
         };
+        let mut lost_active = false;
         for w in gone {
             let was_active = self.active_window.as_ref() == Some(&w);
             if fade_ms > 0 {
@@ -961,21 +962,28 @@ impl XdgShellHandler for NexusState {
             }
             if was_active {
                 self.active_window = None;
-                // 次の可視窓へフォーカスを移す
-                let next = self
-                    .space
-                    .elements()
-                    .cloned()
-                    .find(|cand| {
-                        cand.toplevel().map(|t| !self.is_closing(t.wl_surface())).unwrap_or(false)
-                    });
-                if let Some(next) = next {
+                lost_active = true;
+            }
+        }
+        // 閉じた窓がアクティブだった場合、最前面の残存窓へフォーカスを移す
+        if lost_active {
+            let next = self
+                .space
+                .elements()
+                .rev()
+                .cloned()
+                .find(|cand| {
+                    cand.toplevel()
+                        .map(|t| !self.is_closing(t.wl_surface()))
+                        .unwrap_or(false)
+                });
+            match next {
+                Some(next) => {
                     let surf = next.toplevel().map(|t| t.wl_surface().clone());
                     activate_window(self, &next);
                     set_keyboard_focus(self, surf);
-                } else {
-                    set_keyboard_focus(self, None);
                 }
+                None => set_keyboard_focus(self, None),
             }
         }
         self.layout_dirty = true;
@@ -1287,6 +1295,20 @@ fn activate_window(state: &mut NexusState, window: &Window) {
     }
     state.space.raise_element(window, true);
     state.active_window = Some(window.clone());
+}
+
+/// 全ウィンドウを非アクティブ化し、キーボードフォーカスを外す (背景クリック時)。
+/// `active_window` と実際のフォーカス・Activated状態の乖離を防ぐ。
+fn deactivate_all(state: &mut NexusState) {
+    for other in state.space.elements().cloned().collect::<Vec<_>>() {
+        if other.set_activated(false) {
+            if let Some(tl) = other.toplevel() {
+                tl.send_configure();
+            }
+        }
+    }
+    state.active_window = None;
+    set_keyboard_focus(state, None);
 }
 
 /// toplevelの最大化/フルスクリーン状態を読む (コミット済み)。
@@ -1634,11 +1656,20 @@ fn apply_placements(
         }
         let loc = Point::<i32, Logical>::from((x, y));
         let is_new = !state.window_sizes.contains_key(&surface);
-        let from = state
-            .space
-            .element_location(&win)
-            .map(|l| (l.x, l.y))
-            .unwrap_or((x, y));
+        let from = if is_new {
+            // 新規窓は仮配置(100,100)ではなく画面中心から現れる
+            let (cx, cy) = active_output(state)
+                .and_then(|o| state.space.output_geometry(&o))
+                .map(|g| (g.loc.x + g.size.w / 2, g.loc.y + g.size.h / 2))
+                .unwrap_or((x, y));
+            (cx - dw / 2, cy - dh / 2)
+        } else {
+            state
+                .space
+                .element_location(&win)
+                .map(|l| (l.x, l.y))
+                .unwrap_or((x, y))
+        };
         if state.space.element_location(&win) != Some(loc) {
             state.space.map_element(win.clone(), loc, false);
         }
@@ -2423,8 +2454,8 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                             set_keyboard_focus(state, surface);
                         }
                         None => {
-                            // 背景クリック: キーボードフォーカスを外す
-                            set_keyboard_focus(state, None);
+                            // 背景クリック: 全窓を非アクティブ化しフォーカスを外す
+                            deactivate_all(state);
                         }
                     }
                 }
