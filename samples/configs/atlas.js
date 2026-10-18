@@ -585,6 +585,9 @@
   let lastGrid = "";
 
   let lastOverlayMode = "";
+  // 直近にMarksを登録したときのカメラ。カメラ移動時に前フレーム位置へ戻すための
+  // 変換 (affine) を Rust に渡し、全タイルをまとめて補間させる。
+  let marksCam = null;
   const updateOverlay = () => {
     const out = Nexus.output();
     // モード切替時のみオーバーレイON/OFFを切り替える (作業空間では非表示)
@@ -652,6 +655,7 @@
       border: "#9fe6a0", border_width: 2, name: "menu:new",
     });
     Nexus.setMarks(marks);
+    marksCam = null;
   };
 
   // 作業空間ではバー非表示。タイル基盤を描く。
@@ -664,6 +668,7 @@
     if (out.w < 100 || out.h < 100) return;
     if (tiles.length === 0) {
       Nexus.setMarks([]);
+      marksCam = null;
       return;
     }
     const wins = Nexus.windows();
@@ -711,7 +716,23 @@
       }
       if (m.fill || m.border || m.name) marks.push(m);
     });
-    Nexus.setMarks(marks);
+    // 前回Marks登録時からのカメラ変化をアフィン変換にして渡す (全タイル一括補間)。
+    // 単位変換 (移動なし) やカメラ未確定のときは渡さずスナップさせる。
+    let camera = null;
+    if (marksCam && marksCam.ow === out.w && marksCam.oh === out.h) {
+      const sx = cw / (marksCam.ow / marksCam.vw);
+      const sy = ch / (marksCam.oh / marksCam.vh);
+      camera = {
+        sx,
+        sy,
+        tx: (marksCam.cx - cam.cx) * cw + WIN_MARGIN * (1 - sx),
+        ty: (marksCam.cy - cam.cy) * ch + WIN_MARGIN * (1 - sy),
+        tw: 2 * WIN_MARGIN * (sx - 1),
+        th: 2 * WIN_MARGIN * (sy - 1),
+      };
+    }
+    marksCam = { cx: cam.cx, cy: cam.cy, vw: vw(), vh: vh(), ow: out.w, oh: out.h };
+    Nexus.setMarks(marks, camera ? { camera } : undefined);
   };
 
   // フォーカス窓 ↔ 選択タイル を同期する (フォーカス統合)。

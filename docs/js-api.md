@@ -214,7 +214,7 @@ Nexus.configure({ window: { margin: 8, titlebar: false } });
 Nexus.on("key", (e) => { /* cam更新 */ Nexus.relayout(); });
 ```
 
-## Nexus.setMarks(marks) -> Promise<bool>
+## Nexus.setMarks(marks, opts) -> Promise<bool>
 
 画面注釈/ホットスポット表の登録。空配列で解除。
 
@@ -238,9 +238,11 @@ Nexus.on("mark", (e) => { /* e.name === "ws:0" */ });
 
 名前付き領域のクリックは窓フォーカス・ポインタ転送を行わず消費する。
 
-`name` 付きのMarksは、カメラ移動やズームのように再登録で矩形が変わる際、
-前フレームで同名だった矩形から `animations` の時間・easingで補間される
-(位置・サイズ両方)。新規の名前や消えた名前は補間せず即時配置する。
+`setMarks(marks, opts)`: `opts.camera` に前フレーム→今回のカメラ変換
+(`{sx,sy,tx,ty,tw,th}`) を渡すと、名前付きMarksを全体的にまとめて補間する
+(カメラ移動。位置・サイズとも `animations` の時間・easing)。
+`opts.camera` を省略した場合は即時配置する (構造編集など)。
+旧形式の配列のみの呼び出しも受け付ける。
 
 ## Nexus.configure({grid})
 

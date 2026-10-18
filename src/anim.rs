@@ -203,6 +203,56 @@ pub struct Rect {
     pub h: i32,
 }
 
+/// カメラ移動のアフィン変換。前フレームの画面座標→今回の目標座標を表す。
+/// 目標矩形 `(x,y,w,h)` に対して
+/// `x' = sx*x + tx`, `w' = sx*w + tw` (y/hも同様) で今回の位置になる。
+/// JS側がカメラ (cx,cy,vw,vh) の変化から算出して渡す。
+#[derive(Debug, Clone, Copy)]
+pub struct Affine {
+    pub sx: f64,
+    pub sy: f64,
+    pub tx: f64,
+    pub ty: f64,
+    pub tw: f64,
+    pub th: f64,
+}
+
+impl Affine {
+    #[cfg(test)]
+    pub fn identity() -> Self {
+        Self {
+            sx: 1.0,
+            sy: 1.0,
+            tx: 0.0,
+            ty: 0.0,
+            tw: 0.0,
+            th: 0.0,
+        }
+    }
+
+    /// 実質的に移動なし (=補間不要) か。
+    pub fn is_identity(&self) -> bool {
+        (self.sx - 1.0).abs() < 1e-4
+            && (self.sy - 1.0).abs() < 1e-4
+            && self.tx.abs() < 0.5
+            && self.ty.abs() < 0.5
+            && self.tw.abs() < 0.5
+            && self.th.abs() < 0.5
+    }
+
+    /// 今回の矩形から前フレームの矩形を求める (逆変換)。
+    fn inverse_rect(&self, r: Rect) -> Rect {
+        let sx = if self.sx.abs() < 1e-6 { 1.0 } else { self.sx };
+        let sy = if self.sy.abs() < 1e-6 { 1.0 } else { self.sy };
+        Rect {
+            x: ((r.x as f64 - self.tx) / sx).round() as i32,
+            y: ((r.y as f64 - self.ty) / sy).round() as i32,
+            w: (((r.w as f64 - self.tw) / sx).round() as i32).max(1),
+            h: (((r.h as f64 - self.th) / sy).round() as i32).max(1),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct RectTransition {
     from: Rect,
@@ -218,7 +268,6 @@ struct RectTransition {
 #[derive(Debug, Default)]
 pub struct RectAnim {
     active: HashMap<String, RectTransition>,
-    last: HashMap<String, Rect>,
     /// これまでに開始した補間の累計 (診断・テスト用)
     total: u64,
 }
@@ -261,28 +310,30 @@ impl RectAnim {
         ))
     }
 
-    /// 新しい目標集合を登録する。名前一致で前回位置 (進行中なら現在値) から補間を張り直す。
-    /// `animate=false` または無効時は補間せず即時 (active を空にする)。
+    /// 新しい目標集合を登録する。`affine` があれば全Marksを同じ変換で前フレーム
+    /// 位置からまとめて補間する (カメラ移動)。無い/恒等なら補間せず即時配置する
+    /// (構造編集などのスナップ)。進行中の補間があれば現在位置から継続する。
     pub fn set(
         &mut self,
         targets: &[(String, Rect)],
-        animate: bool,
+        affine: Option<Affine>,
         cfg: &AnimConfig,
         now: Instant,
     ) {
         let mut next: HashMap<String, RectTransition> = HashMap::new();
-        if animate && cfg.enabled && cfg.slide && cfg.duration_ms > 0 {
+        let animate = cfg.enabled && cfg.slide && cfg.duration_ms > 0;
+        if let Some(a) = affine.filter(|a| animate && !a.is_identity()) {
             for (name, to) in targets {
+                // 進行中なら現在の描画位置から継続、そうでなければ逆変換で前フレーム位置。
                 let from = self
                     .sample(name, now)
                     .map(|(x, y, w, h)| Rect {
                         x: x.round() as i32,
                         y: y.round() as i32,
-                        w: w.round() as i32,
-                        h: h.round() as i32,
+                        w: (w.round() as i32).max(1),
+                        h: (h.round() as i32).max(1),
                     })
-                    .or_else(|| self.last.get(name).copied());
-                let Some(from) = from else { continue };
+                    .unwrap_or_else(|| a.inverse_rect(*to));
                 if from == *to {
                     continue;
                 }
@@ -300,7 +351,6 @@ impl RectAnim {
         }
         self.total += next.len() as u64;
         self.active = next;
-        self.last = targets.iter().cloned().collect();
     }
 }
 
@@ -521,37 +571,59 @@ mod tests {
     }
 
     #[test]
-    fn rect_anim_interpolates_named_marks() {
-        use super::{AnimConfig, Rect, RectAnim};
+    fn rect_anim_translates_together_with_affine() {
+        use super::{Affine, AnimConfig, Rect, RectAnim};
         let mut m = RectAnim::new();
         let cfg = AnimConfig::default();
         let t0 = Instant::now();
-        // 新規は補間せず登録のみ
-        m.set(&[("a".into(), Rect { x: 0, y: 0, w: 10, h: 10 })], true, &cfg, t0);
-        assert!(!m.has_active());
-        // 同サイズで位置が動く → 補間開始
-        m.set(&[("a".into(), Rect { x: 100, y: 0, w: 10, h: 10 })], true, &cfg, t0);
+        // カメラ右パン: 目標は右へ100pxずれた位置。前フレームは左へ100px。
+        let a = Affine {
+            sx: 1.0,
+            sy: 1.0,
+            tx: 100.0,
+            ty: 0.0,
+            tw: 0.0,
+            th: 0.0,
+        };
+        let targets = [
+            ("a".into(), Rect { x: 200, y: 0, w: 10, h: 10 }),
+            ("b".into(), Rect { x: 400, y: 0, w: 10, h: 10 }),
+        ];
+        m.set(&targets, Some(a), &cfg, t0);
         assert!(m.has_active());
+        // from は逆変換 (100px左) から始まり、両者同じだけ動く (相対距離不変)
         let mid = t0 + Duration::from_millis(cfg.duration_ms / 2);
-        let (x, _, _, _) = m.sample("a", mid).expect("active");
-        assert!(x > 0.0 && x < 100.0, "x={x}");
-        // 名前が無い/一致しない新規は補間対象外 (即時)
+        let (ax, _, _, _) = m.sample("a", mid).expect("a active");
+        let (bx, _, _, _) = m.sample("b", mid).expect("b active");
+        assert!(ax > 100.0 && ax < 200.0, "ax={ax}");
+        assert!(((bx - ax) - 200.0).abs() < 0.5, "spacing bx-ax={}", bx - ax);
+        // 完了後は恒等 → 補間なし (スナップ)
         let end = t0 + Duration::from_millis(cfg.duration_ms + 50);
         m.tick(end);
         assert!(!m.has_active());
-        m.set(&[("b".into(), Rect { x: 5, y: 5, w: 5, h: 5 })], true, &cfg, end);
+        m.set(&targets, Some(Affine::identity()), &cfg, end);
+        assert!(!m.has_active());
+        // 変換なし (None) もスナップ
+        m.set(&targets, None, &cfg, end);
         assert!(!m.has_active());
     }
 
     #[test]
     fn rect_anim_disabled_is_instant() {
-        use super::{AnimConfig, Rect, RectAnim};
+        use super::{Affine, AnimConfig, Rect, RectAnim};
         let mut m = RectAnim::new();
         let mut cfg = AnimConfig::default();
         cfg.slide = false;
         let t0 = Instant::now();
-        m.set(&[("a".into(), Rect { x: 0, y: 0, w: 10, h: 10 })], true, &cfg, t0);
-        m.set(&[("a".into(), Rect { x: 100, y: 0, w: 10, h: 10 })], true, &cfg, t0);
+        let a = Affine {
+            sx: 1.0,
+            sy: 1.0,
+            tx: 100.0,
+            ty: 0.0,
+            tw: 0.0,
+            th: 0.0,
+        };
+        m.set(&[("a".into(), Rect { x: 100, y: 0, w: 10, h: 10 })], Some(a), &cfg, t0);
         assert!(!m.has_active());
     }
 }

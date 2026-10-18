@@ -65,8 +65,12 @@
     relayout() {
       return immediate(ops.op_nexus_relayout());
     },
-    setMarks(marks) {
-      return immediate(ops.op_nexus_marks(JSON.stringify(marks ?? [])));
+    setMarks(marks, opts) {
+      const payload =
+        opts && opts.camera
+          ? { marks: marks ?? [], camera: opts.camera }
+          : (marks ?? []);
+      return immediate(ops.op_nexus_marks(JSON.stringify(payload)));
     },
     // -- 3. アプリ --
     apps: {

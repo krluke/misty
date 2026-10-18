@@ -283,15 +283,52 @@ struct MarkJson {
     radius: Option<i32>,
 }
 
-/// 注釈表をパースする。不正エントリは警告して捨てる (上限32件)。
-fn parse_marks(json: &str) -> Vec<Mark> {
-    let arr: Vec<MarkJson> = match serde_json::from_str(json) {
+/// `setMarks` のカメラ変換 (`{camera:{sx,sy,tx,ty,tw,th}}`)。
+#[derive(Debug, serde::Deserialize)]
+struct AffineJson {
+    sx: f64,
+    sy: f64,
+    #[serde(default)]
+    tx: f64,
+    #[serde(default)]
+    ty: f64,
+    #[serde(default)]
+    tw: f64,
+    #[serde(default)]
+    th: f64,
+}
+
+/// `setMarks` のペイロード。旧形式 (配列のみ) と新形式 (`{marks,camera}`) の両対応。
+fn parse_marks_message(json: &str) -> (Vec<Mark>, Option<anim::Affine>) {
+    let v: serde_json::Value = match serde_json::from_str(json) {
         Ok(v) => v,
         Err(e) => {
             tracing::warn!("marks: invalid JSON, ignored: {e}");
-            return Vec::new();
+            return (Vec::new(), None);
         }
     };
+    match v {
+        serde_json::Value::Array(_) => (build_marks(&v), None),
+        serde_json::Value::Object(o) => {
+            let affine = o.get("camera").and_then(|c| {
+                serde_json::from_value::<AffineJson>(c.clone()).ok().map(|a| anim::Affine {
+                    sx: a.sx,
+                    sy: a.sy,
+                    tx: a.tx,
+                    ty: a.ty,
+                    tw: a.tw,
+                    th: a.th,
+                })
+            });
+            let marks = o.get("marks").map(build_marks).unwrap_or_default();
+            (marks, affine)
+        }
+        _ => (Vec::new(), None),
+    }
+}
+
+fn build_marks(v: &serde_json::Value) -> Vec<Mark> {
+    let arr: Vec<MarkJson> = serde_json::from_value(v.clone()).unwrap_or_default();
     let mut out = Vec::new();
     for m in arr.into_iter().take(32) {
         if m.w < 10 || m.h < 10 {
@@ -2795,24 +2832,15 @@ fn render(
         // Phase 4.2: 各窓の背後にシャドウ、非アクティブ窓の前面にディムを重ねる
         let now = std::time::Instant::now();
         // 名前付きMarksの補間矩形 (カメラ移動・ズーム時のタイル基盤アニメ)。
-        // 補間中でない/名前なしは目標矩形を使う。
-        let mark_rect: std::collections::HashMap<usize, (i32, i32, i32, i32)> = state
+        // 補間中でない/名前なしは目標矩形を使う。浮動小数のまま保持し、
+        // 描画時に端を丸めることで隣接タイルの継ぎ目を揃える。
+        let mark_rect: std::collections::HashMap<usize, (f64, f64, f64, f64)> = state
             .marks
             .iter()
             .enumerate()
             .filter_map(|(i, m)| {
                 let name = m.name.as_deref()?;
-                state.mark_anim.sample(name, now).map(|(x, y, w, h)| {
-                    (
-                        i,
-                        (
-                            x.round() as i32,
-                            y.round() as i32,
-                            w.round() as i32,
-                            h.round() as i32,
-                        ),
-                    )
-                })
+                state.mark_anim.sample(name, now).map(|(x, y, w, h)| (i, (x, y, w, h)))
             })
             .collect();
         let active_surface = state
@@ -2842,9 +2870,18 @@ fn render(
             let Some(buf) = buf else {
                 continue;
             };
-            // 補間中は補間矩形で位置・サイズを描く (カメラ移動のアニメ)
-            let (mx, my, mw, mh) = mark_rect.get(&i).copied().unwrap_or((m.x, m.y, m.w, m.h));
-            let (mw, mh) = (mw.max(1), mh.max(1));
+            // 補間中は補間矩形で位置・サイズを描く (カメラ移動のアニメ)。
+            // 端を丸めて幅を導出し、隣接タイルの継ぎ目を揃える。
+            let (fx, fy, fw, fh) = mark_rect
+                .get(&i)
+                .copied()
+                .unwrap_or((m.x as f64, m.y as f64, m.w as f64, m.h as f64));
+            let x0 = fx.round() as i32;
+            let y0 = fy.round() as i32;
+            let mx = x0;
+            let my = y0;
+            let mw = ((fx + fw).round() as i32 - x0).max(1);
+            let mh = ((fy + fh).round() as i32 - y0).max(1);
             let pos = Point::<i32, Physical>::from((mx, my));
             elements.push(NexusRenderElement::Cursor(
                 TextureRenderElement::from_texture_buffer(
@@ -3108,11 +3145,23 @@ fn render(
         let mut mark_draws: Vec<(GlesTexture, i32, i32)> = Vec::new();
         for (i, m) in state.marks.iter().enumerate() {
             if let Some(((r, g, b), bw)) = m.border {
-                let radius = m.radius.unwrap_or(8);
-                // 補間中は補間矩形で縁も位置・サイズを合わせる (タイル基盤のアニメ)
-                let (mx, my, mw, mh) =
-                    mark_rect.get(&i).copied().unwrap_or((m.x, m.y, m.w, m.h));
-                let (mw, mh) = (mw.max(bw * 2 + 2), mh.max(bw * 2 + 2));
+                let base_radius = m.radius.unwrap_or(8);
+                // 補間中は補間矩形で縁も位置・サイズを合わせる (タイル基盤のアニメ)。
+                // 端を丸めて幅を導出し、塗りと継ぎ目を揃える。
+                let (fx, fy, fw, fh) = mark_rect
+                    .get(&i)
+                    .copied()
+                    .unwrap_or((m.x as f64, m.y as f64, m.w as f64, m.h as f64));
+                let x0 = fx.round() as i32;
+                let y0 = fy.round() as i32;
+                let mx = x0;
+                let my = y0;
+                let mw = (((fx + fw).round() as i32 - x0).max(bw * 2 + 2)).max(1);
+                let mh = (((fy + fh).round() as i32 - y0).max(bw * 2 + 2)).max(1);
+                // 塗りは目標サイズのテクスチャを縮尺描画するため、縁の角丸も
+                // 同じ比率でスケールさせて塗りと縁の角を一致させる。
+                let scale_w = mw as f64 / (m.w.max(1) as f64);
+                let radius = ((base_radius as f64) * scale_w).round().max(1.0) as i32;
                 let key = (mw, mh, radius, r, g, b, bw);
                 if !state.mark_tex.contains_key(&key) {
                     if state.mark_tex.len() > 32 {
@@ -3575,10 +3624,9 @@ fn main() -> anyhow::Result<()> {
                         state.layout_dirty = true;
                     }
                     js::JsRequest::Marks(json) => {
-                        let new_marks = parse_marks(&json);
-                        // 名前付きMarks (タイル基盤等) を前回位置から補間する。
-                        // 名前が一致するものだけ動かし、新規/消えるものは即時
-                        // (構造編集でインデックスがずれても存在する名前は補間される)。
+                        let (new_marks, affine) = parse_marks_message(&json);
+                        // カメラ移動なら全Marksを同じ変換でまとめて補間する。
+                        // 変換なし (構造編集・同一カメラ) はスナップ。
                         let targets: Vec<(String, anim::Rect)> = new_marks
                             .iter()
                             .filter_map(|m| {
@@ -3592,7 +3640,7 @@ fn main() -> anyhow::Result<()> {
                             .collect();
                         state.mark_anim.set(
                             &targets,
-                            true,
+                            affine,
                             &state.anim_config,
                             std::time::Instant::now(),
                         );
@@ -3738,9 +3786,10 @@ mod keybind_tests {
 
     #[test]
     fn parse_marks_table() {
-        let v = super::parse_marks(
+        let v = super::parse_marks_message(
             r##"[{"x":10,"y":20,"w":100,"h":50,"border":"#00ff00","border_width":3,"name":"ws:0"},{"x":0,"y":0,"w":100,"h":100,"fill":"#00cc66","fill_alpha":0.3,"radius":12},{"x":0,"y":0,"w":5,"h":5},{"x":0,"y":0,"w":100,"h":100,"border":"bogus"}]"##,
-        );
+        )
+        .0;
         assert_eq!(v.len(), 2);
         assert_eq!(v[0].name.as_deref(), Some("ws:0"));
         assert_eq!(v[0].border, Some(((0, 255, 0), 3)));
@@ -3748,7 +3797,14 @@ mod keybind_tests {
         assert_eq!(v[1].fill, Some(((0, 204, 102), 0.3)));
         assert_eq!(v[1].radius, Some(12));
         assert!(v[1].name.is_none());
-        assert!(super::parse_marks("not json").is_empty());
+        assert!(super::parse_marks_message("not json").0.is_empty());
+        // 新形式: {marks, camera} はカメラ変換付きで返る
+        let (m, a) = super::parse_marks_message(
+            r#"{"marks":[{"x":0,"y":0,"w":100,"h":100,"name":"tile:0"}],"camera":{"sx":0.5,"sy":0.5,"tx":10,"ty":20}}"#,
+        );
+        assert_eq!(m.len(), 1);
+        let a = a.expect("camera affine");
+        assert!((a.sx - 0.5).abs() < 1e-9 && (a.tx - 10.0).abs() < 1e-9);
     }
 
     #[test]
