@@ -374,6 +374,51 @@ sleep 0.5
 n=$(tcount)
 if [ "$n" = "0" ]; then pass "tiles: delete focused tile (Q)"; else fail "tiles: delete focused tile (got $n)"; fi
 
+# 合成の整合性: 縦合成したタイルへ横方向の不正合成が起きない (単一セル表示でも)
+post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.4
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.4
+post -d '{"name":"tile-split"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.4
+post -d '{"name":"tile-left"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.4
+post -d '{"name":"tile-split"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+n=$(tcount)
+if [ "$n" = "4" ]; then pass "tiles: 4 cells before merge"; else fail "tiles: 4 cells before merge (got $n)"; fi
+post -d '{"name":"tile-merge-v"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+n=$(tcount)
+if [ "$n" = "3" ]; then pass "tiles: vertical merge leaves 3"; else fail "tiles: vertical merge leaves 3 (got $n)"; fi
+post -d '{"name":"zoom-in"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+post -d '{"name":"tile-right"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.4
+post -d '{"name":"tile-merge-h"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+# 全グリッド表示にすれば全タイルが描画される (単一セル表示はcullingで1つだけ)
+post -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.7
+n=$(tcount)
+if [ "$n" = "3" ]; then pass "tiles: no invalid merge across a merged tile"; else fail "tiles: invalid merge happened (got $n)"; fi
+oh=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("h",0))' 2>/dev/null)
+mh=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(max((x.get("h",0) for x in m), default=0))' 2>/dev/null)
+ok=$(python3 -c "print(abs(${mh:-0}-(${oh:-0}/4-2*${wm:-0})) <= 10)" 2>/dev/null)
+if [ "$ok" = "True" ]; then pass "tiles: merged tile stays 1x2 in overview (h=$mh)"; else fail "tiles: merged tile height ($mh/$oh)"; fi
+ovl=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c '
+import json,sys
+m=[x for x in json.load(sys.stdin) if x.get("fill")]
+bad=any(m[i]["x"]<m[j]["x"]+m[j]["w"] and m[j]["x"]<m[i]["x"]+m[i]["w"]
+        and m[i]["y"]<m[j]["y"]+m[j]["h"] and m[j]["y"]<m[i]["y"]+m[i]["h"]
+        for i in range(len(m)) for j in range(i+1,len(m)))
+print("overlap" if bad else "ok")' 2>/dev/null)
+if [ "$ovl" = "ok" ]; then pass "tiles: no overlapping tile rects"; else fail "tiles: overlapping tiles ($ovl)"; fi
+
 echo "== log hygiene =="
 if grep -aE 'panicked|BAD_ALLOC|BAD_SURFACE' "$LOG" >/dev/null 2>&1; then
     fail "log hygiene (panic/EGL errors found)"

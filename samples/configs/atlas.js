@@ -81,94 +81,113 @@
     // 全体表示 (グリッド全体) ではタイルを生成しない
     if (cam.z === 0) return;
     if (vw() === 1 && vh() === 1) {
-      const dup = tiles.find(
-        (t) => t.col === cam.cx && t.row === cam.cy && t.cs === 1 && t.rs === 1,
-      );
-      if (!dup) tiles.push({ col: cam.cx, row: cam.cy, cs: 1, rs: 1, base: { cs: 1, rs: 1 } });
+      if (!overlaps(cam.cx, cam.cy, 1, 1)) {
+        tiles.push({ col: cam.cx, row: cam.cy, cs: 1, rs: 1, base: { cs: 1, rs: 1 } });
+      }
       sel = tiles.length - 1;
       return;
     }
     for (let c = cam.cx; c < cam.cx + vw(); c++) {
-      const exists = tiles.some(
-        (t) => t.col === c && t.row === cam.cy && t.cs === 1 && t.rs === vh(),
-      );
-      if (!exists) {
-        const rs = vh();
-        tiles.push({ col: c, row: cam.cy, cs: 1, rs, base: { cs: 1, rs } });
+      if (!overlaps(c, cam.cy, 1, vh())) {
+        tiles.push({ col: c, row: cam.cy, cs: 1, rs: vh(), base: { cs: 1, rs: vh() } });
         sel = tiles.length - 1;
         return;
       }
     }
   };
 
-  // タイルの「本来の大きさ」baseを現在サイズに合わせる (生成・分割・合成の直後)。
-  const setBase = (t) => {
-    t.base = { cs: t.cs, rs: t.rs };
+  // base(本来の大きさ)を取り出す。無ければ現在サイズで初期化。
+  const baseOf = (t) => t.base || (t.base = { cs: t.cs, rs: t.rs });
+
+  // baseを上限に、現在の表示領域へ収める (表示サイズ cs/rs のみ変化)。
+  const fitTile = (t) => {
+    const b = baseOf(t);
+    t.cs = Math.min(b.cs, vw());
+    t.rs = Math.min(b.rs, vh());
   };
 
   // ズーム・WS切替時: 各タイルを本来の大きさ base を上限に現在の表示領域へ収める。
   // 2x2表示の縦長タイル(1x2)は単一セル表示で1x1になり、縮小で元の1x2へ戻る。
   const applyTilesFit = () => {
-    for (const t of tiles) {
-      const b = t.base || (t.base = { cs: t.cs, rs: t.rs });
-      t.cs = Math.min(b.cs, vw());
-      t.rs = Math.min(b.rs, vh());
-    }
+    for (const t of tiles) fitTile(t);
   };
 
-  // フォーカス中タイルを長辺方向へ2分割 (縦長→上下、横長/正方→左右)
+  // base矩形が (col,row,cs,rs) と重なるか。合成の妥当性検査に使う。
+  const overlaps = (col, row, cs, rs) =>
+    tiles.some((t) => {
+      const b = baseOf(t);
+      return col < t.col + b.cs && t.col < col + cs && row < t.row + b.rs && t.row < row + rs;
+    });
+
+  // フォーカス中タイルを長辺方向へ2分割 (縦長→上下、横長/正方→左右)。
+  // 構造は常に base 上で操作し、表示サイズだけfitTileで追従させる。
   const splitTile = () => {
     const t = selTile();
     if (!t) return;
-    if (t.cs >= t.rs) {
-      if (t.cs < 2) return;
-      const half = t.cs >> 1;
-      const nt = { col: t.col + half, row: t.row, cs: t.cs - half, rs: t.rs };
+    const b = baseOf(t);
+    if (b.cs >= b.rs) {
+      if (b.cs < 2) return;
+      const half = b.cs >> 1;
+      const nt = {
+        col: t.col + half,
+        row: t.row,
+        cs: b.cs - half,
+        rs: b.rs,
+        base: { cs: b.cs - half, rs: b.rs },
+      };
       tiles.push(nt);
-      t.cs = half;
-      setBase(t);
-      setBase(nt);
+      b.cs = half;
+      fitTile(t);
+      fitTile(nt);
     } else {
-      if (t.rs < 2) return;
-      const half = t.rs >> 1;
-      const nt = { col: t.col, row: t.row + half, cs: t.cs, rs: t.rs - half };
+      if (b.rs < 2) return;
+      const half = b.rs >> 1;
+      const nt = {
+        col: t.col,
+        row: t.row + half,
+        cs: b.cs,
+        rs: b.rs - half,
+        base: { cs: b.cs, rs: b.rs - half },
+      };
       tiles.push(nt);
-      t.rs = half;
-      setBase(t);
-      setBase(nt);
+      b.rs = half;
+      fitTile(t);
+      fitTile(nt);
     }
   };
 
-  // 直下 (無ければ直上) の同寸タイルと縦合成
+  // 直下 (無ければ直上) の同寸タイルと縦合成。base寸法が一致し隙間なく接する場合のみ。
   const mergeTileVert = () => {
     const t = selTile();
     if (!t) return;
-    const same = (o) => o !== t && o.col === t.col && o.cs === t.cs;
-    let i = tiles.findIndex((o) => same(o) && o.row === t.row + t.rs);
-    if (i < 0) i = tiles.findIndex((o) => same(o) && o.row + o.rs === t.row);
+    const b = baseOf(t);
+    const same = (o) => o !== t && o.col === t.col && baseOf(o).cs === b.cs;
+    let i = tiles.findIndex((o) => same(o) && o.row === t.row + b.rs);
+    if (i < 0) i = tiles.findIndex((o) => same(o) && o.row + baseOf(o).rs === t.row);
     if (i < 0) return;
     const o = tiles[i];
     t.row = Math.min(t.row, o.row);
-    t.rs += o.rs;
+    b.rs += baseOf(o).rs;
     tiles.splice(i, 1);
     sel = tiles.indexOf(t);
-    setBase(t);
+    fitTile(t);
   };
 
-  // 右隣 (無ければ左隣) の同寸タイルと横合成
+  // 右隣 (無ければ左隣) の同寸タイルと横合成。base寸法が一致し隙間なく接する場合のみ。
   const mergeTileHoriz = () => {
     const t = selTile();
     if (!t) return;
-    const same = (o) => o !== t && o.row === t.row && o.rs === t.rs;
-    let i = tiles.findIndex((o) => same(o) && o.col === t.col + t.cs);
-    if (i < 0) i = tiles.findIndex((o) => same(o) && o.col + o.cs === t.col);
+    const b = baseOf(t);
+    const same = (o) => o !== t && o.row === t.row && baseOf(o).rs === b.rs;
+    let i = tiles.findIndex((o) => same(o) && o.col === t.col + b.cs);
+    if (i < 0) i = tiles.findIndex((o) => same(o) && o.col + baseOf(o).cs === t.col);
     if (i < 0) return;
     const o = tiles[i];
     t.col = Math.min(t.col, o.col);
-    t.cs += o.cs;
+    b.cs += baseOf(o).cs;
     tiles.splice(i, 1);
     sel = tiles.indexOf(t);
-    setBase(t);
+    fitTile(t);
   };
 
   // フォーカス中タイルを削除する。タイルが無ければ窓を閉じる (従来のQ動作)。
@@ -455,9 +474,9 @@
     }
     if (e.name === "menu:new" && mode === "menu") {
       createWs();
-      updateOverlay();
-      Nexus.relayout();
     }
+    updateOverlay();
+    Nexus.relayout();
   });
 
   // 新規WSはグリッド中央の単一セルから始める (タイルは未作成=非表示)
