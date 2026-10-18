@@ -9,9 +9,12 @@
 // - グリッド寸法は画面アスペクト比に従う (COLSxROWS、セルは正方形に近い)
 // - Mキー (Ctrl+Alt+M) でメニュー⇔作業空間を往復する
 // - タイル (作業空間のみ): Enter=追加 / Q=削除 / ←→↑↓=フォーカス移動 /
-//   \=長辺分割 / [=縦合成 ]=横合成 / -+ でズーム。WS入場直後は非表示。
-//   全体表示 (Ctrl+Alt+O) 中はEnter無効。ズームでタイルは表示領域に追従
+//   \=長辺分割 / [=縦合成 ]=横合成 / -+ または Ctrl+Alt+スクロールでズーム。
+//   WS入場直後は非表示。全体表示 (Ctrl+Alt+O) 中はEnter無効。
+//   ズーム段は 1→2→3→4→8 セル。ズームでタイルは表示領域に追従
 //   (2x2表示の縦長1x2→単一セルで1x1→縮小で1x2へ復帰)
+//   ズーム/フォーカス移動のたびフォーカスタイルを画面中央に表示する。
+//   拡大縮小は animations.zoom で時間・easing を設定できる。
 //   Qはタイルが無ければ従来どおり最前面の窓を閉じる
 // - Ctrl+Alt+左ドラッグ: 窓を掴んで離した位置のセルへスナップ (window-drag-drop)
 // - 窓はタイルの「中身」。窓を開くとフォーカスタイル(無ければ最寄り空き)へ割当て、
@@ -24,8 +27,16 @@
   // 正方グリッド (セルは画面アスペクト比と同形で画面にフィット)
   const COLS = 8;
   const ROWS = 8;
-  // ズーム段。0=グリッド全体、1=1/2、2=1/4、3=単一セル。セルは常に画面一面を埋める
-  const ZMAX = 3;
+  // ズーム段 (可視セル数)。cam.z はこの添字で、0=グリッド全体 → ZMAX=単一セル。
+  // 1→2→3→4→8 の順に段階的にズームする。
+  const ZOOMS = [
+    { c: 8, r: 8 },
+    { c: 4, r: 4 },
+    { c: 3, r: 3 },
+    { c: 2, r: 2 },
+    { c: 1, r: 1 },
+  ];
+  const ZMAX = ZOOMS.length - 1;
   // 窓の形。タイル基盤 (空きタイルの塗り・選択枠) も同じ余白・角丸で描き、
   // 実ウィンドウと見分けが付かないようにする (Rust側 window.margin と一致させる)
   const WIN_MARGIN = 8;
@@ -33,11 +44,11 @@
 
   const gridRows = () => ROWS;
 
-  const cam = { cx: 3, cy: 3, z: 3 };
+  const cam = { cx: 3, cy: 3, z: ZMAX };
   const spots = {}; // id -> {col,row,cs,rs,auto?} 窓の仮配置。タイルがあればタイルに従う
   // タイル: グリッド上の矩形 {col,row,cs,rs}。WSごとに保持する。
   // タイルはアプリを載せる枠で、WSを開いた直後は空 (何も表示しない)。
-  const workspaces = [{ name: "home", cx: 3, cy: 3, z: 3, tiles: [], sel: -1 }];
+  const workspaces = [{ name: "home", cx: 3, cy: 3, z: ZMAX, tiles: [], sel: -1 }];
   let curWs = 0;
   let tiles = workspaces[0].tiles;
   let sel = -1;
@@ -53,11 +64,22 @@
   const selTile = () => (sel >= 0 && sel < tiles.length ? tiles[sel] : null);
 
   // 可視セル数 (矩形)。ズームしてもアスペクトは保たれる
-  const vw = () => Math.max(1, COLS >> cam.z);
-  const vh = () => Math.max(1, gridRows() >> cam.z);
+  const vw = () => Math.max(1, Math.min(COLS, ZOOMS[cam.z].c));
+  const vh = () => Math.max(1, Math.min(gridRows(), ZOOMS[cam.z].r));
   const clampCam = () => {
     cam.cx = Math.max(0, Math.min(COLS - vw(), cam.cx));
     cam.cy = Math.max(0, Math.min(gridRows() - vh(), cam.cy));
+  };
+
+  // フォーカス中 (選択中) タイルを画面中央へ。タイルが無ければ現在の中心を保つ。
+  // ズーム・フォーカス移動のたびに呼ぶことで、常にフォーカスが中央に来る。
+  const centerOnSel = () => {
+    const t = selTile();
+    const fx = t ? t.col + t.cs / 2 : cam.cx + vw() / 2;
+    const fy = t ? t.row + t.rs / 2 : cam.cy + vh() / 2;
+    cam.cx = Math.round(fx - vw() / 2);
+    cam.cy = Math.round(fy - vh() / 2);
+    clampCam();
   };
 
   // グリッド中央の単一セルへ (新規WS・入室時の起点。タイルはここに置かれる)
@@ -341,6 +363,7 @@
     });
     if (best >= 0) sel = best;
     focusSel();
+    centerOnSel();
   };
 
   const occupied = (col, row, exceptId) => {
@@ -573,9 +596,13 @@
   // フォーカス窓 ↔ 選択タイル を同期する (フォーカス統合)。
   Nexus.on("window-focused", (e) => {
     const ti = tiles.findIndex((t) => t.win === e.id);
-    if (mode === "ws" && ti >= 0 && ti !== sel) {
-      sel = ti;
-      saveWs();
+    if (mode === "ws" && ti >= 0) {
+      if (ti !== sel) {
+        sel = ti;
+        saveWs();
+      }
+      // フォーカスされたタイルを中央に表示する
+      centerOnSel();
     }
     if (mode === "ws") updateOverlay();
   });
@@ -589,6 +616,7 @@
         if (i >= 0 && i < tiles.length) {
           sel = i;
           focusSel();
+          centerOnSel();
           updateOverlay();
           Nexus.relayout();
         }
@@ -682,7 +710,11 @@
   ]);
 
   await Nexus.configure({
-    animations: { duration: 220, easing: "cubic-out", fade: true, slide: true },
+    animations: {
+      duration: 220, easing: "cubic-out", fade: true, slide: true,
+      // 拡大縮小 (ズーム・リサイズ) 専用。enabled:false で即時切替
+      zoom: { enabled: true, duration: 260, easing: "cubic-out" },
+    },
     // タイル内に窓余白を付け、下のタイル基盤を見せる。名前欄は出さない
     window: { margin: WIN_MARGIN, titlebar: false },
     // 窓の角丸半径 (タイル基盤もこの値で揃える)
@@ -747,11 +779,7 @@
         if (cam.z > 0) cam.z--;
         // 縮小: 各タイルを本来の大きさへ戻し、フォーカスタイル中心に表示
         applyTilesFit();
-        const t = selTile();
-        const fx = t ? t.col + t.cs / 2 : cam.cx + vw() / 2;
-        const fy = t ? t.row + t.rs / 2 : cam.cy + vh() / 2;
-        cam.cx = Math.round(fx - vw() / 2);
-        cam.cy = Math.round(fy - vh() / 2);
+        centerOnSel();
         break;
       }
       case "zoom-in": {
@@ -760,11 +788,7 @@
         if (cam.z < ZMAX) cam.z++;
         // 拡大: 各タイルを表示領域に収める (元サイズはbaseに保持)
         applyTilesFit();
-        const t = selTile();
-        const fx = t ? t.col + t.cs / 2 : cam.cx + vw() / 2;
-        const fy = t ? t.row + t.rs / 2 : cam.cy + vh() / 2;
-        cam.cx = Math.round(fx - vw() / 2);
-        cam.cy = Math.round(fy - vh() / 2);
+        centerOnSel();
         break;
       }
       case "overview":
@@ -981,6 +1005,8 @@
 
   globalThis.__nexus_on_transition = (kind) => {
     if (kind === "open") return { duration: 300, fade: true, slide: true };
+    // 拡大縮小は animations.zoom の設定に任せる (上書きしない)
+    if (kind === "zoom") return {};
     return { duration: 200, fade: false, slide: true };
   };
 

@@ -43,6 +43,25 @@ impl Easing {
     }
 }
 
+/// 拡大縮小 (ズーム) アニメーション。サイズ変化を伴うレイアウトに使う。
+/// `Nexus.configure({animations:{zoom:{enabled,duration,easing}}})` で指定。
+#[derive(Debug, Clone, Copy)]
+pub struct ZoomAnim {
+    pub enabled: bool,
+    pub duration_ms: u64,
+    pub easing: Easing,
+}
+
+impl Default for ZoomAnim {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            duration_ms: 240,
+            easing: Easing::CubicOut,
+        }
+    }
+}
+
 /// JS (`Nexus.configure({animations})`) からの設定。省略時は現状維持。
 #[derive(Debug, Clone, Copy)]
 pub struct AnimConfig {
@@ -51,6 +70,8 @@ pub struct AnimConfig {
     pub easing: Easing,
     pub fade: bool,
     pub slide: bool,
+    /// 拡大縮小 (サイズ変化) 専用の期間・easing・ON/OFF
+    pub zoom: ZoomAnim,
 }
 
 impl Default for AnimConfig {
@@ -61,6 +82,7 @@ impl Default for AnimConfig {
             easing: Easing::CubicOut,
             fade: true,
             slide: true,
+            zoom: ZoomAnim::default(),
         }
     }
 }
@@ -76,6 +98,16 @@ pub struct AnimConfigJson {
     pub slide: Option<bool>,
     #[serde(rename = "reduceMotion")]
     pub reduce_motion: Option<bool>,
+    pub zoom: Option<ZoomAnimJson>,
+}
+
+/// `animations.zoom` のJSON形。
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct ZoomAnimJson {
+    pub enabled: Option<bool>,
+    #[serde(rename = "duration")]
+    pub duration_ms: Option<u64>,
+    pub easing: Option<String>,
 }
 
 /// `__nexus_on_transition(kind, win)` の返値形。すべて省略可で全体設定にフォールバック。
@@ -127,14 +159,39 @@ impl AnimConfig {
         if j.reduce_motion == Some(true) {
             self.enabled = false;
         }
+        if let Some(z) = &j.zoom {
+            if let Some(v) = z.enabled {
+                self.zoom.enabled = v;
+            }
+            if let Some(v) = z.duration_ms {
+                self.zoom.duration_ms = v.min(2000);
+            }
+            if let Some(e) = &z.easing {
+                self.zoom.easing = Easing::parse(e);
+            }
+        }
+    }
+
+    /// 拡大縮小 (サイズ変化) 用の実効設定。ズーム専用の期間・easingを当て、
+    /// 無効時は全体を無効化して即時反映にする。
+    pub fn zoomed(&self) -> AnimConfig {
+        let mut c = *self;
+        c.duration_ms = self.zoom.duration_ms;
+        c.easing = self.zoom.easing;
+        if !self.zoom.enabled {
+            c.enabled = false;
+        }
+        c
     }
 }
 
-/// トランジション種別 (将来の`__nexus_on_transition`フック用に保持)。
+/// トランジション種別。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransitionKind {
     Open,
     Move,
+    /// サイズ変化を伴う (拡大縮小・リサイズ)
+    Zoom,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -143,6 +200,10 @@ struct Transition {
     from_y: f64,
     to_x: f64,
     to_y: f64,
+    from_w: f64,
+    from_h: f64,
+    to_w: f64,
+    to_h: f64,
     fade_in: bool,
     start: Instant,
     duration_ms: u64,
@@ -162,19 +223,23 @@ impl AnimManager {
 
     /// 目標配置へのトランジションを開始する。
     /// - 新規ウィンドウ (`is_new`) はフェードイン付き
-    /// - 既存の移動は位置スライドのみ
+    /// - 位置のみの変化はスライド、サイズも変化すればズーム補間
     /// - 無効時・変化なし・期間0は登録せず即時配置に任せる
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         &mut self,
         id: u32,
-        from: (i32, i32),
-        to: (i32, i32),
+        from: (i32, i32, i32, i32),
+        to: (i32, i32, i32, i32),
         is_new: bool,
         cfg: &AnimConfig,
         now: Instant,
     ) -> TransitionKind {
+        let resized = (from.2, from.3) != (to.2, to.3);
         let kind = if is_new {
             TransitionKind::Open
+        } else if resized {
+            TransitionKind::Zoom
         } else {
             TransitionKind::Move
         };
@@ -184,7 +249,7 @@ impl AnimManager {
         }
         let moved = cfg.slide && (from.0 != to.0 || from.1 != to.1);
         let fade = cfg.fade && is_new;
-        if !moved && !fade {
+        if !moved && !resized && !fade {
             self.active.remove(&id);
             return kind;
         }
@@ -195,6 +260,10 @@ impl AnimManager {
                 from_y: from.1 as f64,
                 to_x: to.0 as f64,
                 to_y: to.1 as f64,
+                from_w: from.2 as f64,
+                from_h: from.3 as f64,
+                to_w: to.2 as f64,
+                to_h: to.3 as f64,
                 fade_in: fade,
                 start: now,
                 duration_ms: cfg.duration_ms,
@@ -204,21 +273,24 @@ impl AnimManager {
         kind
     }
 
-    /// 現在の補間位置・不透明度を返す。完了済みは除去してNone。
-    /// 戻り値: (x, y, alpha)
-    pub fn sample(&mut self, id: u32, now: Instant) -> Option<(f64, f64, f32)> {
+    /// 現在の補間位置・サイズ・不透明度を返す。完了済みは除去してNone。
+    /// 戻り値: (x, y, w, h, alpha)
+    pub fn sample(&mut self, id: u32, now: Instant) -> Option<(f64, f64, f64, f64, f32)> {
         let t = self.active.get(&id)?;
         let elapsed = now.duration_since(t.start).as_millis() as f64;
         let total = t.duration_ms.max(1) as f64;
         let p = t.easing.apply((elapsed / total) as f32);
-        let x = t.from_x + (t.to_x - t.from_x) * p as f64;
-        let y = t.from_y + (t.to_y - t.from_y) * p as f64;
+        let f = p as f64;
+        let x = t.from_x + (t.to_x - t.from_x) * f;
+        let y = t.from_y + (t.to_y - t.from_y) * f;
+        let w = t.from_w + (t.to_w - t.from_w) * f;
+        let h = t.from_h + (t.to_h - t.from_h) * f;
         let alpha = if t.fade_in { p.clamp(0.0, 1.0) } else { 1.0 };
         if elapsed >= total {
             self.active.remove(&id);
             return None;
         }
-        Some((x, y, alpha))
+        Some((x, y, w, h, alpha))
     }
 
     /// 破棄されたウィンドウの残骸掃除。
@@ -264,11 +336,11 @@ mod tests {
         let mut m = AnimManager::new();
         let cfg = AnimConfig::default();
         let t0 = Instant::now();
-        m.start(1, (0, 0), (100, 0), false, &cfg, t0);
+        m.start(1, (0, 0, 100, 100), (100, 0, 100, 100), false, &cfg, t0);
         assert_eq!(m.len(), 1);
         // 期間内は補間値を返す
         let mid = t0 + Duration::from_millis(cfg.duration_ms / 2);
-        let (x, _, a) = m.sample(1, mid).expect("active");
+        let (x, _, _, _, a) = m.sample(1, mid).expect("active");
         assert!(x > 0.0 && x < 100.0);
         assert_eq!(a, 1.0);
         // 期間後は除去してNone
@@ -278,11 +350,34 @@ mod tests {
     }
 
     #[test]
+    fn zoom_interpolates_size() {
+        let mut m = AnimManager::new();
+        let mut cfg = AnimConfig::default();
+        cfg.zoom.duration_ms = 200;
+        let t0 = Instant::now();
+        let kind = m.start(7, (0, 0, 100, 100), (0, 0, 200, 400), false, &cfg.zoomed(), t0);
+        assert_eq!(kind, super::TransitionKind::Zoom);
+        let mid = t0 + Duration::from_millis(100);
+        let (_, _, w, h, _) = m.sample(7, mid).expect("active");
+        assert!(w > 100.0 && w < 200.0, "w={w}");
+        assert!(h > 100.0 && h < 400.0, "h={h}");
+    }
+
+    #[test]
+    fn zoom_disabled_is_instant() {
+        let mut m = AnimManager::new();
+        let mut cfg = AnimConfig::default();
+        cfg.zoom.enabled = false;
+        m.start(7, (0, 0, 100, 100), (0, 0, 200, 200), false, &cfg.zoomed(), Instant::now());
+        assert_eq!(m.len(), 0);
+    }
+
+    #[test]
     fn disabled_registers_nothing() {
         let mut m = AnimManager::new();
         let mut cfg = AnimConfig::default();
         cfg.enabled = false;
-        m.start(1, (0, 0), (100, 100), true, &cfg, Instant::now());
+        m.start(1, (0, 0, 10, 10), (100, 100, 10, 10), true, &cfg, Instant::now());
         assert_eq!(m.len(), 0);
     }
 

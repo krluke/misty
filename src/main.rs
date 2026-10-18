@@ -458,6 +458,8 @@ struct NexusState {
     layout_dirty: bool,
     /// 押しっぱなしのホットキー (自前repeat用)
     held_hotkey: Option<HeldHotkey>,
+    /// Ctrl+Alt+スクロールによるズームのタッチパッド向け累積量
+    zoom_scroll_accum: f64,
     /// クライアントが要求するカーソル画像 (None相当はdefault_named)
     cursor_status: CursorImageStatus,
     /// 描画機能のトグル群 (JSのNexus.configureで変更可能)
@@ -707,6 +709,7 @@ impl NexusState {
             window_procs: HashMap::new(),
             layout_dirty: true,
             held_hotkey: None,
+            zoom_scroll_accum: 0.0,
             cursor_status: CursorImageStatus::default_named(),
             render_flags: RenderFlags::enabled(),
             cursor_theme: cursor::CursorThemeCache::new(),
@@ -1290,6 +1293,32 @@ fn inverse_scaled(
     Point::from((rel.x * sx, rel.y * sy))
 }
 
+/// Ctrl+Alt+スクロールの1イベントをズーム段数へ変換する。
+/// ホイール (`v120`, 1ノッチ=±120) はそのまま段数、タッチパッド (連続量 `amount`) は
+/// 15px で1段に丸める (`accum` に端数を繰り越す)。
+/// 戻り値: 正=縮小 (zoom-out)、負=拡大 (zoom-in)。
+fn zoom_scroll_steps(v120: Option<f64>, amount: f64, accum: &mut f64) -> i32 {
+    if let Some(s) = v120 {
+        if s != 0.0 {
+            return (s / 120.0).round() as i32;
+        }
+    }
+    if amount == 0.0 {
+        return 0;
+    }
+    *accum += amount;
+    let mut steps = 0;
+    while *accum >= 15.0 {
+        *accum -= 15.0;
+        steps += 1;
+    }
+    while *accum <= -15.0 {
+        *accum += 15.0;
+        steps -= 1;
+    }
+    steps
+}
+
 /// Ctrl+Alt+左ドラッグによる窓のタイルスナップ移動の状態。
 /// release時に `window-drag-drop` を発行し、JSが最寄りセルへ割り当てる。
 struct DragMove {
@@ -1675,43 +1704,62 @@ fn apply_placements(
         }
         let loc = Point::<i32, Logical>::from((x, y));
         let is_new = !state.window_sizes.contains_key(&surface);
+        // 直前の表示サイズ (ズーム=サイズ変化の判定とトランジションの起点に使う)
+        let prev_disp = state.window_display.get(&surface).copied();
+        let size_changed_display = prev_disp.map(|d| d != (dw, dh)).unwrap_or(false);
         let from = if is_new {
             // 新規窓は仮配置(100,100)ではなく画面中心から現れる
             let (cx, cy) = active_output(state)
                 .and_then(|o| state.space.output_geometry(&o))
                 .map(|g| (g.loc.x + g.size.w / 2, g.loc.y + g.size.h / 2))
                 .unwrap_or((x, y));
-            (cx - dw / 2, cy - dh / 2)
+            (cx - dw / 2, cy - dh / 2, dw, dh)
         } else {
+            let (pw, ph) = prev_disp.unwrap_or((dw, dh));
             state
                 .space
                 .element_location(&win)
-                .map(|l| (l.x, l.y))
-                .unwrap_or((x, y))
+                .map(|l| (l.x, l.y, pw, ph))
+                .unwrap_or((x, y, dw, dh))
         };
         if state.space.element_location(&win) != Some(loc) {
             state.space.map_element(win.clone(), loc, false);
         }
         // 個別トランジション指定 (__nexus_on_transition)。無ければ全体設定。
-        let kind = if is_new { "open" } else { "move" };
+        // サイズが変わったレイアウト (ズーム・リサイズ) は "zoom" として扱い、
+        // animations.zoom の期間・easing を既定にする。
+        let kind = if is_new {
+            "open"
+        } else if size_changed_display {
+            "zoom"
+        } else {
+            "move"
+        };
         let (title, app_id) = NexusState::surface_title_appid(&surface);
         let win_json = serde_json::json!({
             "id": p.id, "x": x, "y": y, "w": dw, "h": dh,
             "title": title, "appId": app_id,
         })
         .to_string();
+        let base_cfg = if kind == "zoom" {
+            state.anim_config.zoomed()
+        } else {
+            state.anim_config
+        };
         let eff_cfg = match js.request_transition(kind, &win_json) {
             Some(s) => match serde_json::from_str::<anim::TransitionSpec>(&s) {
-                Ok(spec) => state.anim_config.with_override(&spec),
+                Ok(spec) => base_cfg.with_override(&spec),
                 Err(e) => {
                     tracing::warn!("transition: invalid JSON, using global: {e}");
-                    state.anim_config
+                    base_cfg
                 }
             },
-            None => state.anim_config,
+            None => base_cfg,
         };
         let now = std::time::Instant::now();
-        state.anim.start(p.id, from, (x, y), is_new, &eff_cfg, now);
+        state
+            .anim
+            .start(p.id, from, (x, y, dw, dh), is_new, &eff_cfg, now);
         // canvas追従: bufW/bufH指定時はそちらをconfigureし、表示はGPUスケール
         // (光学ズーム。省略時は表示サイズ=canvasで従来通り)。
         // 変化時のみ送る (毎レイアウト送信はクライアント負荷になる)。
@@ -2562,6 +2610,30 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                     .amount(Axis::Vertical)
                     .or_else(|| event.amount_v120(Axis::Vertical).map(|v| v * 15.0 / 120.0))
                     .unwrap_or(0.0);
+                // Ctrl+Alt+スクロール = ズーム (Ctrl+Alt+-/+ と同等)。
+                // クライアントへは流さない。ホイールはv120(1ノッチ=120)、
+                // タッチパッドは連続量なので閾値で1段ずつに丸める。
+                let mods = state
+                    .seat
+                    .get_keyboard()
+                    .map(|kb| kb.modifier_state())
+                    .unwrap_or_default();
+                if mods.ctrl && mods.alt {
+                    let steps = zoom_scroll_steps(
+                        event.amount_v120(Axis::Vertical),
+                        v,
+                        &mut state.zoom_scroll_accum,
+                    );
+                    if steps != 0 {
+                        let name = if steps > 0 { "zoom-out" } else { "zoom-in" };
+                        for _ in 0..steps.unsigned_abs() {
+                            js::emit_key(name);
+                        }
+                        let pointer = state.pointer.clone();
+                        pointer.frame(state);
+                        return;
+                    }
+                }
                 let mut frame = AxisFrame::new(time)
                     .source(source)
                     .relative_direction(
@@ -2766,26 +2838,31 @@ fn render(
             let wid = surface_opt
                 .as_ref()
                 .and_then(|s| state.window_ids.get(s).copied());
-            let (draw_loc, alpha) = match wid.and_then(|id| state.anim.sample(id, now)) {
-                Some((fx, fy, a)) => (
-                    Point::<f64, Logical>::from((fx, fy)).to_i32_round(),
-                    a,
-                ),
-                None => (loc, 1.0),
-            };
             let is_active = surface_opt.as_ref() == active_surface.as_ref();
             // 表示サイズ (装飾用) とcanvasサイズ (configure済み)。不一致時は
             // 光学スケール描画する (ズームアウトで内容ごと縮小)。
-            let (gw, gh) = surface_opt
-                .as_ref()
-                .and_then(|s| {
-                    state
-                        .window_display
-                        .get(s)
-                        .copied()
-                        .or_else(|| state.window_sizes.get(s).copied())
-                })
-                .unwrap_or((0, 0));
+            // アニメ中は補間された位置・サイズを使う (ズーム=サイズ補間)。
+            let (draw_loc, gw, gh, alpha) = match wid.and_then(|id| state.anim.sample(id, now)) {
+                Some((fx, fy, fw, fh, a)) => (
+                    Point::<f64, Logical>::from((fx, fy)).to_i32_round(),
+                    (fw.round() as i32).max(0),
+                    (fh.round() as i32).max(0),
+                    a,
+                ),
+                None => {
+                    let (gw, gh) = surface_opt
+                        .as_ref()
+                        .and_then(|s| {
+                            state
+                                .window_display
+                                .get(s)
+                                .copied()
+                                .or_else(|| state.window_sizes.get(s).copied())
+                        })
+                        .unwrap_or((0, 0));
+                    (loc, gw, gh, 1.0)
+                }
+            };
             let (bw, bh) = surface_opt
                 .as_ref()
                 .and_then(|s| state.window_sizes.get(s).copied())
@@ -3751,11 +3828,34 @@ mod keybind_tests {
 
 #[cfg(test)]
 mod pointer_tests {
-    use super::inverse_scaled;
+    use super::{inverse_scaled, zoom_scroll_steps};
     use smithay::utils::{Logical, Point};
 
     fn p(x: f64, y: f64) -> Point<f64, Logical> {
         Point::from((x, y))
+    }
+
+    #[test]
+    fn zoom_scroll_wheel_is_one_step_per_notch() {
+        let mut acc = 0.0;
+        // 下スクロール (v120=+120) は縮小、上は拡大
+        assert_eq!(zoom_scroll_steps(Some(120.0), 0.0, &mut acc), 1);
+        assert_eq!(zoom_scroll_steps(Some(-120.0), 0.0, &mut acc), -1);
+        // 端数は出ない (累積は変化しない)
+        assert_eq!(acc, 0.0);
+    }
+
+    #[test]
+    fn zoom_scroll_touchpad_accumulates() {
+        let mut acc = 0.0;
+        // 10pxずつ: 閾値15px未満では段数0
+        assert_eq!(zoom_scroll_steps(None, 10.0, &mut acc), 0);
+        // 合計20pxで1段 (端数5pxを繰り越す)
+        assert_eq!(zoom_scroll_steps(None, 10.0, &mut acc), 1);
+        assert!((acc - 5.0).abs() < 1e-6);
+        // 逆向きは負 (拡大)
+        let mut acc2 = 0.0;
+        assert_eq!(zoom_scroll_steps(None, -30.0, &mut acc2), -2);
     }
 
     #[test]

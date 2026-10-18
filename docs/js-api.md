@@ -145,6 +145,8 @@ Nexus.configure({ overlay: false }); // HTMLオーバーレイ非描画
 Nexus.configure({ animations: { duration: 220, easing: "cubic-out", fade: true, slide: true } });
 Nexus.configure({ animations: { enabled: false } }); // アニメ無効化
 Nexus.configure({ animations: { reduceMotion: true } }); // テーマ由来の非常停止
+// 拡大縮小 (サイズ変化) 専用の時間・easing。enabled:false で即時切替
+Nexus.configure({ animations: { zoom: { enabled: true, duration: 260, easing: "cubic-out" } } });
 Nexus.configure({ window: { margin: 8, titlebar: false } });
 ```
 
@@ -168,6 +170,9 @@ Nexus.configure({ window: { margin: 8, titlebar: false } });
 | `animations.easing` | `cubic-out` | `linear`/`cubic-out`/`cubic-in-out` |
 | `animations.fade` | true | 新規ウィンドウのフェードイン |
 | `animations.slide` | true | 位置スライド |
+| `animations.zoom.enabled` | true | サイズ変化 (ズーム/リサイズ) の補間 |
+| `animations.zoom.duration` | 240 | ズームの期間ms (上限2000) |
+| `animations.zoom.easing` | `cubic-out` | ズームのイージング |
 | `animations.reduceMotion` | — | trueで全体無効 (設定時のみ) |
 | `effects.enabled` | true | エフェクト全体 |
 | `effects.shadows` | true | 窓背後のドロップシャドウ |
@@ -328,14 +333,16 @@ globalThis.__nexus_on_layout = (windows, output) => {
 
 ## __nexus_on_transition(kind, win) -> {duration?,easing?,fade?,slide?} | null
 
-個別トランジション指定。`kind`は`"open"`|`"move"`、`win`は
-`{id,x,y,w,h,title,appId}` (目標値)。返値の省略項目は全体設定
-(`Nexus.configure({animations})`) にフォールバック。未定義・null・例外時は
-全体設定を使う。
+個別トランジション指定。`kind`は`"open"`|`"move"`|`"zoom"`、`win`は
+`{id,x,y,w,h,title,appId}` (目標値)。表示サイズが変化するレイアウト
+(ズーム・リサイズ) は`"zoom"`で渡され、既定は`animations.zoom`が使われる。
+返値の省略項目は全体設定 (`Nexus.configure({animations})`) にフォールバック。
+未定義・null・例外時は全体設定を使う。
 
 ```js
 globalThis.__nexus_on_transition = (kind, win) => {
   if (kind === "open") return { duration: 350, easing: "cubic-out", fade: true };
+  if (kind === "zoom") return {}; // animations.zoom に任せる
   if (/firefox/i.test(win.appId || "")) return { duration: 120, fade: false };
   return null;
 };

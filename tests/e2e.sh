@@ -419,8 +419,26 @@ bad=any(m[i]["x"]<m[j]["x"]+m[j]["w"] and m[j]["x"]<m[i]["x"]+m[i]["w"]
 print("overlap" if bad else "ok")' 2>/dev/null)
 if [ "$ovl" = "ok" ]; then pass "tiles: no overlapping tile rects"; else fail "tiles: overlapping tiles ($ovl)"; fi
 
+echo "== atlas zoom levels =="
+# 単一セル→2x2→3x3 と段階的に縮小。3x3では可視列が3 (1x1タイル幅 = out/3 - 余白)
+post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.7
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+zw3=$(markw)
+ok=$(python3 -c "print(abs(${zw3:-0}-(${ow:-0}/3-2*${wm:-0})) <= 8)" 2>/dev/null)
+if [ "$ok" = "True" ]; then pass "zoom: 3x3 level (tile w=$zw3)"; else fail "zoom: 3x3 level ($zw3/$ow)"; fi
+# フォーカスタイルが画面中央に表示される (mark中心x ≈ out/2)
+fcx=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(round(m[0]["x"]+m[0]["w"]/2) if m else -1)' 2>/dev/null)
+ok=$(python3 -c "print(abs(${fcx:-0}-(${ow:-0}/2)) <= 8)" 2>/dev/null)
+if [ "$ok" = "True" ]; then pass "zoom: focus centered ($fcx/$ow)"; else fail "zoom: focus centered ($fcx/$ow)"; fi
+
 echo "== atlas add into free cell =="
-# 4x4表示で最初のタイルを左上に置き、その下の空きセルへ追加できること
+# 3x3表示で最初のタイルを左上に置き、その下の空きセルへ追加できること
 post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.7
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1

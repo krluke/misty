@@ -78,7 +78,7 @@ NEXUS_CONFIG=samples/configs/atlas.js cargo run
 | Ctrl+Alt+M | メニュー⇔作業空間を往復 |
 | Ctrl+Alt+N / D | (メニュー) WS作成 / 削除 |
 | Ctrl+Alt+1..4 | WS選択・切替 |
-| Ctrl+Alt+-/+ | ズームアウト/イン (全体→1/2→1/4→単一セル。フォーカスタイル基準) |
+| Ctrl+Alt+-/+ または Ctrl+Alt+スクロール | ズームアウト/イン (全体→1/2→1/3→1/4→単一セル。フォーカスタイル基準) |
 | Ctrl+Alt+O / Ctrl+Alt+G | 単一セル⇔グリッド全体をトグル (2回目で復帰。光学ズームで内容ごと縮小) |
 | Ctrl+Alt+hjkl | カメラパン (作業空間のみ) |
 | Ctrl+Alt+Enter | タイルを1つ追加 (単一セル表示=そのセル、縮小表示=左から縦長タイル。全体表示中は無効) |
@@ -101,6 +101,10 @@ NEXUS_CONFIG=samples/configs/atlas.js cargo run
 - 例: 2x2 (グリッド数4) にズームアウトし `Enter` を2回 → 左右に縦長タイル
   (1x2) が並ぶ。片方を `\` で分割すると3枚、さらに分割で4枚。
   `[` で縦合成、`]` で横合成して戻せる
+- ズーム段は 1→2→3→4→8 セル (`ZOOMS`)。**ズーム・フォーカス移動のたびに
+  フォーカスタイルを画面中央に表示**する (矢印/クリック/窓フォーカスで追従)
+- 拡大縮小はアニメーションし、`Nexus.configure({animations:{zoom:{...}}})` で
+  時間・easing・ON/OFF を設定できる (既定 240ms / `cubic-out`)
 - 意味分区: 端末/ブラウザ/チャット/メディアをゾーンへ自動吸着、未知は可視優先仮置き＋確定時再配置
 - センタータイル: 行確定メニュー (⬢ Nexus＋時刻、WS行＋新規行)。行クリックで入室・作成
 - 方眼グリッドは作業空間のみ薄表示。メニュー中は全窓除外
@@ -163,7 +167,7 @@ Nexus.configure({ grid: { show: true, step: 240, color: "#ffffff", alpha: 0.08 }
 |---|---|---|
 | `cursor` | true | クライアントカーソル面を描画 |
 | `overlay` | true | 内蔵HTMLオーバーレイを描画 |
-| `animations.*` | — | スライド+フェード (`enabled/duration/easing/fade/slide/reduceMotion`) |
+| `animations.*` | — | スライド+フェード (`enabled/duration/easing/fade/slide/reduceMotion`) と拡大縮小 (`zoom.enabled/duration/easing`) |
 | `effects.*` | — | シャドウ (`shadows/shadowColor/shadowOpacity/shadowBlur/shadowOffsetX\|Y`)、ディム (`dim/dimStrength`)、角丸 (`radius`)、選択縁 (`borderWidth/borderColor`) |
 | `layout.*` | — | 内蔵グリッドの `gap`(8)/`margin`(0) |
 | `window.*` | — | 窓余白 `margin`(0)と名前欄 `titlebar`(false) |
@@ -225,7 +229,7 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
 ```bash
 nix develop
 cargo test          # 単体テスト39件 (anim/effects/js/bridge/webui/keybind)
-./tests/e2e.sh      # headless統合テスト71件 (起動・spawn・装飾・メタデータ・close・API・ブリッジ認証・idle-notify・Atlasタイル・ログ検査)
+./tests/e2e.sh      # headless統合テスト73件 (起動・spawn・装飾・メタデータ・close・API・ブリッジ認証・idle-notify・Atlasタイル・ログ検査)
 cargo run
 ```
 
@@ -284,6 +288,9 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
   縮小で1x2へ復帰)。生成/分割/合成時にbaseを更新
 - [x] Atlas Step 9: フォーカスタイルを削除 (`Ctrl+Alt+Q`)。タイルが無ければ
   従来どおり最前面の窓を閉じる (`Nexus.closeActive()` にフォールバック)
+- [x] Atlas Step 10: ズーム段に3x3を追加 (1→2→3→4→8)。ズーム/フォーカス移動の
+  たびフォーカスタイルを画面中央へ。Ctrl+Alt+スクロールでもズーム。拡大縮小の
+  アニメーション (`animations.zoom`) を設定可能に
 - [ ] Phase 5: 実機NixOSデプロイ (DRM/udev/libseatバックエンド追加)
 
 ### 構想：タイル・ワークスペース (Atlas、決定)
@@ -307,9 +314,11 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 - ワークスペース: 名前付きカメラ `{name, cx, cy, z}`。グリッド内に複数配置可。
   メニュー行クリック・`M`キー等で入室し、Niri的自由配置が始まる。
    新規WSは中央単セル＋単一タイルから始まり、最初のTerminalが中央に入る
-- ズーム: 矩形ビューポート (全体→1/2→1/4→単一セル)。セルは常に画面一面を埋める。
-  `Ctrl+Alt+-`で拡大、`Ctrl+Alt++`で縮小。`Ctrl+Alt+O`は単一セル⇔全体のトグル
-  (ネストでniriがSuperを横取りするためCtrl+Alt。実機ではSuperに置換可)
+- ズーム: 矩形ビューポート (全体→1/2→1/3→1/4→単一セル)。セルは常に画面一面を埋める。
+  `Ctrl+Alt+-`で拡大、`Ctrl+Alt++`で縮小、`Ctrl+Alt+スクロール`も同様。`Ctrl+Alt+O`は
+  単一セル⇔全体のトグル。フォーカスタイルは常に中央に表示し、拡大縮小は
+  `animations.zoom` で時間・easingを設定 (ネストでniriがSuperを横取りするため
+  Ctrl+Alt。実機ではSuperに置換可)
 - タイル色分け: 方眼の市松塗り＋薄枠線 (`grid: {stepX,stepY,fill,fillAlpha}`)
 - 作業空間では情報バー非表示 (オーバーレイ描画停止)。方眼のみ薄表示
 - 操作: メニュー往復・名前切替・作成/削除、作業空間でパン・ズーム・結合
@@ -355,6 +364,10 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
   連続空きを縦タイル化 (従来は空の列が無いと何も追加されなかった)
 - JS実行時クラッシュ修正: deno_coreアイソレートをtokioリアクタ内で生成し、
   遅延タスク (`Nexus.sleep` 等) でのabort ("V8 posted a delayed task") を解消
+- ズーム強化: ズーム段に3x3を追加 (1→2→3→4→8)。ズーム・フォーカス移動のたび
+  フォーカスタイルを画面中央へ。Ctrl+Alt+スクロールを `Ctrl+Alt+-/+` と等価に処理。
+  サイズ変化を補間する `animations.zoom` (enabled/duration/easing) を追加し、
+  ズーム/リサイズを滑らかに (遷移種別 `zoom` を `__nexus_on_transition` で上書き可)
 
 ### Phase 5に向けた拡張ポイント
 
@@ -371,10 +384,10 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 | アーキテクチャ | ◎ | JS駆動設定＋HTTPブリッジで挙動を1ファイル (`nexus.js`) に記述できる |
 | プロトコル実装量 | ○ | 30+を委譲。ただし IME/layer-shell/screencopy/xwayland/session-lock/explicit-sync が欠落 |
 | ウィンドウ管理 | △ | 配置はJS委託。フォーカス追従・窓巡回・WS毎窓集合・フロート・常に前面が無い |
-| 入力 | ○ | ポインタ座標をsurface原点基準に修正し、光学ズーム時は表示矩形でヒットテスト＋バッファ座標へ逆スケール。ホイール/タッチパッドのスクロール転送。キー自動繰り返し、Caps/Num/AltGr。IME・タッチ/ペン/ジェスチャーは無し |
+| 入力 | ○ | ポインタ座標をsurface原点基準に修正し、光学ズーム時は表示矩形でヒットテスト＋バッファ座標へ逆スケール。ホイール/タッチパッドのスクロール転送 (Ctrl+Alt同時押下時はズーム)。キー自動繰り返し、Caps/Num/AltGr。IME・タッチ/ペン/ジェスチャーは無し |
 | 描画性能 | △ | 変化検出で無変化時は描画スキップ (P2)。要素単位damage・vsyncは未対応、pixmapはCPU生成 |
 | 安定性/防御 | ○ | 非テストコードの `unwrap/expect` 撤廃済。ブリッジは既定 unix socket＋トークン必須 |
-| テスト | ○ | 単体42＋e2e 71 (Atlasタイル/タイル×窓・idle-notify・キーボード状態・ポインタ座標変換含む)。ただしピクセル検証・入力系e2eゼロ、CI無し |
+| テスト | ○ | 単体46＋e2e 73 (Atlasタイル/タイル×窓・idle-notify・キーボード状態・ポインタ座標変換含む)。ただしピクセル検証・入力系e2eゼロ、CI無し |
 | 構造 | △ | `NexusState` 125フィールドのゴッドオブジェクト、`main.rs` 3,263行にWM/描画/設定が同居 |
 
 **要約**: 「設計 (作曲) は良いが実運用 (演奏) が未達」。特に**入力**と**描画ループ**が
