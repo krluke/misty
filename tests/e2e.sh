@@ -526,6 +526,41 @@ if [ -n "$g0" ] && [ "$g0" = "$g1" ]; then pass "normal move: camera stays ($g0)
 ok=$(python3 -c "print(${by1:--1} < ${by0:--1})" 2>/dev/null)
 if [ "$ok" = "True" ]; then pass "normal move: focus moved up ($by0->$by1)"; else fail "normal move: focus ($by0->$by1)"; fi
 
+echo "== atlas camera reflow =="
+# 2x2合成タイルがパンで可視部分へ縮み、元のカメラへ戻ると復元する
+post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.7
+post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.4
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.4
+post -d '{"name":"tile-merge-h"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+n=$(tcount)
+if [ "$n" = "1" ]; then pass "reflow: 2x2 merged tile"; else fail "reflow: merged tile ($n)"; fi
+cb=$(grep -ac 'camera-reflow clip' "$LOG" 2>/dev/null || true)
+post -d '{"name":"pan-left"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+ca=$(grep -ac 'camera-reflow clip' "$LOG" 2>/dev/null || true)
+if [ "${ca:-0}" -gt "${cb:-0}" ]; then pass "reflow: tile clipped on pan"; else fail "reflow: clip on pan ($cb->$ca)"; fi
+rb=$(grep -ac 'camera-reflow restore' "$LOG" 2>/dev/null || true)
+post -d '{"name":"pan-right"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+ra=$(grep -ac 'camera-reflow restore' "$LOG" 2>/dev/null || true)
+if [ "${ra:-0}" -gt "${rb:-0}" ]; then pass "reflow: tile restored on return"; else fail "reflow: restore ($rb->$ra)"; fi
+# OFFにするとパンしてもクリップしない
+post -d '{"name":"tile-reflow-toggle"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.3
+c0=$(grep -ac 'camera-reflow clip' "$LOG" 2>/dev/null || true)
+post -d '{"name":"pan-left"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+c1=$(grep -ac 'camera-reflow clip' "$LOG" 2>/dev/null || true)
+if [ "${c0:-0}" = "${c1:-0}" ]; then pass "reflow: disabled does not clip"; else fail "reflow: disabled clipped ($c0->$c1)"; fi
+post -d '{"name":"tile-reflow-toggle"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.3
+
 echo "== atlas tile-window =="
 post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.7
