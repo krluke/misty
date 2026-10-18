@@ -8,9 +8,12 @@
 //   グリッド内自由配置の体験が始まる
 // - グリッド寸法は画面アスペクト比に従う (COLSxROWS、セルは正方形に近い)
 // - Mキー (Ctrl+Alt+M) でメニュー⇔作業空間を往復する
+// - タイル (作業空間のみ): Enter=追加 / ←→↑↓=フォーカス移動 /
+//   \=長辺分割 / [=縦合成 ]=横合成 / -+ でズーム。WS入場直後は非表示
 //
 // XKBコード (evdev+8)。T=28 Enter=36 Q=24 M=58 N=57 W=25
-// h/j/k/l=43/44/45/46 -/==20/21 1-4=10-13 [/]=34/35
+// h/j/k/l=43/44/45/46 -/==20/21 1-4=10-13 [/]=34/35 \=51
+// 矢印 ←=113 →=114 ↑=111 ↓=116
 (async () => {
   // 正方グリッド (セルは画面アスペクト比と同形で画面にフィット)
   const COLS = 8;
@@ -21,13 +24,23 @@
   const gridRows = () => ROWS;
 
   const cam = { cx: 3, cy: 3, z: 3 };
-  const spots = {}; // id -> {col,row,cs,rs,auto?} タイル=セル矩形。アプリはタイル内に1つ
-  const workspaces = [{ name: "home", cx: 3, cy: 3, z: 3 }];
+  const spots = {}; // id -> {col,row,cs,rs,auto?} 窓の仮配置。タイルがあればタイルに従う
+  // タイル: グリッド上の矩形 {col,row,cs,rs}。WSごとに保持する。
+  // タイルはアプリを載せる枠で、WSを開いた直後は空 (何も表示しない)。
+  const workspaces = [{ name: "home", cx: 3, cy: 3, z: 3, tiles: [], sel: -1 }];
   let curWs = 0;
+  let tiles = workspaces[0].tiles;
+  let sel = -1;
   // mode: "menu" (センタータイル) | "ws" (作業空間)
   let mode = "menu";
   let menuSel = 0;
   const focusTile = { col: 0, row: 0 };
+
+  const saveWs = () => {
+    workspaces[curWs].tiles = tiles;
+    workspaces[curWs].sel = sel;
+  };
+  const selTile = () => (sel >= 0 && sel < tiles.length ? tiles[sel] : null);
 
   // 可視セル数 (矩形)。ズームしてもアスペクトは保たれる
   const vw = () => Math.max(1, COLS >> cam.z);
@@ -45,6 +58,112 @@
     clampCam();
     focusTile.col = cam.cx;
     focusTile.row = cam.cy;
+  };
+
+  // ---- タイル操作 (追加・分割・合成・フォーカス) ----
+  const clampSel = () => {
+    if (tiles.length === 0) sel = -1;
+    else if (sel < 0) sel = 0;
+    else if (sel >= tiles.length) sel = tiles.length - 1;
+  };
+
+  // 可視グリッドに新しいタイルを1つ追加する。
+  // 単一セル表示: そのセルに1x1。縮小表示: 左端から順に「可視高さいっぱいの縦タイル」。
+  const addTile = () => {
+    if (vw() === 1 && vh() === 1) {
+      const dup = tiles.find(
+        (t) => t.col === cam.cx && t.row === cam.cy && t.cs === 1 && t.rs === 1,
+      );
+      if (!dup) tiles.push({ col: cam.cx, row: cam.cy, cs: 1, rs: 1 });
+      sel = tiles.length - 1;
+      return;
+    }
+    for (let c = cam.cx; c < cam.cx + vw(); c++) {
+      const exists = tiles.some(
+        (t) => t.col === c && t.row === cam.cy && t.cs === 1 && t.rs === vh(),
+      );
+      if (!exists) {
+        tiles.push({ col: c, row: cam.cy, cs: 1, rs: vh() });
+        sel = tiles.length - 1;
+        return;
+      }
+    }
+  };
+
+  // フォーカス中タイルを長辺方向へ2分割 (縦長→上下、横長/正方→左右)
+  const splitTile = () => {
+    const t = selTile();
+    if (!t) return;
+    if (t.cs >= t.rs) {
+      if (t.cs < 2) return;
+      const half = t.cs >> 1;
+      tiles.push({ col: t.col + half, row: t.row, cs: t.cs - half, rs: t.rs });
+      t.cs = half;
+    } else {
+      if (t.rs < 2) return;
+      const half = t.rs >> 1;
+      tiles.push({ col: t.col, row: t.row + half, cs: t.cs, rs: t.rs - half });
+      t.rs = half;
+    }
+  };
+
+  // 直下 (無ければ直上) の同寸タイルと縦合成
+  const mergeTileVert = () => {
+    const t = selTile();
+    if (!t) return;
+    const same = (o) => o !== t && o.col === t.col && o.cs === t.cs;
+    let i = tiles.findIndex((o) => same(o) && o.row === t.row + t.rs);
+    if (i < 0) i = tiles.findIndex((o) => same(o) && o.row + o.rs === t.row);
+    if (i < 0) return;
+    const o = tiles[i];
+    t.row = Math.min(t.row, o.row);
+    t.rs += o.rs;
+    tiles.splice(i, 1);
+    sel = tiles.indexOf(t);
+  };
+
+  // 右隣 (無ければ左隣) の同寸タイルと横合成
+  const mergeTileHoriz = () => {
+    const t = selTile();
+    if (!t) return;
+    const same = (o) => o !== t && o.row === t.row && o.rs === t.rs;
+    let i = tiles.findIndex((o) => same(o) && o.col === t.col + t.cs);
+    if (i < 0) i = tiles.findIndex((o) => same(o) && o.col + o.cs === t.col);
+    if (i < 0) return;
+    const o = tiles[i];
+    t.col = Math.min(t.col, o.col);
+    t.cs += o.cs;
+    tiles.splice(i, 1);
+    sel = tiles.indexOf(t);
+  };
+
+  // 指定方向の近いタイルへフォーカス移動 (主軸距離＋直交ずれのペナルティ)
+  const moveSel = (dx, dy) => {
+    const t = selTile();
+    if (!t) {
+      if (tiles.length) sel = 0;
+      return;
+    }
+    const tcx = t.col + t.cs / 2;
+    const tcy = t.row + t.rs / 2;
+    let best = -1;
+    let bestD = 1e9;
+    tiles.forEach((o, i) => {
+      if (o === t) return;
+      const ddx = o.col + o.cs / 2 - tcx;
+      const ddy = o.row + o.rs / 2 - tcy;
+      if (dx > 0 && ddx <= 0) return;
+      if (dx < 0 && ddx >= 0) return;
+      if (dy > 0 && ddy <= 0) return;
+      if (dy < 0 && ddy >= 0) return;
+      const d =
+        dx !== 0 ? Math.abs(ddx) + Math.abs(ddy) * 2 : Math.abs(ddy) + Math.abs(ddx) * 2;
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    });
+    if (best >= 0) sel = best;
   };
 
   const occupied = (col, row, exceptId) => {
@@ -110,6 +229,9 @@
     clampCam();
     focusTile.col = cam.cx;
     focusTile.row = cam.cy;
+    tiles = w.tiles || (w.tiles = []);
+    sel = w.sel ?? -1;
+    clampSel();
     overviewSaved = null;
   };
 
@@ -208,46 +330,61 @@
     Nexus.setMarks(marks);
   };
 
-  // 作業空間ではバー非表示。空きフォーカスタイルにだけタイル基盤を置く
-  // (「ここに起動できる」の目印。不透明クリーム色、グリッド枠に正確一致)。
-  // 使用中タイルには置かず、窓上の帯に見せない。クリック素通しのため
-  // 窓操作の邪魔にならない。
-  const tileOccupied = (col, row) => {
-    return Object.values(spots).some(
-      (sp) =>
-        col >= sp.col && col < sp.col + (sp.cs || 1) &&
-        row >= sp.row && row < sp.row + (sp.rs || 1),
-    );
-  };
+  // 作業空間ではバー非表示。タイル基盤を描く。
+  // - タイルが無ければ何も出さない (WSを開いた直後はタイル非表示)
+  // - 空きタイルのみ不透明クリーム色で塗る (窓が重なるタイルは塗らない)
+  // - フォーカス中タイルは青枠で示す
   const updateBar = (out) => {
     Nexus.configure({ overlay: false });
     // 出力サイズ確定前はMarksに触らない (空表で上書きしない)
     if (out.w < 100 || out.h < 100) return;
-    const wins = Nexus.windows();
-    const a = wins.find((w) => w.active);
-    const sp = (a && spots[a.id]) || focusTile;
-    const fc = sp.col ?? focusTile.col;
-    const fr = sp.row ?? focusTile.row;
-    if (tileOccupied(fc, fr)) {
+    if (tiles.length === 0) {
       Nexus.setMarks([]);
       return;
     }
+    const wins = Nexus.windows();
     const cw = out.w / vw();
     const ch = out.h / vh();
-    const x = Math.round((fc - cam.cx) * cw);
-    const y = Math.round((fr - cam.cy) * ch);
-    const w = Math.round(cw);
-    const h = Math.round(ch);
-    if (x + w <= 0 || y + h <= 0 || x >= out.w || y >= out.h || w < 10 || h < 10) {
-      Nexus.setMarks([]);
-      return;
-    }
-    Nexus.setMarks([{
-      x: Math.max(0, x), y: Math.max(0, y),
-      w: Math.min(w, out.w - Math.max(0, x)),
-      h: Math.min(h, out.h - Math.max(0, y)),
-      fill: "#f3ebe0", fill_alpha: 1.0,
-    }]);
+    const marks = [];
+    tiles.forEach((t, ti) => {
+      const c0 = Math.max(t.col, cam.cx);
+      const c1 = Math.min(t.col + t.cs, cam.cx + vw());
+      const r0 = Math.max(t.row, cam.cy);
+      const r1 = Math.min(t.row + t.rs, cam.cy + vh());
+      if (c0 >= c1 || r0 >= r1) return;
+      const x = Math.round((c0 - cam.cx) * cw);
+      const y = Math.round((r0 - cam.cy) * ch);
+      const w = Math.round((c1 - c0) * cw);
+      const h = Math.round((r1 - r0) * ch);
+      if (w < 10 || h < 10 || x >= out.w || y >= out.h || x + w <= 0 || y + h <= 0) return;
+      const m = {
+        x: Math.max(0, x),
+        y: Math.max(0, y),
+        w: Math.min(w, out.w - Math.max(0, x)),
+        h: Math.min(h, out.h - Math.max(0, y)),
+      };
+      const covered = Object.entries(spots).some(([id, sp]) => {
+        // 非表示 (メニュー等) の窓は無視する
+        const win = wins.find((w) => String(w.id) === id);
+        if (win && win.hidden) return false;
+        return (
+          sp.col < t.col + t.cs &&
+          sp.col + (sp.cs || 1) > t.col &&
+          sp.row < t.row + t.rs &&
+          sp.row + (sp.rs || 1) > t.row
+        );
+      });
+      if (!covered) {
+        m.fill = "#f3ebe0";
+        m.fill_alpha = 1.0;
+      }
+      if (ti === sel) {
+        m.border = "#6ea8ff";
+        m.border_width = 3;
+      }
+      if (m.fill || m.border) marks.push(m);
+    });
+    Nexus.setMarks(marks);
   };
 
   // フォーカス移動に緑タイルを追従させる
@@ -275,7 +412,7 @@
     }
   });
 
-  // 新規WSはグリッド中央の単一セル＋単一タイルで始める
+  // 新規WSはグリッド中央の単一セルから始める (タイルは未作成=非表示)
   let overviewSaved = null;
   const createWs = () => {
     const n = workspaces.length + 1;
@@ -284,6 +421,8 @@
       cx: Math.floor((COLS - 1) / 2),
       cy: Math.floor((ROWS - 1) / 2),
       z: ZMAX,
+      tiles: [],
+      sel: -1,
     };
     workspaces.push(ws);
     overviewSaved = null;
@@ -300,11 +439,13 @@
 
   // ネスト時はCtrl+Alt (実機では ["logo"] 置換でSuper運用)。
   // XKBコード: T=28 Enter=36 Q=24 M=58 N=57 W=25 D=40 O=32 G=42
-  // h/j/k/l=43/44/45/46 -/==20/21 1-4=10-13 [/]=34/35
+  // h/j/k/l=43/44/45/46 -/==20/21 1-4=10-13 [/]=34/35 \=51
+  // 矢印: Left=113 Right=114 Up=111 Down=116
   // (コードが合わない場合はログの hotkey candidate: code=N で実測すること)
   await Nexus.setKeybinds([
     { mods: ["ctrl", "alt"], code: 28, action: "spawn:foot" },
-    { mods: ["ctrl", "alt"], code: 36, action: "spawn:alacritty" },
+    // Enter: タイルを1つ追加 (連続実行しない)
+    { mods: ["ctrl", "alt"], code: 36, action: "emit:tile-add", repeat: false },
     { mods: ["ctrl", "alt"], code: 24, action: "close" },
     { mods: ["ctrl", "alt"], code: 58, action: "emit:menu" },
     { mods: ["ctrl", "alt"], code: 20, action: "emit:zoom-out" },
@@ -319,12 +460,19 @@
     { mods: ["ctrl", "alt", "shift"], code: 43, action: "emit:shrink-w" },
     { mods: ["ctrl", "alt", "shift"], code: 44, action: "emit:grow-h" },
     { mods: ["ctrl", "alt", "shift"], code: 45, action: "emit:shrink-h" },
+    // タイルのフォーカス移動 (長押しで連続)
+    { mods: ["ctrl", "alt"], code: 113, action: "emit:tile-left" },
+    { mods: ["ctrl", "alt"], code: 114, action: "emit:tile-right" },
+    { mods: ["ctrl", "alt"], code: 111, action: "emit:tile-up" },
+    { mods: ["ctrl", "alt"], code: 116, action: "emit:tile-down" },
+    // 分割(\\)と合成([=縦 ]=横)
+    { mods: ["ctrl", "alt"], code: 51, action: "emit:tile-split", repeat: false },
+    { mods: ["ctrl", "alt"], code: 34, action: "emit:tile-merge-v", repeat: false },
+    { mods: ["ctrl", "alt"], code: 35, action: "emit:tile-merge-h", repeat: false },
     { mods: ["ctrl", "alt"], code: 10, action: "emit:ws-1" },
     { mods: ["ctrl", "alt"], code: 11, action: "emit:ws-2" },
     { mods: ["ctrl", "alt"], code: 12, action: "emit:ws-3" },
     { mods: ["ctrl", "alt"], code: 13, action: "emit:ws-4" },
-    { mods: ["ctrl", "alt"], code: 34, action: "emit:ws-prev" },
-    { mods: ["ctrl", "alt"], code: 35, action: "emit:ws-next" },
     { mods: ["ctrl", "alt"], code: 57, action: "emit:ws-new" },
     { mods: ["ctrl", "alt"], code: 25, action: "emit:ws-del" },
     { mods: ["ctrl", "alt"], code: 40, action: "emit:menu-del" },
@@ -379,22 +527,38 @@
     // 作業空間モード
     switch (e.name) {
       case "menu": {
-        workspaces[curWs] = { name: workspaces[curWs].name, cx: cam.cx, cy: cam.cy, z: cam.z };
+        workspaces[curWs].cx = cam.cx;
+        workspaces[curWs].cy = cam.cy;
+        workspaces[curWs].z = cam.z;
+        saveWs();
         overviewSaved = null;
         mode = "menu";
         menuSel = curWs;
         break;
       }
-      case "zoom-out":
+      case "zoom-out": {
         overviewSaved = null;
         reflow = false;
+        // フォーカスタイル (無ければ可視中央) を保ったままズームする
+        const t = selTile();
+        const fx = t ? t.col + t.cs / 2 : cam.cx + vw() / 2;
+        const fy = t ? t.row + t.rs / 2 : cam.cy + vh() / 2;
         if (cam.z > 0) cam.z--;
+        cam.cx = Math.round(fx - vw() / 2);
+        cam.cy = Math.round(fy - vh() / 2);
         break;
-      case "zoom-in":
+      }
+      case "zoom-in": {
         overviewSaved = null;
         reflow = false;
+        const t = selTile();
+        const fx = t ? t.col + t.cs / 2 : cam.cx + vw() / 2;
+        const fy = t ? t.row + t.rs / 2 : cam.cy + vh() / 2;
         if (cam.z < ZMAX) cam.z++;
+        cam.cx = Math.round(fx - vw() / 2);
+        cam.cy = Math.round(fy - vh() / 2);
         break;
+      }
       case "overview":
         // 単一セル⇔グリッド全体をトグル (2回目で元の単セルに戻る)
         if (overviewSaved) {
@@ -414,6 +578,27 @@
       case "pan-right": overviewSaved = null; reflow = false; cam.cx++; break;
       case "pan-up": overviewSaved = null; reflow = false; cam.cy--; break;
       case "pan-down": overviewSaved = null; reflow = false; cam.cy++; break;
+      // ---- タイル編集 ----
+      case "tile-add":
+        addTile();
+        clampSel();
+        break;
+      case "tile-left": moveSel(-1, 0); break;
+      case "tile-right": moveSel(1, 0); break;
+      case "tile-up": moveSel(0, -1); break;
+      case "tile-down": moveSel(0, 1); break;
+      case "tile-split":
+        splitTile();
+        clampSel();
+        break;
+      case "tile-merge-v":
+        mergeTileVert();
+        clampSel();
+        break;
+      case "tile-merge-h":
+        mergeTileHoriz();
+        clampSel();
+        break;
       case "ws-next": overviewSaved = null; reflow = false; applyWs(curWs + 1); break;
       case "ws-prev": overviewSaved = null; reflow = false; applyWs(curWs - 1); break;
       case "ws-new": createWs(); break;
@@ -448,8 +633,11 @@
         return;
     }
     clampCam();
-    // 作業空間のカメラを保存する
-    workspaces[curWs] = { name: workspaces[curWs].name, cx: cam.cx, cy: cam.cy, z: cam.z };
+    // 作業空間のカメラ・タイルを保存する
+    workspaces[curWs].cx = cam.cx;
+    workspaces[curWs].cy = cam.cy;
+    workspaces[curWs].z = cam.z;
+    saveWs();
     updateOverlay();
     Nexus.relayout();
   });

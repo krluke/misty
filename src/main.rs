@@ -1888,6 +1888,8 @@ struct Keybind {
     mods: KeyMods,
     code: u32,
     action: KeyAction,
+    /// 長押しで連続実行するか (既定true。Enter/分割等はfalse推奨)
+    repeat: bool,
 }
 
 impl KeyAction {
@@ -1904,6 +1906,8 @@ impl KeyAction {
 struct HeldHotkey {
     code: u32,
     action: KeyAction,
+    /// このキーを長押しで連続実行するか (JSのkeybind `repeat` 指定)
+    repeat: bool,
     next: std::time::Instant,
 }
 
@@ -1933,14 +1937,15 @@ fn reset_applied_state(state: &mut NexusState) {
     tracing::info!("config reload: applied state reset");
 }
 
-/// ホットキー押下をアクションへ解決する。JS宣言表を優先し、無ければRust内蔵。
-fn resolve_hotkey(state: &NexusState, code: u32, held: &KeyMods) -> Option<KeyAction> {
+/// ホットキー押下をアクションと repeat可否へ解決する。
+/// JS宣言表を優先し、無ければRust内蔵。
+fn resolve_hotkey(state: &NexusState, code: u32, held: &KeyMods) -> Option<(KeyAction, bool)> {
     if !state.keybinds.is_empty() {
         return state
             .keybinds
             .iter()
             .find(|kb| kb.code == code && mods_match(&kb.mods, held))
-            .map(|kb| kb.action.clone());
+            .map(|kb| (kb.action.clone(), kb.repeat));
     }
     // 内蔵既定 (XKBコード = evdev + 8)
     const KEY_ENTER: u32 = 36;
@@ -1949,15 +1954,17 @@ fn resolve_hotkey(state: &NexusState, code: u32, held: &KeyMods) -> Option<KeyAc
     const KEY_J: u32 = 44;
     const KEY_K: u32 = 45;
     const KEY_R: u32 = 27;
-    match code {
-        KEY_T => Some(KeyAction::Spawn("foot".into())),
-        KEY_ENTER => Some(KeyAction::Spawn("alacritty".into())),
-        KEY_Q => Some(KeyAction::Close),
-        KEY_J => Some(KeyAction::FocusNext),
-        KEY_K => Some(KeyAction::FocusPrev),
-        KEY_R => Some(KeyAction::Reload),
-        _ => None,
-    }
+    let action = match code {
+        KEY_T => KeyAction::Spawn("foot".into()),
+        KEY_ENTER => KeyAction::Spawn("alacritty".into()),
+        KEY_Q => KeyAction::Close,
+        KEY_J => KeyAction::FocusNext,
+        KEY_K => KeyAction::FocusPrev,
+        KEY_R => KeyAction::Reload,
+        _ => return None,
+    };
+    let repeat = action.is_repeatable();
+    Some((action, repeat))
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -1966,6 +1973,13 @@ struct KeybindJson {
     mods: Vec<String>,
     code: u32,
     action: String,
+    /// 長押しrepeat可否 (省略時true)
+    #[serde(default = "default_true")]
+    repeat: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// JSのキーバインド表をパースする。不正エントリは警告して捨てる。
@@ -2026,6 +2040,7 @@ fn parse_keybinds(json: &str) -> Vec<Keybind> {
             mods,
             code: entry.code,
             action,
+            repeat: entry.repeat,
         });
     }
     out
@@ -2136,13 +2151,15 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                         return;
                     }
                     // 解決できたアクションのみ実行 (未割当はクライアントへ転送)
-                    if let Some(action) = resolve_hotkey(state, code, &held) {
+                    if let Some((action, repeat)) = resolve_hotkey(state, code, &held) {
                         tracing::debug!("hotkey: code={code}");
                         run_key_action(state, &action);
-                        // 長押しrepeatのため保持 (repeatableのみタイマーが再実行)
+                        let repeat = repeat && action.is_repeatable();
+                        // 長押しrepeatのため保持 (repeat指定かつrepeatableのみ再実行)
                         state.held_hotkey = Some(HeldHotkey {
                             code,
                             action,
+                            repeat,
                             next: std::time::Instant::now() + HOTKEY_REPEAT_DELAY,
                         });
                         return;
@@ -3073,7 +3090,7 @@ fn main() -> anyhow::Result<()> {
 
         // ホットキーの自前repeat: 長押し中なら間隔ごとに再実行する (P0-4)
         let repeat_due = state.held_hotkey.as_ref().and_then(|h| {
-            if h.action.is_repeatable() && std::time::Instant::now() >= h.next {
+            if h.repeat && std::time::Instant::now() >= h.next {
                 Some(h.action.clone())
             } else {
                 None
@@ -3262,6 +3279,16 @@ mod keybind_tests {
         assert_eq!(v[1].fill, Some(((0, 204, 102), 0.3)));
         assert!(v[1].name.is_none());
         assert!(super::parse_marks("not json").is_empty());
+    }
+
+    #[test]
+    fn parse_repeat_flag() {
+        let v = parse_keybinds(
+            r#"[{"mods":[],"code":1,"action":"emit:a"},{"mods":[],"code":2,"action":"emit:b","repeat":false}]"#,
+        );
+        assert_eq!(v.len(), 2);
+        assert!(v[0].repeat);
+        assert!(!v[1].repeat);
     }
 
     #[test]

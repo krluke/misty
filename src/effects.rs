@@ -232,8 +232,8 @@ impl EffectsCache {
             self.fills.clear();
         }
         let (r, g, b) = color;
-        // tiny-skiaはABGR順のため並べ替えに注意 (importはAbgr8888指定)
-        let px = [b, g, r, 255];
+        // Abgr8888指定のimportはメモリをRGBA順で読むため、そのまま並べる
+        let px = [r, g, b, 255];
         let Ok(tex) = renderer.import_memory(
             &px,
             Fourcc::Abgr8888,

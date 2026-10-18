@@ -77,14 +77,25 @@ NEXUS_CONFIG=samples/configs/atlas.js cargo run
 |---|---|
 | Ctrl+Alt+M | メニュー⇔作業空間を往復 |
 | Ctrl+Alt+N / D | (メニュー) WS作成 / 削除 |
-| Ctrl+Alt+1..4、`[`/`]` | WS選択・切替 |
-| Ctrl+Alt+-/+ | ズームアウト/イン (全体→1/2→1/4→単一セル) |
+| Ctrl+Alt+1..4 | WS選択・切替 |
+| Ctrl+Alt+-/+ | ズームアウト/イン (全体→1/2→1/4→単一セル。フォーカスタイル基準) |
 | Ctrl+Alt+O / Ctrl+Alt+G | 単一セル⇔グリッド全体をトグル (2回目で復帰。光学ズームで内容ごと縮小) |
 | Ctrl+Alt+hjkl | カメラパン (作業空間のみ) |
-| Ctrl+Alt+Shift+hjkl | タイル結合 (幅/高さ±1、作業空間のみ) |
+| Ctrl+Alt+Enter | タイルを1つ追加 (単一セル表示=そのセル、縮小表示=左から縦長タイル) |
+| Ctrl+Alt+←/→ (↑↓) | タイルのフォーカス移動 |
+| Ctrl+Alt+`\` | フォーカスタイルを長辺方向へ2分割 |
+| Ctrl+Alt+`[` / `]` | フォーカスタイルと縦 / 横に合成 |
+| Ctrl+Alt+Shift+hjkl | 窓のサイズ (±1セル。作業空間のみ) |
 | Ctrl+Alt+T/Q | 起動/閉じる (作業空間のみ) |
 
-- グリッド寸法は画面アスペクト比に従う (8列×行数自動)。窓はセル矩形所属、範囲外は `hidden`
+- グリッド寸法は画面アスペクト比に従う (8x8)。窓はセル矩形所属、範囲外は `hidden`
+- **タイル**: グリッド上の矩形で、WSごとに保持。WSを開いた直後は未作成=非表示。
+  `Ctrl+Alt+Enter` で作成し、分割/合成でレイアウトを組む。空きタイルは不透明
+  クリーム色 (`#f3ebe0`)、フォーカスタイルは青枠 (`#6ea8ff`) で示す。
+  窓が載っているタイルは基盤を描かない
+- 例: 2x2 (グリッド数4) にズームアウトし `Enter` を2回 → 左右に縦長タイル
+  (1x2) が並ぶ。片方を `\` で分割すると3枚、さらに分割で4枚。
+  `[` で縦合成、`]` で横合成して戻せる
 - 意味分区: 端末/ブラウザ/チャット/メディアをゾーンへ自動吸着、未知は可視優先仮置き＋確定時再配置
 - センタータイル: 行確定メニュー (⬢ Nexus＋時刻、WS行＋新規行)。行クリックで入室・作成
 - 方眼グリッドは作業空間のみ薄表示。メニュー中は全窓除外
@@ -207,8 +218,8 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
 
 ```bash
 nix develop
-cargo test          # 単体テスト31件 (anim/effects/js/bridge/webui/keybind)
-./tests/e2e.sh      # headless統合テスト39件 (起動・spawn・装飾・メタデータ・close・API・ログ検査)
+cargo test          # 単体テスト37件 (anim/effects/js/bridge/webui/keybind)
+./tests/e2e.sh      # headless統合テスト50件 (起動・spawn・装飾・メタデータ・close・API・ブリッジ認証・Atlasタイル・ログ検査)
 cargo run
 ```
 
@@ -256,6 +267,9 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 - [x] Atlas Step 1-5: `emit:`キー動作+`key`イベント、`relayout`、タイル・カメラ・WS・
   意味分区・Marks・方眼・センタータイル=メニュー制 (`samples/configs/atlas.js`。
   Overviewは廃止、起動直後はメニューでアプリ起動不可)
+- [x] Atlas Step 6: タイル編集 (追加/分割/合成/フォーカス移動/ズーム)
+  - `Ctrl+Alt+Enter`追加、`←→↑↓`フォーカス、`\`長辺分割、`[`縦/`]`横合成、
+    `-/+`ズーム。WS入場直後はタイル非表示、空きタイルのみクリーム基盤を描画
 - [ ] Phase 5: 実機NixOSデプロイ (DRM/udev/libseatバックエンド追加)
 
 ### 構想：タイル・ワークスペース (Atlas、決定)
@@ -296,6 +310,8 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 - Medium: アイドル時pacing、テキスト高速化、オーバーレイハッシュスキップ、
   configure差分化・pidキャッシュ、apps TTLキャッシュ、接続上限、primary-selection追従
 - Low: 単一出力ヘルパー、CSS拡充、CIテスト、flake.lock運用、LICENSE、`RUST_LOG`対応
+- Atlas Step 6: タイル基盤の単色バッファ取込のチャンネル順を修正
+  (cream `#f3ebe0` が青系に化けていた。`effects.rs::ensure_fill`)
 
 ### Phase 5に向けた拡張ポイント
 
@@ -315,7 +331,7 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 | 入力 | ○ | キー自動繰り返し対応済 (自前合成)。Caps/Numロック・IME・タッチ/ペン/ジェスチャーは無し |
 | 描画性能 | ✕ | damage無しの毎フレーム全面再描画、vsync無しの固定pacing、pixmapをCPU生成→GPU転送 |
 | 安定性/防御 | ○ | 非テストコードの `unwrap/expect` 撤廃済。ブリッジは既定 unix socket＋トークン必須 |
-| テスト | ○ | 単体36＋e2e 42。ただしピクセル検証・入力系ゼロ、CI無し |
+| テスト | ○ | 単体37＋e2e 50 (Atlasタイル含む)。ただしピクセル検証・入力系ゼロ、CI無し |
 | 構造 | △ | `NexusState` 125フィールドのゴッドオブジェクト、`main.rs` 3,263行にWM/描画/設定が同居 |
 
 **要約**: 「設計 (作曲) は良いが実運用 (演奏) が未達」。特に**入力**と**描画ループ**が

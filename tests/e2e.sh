@@ -198,18 +198,23 @@ nmarks=$(curl -sf --max-time 5 "$BASE/api/marks" 2>/dev/null | python3 -c 'impor
 hasnew=$(curl -sf --max-time 5 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(any(m.get("name")=="menu:new" for m in json.load(sys.stdin)))' 2>/dev/null)
 if [ -n "$nmarks" ] && [ "$nmarks" -ge 1 ] 2>/dev/null; then pass "atlas menu marks ($nmarks)"; else fail "atlas menu marks ($nmarks)"; fi
 if [ "$hasnew" = "True" ]; then pass "atlas menu (new row)"; else fail "atlas menu (no new row)"; fi
-# WS1へ入室 → 空きフォーカスタイルにタイル基盤 (fill付きmarks)
+# WS1へ入室 → タイル未作成なので基盤は表示しない
 post \
     -d '{"name":"ws-1"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 1
 if grep -a '\[atlas\] key=ws-1' "$LOG" >/dev/null 2>&1; then pass "atlas key event"; else fail "atlas key event (missing)"; fi
+hasfill=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(any(m.get("fill") for m in json.load(sys.stdin)))' 2>/dev/null)
+if [ "$hasfill" = "False" ]; then pass "atlas no tiles at start"; else fail "atlas no tiles at start"; fi
+# Ctrl+Alt+Enter (tile-add) で空きタイル基盤が出る
+post \
+    -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
 hasfill=""
 for _ in $(seq 1 30); do
     hasfill=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(any(m.get("fill") for m in json.load(sys.stdin)))' 2>/dev/null)
     if [ "$hasfill" = "True" ]; then break; fi
     sleep 0.2
 done
-if [ "$hasfill" = "True" ]; then pass "atlas empty tile"; else fail "atlas empty tile"; fi
+if [ "$hasfill" = "True" ]; then pass "atlas tile-add shows tile"; else fail "atlas tile-add shows tile"; fi
 post \
     -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
 count=""
@@ -257,6 +262,66 @@ post \
 sleep 1
 hid=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(all(w.get("hidden") for w in json.load(sys.stdin)))' 2>/dev/null)
 if [ "$hid" = "True" ]; then pass "atlas menu hides all"; else fail "atlas menu hides all"; fi
+
+echo "== atlas tiles =="
+# ウィンドウの無い状態でタイル編集だけを検証するため再起動する
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+sleep 1
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+NEXUS_CONFIG="$ROOT/samples/configs/atlas.js" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
+booted=0
+for _ in $(seq 1 50); do
+    if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
+    sleep 0.2
+done
+if [ "$booted" -eq 1 ]; then pass "tiles boot (bridge up)"; else fail "tiles boot (bridge up)"; fi
+# WS入室 → タイル無し
+post -d '{"name":"ws-1"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 1
+tcount() {
+    curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(sum(1 for m in json.load(sys.stdin) if m.get("fill")))' 2>/dev/null
+}
+# 2x2 (グリッド数4) にズームアウト
+post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+# Ctrl+Alt+Enter x2 → 左右に縦長タイル (各1x2)
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+n=$(tcount)
+if [ "$n" = "2" ]; then pass "tiles: 2 tall tiles side by side"; else fail "tiles: 2 tall tiles (got $n)"; fi
+# 2x2表示なので各タイルは出力の半幅・全高
+tw=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(m[0].get("w",0) if m else 0)' 2>/dev/null)
+ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("w",0))' 2>/dev/null)
+ok=$(python3 -c "print(abs(${tw:-0}-${ow:-0}/2) <= 8)" 2>/dev/null)
+if [ "$ok" = "True" ]; then pass "tiles: tall tile width = out/2 ($tw/$ow)"; else fail "tiles: tall tile width ($tw/$ow)"; fi
+# フォーカス中 (右) を分割 → 3タイル
+post -d '{"name":"tile-split"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+n=$(tcount)
+if [ "$n" = "3" ]; then pass "tiles: split makes 3"; else fail "tiles: split makes 3 (got $n)"; fi
+# 縦合成 → 2タイル
+post -d '{"name":"tile-merge-v"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+n=$(tcount)
+if [ "$n" = "2" ]; then pass "tiles: merge-v makes 2"; else fail "tiles: merge-v makes 2 (got $n)"; fi
+# 横合成 → 1タイル
+post -d '{"name":"tile-merge-h"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+n=$(tcount)
+if [ "$n" = "1" ]; then pass "tiles: merge-h makes 1"; else fail "tiles: merge-h makes 1 (got $n)"; fi
+# フォーカス移動 (矢印) でログにタイルキーが出る
+post -d '{"name":"tile-left"}' "$BASE/api/emit" >/dev/null 2>&1
+post -d '{"name":"tile-right"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.4
+if grep -aq '\[atlas\] key=tile-left' "$LOG" && grep -aq '\[atlas\] key=tile-right' "$LOG"; then
+    pass "tiles: arrow focus keys delivered"
+else
+    fail "tiles: arrow focus keys delivered"
+fi
 
 echo "== log hygiene =="
 if grep -aE 'panicked|BAD_ALLOC|BAD_SURFACE' "$LOG" >/dev/null 2>&1; then

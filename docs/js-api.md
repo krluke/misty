@@ -257,6 +257,8 @@ Nexus.setKeybinds([
   { mods: ["logo"], code: 28, action: "spawn:foot" },
   { mods: ["ctrl", "alt"], code: 36, action: "spawn:alacritty" },
   { mods: ["logo"], code: 24, action: "close" },
+  // 長押しrepeatを無効化 (Enterで1回だけ実行したい場合など)
+  { mods: ["ctrl", "alt"], code: 36, action: "emit:tile-add", repeat: false },
 ]);
 ```
 
@@ -265,6 +267,8 @@ Nexus.setKeybinds([
   `hotkey candidate: code=N` ログで実測できる
 - `action`: `spawn:<cmd>` / `close` / `focus-next` / `focus-prev` /
   `reload` / `quit` / `emit:<name>`
+- `repeat`: 省略時 `true`。`false` で長押し自動繰り返しを無効化する。
+  (`emit` を矢印キー等で連続実行したい場合は既定のままでよい)
 - `emit:<name>` はJSへ `key` イベント (`{type:"key", name}`) を配送する
   (Atlas等のJS駆動操作用。`Nexus.on("key", e => ...)` で受ける)
 - 不正エントリは警告して捨てる。表が空でない間はRust内蔵表は使われない
