@@ -218,8 +218,8 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
 
 ```bash
 nix develop
-cargo test          # 単体テスト37件 (anim/effects/js/bridge/webui/keybind)
-./tests/e2e.sh      # headless統合テスト51件 (起動・spawn・装飾・メタデータ・close・API・ブリッジ認証・idle-notify・Atlasタイル・ログ検査)
+cargo test          # 単体テスト39件 (anim/effects/js/bridge/webui/keybind)
+./tests/e2e.sh      # headless統合テスト53件 (起動・spawn・装飾・メタデータ・close・API・ブリッジ認証・idle-notify・Atlasタイル・ログ検査)
 cargo run
 ```
 
@@ -328,10 +328,10 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 | アーキテクチャ | ◎ | JS駆動設定＋HTTPブリッジで挙動を1ファイル (`nexus.js`) に記述できる |
 | プロトコル実装量 | ○ | 30+を委譲。ただし IME/layer-shell/screencopy/xwayland/session-lock/explicit-sync が欠落 |
 | ウィンドウ管理 | △ | 配置はJS委託。フォーカス追従・窓巡回・WS毎窓集合・フロート・常に前面が無い |
-| 入力 | ○ | キー自動繰り返し対応済 (自前合成)。Caps/Numロック・IME・タッチ/ペン/ジェスチャーは無し |
+| 入力 | ○ | キー自動繰り返し対応済 (自前合成)。Caps/Num/AltGr をキーバインド条件に反映し `Nexus.modifiers()` で公開。IME・タッチ/ペン/ジェスチャーは無し |
 | 描画性能 | ✕ | damage無しの毎フレーム全面再描画、vsync無しの固定pacing、pixmapをCPU生成→GPU転送 |
 | 安定性/防御 | ○ | 非テストコードの `unwrap/expect` 撤廃済。ブリッジは既定 unix socket＋トークン必須 |
-| テスト | ○ | 単体37＋e2e 51 (Atlasタイル・idle-notify含む)。ただしピクセル検証・入力系ゼロ、CI無し |
+| テスト | ○ | 単体39＋e2e 53 (Atlasタイル・idle-notify・キーボード状態含む)。ただしピクセル検証・入力系ゼロ、CI無し |
 | 構造 | △ | `NexusState` 125フィールドのゴッドオブジェクト、`main.rs` 3,263行にWM/描画/設定が同居 |
 
 **要約**: 「設計 (作曲) は良いが実運用 (演奏) が未達」。特に**入力**と**描画ループ**が
@@ -362,7 +362,7 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 | P1-3 | フォーカス管理 (focus_follows_mouse、窓巡回、raise_on_click) | |
 | P1-4 | WS毎の窓集合・復元 (現状WS切替はカメラ移動のみ) | |
 | P1-5 | フロート窓 (自由移動・最小化・常に前面) | |
-| P1-6 | CapsLock/NumLock/AltGr のキーボード状態管理 | |
+| P1-6 | CapsLock/NumLock/AltGr のキーボード状態管理 | 完了 |
 | P1-7 | アイドル/画面消灯防止 (`inhibitors` が書かれるだけで未使用) | 完了 |
 | P1-8 | かな/英数切替などのキーsymbol反映 | |
 | P1-9 | xdg_popup 位置解決の完全化 | |

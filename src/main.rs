@@ -1617,6 +1617,7 @@ fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
             .unwrap_or((0, 0));
         js::set_snapshot(vec![], out_wh);
         js::set_outputs(state.output_infos());
+        publish_keyboard_state(state);
         return;
     }
     // JSへの入力: [{id,x,y,w,h,active,title,appId,maximized,fullscreen,output}] と
@@ -1887,6 +1888,12 @@ struct KeyMods {
     ctrl: bool,
     alt: bool,
     shift: bool,
+    /// CapsLock (トグル)
+    caps: bool,
+    /// NumLock (トグル)
+    num: bool,
+    /// ISO level3 shift (AltGr)
+    altgr: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -2019,6 +2026,9 @@ fn parse_keybinds(json: &str) -> Vec<Keybind> {
                 "ctrl" | "control" => mods.ctrl = true,
                 "alt" => mods.alt = true,
                 "shift" => mods.shift = true,
+                "caps" | "capslock" => mods.caps = true,
+                "num" | "numlock" => mods.num = true,
+                "altgr" | "iso_level3" => mods.altgr = true,
                 other => {
                     bad_mod = Some(other.to_string());
                     break;
@@ -2070,6 +2080,9 @@ fn mods_match(req: &KeyMods, held: &KeyMods) -> bool {
         && (!req.ctrl || held.ctrl)
         && (!req.alt || held.alt)
         && (!req.shift || held.shift)
+        && (!req.caps || held.caps)
+        && (!req.num || held.num)
+        && (!req.altgr || held.altgr)
 }
 
 fn run_key_action(state: &mut NexusState, action: &KeyAction) {
@@ -2114,6 +2127,26 @@ fn cycle_focus(state: &mut NexusState, dir: i32) {
     set_keyboard_focus(state, surf);
 }
 
+/// 現在の修飾キー/ロック状態をJSスナップショットへ公開する (P1-6)。
+fn publish_keyboard_state(state: &NexusState) {
+    let m = state
+        .seat
+        .get_keyboard()
+        .map(|kb| kb.modifier_state())
+        .unwrap_or_default();
+    let json = serde_json::json!({
+        "ctrl": m.ctrl,
+        "alt": m.alt,
+        "shift": m.shift,
+        "logo": m.logo,
+        "caps": m.caps_lock,
+        "num": m.num_lock,
+        "altgr": m.iso_level3_shift,
+    })
+    .to_string();
+    js::set_keyboard_snapshot(json);
+}
+
 fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
     use smithay::backend::input::{
         AbsolutePositionEvent, ButtonState, Event, InputEvent, KeyState, KeyboardKeyEvent,
@@ -2138,6 +2171,8 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
             // あらゆる入力で idle タイマーをリセット (ext-idle-notify)
             let seat = state.seat.clone();
             state.idle_notifier_state.notify_activity(&seat);
+            // 修飾キー/ロック状態の変化をJSへ公開
+            publish_keyboard_state(state);
             match event {
             InputEvent::Keyboard { event, .. } => {
                 // winitのscancodeはevdev値、smithayが+8してXKBコードになる。
@@ -2160,6 +2195,9 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                     ctrl: mods.ctrl,
                     alt: mods.alt,
                     shift: mods.shift,
+                    caps: mods.caps_lock,
+                    num: mods.num_lock,
+                    altgr: mods.iso_level3_shift,
                 };
                 // ホットキーの解放: 長押し状態を解除しクライアントへは流さない
                 if !is_press && state.held_hotkey.as_ref().map(|h| h.code) == Some(code) {
@@ -3255,6 +3293,7 @@ mod keybind_tests {
             ctrl,
             alt,
             shift,
+            ..KeyMods::default()
         }
     }
 
@@ -3302,6 +3341,38 @@ mod keybind_tests {
         assert_eq!(v[1].fill, Some(((0, 204, 102), 0.3)));
         assert!(v[1].name.is_none());
         assert!(super::parse_marks("not json").is_empty());
+    }
+
+    #[test]
+    fn parse_lock_modifiers() {
+        // caps/num/altgr エイリアスを受理する
+        let v = parse_keybinds(
+            r#"[{"mods":["caps"],"code":1,"action":"emit:a"},{"mods":["numlock"],"code":2,"action":"emit:b"},{"mods":["altgr"],"code":3,"action":"emit:c"}]"#,
+        );
+        assert_eq!(v.len(), 3);
+        assert!(v[0].mods.caps && !v[0].mods.num && !v[0].mods.altgr);
+        assert!(v[1].mods.num);
+        assert!(v[2].mods.altgr);
+    }
+
+    #[test]
+    fn mods_match_includes_locks() {
+        let held = KeyMods {
+            ctrl: true,
+            caps: true,
+            ..KeyMods::default()
+        };
+        // 要求modは全て一致、余分は許容
+        assert!(mods_match(
+            &KeyMods { ctrl: true, ..KeyMods::default() },
+            &held
+        ));
+        assert!(mods_match(
+            &KeyMods { ctrl: true, caps: true, ..KeyMods::default() },
+            &held
+        ));
+        // NumLock未押下なら発火しない
+        assert!(!mods_match(&KeyMods { num: true, ..KeyMods::default() }, &held));
     }
 
     #[test]

@@ -25,6 +25,7 @@ Nexus.log(level, ...args);   // Rust側ログに流す (levelは将来用。現�
 Nexus.windows();             // [{id,x,y,w,h,active,title,appId,pid,cmd,maximized,fullscreen,hidden,output}] (同期)
 Nexus.output();              // {w,h} (主出力。同期)
 Nexus.outputs();             // [{name,x,y,w,h}] (同期。マルチ出力足場)
+Nexus.modifiers();           // {ctrl,alt,shift,logo,caps,num,altgr} (同期)
 await Nexus.focus(id);       // 除外中(hidden)の窓は復帰させて当てる
 await Nexus.closeActive();
 Nexus.on("window-opened", e => {});   // {id,title,appId,pid,cmd}
@@ -92,6 +93,11 @@ await Nexus.spawn("foot");
 ## Nexus.outputs() -> [{name,x,y,w,h}]
 
 出力一覧 (マルチ出力足場。現状は単一)。レイアウト第3引数と同内容。
+
+## Nexus.modifiers() -> {ctrl,alt,shift,logo,caps,num,altgr}
+
+現在の修飾キー/ロック状態 (同期スナップショット)。`caps`/`num` はトグル状態、
+`altgr` は ISO level3 shift。入力のたびに更新される。ステータス表示用。
 
 ## Nexus.closeActive() / Nexus.focus(id) -> Promise<bool>
 
@@ -262,8 +268,9 @@ Nexus.setKeybinds([
 ]);
 ```
 
-- `mods`: `logo`/`super`/`mod`、`ctrl`/`control`、`alt`、`shift` の配列。
-  列挙分が全て押下で発火 (余分は許容)。XKBコードは押下時の
+- `mods`: `logo`/`super`/`mod`、`ctrl`/`control`、`alt`、`shift`、
+  `caps`/`capslock`、`num`/`numlock`、`altgr`/`iso_level3` の配列。
+  列挙分が全て押下 (ロック系はON) で発火 (余分は許容)。XKBコードは押下時の
   `hotkey candidate: code=N` ログで実測できる
 - `action`: `spawn:<cmd>` / `close` / `focus-next` / `focus-prev` /
   `reload` / `quit` / `emit:<name>`

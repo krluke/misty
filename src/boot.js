@@ -34,6 +34,9 @@
     outputs() {
       return JSON.parse(ops.op_nexus_outputs());
     },
+    modifiers() {
+      return JSON.parse(ops.op_nexus_keyboard());
+    },
     // -- 非同期操作 --
     spawn(cmd) {
       return immediate(ops.op_nexus_spawn(String(cmd)));

@@ -117,6 +117,8 @@ struct JsBridge {
     output_infos: Vec<OutputInfo>,
     /// 最後に適用したMarks表のJSON (観測・デバッグ用)
     marks_json: String,
+    /// op_nexus_keyboard() が返す修飾キー状態JSON (compositorが更新)
+    keyboard_json: String,
     /// 最後の描画フレームで有効だったレイヤー状態JSON (デバッグ用)
     debug_json: String,
     /// __nexus_request_layout応答の一時置き場
@@ -154,6 +156,17 @@ fn op_nexus_spawn(#[string] cmd: String) -> bool {
 fn op_nexus_windows() -> String {
     let geoms = bridge().window_geoms.clone();
     serde_json::to_string(&geoms).unwrap_or_else(|_| "[]".into())
+}
+
+#[op2]
+#[string]
+fn op_nexus_keyboard() -> String {
+    let s = bridge().keyboard_json.clone();
+    if s.is_empty() {
+        "{}".into()
+    } else {
+        s
+    }
 }
 
 #[op2]
@@ -210,6 +223,7 @@ pub(crate) fn capabilities_json() -> String {
         "overlay",
         "configure",
         "keybinds",
+        "keyboard",
         "sleep",
         "apps",
         "theme",
@@ -623,6 +637,7 @@ extension!(
         op_nexus_log,
         op_nexus_spawn,
         op_nexus_windows,
+        op_nexus_keyboard,
         op_nexus_output,
         op_nexus_outputs,
         op_nexus_close_active,
@@ -696,6 +711,11 @@ pub(crate) fn snapshot_debug_json() -> String {
     } else {
         s
     }
+}
+
+/// 修飾キー/ロック状態のスナップショットを保存 (op_nexus_keyboard用)
+pub(crate) fn set_keyboard_snapshot(json: String) {
+    bridge().keyboard_json = json;
 }
 
 pub fn emit(event: Value) {
