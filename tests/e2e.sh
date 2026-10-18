@@ -151,7 +151,7 @@ ver=$(curl -sf --max-time 5 "$BASE/api/version" 2>/dev/null)
 api=$(echo "$ver" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("api",""))' 2>/dev/null)
 if [ "$api" = "1" ]; then pass "version (api=1)"; else fail "version ($ver)"; fi
 caps=$(curl -sf --max-time 5 "$BASE/api/capabilities" 2>/dev/null)
-for c in windows spawn apps theme stats animations effects keybinds keyboard; do
+for c in windows spawn apps theme stats animations effects keybinds keyboard drag; do
     if echo "$caps" | grep -q "\"$c\""; then pass "capability ($c)"; else fail "capability ($c)"; fi
 done
 outs=$(curl -sf --max-time 5 "$BASE/api/outputs" 2>/dev/null)

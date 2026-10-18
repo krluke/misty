@@ -47,6 +47,9 @@
     focus(id) {
       return immediate(ops.op_nexus_focus(Number(id) | 0));
     },
+    blur() {
+      return immediate(ops.op_nexus_blur());
+    },
     configure(obj) {
       return immediate(ops.op_nexus_configure(JSON.stringify(obj ?? {})));
     },

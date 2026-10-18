@@ -104,6 +104,11 @@ await Nexus.spawn("foot");
 操作対象ウィンドウを閉じる / ID指定でフォーカス (activate+raise+キーボードフォーカス)。
 受付のみ返し、対象不在時は無視される。
 
+## Nexus.blur() -> Promise<bool>
+
+全ウィンドウを非アクティブ化してキーボードフォーカスを外す。
+空きタイル選択時など、フォーカスを明示的に外したい時に使う。
+
 ## Nexus.on(type, cb) -> unsubscribe
 
 イベント購読。戻り値の関数で購読解除する。`type` 一覧:
@@ -113,6 +118,7 @@ await Nexus.spawn("foot");
 | `window-opened` | `{id,title,appId,pid,cmd}` | toplevel生成時 (title等は空の場合あり) |
 | `window-updated` | `{id,title,appId}` | title/app_id確定・変更時 |
 | `window-closed` | `{id}` | toplevel破棄時 |
+| `window-drag-drop` | `{id,x,y}` | Ctrl+Alt+左ドラッグ終了時 (グローバル論理座標。最寄りセルへスナップする用途) |
 | `key` | `{name}` | キーバインド `emit:<name>` 発火時 |
 | `mark` | `{name}` | Marksホットスポット押下時 |
 | `window-focused` | `{id}` | キーボードフォーカス変更時 |

@@ -29,6 +29,8 @@ pub enum JsRequest {
     Launch(String),
     CloseActive,
     Focus(u32),
+    /// 全窓のフォーカスを解除 (`Nexus.blur()`)
+    Blur,
     ReloadConfig,
     /// JSからの再レイアウト要求 (`Nexus.relayout()`)
     RequestLayout,
@@ -199,6 +201,12 @@ fn op_nexus_focus(id: u32) -> bool {
     true
 }
 
+#[op2(fast)]
+fn op_nexus_blur() -> bool {
+    bridge().requests.push(JsRequest::Blur);
+    true
+}
+
 /// APIバージョンとcompositorバージョン。
 pub(crate) fn version_json() -> String {
     serde_json::to_string(&json!({
@@ -231,6 +239,7 @@ pub(crate) fn capabilities_json() -> String {
         "bridge",
         "animations",
         "effects",
+        "drag",
     ])
     .unwrap_or_else(|_| "[]".into())
 }
@@ -642,6 +651,7 @@ extension!(
         op_nexus_outputs,
         op_nexus_close_active,
         op_nexus_focus,
+        op_nexus_blur,
         op_nexus_layout_result,
         op_nexus_transition_result,
         op_nexus_configure,
@@ -772,6 +782,12 @@ pub fn emit_window_focused(id: u32) {
 
 pub fn emit_window_updated(id: u32, title: &str, app_id: &str, maximized: bool, fullscreen: bool) {
     emit(json!({ "type": "window-updated", "id": id, "title": title, "appId": app_id, "maximized": maximized, "fullscreen": fullscreen }));
+}
+
+/// Ctrl+Alt+左ドラッグの終了位置を配送 (`Nexus.on("window-drag-drop", e => ...)`)。
+/// グローバル論理座標。JS側で最寄りセル/タイルへスナップする。
+pub fn emit_window_drag_drop(id: u32, x: f64, y: f64) {
+    emit(json!({ "type": "window-drag-drop", "id": id, "x": x, "y": y }));
 }
 
 // ---------------------------------------------------------------------------

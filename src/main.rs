@@ -441,6 +441,8 @@ struct NexusState {
     pointer_pos: Point<f64, Logical>,
     /// click-to-focusやSuper+J/Kで操作対象にするウィンドウ
     active_window: Option<Window>,
+    /// Ctrl+Alt+左ドラッグ中の窓移動 (タイルスナップ)
+    drag: Option<DragMove>,
     /// JS宣言的キーバインド表 (空ならRust内蔵既定を使う)
     keybinds: Vec<Keybind>,
     /// JSブリッジ用ウィンドウID: 採番カウンタと surface→id 対応
@@ -696,6 +698,7 @@ impl NexusState {
             pointer,
             pointer_pos: Point::from((0.0, 0.0)),
             active_window: None,
+            drag: None,
             keybinds: Vec::new(),
             next_window_id: 1,
             window_ids: HashMap::new(),
@@ -929,6 +932,10 @@ impl XdgShellHandler for NexusState {
         self.window_display.remove(&dead);
         self.window_procs.remove(&dead);
         self.window_states.remove(&dead);
+        // ドラッグ中の窓が消えたらドラッグを中断する
+        if self.drag.as_ref().map(|d| d.surface == dead).unwrap_or(false) {
+            self.drag = None;
+        }
         let gone: Vec<Window> = self
             .space
             .elements()
@@ -1281,6 +1288,18 @@ fn inverse_scaled(
     let sx = if disp.0 > 0 { buf.0 as f64 / disp.0 as f64 } else { 1.0 };
     let sy = if disp.1 > 0 { buf.1 as f64 / disp.1 as f64 } else { 1.0 };
     Point::from((rel.x * sx, rel.y * sy))
+}
+
+/// Ctrl+Alt+左ドラッグによる窓のタイルスナップ移動の状態。
+/// release時に `window-drag-drop` を発行し、JSが最寄りセルへ割り当てる。
+struct DragMove {
+    wid: u32,
+    window: Window,
+    surface: WlSurface,
+    /// 掴んだ点の窓原点からの相対 (グローバル)
+    grab: (f64, f64),
+    /// 実際に移動したか (単なるクリックとの区別)
+    moved: bool,
 }
 
 /// 指定ウィンドウだけをActivatedにし、他をDeactivatedにして最前面化する。
@@ -2394,6 +2413,20 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                 // relative-pointer用に移動量を算出 (更新前の位置との差)
                 let delta = location - state.pointer_pos;
                 state.pointer_pos = location;
+                // タイルスナップ移動中: 窓をポインタに追従させ、クライアントには流さない
+                if let Some(d) = state.drag.as_mut() {
+                    let nx = (location.x - d.grab.0).round() as i32;
+                    let ny = (location.y - d.grab.1).round() as i32;
+                    d.moved = true;
+                    let wid = d.wid;
+                    let win = d.window.clone();
+                    state.anim.remove(wid);
+                    state.space.map_element(win, Point::from((nx, ny)), false);
+                    state.redraw_dirty = true;
+                    let pointer = state.pointer.clone();
+                    pointer.frame(state);
+                    return;
+                }
                 // カーソル下のsurfaceにpointer enter/leaveを流す
                 // (closing中・光学ズーム時の逆スケールはpointer_targetが処理)
                 let target = pointer_target(state, location);
@@ -2424,9 +2457,54 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
             InputEvent::PointerButton { event, .. } => {
                 let serial = SERIAL_COUNTER.next_serial();
                 let time = Event::time(&event) as u32;
+                let pressed = event.state() == ButtonState::Pressed;
+                let mods = state
+                    .seat
+                    .get_keyboard()
+                    .map(|kb| kb.modifier_state())
+                    .unwrap_or_default();
+                const BTN_LEFT: u32 = 0x110;
+                // ドラッグ終了: 落とした位置をJSへ通知しスナップさせる
+                if !pressed {
+                    if let Some(d) = state.drag.take() {
+                        if d.moved {
+                            let pos = state.pointer_pos;
+                            js::emit_window_drag_drop(d.wid, pos.x, pos.y);
+                        }
+                        state.redraw_dirty = true;
+                        let pointer = state.pointer.clone();
+                        pointer.frame(state);
+                        return;
+                    }
+                }
+                // ドラッグ開始: Ctrl+Alt+左押下が窓の上。クライアントには流さない
+                if pressed && mods.ctrl && mods.alt && event.button_code() == BTN_LEFT {
+                    let pos = state.pointer_pos;
+                    if let Some(t) = pointer_target(state, pos) {
+                        if let Some(wid) = state.window_ids.get(&t.surface).copied() {
+                            let origin = state
+                                .space
+                                .element_location(&t.window)
+                                .map(|l| (l.x, l.y))
+                                .unwrap_or((0, 0));
+                            let PointerTarget { window, surface, .. } = t;
+                            state.drag = Some(DragMove {
+                                wid,
+                                window,
+                                surface,
+                                grab: (pos.x - origin.0 as f64, pos.y - origin.1 as f64),
+                                moved: false,
+                            });
+                            state.redraw_dirty = true;
+                            let pointer = state.pointer.clone();
+                            pointer.frame(state);
+                            return;
+                        }
+                    }
+                }
                 // press時に click-to-focus: activate + 最前面化 + キーボードフォーカス。
                 // ただし名前付きMarks上はそちらを優先し、窓操作もポインタ転送もしない。
-                if event.state() == ButtonState::Pressed {
+                if pressed {
                     let pos = state.pointer_pos;
                     let mark_hit = state
                         .marks
@@ -3362,6 +3440,7 @@ fn main() -> anyhow::Result<()> {
                     },
                     js::JsRequest::CloseActive => close_active(&mut state),
                     js::JsRequest::Focus(id) => focus_window_by_id(&mut state, id),
+                    js::JsRequest::Blur => deactivate_all(&mut state),
                     js::JsRequest::Configure(json) => apply_render_config(&mut state, &json),
                     js::JsRequest::Keybinds(json) => {
                         state.keybinds = parse_keybinds(&json);

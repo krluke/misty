@@ -13,6 +13,7 @@
 //   全体表示 (Ctrl+Alt+O) 中はEnter無効。ズームでタイルは表示領域に追従
 //   (2x2表示の縦長1x2→単一セルで1x1→縮小で1x2へ復帰)
 //   Qはタイルが無ければ従来どおり最前面の窓を閉じる
+// - Ctrl+Alt+左ドラッグ: 窓を掴んで離した位置のセルへスナップ (window-drag-drop)
 //
 // XKBコード (evdev+8)。T=28 Enter=36 Q=24 M=58 N=57 W=25
 // h/j/k/l=43/44/45/46 -/==20/21 1-4=10-13 [/]=34/35 \=51
@@ -731,6 +732,23 @@
     spots[e.id] = next;
     // ズーム中はcanvas維持 (光学)、単一セル表示時のみ流動化
     reflow = vw() === 1 && vh() === 1;
+    updateOverlay();
+    Nexus.relayout();
+  });
+
+  // Ctrl+Alt+左ドラッグの終了: 離した位置のセルへ窓をスナップする
+  Nexus.on("window-drag-drop", (e) => {
+    const out = Nexus.output();
+    if (!out || out.w < 100 || out.h < 100) return;
+    const cw = out.w / vw();
+    const ch = out.h / vh();
+    const sp = spots[e.id] || { cs: 1, rs: 1 };
+    const cs = Math.max(1, Math.min(COLS, sp.cs));
+    const rs = Math.max(1, Math.min(gridRows(), sp.rs));
+    const col = Math.max(0, Math.min(COLS - cs, cam.cx + Math.floor(e.x / cw)));
+    const row = Math.max(0, Math.min(gridRows() - rs, cam.cy + Math.floor(e.y / ch)));
+    spots[e.id] = { col, row, cs, rs };
+    reflow = true;
     updateOverlay();
     Nexus.relayout();
   });
