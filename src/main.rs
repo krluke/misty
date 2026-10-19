@@ -330,7 +330,7 @@ fn parse_marks_message(json: &str) -> (Vec<Mark>, Option<anim::Affine>) {
 fn build_marks(v: &serde_json::Value) -> Vec<Mark> {
     let arr: Vec<MarkJson> = serde_json::from_value(v.clone()).unwrap_or_default();
     let mut out = Vec::new();
-    for m in arr.into_iter().take(32) {
+    for m in arr.into_iter().take(64) {
         if m.w < 10 || m.h < 10 {
             tracing::warn!("marks: too small, entry skipped");
             continue;
@@ -361,8 +361,10 @@ fn build_marks(v: &serde_json::Value) -> Vec<Mark> {
             continue;
         }
         out.push(Mark {
-            x: m.x.max(0),
-            y: m.y.max(0),
+            // 画面外 (負値) も保持する: カメラ移動のアニメでタイルを画面外へ
+            // スライドさせて退場させるため、ここでクリップしない。
+            x: m.x,
+            y: m.y,
             w: m.w,
             h: m.h,
             border,

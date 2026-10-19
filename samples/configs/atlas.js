@@ -18,9 +18,8 @@
 //   押下方向の可視端に接していると、フォーカスは据え置きでビューポートを
 //   (可視セル数−1) だけ押下方向へシフトする。画面外にタイルがあっても端はパン優先。
 //   1x1表示・全体表示は通常移動 (カメラはフォーカスへ追従)。
-//   パンで可視域からはみ出したタイルは可視部分だけの形に自動調整し (合成タイルは
-//   境界で分割相当)、元のカメラへ戻ると元の合成形へ復元する (cameraReflow。既定ON。
-//   Ctrl+Alt+Shift+R でON/OFF、または cameraReflow を false に)
+//   画面外へ出る/から入るタイルもMarksに残し、カメラ移動のアフィン補間で滑らかに
+//   スライドさせる (可視部分への即時クリップはしない)。
 //   拡大縮小は animations.zoom で時間・easing を設定できる。
 //   Qはタイルが無ければ従来どおり最前面の窓を閉じる
 // - Ctrl+Alt+左ドラッグ: 窓を掴んで離した位置のセルへスナップ (window-drag-drop)
@@ -59,9 +58,6 @@
   let curWs = 0;
   let tiles = workspaces[0].tiles;
   let sel = -1;
-  // カメラパンで可視域からはみ出したタイルを可視部分へ自動調整し、元のカメラへ
-  // 戻ると合成前の形へ復元する (ユーザー設定。falseで無効=従来のクリップ表示)
-  let cameraReflow = true;
   // mode: "menu" (センタータイル) | "ws" (作業空間)
   let mode = "menu";
   let menuSel = 0;
@@ -114,7 +110,6 @@
   // 縮小表示: 列優先で最初の空きセルを探し、その下方向の連続空きを高さいっぱいの
   //   縦タイルにする (空の列なら可視高さいっぱい)。空きセルが無ければ追加しない。
   const addTile = () => {
-    commitCameraReflow();
     // 全体表示 (グリッド全体) ではタイルを生成しない
     if (cam.z === 0) return;
     if (vw() === 1 && vh() === 1) {
@@ -152,63 +147,6 @@
     for (const t of tiles) fitTile(t);
   };
 
-  // ---- カメラ・リフロー (パンで切れたタイルを可視部分へ) ----
-  // パンで可視域からはみ出したタイルは、可視部分だけを残して元の矩形を saved に
-  // 記憶する。元のカメラへ戻り saved 矩形が可視域へ完全に入ると元の形へ復元する。
-  // 構造編集 (追加/分割/合成/削除/リサイズ/ドラッグ/新規窓) は commitCameraReflow で
-  // 記憶を破棄し、その時点の形を正とする。
-  const commitCameraReflow = () => {
-    for (const t of tiles) t.saved = null;
-  };
-  // saved を元の形へ戻す。all=false なら可視域に完全に入るものだけ復元する。
-  const restoreCameraReflow = (all) => {
-    const vc = vw();
-    const vr = vh();
-    for (const t of tiles) {
-      const s = t.saved;
-      if (!s) continue;
-      if (
-        !all &&
-        !(
-          s.col >= cam.cx &&
-          s.col + s.cs <= cam.cx + vc &&
-          s.row >= cam.cy &&
-          s.row + s.rs <= cam.cy + vr
-        )
-      ) {
-        continue;
-      }
-      t.col = s.col;
-      t.row = s.row;
-      t.base = { cs: s.cs, rs: s.rs };
-      t.saved = null;
-      fitTile(t);
-      console.log(`[atlas] camera-reflow restore ${s.col},${s.row} ${s.cs}x${s.rs}`);
-    }
-  };
-  const reflowViewportTiles = () => {
-    if (!cameraReflow) return;
-    restoreCameraReflow(false);
-    for (const t of tiles) {
-      const b = baseOf(t);
-      const c0 = Math.max(t.col, cam.cx);
-      const c1 = Math.min(t.col + b.cs, cam.cx + vw());
-      const r0 = Math.max(t.row, cam.cy);
-      const r1 = Math.min(t.row + b.rs, cam.cy + vh());
-      if (c0 >= c1 || r0 >= r1) continue; // 完全に可視域外 (残す)
-      if (c0 === t.col && r0 === t.row && c1 === t.col + b.cs && r1 === t.row + b.rs) {
-        continue; // 完全に可視 (変更なし)
-      }
-      if (!t.saved) t.saved = { col: t.col, row: t.row, cs: b.cs, rs: b.rs };
-      console.log(`[atlas] camera-reflow clip ${t.col},${t.row} ${b.cs}x${b.rs}`);
-      t.col = c0;
-      t.row = r0;
-      t.base = { cs: c1 - c0, rs: r1 - r0 };
-      fitTile(t);
-    }
-    syncSpots();
-  };
-
   // base矩形が (col,row,cs,rs) と重なるか。合成の妥当性検査に使う。
   const overlaps = (col, row, cs, rs) =>
     tiles.some((t) => {
@@ -221,7 +159,6 @@
   const splitTile = () => {
     const t = selTile();
     if (!t) return;
-    commitCameraReflow();
     const b = baseOf(t);
     if (b.cs >= b.rs) {
       if (b.cs < 2) return;
@@ -261,7 +198,6 @@
   const mergeTileVert = () => {
     const t = selTile();
     if (!t) return;
-    commitCameraReflow();
     const b = baseOf(t);
     const same = (o) => o !== t && o.col === t.col && baseOf(o).cs === b.cs;
     let i = tiles.findIndex((o) => same(o) && o.row === t.row + b.rs);
@@ -282,7 +218,6 @@
   const mergeTileHoriz = () => {
     const t = selTile();
     if (!t) return;
-    commitCameraReflow();
     const b = baseOf(t);
     const same = (o) => o !== t && o.row === t.row && baseOf(o).rs === b.rs;
     let i = tiles.findIndex((o) => same(o) && o.col === t.col + b.cs);
@@ -347,7 +282,6 @@
   // それも無ければ最寄り空きセルに1x1タイルを作って割り当てる。
   const assignTile = (id) => {
     if (tileOfWin(id)) return;
-    commitCameraReflow();
     const cur = selTile();
     if (cur && cur.win == null) {
       cur.win = id;
@@ -400,7 +334,6 @@
       Nexus.closeActive();
       return;
     }
-    commitCameraReflow();
     detachWin(t.win);
     tiles.splice(sel, 1);
     clampSel();
@@ -431,13 +364,15 @@
   //        (=可視セル数−1) 新たに現れ、末尾側は同数が画面外へ出る。
   //        画面外にタイルがあっても端では常にパン優先。
   //  - 1x1表示・全体表示: 常に通常移動 (カメラはフォーカスへ追従)。
+  // 画面外へ出るタイルはMarksに残るため、カメラ移動のアフィン補間で滑らかに
+  // 画面外へ/からスライドする (即時クリップはしない)。
   const moveSel = (dx, dy) => {
     const t = selTile();
     if (!t) {
       if (tiles.length) sel = 0;
       focusSel();
       centerOnSel();
-      return false;
+      return;
     }
     const b = baseOf(t);
     const panMode = cam.z > 0 && (vw() > 1 || vh() > 1);
@@ -457,8 +392,7 @@
       clampCam();
       overviewSaved = null;
       reflow = false;
-      reflowViewportTiles();
-      return true;
+      return;
     }
     const tcx = t.col + b.cs / 2;
     const tcy = t.row + b.rs / 2;
@@ -484,7 +418,6 @@
     focusSel();
     // 通常移動では中央寄せしない。1x1/全体、または目標が画面外のときだけ追従する。
     if (!panMode || (best >= 0 && !tileInView(tiles[best]))) centerOnSel();
-    return false;
   };
 
   const occupied = (col, row, exceptId) => {
@@ -676,25 +609,25 @@
     const ch = out.h / vh();
     const marks = [];
     tiles.forEach((t, ti) => {
-      const c0 = Math.max(t.col, cam.cx);
-      const c1 = Math.min(t.col + t.cs, cam.cx + vw());
-      const r0 = Math.max(t.row, cam.cy);
-      const r1 = Math.min(t.row + t.rs, cam.cy + vh());
-      if (c0 >= c1 || r0 >= r1) return;
-      // 窓と同じ形にする: 配置矩形を余白ぶん内側へ寄せ、角を窓と同じ半径で丸める
-      const x = Math.round((c0 - cam.cx) * cw) + WIN_MARGIN;
-      const y = Math.round((r0 - cam.cy) * ch) + WIN_MARGIN;
-      const w = Math.round((c1 - c0) * cw) - WIN_MARGIN * 2;
-      const h = Math.round((r1 - r0) * ch) - WIN_MARGIN * 2;
-      if (w < 10 || h < 10 || x >= out.w || y >= out.h || x + w <= 0 || y + h <= 0) return;
-      const m = {
-        x: Math.max(0, x),
-        y: Math.max(0, y),
-        w: Math.min(w, out.w - Math.max(0, x)),
-        h: Math.min(h, out.h - Math.max(0, y)),
-        radius: WIN_RADIUS,
-        name: "tile:" + ti,
-      };
+      // 可視域でクリップせずタイル全体の画面矩形を出す。画面外へ出るタイルもMarksに
+      // 残すことで、カメラ移動のアフィン補間が画面外へ/から滑らかにスライドさせる
+      // (部分的に切れるタイルも含めて即時クリップしない)。
+      const x = Math.round((t.col - cam.cx) * cw) + WIN_MARGIN;
+      const y = Math.round((t.row - cam.cy) * ch) + WIN_MARGIN;
+      const w = Math.round(t.cs * cw) - WIN_MARGIN * 2;
+      const h = Math.round(t.rs * ch) - WIN_MARGIN * 2;
+      // 1画面ぶん以上離れたタイルは描かない (アニメで出入りする分だけ残す)。
+      if (
+        w < 10 ||
+        h < 10 ||
+        x + w < -out.w ||
+        x > out.w * 2 ||
+        y + h < -out.h ||
+        y > out.h * 2
+      ) {
+        return;
+      }
+      const m = { x, y, w, h, radius: WIN_RADIUS, name: "tile:" + ti };
       const covered = Object.entries(spots).some(([id, sp]) => {
         // 非表示 (メニュー等) の窓は無視する
         const win = wins.find((w) => String(w.id) === id);
@@ -838,8 +771,6 @@
     { mods: ["ctrl", "alt"], code: 51, action: "emit:tile-split", repeat: false },
     { mods: ["ctrl", "alt"], code: 34, action: "emit:tile-merge-v", repeat: false },
     { mods: ["ctrl", "alt"], code: 35, action: "emit:tile-merge-h", repeat: false },
-    // カメラ・リフロー (パンで切れたタイルの可視部分化と復元) のON/OFF
-    { mods: ["ctrl", "alt", "shift"], code: 27, action: "emit:tile-reflow-toggle", repeat: false },
     { mods: ["ctrl", "alt"], code: 10, action: "emit:ws-1" },
     { mods: ["ctrl", "alt"], code: 11, action: "emit:ws-2" },
     { mods: ["ctrl", "alt"], code: 12, action: "emit:ws-3" },
@@ -856,7 +787,7 @@
       zoom: { enabled: true, duration: 260, easing: "cubic-out" },
       // カメラ移動時のタイル基盤アニメ品質:
       //   "low"=即時 / "medium"=拡縮 (軽量) / "high"=毎フレーム生成 (滑らか)
-      marks: "medium",
+      marks: "high",
     },
     // タイル内に窓余白を付け、下のタイル基盤を見せる。名前欄は出さない
     window: { margin: WIN_MARGIN, titlebar: false },
@@ -905,7 +836,6 @@
       return;
     }
     // 作業空間モード
-    let panned = false;
     switch (e.name) {
       case "menu": {
         workspaces[curWs].cx = cam.cx;
@@ -951,10 +881,11 @@
         applyTilesFit();
         reflow = false;
         break;
-      case "pan-left": overviewSaved = null; reflow = false; cam.cx--; panned = true; break;
-      case "pan-right": overviewSaved = null; reflow = false; cam.cx++; panned = true; break;
-      case "pan-up": overviewSaved = null; reflow = false; cam.cy--; panned = true; break;
-      case "pan-down": overviewSaved = null; reflow = false; cam.cy++; panned = true; break;
+      // カメラ移動 (e2e・デバッグ用の内部emit。キーには割り当てない)
+      case "pan-left": overviewSaved = null; reflow = false; cam.cx--; break;
+      case "pan-right": overviewSaved = null; reflow = false; cam.cx++; break;
+      case "pan-up": overviewSaved = null; reflow = false; cam.cy--; break;
+      case "pan-down": overviewSaved = null; reflow = false; cam.cy++; break;
       // ---- タイル編集 ----
       case "tile-add":
         addTile();
@@ -963,20 +894,10 @@
       case "tile-del":
         delTile();
         break;
-      case "tile-left": panned = moveSel(-1, 0) || panned; break;
-      case "tile-right": panned = moveSel(1, 0) || panned; break;
-      case "tile-up": panned = moveSel(0, -1) || panned; break;
-      case "tile-down": panned = moveSel(0, 1) || panned; break;
-      case "tile-reflow-toggle": {
-        cameraReflow = !cameraReflow;
-        if (cameraReflow) reflowViewportTiles();
-        else {
-          restoreCameraReflow(true);
-          syncSpots();
-        }
-        console.log(`[atlas] camera-reflow ${cameraReflow ? "on" : "off"}`);
-        break;
-      }
+      case "tile-left": moveSel(-1, 0); break;
+      case "tile-right": moveSel(1, 0); break;
+      case "tile-up": moveSel(0, -1); break;
+      case "tile-down": moveSel(0, 1); break;
       case "tile-split":
         splitTile();
         clampSel();
@@ -1009,7 +930,6 @@
       }
       case "grow-w": case "shrink-w": case "grow-h": case "shrink-h": {
         reflow = true;
-        commitCameraReflow();
         const t = selTile();
         if (t) {
           const b = baseOf(t);
@@ -1034,8 +954,6 @@
         return;
     }
     clampCam();
-    // パン時: 可視域からはみ出すタイルを可視部分へ (元のカメラで復元)
-    if (panned) reflowViewportTiles();
     // 作業空間のカメラ・タイルを保存する
     workspaces[curWs].cx = cam.cx;
     workspaces[curWs].cy = cam.cy;
@@ -1066,7 +984,6 @@
   Nexus.on("window-drag-drop", (e) => {
     const out = Nexus.output();
     if (!out || out.w < 100 || out.h < 100) return;
-    commitCameraReflow();
     const cw = out.w / vw();
     const ch = out.h / vh();
     const col = Math.max(0, Math.min(COLS - 1, cam.cx + Math.floor(e.x / cw)));

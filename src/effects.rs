@@ -172,6 +172,9 @@ pub struct EffectsCache {
     anim_fills: HashMap<(i32, i32, i32, u8, u8, u8), TextureBuffer<GlesTexture>>,
 }
 
+/// High品質アニメ塗りの生成解像度上限 (長辺px)。描画時に目標サイズへ拡大する。
+const MAX_ANIM_FILL: i32 = 512;
+
 impl EffectsCache {
     pub fn new() -> Self {
         Self::default()
@@ -310,6 +313,9 @@ impl EffectsCache {
 
     /// カメラアニメHigh用: 補間サイズの角丸塗りをその場で生成する。
     /// キャッシュは毎フレーム `clear_anim_fills` で破棄する前提で容量制限しない。
+    /// 毎フレーム生成するため、長辺を `MAX_ANIM_FILL` に制限した縮小テクスチャを作り、
+    /// 描画時に目標サイズへ拡大する (大きなタイルでの生成コスト/メモリを抑える)。
+    /// アニメ終了後の静止フレームは通常キャッシュの等倍テクスチャで描くため滲まない。
     pub fn ensure_anim_round_fill(
         &mut self,
         renderer: &mut GlesRenderer,
@@ -326,22 +332,33 @@ impl EffectsCache {
         if self.anim_fills.contains_key(&key) {
             return;
         }
-        let Some(mut pixmap) = tiny_skia::Pixmap::new(w as u32, h as u32) else {
+        let long = w.max(h);
+        let (tw, th, tr) = if long > MAX_ANIM_FILL {
+            let s = MAX_ANIM_FILL as f64 / long as f64;
+            (
+                (w as f64 * s).round().max(1.0) as i32,
+                (h as f64 * s).round().max(1.0) as i32,
+                (radius as f64 * s).round().max(0.0) as i32,
+            )
+        } else {
+            (w, h, radius)
+        };
+        let Some(mut pixmap) = tiny_skia::Pixmap::new(tw as u32, th as u32) else {
             return;
         };
         fill_rounded(
             &mut pixmap,
             0.0,
             0.0,
-            w as f32,
-            h as f32,
-            radius.max(0) as f32,
+            tw as f32,
+            th as f32,
+            tr.max(0) as f32,
             (r, g, b, 255),
         );
         let Ok(tex) = renderer.import_memory(
             pixmap.data(),
             Fourcc::Abgr8888,
-            Size::<i32, BufferCoord>::from((w, h)),
+            Size::<i32, BufferCoord>::from((tw, th)),
             false,
         ) else {
             return;

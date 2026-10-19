@@ -568,8 +568,8 @@ sleep 0.5
 m1=$(mark_anim_total)
 if [ -n "$m0" ] && [ "$m1" -gt "$m0" ] 2>/dev/null; then pass "anim quality medium: interpolated ($m0->$m1)"; else fail "anim quality medium: pan ($m0->$m1)"; fi
 
-echo "== atlas camera reflow =="
-# 2x2合成タイルがパンで可視部分へ縮み、元のカメラへ戻ると復元する
+echo "== atlas camera slide =="
+# 2x2合成タイルはパンで可視域にクリップされず、画面外へスライドしてもMarksに残る
 post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.7
 post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
@@ -581,27 +581,28 @@ sleep 0.4
 post -d '{"name":"tile-merge-h"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
 n=$(tcount)
-if [ "$n" = "1" ]; then pass "reflow: 2x2 merged tile"; else fail "reflow: merged tile ($n)"; fi
-cb=$(grep -ac 'camera-reflow clip' "$LOG" 2>/dev/null || true)
+if [ "$n" = "1" ]; then pass "slide: 2x2 merged tile"; else fail "slide: merged tile ($n)"; fi
+ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("w",0))' 2>/dev/null)
+# 一度パン: タイル右端が出力を越えてもクリップされない (アフィンでスライド)
 post -d '{"name":"pan-left"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
-ca=$(grep -ac 'camera-reflow clip' "$LOG" 2>/dev/null || true)
-if [ "${ca:-0}" -gt "${cb:-0}" ]; then pass "reflow: tile clipped on pan"; else fail "reflow: clip on pan ($cb->$ca)"; fi
-rb=$(grep -ac 'camera-reflow restore' "$LOG" 2>/dev/null || true)
+sleep 0.6
+slide=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print((int(m[0]["x"]), int(m[0]["x"]+m[0]["w"])) if m else (-1,-1))' 2>/dev/null)
+ok=$(python3 -c "x,r=eval('${slide:-(-1,-1)}'); print(x>=0 and r>${ow:-0})" 2>/dev/null)
+if [ "$ok" = "True" ]; then pass "slide: tile not clipped while panning ($slide/$ow)"; else fail "slide: tile clipped ($slide/$ow)"; fi
+# さらにパン: 完全に画面外でもMarksに残る (即時カリングしない)
+post -d '{"name":"pan-left"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+n=$(tcount)
+off=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(int(m[0]["x"]) >= '"${ow:-0}"' if m else False)' 2>/dev/null)
+if [ "$n" = "1" ] && [ "$off" = "True" ]; then pass "slide: off-screen tile kept in marks"; else fail "slide: off-screen tile dropped ($n/$off)"; fi
+# 元のカメラへ戻すと再び可視域に戻る
 post -d '{"name":"pan-right"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
-ra=$(grep -ac 'camera-reflow restore' "$LOG" 2>/dev/null || true)
-if [ "${ra:-0}" -gt "${rb:-0}" ]; then pass "reflow: tile restored on return"; else fail "reflow: restore ($rb->$ra)"; fi
-# OFFにするとパンしてもクリップしない
-post -d '{"name":"tile-reflow-toggle"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.3
-c0=$(grep -ac 'camera-reflow clip' "$LOG" 2>/dev/null || true)
-post -d '{"name":"pan-left"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
-c1=$(grep -ac 'camera-reflow clip' "$LOG" 2>/dev/null || true)
-if [ "${c0:-0}" = "${c1:-0}" ]; then pass "reflow: disabled does not clip"; else fail "reflow: disabled clipped ($c0->$c1)"; fi
-post -d '{"name":"tile-reflow-toggle"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.3
+sleep 0.4
+post -d '{"name":"pan-right"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.4
+back=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(int(m[0]["x"]) if m else -1)' 2>/dev/null)
+ok=$(python3 -c "print(0 <= ${back:- -1} <= 16)" 2>/dev/null)
+if [ "$ok" = "True" ]; then pass "slide: tile slides back on return (x=$back)"; else fail "slide: tile did not return (x=$back)"; fi
 
 echo "== atlas tile-window =="
 post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
