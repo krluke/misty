@@ -42,6 +42,8 @@ pub enum JsRequest {
     Overlay(String),
     /// `Nexus.setKeybinds([...])` のJSON (宣言的キーバインド表)
     Keybinds(String),
+    /// `Nexus.setInputPolicy({...})` のJSON (click-to-focus等の入力ポリシー)
+    InputPolicy(String),
     /// 設定リロード時にRust側の設定由来状態を初期化する内部通知
     ResetAppliedState,
 }
@@ -127,6 +129,8 @@ struct JsBridge {
     layout_result: Option<String>,
     /// __nexus_request_transition応答の一時置き場
     transition_result: Option<String>,
+    /// 汎用フック (`__nexus_on_<name>`) 応答の一時置き場 (name→JSON)
+    hook_results: std::collections::HashMap<String, String>,
     /// SSE (/events) 配信先。切断済みは次回emit時に除去。
     sse: Vec<mpsc::Sender<String>>,
 }
@@ -240,6 +244,8 @@ pub(crate) fn capabilities_json() -> String {
         "animations",
         "effects",
         "drag",
+        "style",
+        "input-policy",
     ])
     .unwrap_or_else(|_| "[]".into())
 }
@@ -595,6 +601,20 @@ fn op_nexus_transition_result(#[string] json: String) {
     bridge().transition_result = Some(json);
 }
 
+/// 汎用フック (`__nexus_on_<name>`) の結果を返すためのop。
+/// boot.jsの `__nexus_hook(name, ...)` から呼ばれる。
+#[op2(fast)]
+fn op_nexus_hook_result(#[string] name: String, #[string] json: String) {
+    bridge().hook_results.insert(name, json);
+}
+
+/// `Nexus.setInputPolicy({...})` を受け取り、そのままRust側へ渡す。
+#[op2(fast)]
+fn op_nexus_input_policy(#[string] json: String) -> bool {
+    bridge().requests.push(JsRequest::InputPolicy(json));
+    true
+}
+
 /// `Nexus.configure({...})` を受け取り、そのままRust側へ渡す。
 /// 解釈はcompositor側 (将来のキーと互換のため未知キーは無視)。
 #[op2(fast)]
@@ -654,6 +674,8 @@ extension!(
         op_nexus_blur,
         op_nexus_layout_result,
         op_nexus_transition_result,
+        op_nexus_hook_result,
+        op_nexus_input_policy,
         op_nexus_configure,
         op_nexus_sleep,
         op_nexus_overlay_set,
@@ -986,6 +1008,34 @@ impl NexusJs {
             return None;
         }
         take_transition_result().filter(|s| s != "null" && !s.is_empty())
+    }
+
+    /// 汎用フック `__nexus_on_<name>(args...)` を呼び、戻りJSONを返す。
+    /// `args_json` はカンマ区切りのJSON引数列 (例: `{...}` や `"open",{...}`)。
+    /// 未定義・失敗・null時はNone。
+    pub fn call_hook(&mut self, name: &str, args_json: &str) -> Option<String> {
+        self.runtime.as_ref()?;
+        bridge().hook_results.remove(name);
+        let code = format!(
+            "__nexus_hook({name:?}{}{});",
+            if args_json.is_empty() { "" } else { "," },
+            args_json
+        );
+        if let Err(e) = self.exec("nexus:hook", code) {
+            tracing::warn!("JS hook '{name}' call failed: {e:?}");
+            return None;
+        }
+        bridge()
+            .hook_results
+            .remove(name)
+            .filter(|s| s != "null" && !s.is_empty())
+    }
+
+    /// per-windowスタイル (`__nexus_on_style`) に問い合わせる。
+    /// 窓のJSON (`{id,title,appId,active,maximized,fullscreen}`) を渡し、
+    /// `{effects:{...},window:{...}}` を返す。
+    pub fn request_style(&mut self, win_json: &str) -> Option<String> {
+        self.call_hook("style", win_json)
     }
 
     /// メインループから毎イテレーション呼ぶ。

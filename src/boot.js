@@ -62,6 +62,9 @@
     setOverlay(html) {
       return immediate(ops.op_nexus_overlay_set(String(html ?? "")));
     },
+    setInputPolicy(obj) {
+      return immediate(ops.op_nexus_input_policy(JSON.stringify(obj ?? {})));
+    },
     relayout() {
       return immediate(ops.op_nexus_relayout());
     },
@@ -147,13 +150,32 @@
 
   // 設定リロード時に購読を作り直すためのリセット
   // (設定ファイル側のon()登録はこの後に再実行される)
-  // レイアウト関数も削除し、旧設定の残留を防ぐ (未定義時はRustグリッドにフォールバック)
+  // フック関数 (`__nexus_on_*`) も削除し、旧設定の残留を防ぐ
+  // (未定義時はRust既定にフォールバックする)
   globalThis.__nexus_reset_handlers = () => {
     for (const k of Object.keys(handlers)) delete handlers[k];
-    try {
-      delete globalThis.__nexus_on_layout;
-    } catch (_) {
-      globalThis.__nexus_on_layout = undefined;
+    for (const k of Object.keys(globalThis)) {
+      if (k.startsWith("__nexus_on_")) {
+        try {
+          delete globalThis[k];
+        } catch (_) {
+          globalThis[k] = undefined;
+        }
+      }
+    }
+  };
+
+  // 汎用フック呼び出し (Rust→JS)。`__nexus_on_<name>(...args)` があれば
+  // 呼び、戻りを `op_nexus_hook_result` で返す。未定義・例外時は何も返さない。
+  globalThis.__nexus_hook = (name, ...args) => {
+    const fn = globalThis["__nexus_on_" + name];
+    if (typeof fn === "function") {
+      try {
+        const r = fn(...args);
+        Deno.core.ops.op_nexus_hook_result(name, JSON.stringify(r ?? null));
+      } catch (err) {
+        Nexus.log(name + " hook error: " + err);
+      }
     }
   };
 

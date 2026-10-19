@@ -241,6 +241,82 @@ struct WindowConfigJson {
     titlebar: Option<bool>,
 }
 
+/// 入力ポリシー (`Nexus.setInputPolicy`)。既定は組み込み挙動と同じ。
+#[derive(Debug, Clone, Copy)]
+struct InputPolicy {
+    /// クリックでフォーカスを移す (既定 true)。
+    click_to_focus: bool,
+    /// クリックした窓を最前面へ上げる (既定 true)。
+    raise_on_click: bool,
+    /// 背景クリックで全窓のフォーカスを外す (既定 true)。
+    blur_on_background_click: bool,
+    /// 新規窓に自動でフォーカスを移す (既定 true)。
+    focus_new_windows: bool,
+    /// 移動ドラッグを開始するボタン (既定 BTN_LEFT=0x110)。
+    drag_button: u32,
+    /// 移動ドラッグに必要な修飾キー。
+    drag_ctrl: bool,
+    drag_alt: bool,
+    drag_shift: bool,
+    drag_logo: bool,
+}
+
+impl Default for InputPolicy {
+    fn default() -> Self {
+        Self {
+            click_to_focus: true,
+            raise_on_click: true,
+            blur_on_background_click: true,
+            focus_new_windows: true,
+            drag_button: 0x110, // BTN_LEFT
+            drag_ctrl: true,
+            drag_alt: true,
+            drag_shift: false,
+            drag_logo: false,
+        }
+    }
+}
+
+impl InputPolicy {
+    /// この押下 (ボタン＋修飾キー) が移動ドラッグ開始条件か。
+    fn is_drag_start(&self, mods: &KeyMods, button: u32) -> bool {
+        button == self.drag_button
+            && (!self.drag_logo || mods.logo)
+            && (!self.drag_ctrl || mods.ctrl)
+            && (!self.drag_alt || mods.alt)
+            && (!self.drag_shift || mods.shift)
+    }
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct InputPolicyJson {
+    #[serde(rename = "clickToFocus")]
+    click_to_focus: Option<bool>,
+    #[serde(rename = "raiseOnClick")]
+    raise_on_click: Option<bool>,
+    #[serde(rename = "blurOnBackgroundClick")]
+    blur_on_background_click: Option<bool>,
+    #[serde(rename = "focusNewWindows")]
+    focus_new_windows: Option<bool>,
+    #[serde(rename = "dragButton")]
+    drag_button: Option<serde_json::Value>,
+    #[serde(rename = "dragMods")]
+    drag_mods: Option<Vec<String>>,
+}
+
+/// per-windowスタイル (`__nexus_on_style`)。窓ごとに全体設定を上書きする。
+#[derive(Debug, Clone, Copy)]
+struct WindowStyle {
+    effects: effects::EffectsConfig,
+    titlebar: bool,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct StyleSpecJson {
+    effects: Option<effects::EffectsConfigJson>,
+    window: Option<WindowConfigJson>,
+}
+
 /// 破棄フェードアウト中の窓 (unmapを遅延する)。
 #[derive(Clone)]
 struct ClosingWindow {
@@ -536,6 +612,12 @@ struct NexusState {
     hidden_windows: HashMap<u32, (Window, i32, i32)>,
     /// 窓装飾設定 (`Nexus.configure({window})`)
     window_config: WindowConfig,
+    /// 入力ポリシー (`Nexus.setInputPolicy`)
+    input_policy: InputPolicy,
+    /// per-windowスタイル (`__nexus_on_style`) の解決結果: id→スタイル
+    window_styles: HashMap<u32, WindowStyle>,
+    /// per-windowスタイルを再解決すべきか (焦点/タイトル/レイアウト変化で立てる)
+    style_dirty: bool,
     /// タイトルバーテクスチャキャッシュ: (w,title)
     title_tex: HashMap<(i32, String), TextureBuffer<GlesTexture>>,
     /// 画面注釈/ホットスポット (`Nexus.setMarks`)
@@ -772,6 +854,9 @@ impl NexusState {
             layout_policy: LayoutPolicy::default(),
             hidden_windows: HashMap::new(),
             window_config: WindowConfig::default(),
+            input_policy: InputPolicy::default(),
+            window_styles: HashMap::new(),
+            style_dirty: true,
             title_tex: HashMap::new(),
             closing: Vec::new(),
             window_states: HashMap::new(),
@@ -886,8 +971,11 @@ impl XdgShellHandler for NexusState {
     }
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         let window = Window::new_wayland_window(surface.clone());
+        let focus_new = self.input_policy.focus_new_windows;
         surface.with_pending_state(|state| {
-            state.states.set(xdg_toplevel::State::Activated);
+            if focus_new {
+                state.states.set(xdg_toplevel::State::Activated);
+            }
         });
         surface.send_configure();
         // 仮配置 (次回layout_stepで正規位置・サイズに直す)
@@ -912,9 +1000,12 @@ impl XdgShellHandler for NexusState {
             .foreign_toplevel_state
             .new_toplevel::<NexusState>("", "");
         self.foreign_handles.insert(wid, handle);
-        // 新規ウィンドウにフォーカスを移す
-        activate_window(self, &window);
-        set_keyboard_focus(self, Some(surface.wl_surface().clone()));
+        self.style_dirty = true;
+        // 新規ウィンドウにフォーカスを移す (入力ポリシーで無効化できる)
+        if focus_new {
+            activate_window(self, &window);
+            set_keyboard_focus(self, Some(surface.wl_surface().clone()));
+        }
     }
     fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
         surface.with_pending_state(|state| {
@@ -969,6 +1060,7 @@ impl XdgShellHandler for NexusState {
             js::emit_window_closed(wid);
             self.anim.remove(wid);
             self.hidden_windows.remove(&wid);
+            self.window_styles.remove(&wid);
             if let Some(handle) = self.foreign_handles.remove(&wid) {
                 self.foreign_toplevel_state.remove_toplevel(&handle);
             }
@@ -1649,6 +1741,8 @@ fn refresh_snapshot(state: &mut NexusState) {
                 state.window_states.insert(surface, key);
                 js::emit_window_updated(g.id, &g.title, &g.app_id, key.0, key.1);
                 state.redraw_dirty = true;
+                // タイトル/状態が変わるとスタイル条件 (例: titleに含む文字) も変わる
+                state.style_dirty = true;
             }
         }
     }
@@ -1854,6 +1948,8 @@ fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
         return;
     }
     state.layout_dirty = false;
+    // 幾何が変わると active 判定や見た目の条件も変わり得る
+    state.style_dirty = true;
     if state.space.elements().count() == 0 && state.hidden_windows.is_empty() {
         // 窓が無くても出力サイズは追従させる (JSの初期配置・Marks計算用)
         let out_wh = active_output(state)
@@ -1925,6 +2021,67 @@ fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
     apply_placements(state, placements.0, placements.1, js);
 }
 
+/// per-windowスタイル (`__nexus_on_style`) を解決する。
+/// `style_dirty` のときだけ可視窓ぶんJSフックを呼び、結果をキャッシュする。
+/// フック未定義の窓はキャッシュに載せず、描画側で全体設定へフォールバックする。
+fn style_step(state: &mut NexusState, js: &mut js::NexusJs) {
+    if !state.style_dirty {
+        return;
+    }
+    state.style_dirty = false;
+    let active_surface = state
+        .active_window
+        .as_ref()
+        .and_then(|w| w.toplevel().map(|t| t.wl_surface().clone()));
+    let mut styles: HashMap<u32, WindowStyle> = HashMap::new();
+    for window in state.space.elements().cloned().collect::<Vec<_>>() {
+        let Some(tl) = window.toplevel() else {
+            continue;
+        };
+        let surface = tl.wl_surface().clone();
+        let Some(id) = state.window_ids.get(&surface).copied() else {
+            continue;
+        };
+        let (title, app_id) = NexusState::surface_title_appid(&surface);
+        let (maximized, fullscreen) = toplevel_states(&tl);
+        let active = active_surface.as_ref() == Some(&surface);
+        let win_json = serde_json::json!({
+            "id": id,
+            "title": title,
+            "appId": app_id,
+            "active": active,
+            "maximized": maximized,
+            "fullscreen": fullscreen,
+        })
+        .to_string();
+        let Some(spec_json) = js.request_style(&win_json) else {
+            continue;
+        };
+        let spec = match serde_json::from_str::<StyleSpecJson>(&spec_json) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("style: invalid JSON for id={id}, ignored: {e}");
+                continue;
+            }
+        };
+        let mut style = WindowStyle {
+            effects: state.effects_config,
+            titlebar: state.window_config.titlebar,
+        };
+        if let Some(fx) = &spec.effects {
+            style.effects.apply_json(fx);
+        }
+        if let Some(w) = &spec.window {
+            if let Some(t) = w.titlebar {
+                style.titlebar = t;
+            }
+        }
+        styles.insert(id, style);
+    }
+    state.window_styles = styles;
+    state.redraw_dirty = true;
+}
+
 /// 内蔵HTMLオーバーレイのHTMLを組み立てる (v1: タスクバー風バー)。
 /// ルートは出力サイズのpx指定が必須 (%は親不定のため潰れる)。
 fn overlay_html(window_count: usize, viewport_w: i32, viewport_h: i32) -> String {
@@ -1987,6 +2144,7 @@ fn close_active(state: &mut NexusState) {
 
 /// キーボードフォーカスを変更し、data-device / primary-selection のフォーカスも追従させる。
 fn set_keyboard_focus(state: &mut NexusState, focus: Option<WlSurface>) {
+    state.style_dirty = true;
     let serial = SERIAL_COUNTER.next_serial();
     if let Some(kb) = state.seat.get_keyboard() {
         kb.set_focus(state, focus.clone(), serial);
@@ -2035,6 +2193,8 @@ fn focus_window_by_id(state: &mut NexusState, id: u32) {
 /// JSの `Nexus.configure({...})` を描画フラグに反映する。省略時は現状維持。
 fn apply_render_config(state: &mut NexusState, json: &str) {
     state.redraw_dirty = true;
+    // 全体設定が変わると per-window スタイルの既定も変わるため再解決する
+    state.style_dirty = true;
     match serde_json::from_str::<RenderConfigJson>(json) {
         Ok(cfg) => {
             if let Some(draw_cursor) = cfg.cursor {
@@ -2127,6 +2287,58 @@ fn apply_render_config(state: &mut NexusState, json: &str) {
     }
 }
 
+/// `Nexus.setInputPolicy({...})` を適用する。省略キーは現状維持。
+fn apply_input_policy(state: &mut NexusState, json: &str) {
+    let j = match serde_json::from_str::<InputPolicyJson>(json) {
+        Ok(j) => j,
+        Err(e) => {
+            tracing::warn!("input policy: invalid JSON, ignored: {e}");
+            return;
+        }
+    };
+    let p = &mut state.input_policy;
+    if let Some(v) = j.click_to_focus {
+        p.click_to_focus = v;
+    }
+    if let Some(v) = j.raise_on_click {
+        p.raise_on_click = v;
+    }
+    if let Some(v) = j.blur_on_background_click {
+        p.blur_on_background_click = v;
+    }
+    if let Some(v) = j.focus_new_windows {
+        p.focus_new_windows = v;
+    }
+    if let Some(b) = &j.drag_button {
+        match b {
+            serde_json::Value::String(s) => match s.as_str() {
+                "left" => p.drag_button = 0x110,
+                "middle" => p.drag_button = 0x112,
+                "right" => p.drag_button = 0x111,
+                other => tracing::warn!("input policy: unknown dragButton '{other}'"),
+            },
+            serde_json::Value::Number(n) => {
+                if let Some(v) = n.as_u64() {
+                    p.drag_button = v as u32;
+                }
+            }
+            _ => tracing::warn!("input policy: dragButton must be string or number"),
+        }
+    }
+    if let Some(mods) = &j.drag_mods {
+        let has = |m: &str| mods.iter().any(|x| x.eq_ignore_ascii_case(m));
+        p.drag_ctrl = has("ctrl") || has("control");
+        p.drag_alt = has("alt");
+        p.drag_shift = has("shift");
+        p.drag_logo = has("logo") || has("super") || has("mod");
+    }
+    tracing::info!(
+        "input policy applied: clickToFocus={} raiseOnClick={} blurOnBgClick={} focusNew={} dragButton=0x{:x} dragMods(ctrl={} alt={} shift={} logo={})",
+        p.click_to_focus, p.raise_on_click, p.blur_on_background_click, p.focus_new_windows,
+        p.drag_button, p.drag_ctrl, p.drag_alt, p.drag_shift, p.drag_logo
+    );
+}
+
 /// JS宣言的キーバインド (Nexus.setKeybinds) の1件。
 #[derive(Debug, Clone, Copy, Default)]
 struct KeyMods {
@@ -2202,6 +2414,9 @@ fn reset_applied_state(state: &mut NexusState) {
     state.layout_policy = LayoutPolicy::default();
     state.effects_config = effects::EffectsConfig::default();
     state.window_config = WindowConfig::default();
+    state.input_policy = InputPolicy::default();
+    state.window_styles.clear();
+    state.style_dirty = true;
     state.anim_config = anim::AnimConfig::default();
     state.layout_dirty = true;
     js::set_marks_snapshot("[]".into());
@@ -2553,7 +2768,6 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                     .get_keyboard()
                     .map(|kb| kb.modifier_state())
                     .unwrap_or_default();
-                const BTN_LEFT: u32 = 0x110;
                 // ドラッグ終了: 落とした位置をJSへ通知しスナップさせる
                 if !pressed {
                     if let Some(d) = state.drag.take() {
@@ -2567,8 +2781,20 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                         return;
                     }
                 }
-                // ドラッグ開始: Ctrl+Alt+左押下が窓の上。クライアントには流さない
-                if pressed && mods.ctrl && mods.alt && event.button_code() == BTN_LEFT {
+                // ドラッグ開始: ポリシー指定のボタン+修飾キーが窓の上。
+                // クライアントには流さない。
+                let drag_mods = KeyMods {
+                    logo: mods.logo,
+                    ctrl: mods.ctrl,
+                    alt: mods.alt,
+                    shift: mods.shift,
+                    ..Default::default()
+                };
+                if pressed
+                    && state
+                        .input_policy
+                        .is_drag_start(&drag_mods, event.button_code())
+                {
                     let pos = state.pointer_pos;
                     if let Some(t) = pointer_target(state, pos) {
                         if let Some(wid) = state.window_ids.get(&t.surface).copied() {
@@ -2614,16 +2840,25 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                         return;
                     }
                     let clicked = pointer_target(state, pos).map(|t| t.window);
+                    let policy = state.input_policy;
                     match clicked {
                         Some(window) => {
-                            activate_window(state, &window);
-                            let surface =
-                                window.toplevel().map(|t| t.wl_surface().clone());
-                            set_keyboard_focus(state, surface);
+                            if policy.click_to_focus {
+                                activate_window(state, &window);
+                                let surface =
+                                    window.toplevel().map(|t| t.wl_surface().clone());
+                                set_keyboard_focus(state, surface);
+                            } else if policy.raise_on_click {
+                                // フォーカスは移さず最前面化だけ行う
+                                state.space.raise_element(&window, true);
+                                state.redraw_dirty = true;
+                            }
                         }
                         None => {
-                            // 背景クリック: 全窓を非アクティブ化しフォーカスを外す
-                            deactivate_all(state);
+                            if policy.blur_on_background_click {
+                                // 背景クリック: 全窓を非アクティブ化しフォーカスを外す
+                                deactivate_all(state);
+                            }
                         }
                     }
                 }
@@ -2925,6 +3160,13 @@ fn render(
                 .as_ref()
                 .and_then(|s| state.window_ids.get(s).copied());
             let is_active = surface_opt.as_ref() == active_surface.as_ref();
+            // per-windowスタイル (未定義の窓は全体設定へフォールバック)
+            let wcfg = wid
+                .and_then(|id| state.window_styles.get(&id).copied())
+                .unwrap_or(WindowStyle {
+                    effects: state.effects_config,
+                    titlebar: state.window_config.titlebar,
+                });
             // 表示サイズ (装飾用) とcanvasサイズ (configure済み)。不一致時は
             // 光学スケール描画する (ズームアウトで内容ごと縮小)。
             // アニメ中は補間された位置・サイズを使う (ズーム=サイズ補間)。
@@ -2959,8 +3201,8 @@ fn render(
             );
             let scaled = (fx - 1.0).abs() > 0.001 || (fy - 1.0).abs() > 0.001;
             // シャドウ (窓の背後。色・ブラー・オフセットはJS設定可)
-            if state.effects_config.shadows_active() && gw > 0 && gh > 0 {
-                let cfg = state.effects_config;
+            if wcfg.effects.shadows_active() && gw > 0 && gh > 0 {
+                let cfg = wcfg.effects;
                 if let Some((buf, pad)) = state.effects.shadow_for(renderer, gw, gh, &cfg) {
                     let (ox, oy) = cfg.shadow_offset;
                     let shadow_pos: Point<i32, Physical> = (draw_loc.to_f64()
@@ -2993,9 +3235,9 @@ fn render(
                 );
             }
             // ディム (非アクティブ窓の前面)
-            if state.effects_config.dim_active() && !is_active && gw > 0 && gh > 0 {
+            if wcfg.effects.dim_active() && !is_active && gw > 0 && gh > 0 {
                 // 角丸でクリップするため、1x1伸長ではなく窓と同形の黒塗りを使う
-                let cfg = state.effects_config;
+                let cfg = wcfg.effects;
                 state.effects.ensure_round_fill(renderer, gw, gh, cfg.radius, (0, 0, 0));
                 if let Some(buf) = state.effects.round_fill_buffer(gw, gh, cfg.radius, (0, 0, 0)) {
                     elements.push(NexusRenderElement::Cursor(
@@ -3011,7 +3253,7 @@ fn render(
                 }
             }
             // タイトルバー (窓上部の名前欄。既定OFF。領域確保はしない)
-            if state.window_config.titlebar && gw > 0 {
+            if wcfg.titlebar && gw > 0 {
                 let title = surface_opt
                     .as_ref()
                     .map(|s| {
@@ -3060,8 +3302,8 @@ fn render(
                 }
             }
             // アクティブ縁 (選択窓の周囲。幅・色はJS設定可)
-            if state.effects_config.border_active() && is_active && gw > 0 && gh > 0 {
-                let cfg = state.effects_config;
+            if wcfg.effects.border_active() && is_active && gw > 0 && gh > 0 {
+                let cfg = wcfg.effects;
                 if let Some(buf) = state.effects.border_for(renderer, gw, gh, &cfg) {
                     let bw = cfg.border_width;
                     let border_pos: Point<i32, Physical> = (draw_loc.to_f64()
@@ -3624,6 +3866,7 @@ fn main() -> anyhow::Result<()> {
                         state.keybinds = parse_keybinds(&json);
                         tracing::info!("keybinds registered: {}", state.keybinds.len());
                     }
+                    js::JsRequest::InputPolicy(json) => apply_input_policy(&mut state, &json),
                     js::JsRequest::ResetAppliedState => reset_applied_state(&mut state),
                     js::JsRequest::Overlay(html) => {
                         if html.is_empty() {
@@ -3682,6 +3925,9 @@ fn main() -> anyhow::Result<()> {
 
         // Phase 2.2: レイアウトが必要ならJS (なければ内蔵グリッド) で配置する
         layout_step(&mut state, &mut js);
+
+        // Phase 2.3: per-windowスタイル (見た目) を変化時のみJSで解決する
+        style_step(&mut state, &mut js);
 
         let Some(output) = active_output(&state) else {
             // 出力未確定: 次回dispatchで50ms待つ (sleepしない)

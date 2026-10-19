@@ -151,7 +151,7 @@ ver=$(curl -sf --max-time 5 "$BASE/api/version" 2>/dev/null)
 api=$(echo "$ver" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("api",""))' 2>/dev/null)
 if [ "$api" = "1" ]; then pass "version (api=1)"; else fail "version ($ver)"; fi
 caps=$(curl -sf --max-time 5 "$BASE/api/capabilities" 2>/dev/null)
-for c in windows spawn apps theme stats animations effects keybinds keyboard drag; do
+for c in windows spawn apps theme stats animations effects keybinds keyboard drag style input-policy; do
     if echo "$caps" | grep -q "\"$c\""; then pass "capability ($c)"; else fail "capability ($c)"; fi
 done
 outs=$(curl -sf --max-time 5 "$BASE/api/outputs" 2>/dev/null)
@@ -184,6 +184,53 @@ if echo "$apps" | grep -q '"id": *"Alacritty"'; then
 else
     echo "SKIP: no Alacritty desktop entry"
 fi
+
+echo "== per-window style + input policy =="
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+sleep 1
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+NEXUS_CONFIG="$ROOT/samples/configs/style-input-example.js" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
+booted=0
+for _ in $(seq 1 50); do
+    if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then
+        booted=1
+        break
+    fi
+    sleep 0.2
+done
+if [ "$booted" -eq 1 ]; then pass "style boot (bridge up)"; else fail "style boot (bridge up)"; fi
+if grep -a '\[style-input-example\] ready' "$LOG" >/dev/null 2>&1; then
+    pass "style config (ready log)"
+else
+    fail "style config (no ready log)"
+fi
+if grep -a 'input policy applied: clickToFocus=false .*focusNew=false .*dragButton=0x111' "$LOG" >/dev/null 2>&1; then
+    pass "input policy applied (clickToFocus=false, right-drag+logo)"
+else
+    fail "input policy applied"
+fi
+post -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
+count=""
+for _ in $(seq 1 75); do
+    count=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
+    if [ "$count" = "1" ]; then break; fi
+    sleep 0.2
+done
+if [ "$count" = "1" ]; then pass "style window spawned"; else fail "style window spawned (count=$count)"; fi
+# __nexus_on_style が窓に対して呼ばれた (レイアウト後にキャッシュ解決)
+styled=0
+for _ in $(seq 1 25); do
+    if grep -a '\[style-example\] id=' "$LOG" >/dev/null 2>&1; then styled=1; break; fi
+    sleep 0.2
+done
+if [ "$styled" -eq 1 ]; then pass "style hook invoked per window"; else fail "style hook invoked per window"; fi
+if grep -a 'style hook error' "$LOG" >/dev/null 2>&1; then fail "style hook (no error)"; else pass "style hook (no error)"; fi
+# focusNewWindows=false: 新規窓はアクティブにならない
+act=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0].get("active") if d else "none")' 2>/dev/null)
+if [ "$act" = "False" ]; then pass "focusNewWindows=false (window inactive)"; else fail "focusNewWindows=false (active=$act)"; fi
+sleep 1
 
 echo "== atlas config =="
 kill "$NEXUS_PID" 2>/dev/null || true

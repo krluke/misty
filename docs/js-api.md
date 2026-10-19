@@ -365,6 +365,68 @@ globalThis.__nexus_on_transition = (kind, win) => {
 };
 ```
 
+## __nexus_on_style(win) -> {effects?, window?} | null
+
+窓ごとの見た目を返すフック。`win` は
+`{id,title,appId,active,maximized,fullscreen}`。
+レイアウト・フォーカス・タイトル/状態の変化時にだけ呼ばれ、結果は
+窓IDごとにキャッシュされる (毎フレームではない)。未定義・null・例外時は
+`Nexus.configure({effects, window})` の全体設定を使う。
+
+```js
+globalThis.__nexus_on_style = (win) => {
+  if (/firefox/i.test(win.appId || "")) {
+    return { effects: { borderColor: "#ff8a3d", shadowColor: "#3a1a00" } };
+  }
+  if (!win.active) {
+    return { effects: { dimStrength: 0.32, radius: 0 } };
+  }
+  return null;
+};
+```
+
+- `effects`: `Nexus.configure({effects})` と同形。指定キーだけ全体設定を上書きする
+  (`enabled` / `shadows` / `dim` / `dimStrength` / `radius` / `shadowColor` /
+  `shadowOpacity` / `shadowBlur` / `shadowOffsetX` / `shadowOffsetY` /
+  `borderWidth` / `borderColor`)。
+- `window.titlebar`: その窓だけタイトルバー表示を上書きする
+  (省略時は `Nexus.configure({window:{titlebar}})`)。
+
+## Nexus.setInputPolicy(obj) -> Promise<bool>
+
+クリック・ドラッグ・フォーカスの振る舞いを宣言する。省略キーは現状維持
+(初回の既定は従来と同じ)。設定は即時反映され、次のクリックから効く。
+
+```js
+Nexus.setInputPolicy({
+  clickToFocus: true,          // クリックでフォーカスを移す (既定 true)
+  raiseOnClick: true,          // クリックした窓を最前面へ (既定 true)
+  blurOnBackgroundClick: true, // 背景クリックで全窓のフォーカスを外す (既定 true)
+  focusNewWindows: true,       // 新規窓に自動フォーカス (既定 true)
+  dragButton: "left",          // "left"|"middle"|"right" またはボタン番号 (既定 "left")
+  dragMods: ["ctrl", "alt"],   // 移動ドラッグに必要な修飾キー (既定 ["ctrl","alt"])
+});
+```
+
+例: クリックでフォーカスを移さず、Super+右ドラッグで移動する。
+
+```js
+Nexus.setInputPolicy({
+  clickToFocus: false,
+  raiseOnClick: false,
+  dragButton: "right",
+  dragMods: ["logo"],
+});
+```
+
+## 汎用フック (`__nexus_hook`)
+
+内部では `__nexus_on_<name>(...args)` を汎用に呼ぶ仕組み (`__nexus_hook`) を
+土台として使う。`__nexus_on_style` はこの経路で呼ばれ、戻りJSONが
+窓ID単位のキャッシュに反映される。`__nexus_on_layout` /
+`__nexus_on_transition` は従来の専用経路 (`__nexus_request_*`) のまま。
+将来のフックは汎用経路 (`__nexus_hook`) に追加される。
+
 ## Nexus.configure({layout})
 
 内蔵グリッド用の配置ポリシー (JS主導レイアウトは自前で解釈する)。

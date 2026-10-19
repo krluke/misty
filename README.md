@@ -163,6 +163,13 @@ Nexus.on("key", (e) => { /* cam更新 */ Nexus.relayout(); });
   未定義・失敗時はRust内蔵グリッド (gap/margin・最大化/フルスクリーン対応) にフォールバック
 - `hidden:true` で除外 (id対応維持・一覧に `hidden:true` で載る。`focus`で復帰)、
   `z` 数値昇順で重ね順、含まれない窓には触らない
+- 見た目の契約: `__nexus_on_style(win)` が窓ごとに
+  `{effects:{...}, window:{titlebar}}` を返す (レイアウト/フォーカス/タイトル変化時のみ
+  JS実行、結果は窓ID単位でキャッシュ)。未定義の窓は `Nexus.configure` の全体設定へ
+  フォールバック
+- 操作の契約: `Nexus.setInputPolicy({clickToFocus, raiseOnClick,
+  blurOnBackgroundClick, focusNewWindows, dragButton, dragMods})` で
+  クリック・ドラッグ・新規窓フォーカスの振る舞いを宣言できる
 - `Nexus.windows()` / `Nexus.output()` / `Nexus.outputs()` は同期スナップショット、
   操作系 (`spawn`/`focus`/`closeActive`/`configure`/`setKeybinds`/`setOverlay`/
   `relayout`/`setMarks`/`sleep`/`apps.launch`ほか) はPromise
@@ -170,7 +177,7 @@ Nexus.on("key", (e) => { /* cam更新 */ Nexus.relayout(); });
   (`{id,title,appId,maximized,fullscreen}`)、`window-closed` (`{id}`)、
   `key` (`{name}`)、`mark` (`{name}`)。`on()` は解除関数を返す
 - `capabilities()`: `windows/spawn/layout/overlay/configure/keybinds/sleep/apps/
-  theme/stats/bridge/animations/effects`
+  theme/stats/bridge/animations/effects/style/input-policy`
 - 詳細は `docs/js-api.md` を参照
 
 ## 描画機能の設定 (`Nexus.configure`)
@@ -252,7 +259,7 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
 ```bash
 nix develop
 cargo test          # 単体テスト49件 (anim/effects/js/bridge/webui/keybind)
-./tests/e2e.sh      # headless統合テスト86件 (起動・spawn・装飾・メタデータ・close・API・ブリッジ認証・idle-notify・Atlasタイル/航行/スライド/カメラアニメ品質・ログ検査)
+./tests/e2e.sh      # headless統合テスト96件 (起動・spawn・装飾・メタデータ・close・API・ブリッジ認証・idle-notify・per-windowスタイル/入力ポリシー・Atlasタイル/航行/スライド/カメラアニメ品質・ログ検査)
 cargo run
 ```
 
@@ -412,6 +419,12 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 - カメラ移動アニメーション: パン/ズームで全タイル基盤 (Marks) を1つのカメラ変換で
   まとめて補間 (`anim.rs` の `RectAnim`/`Affine`。JSが前フレーム→今回の変換を渡す。
   構造編集は即時配置)
+- P1 見た目の自由: 汎用フック経路 (`__nexus_hook`/`op_nexus_hook_result`) を追加し、
+  `__nexus_on_style(win)` で窓ごとに effects (影・dim・角丸・縁) とタイトルバーを
+  上書き可能に。変化時のみJSを呼び、結果は窓ID単位でキャッシュ (毎フレームJSなし)
+- P1 操作の自由: `Nexus.setInputPolicy({...})` を追加。click-to-focus /
+  raise-on-click / 背景blur / 新規窓フォーカス / ドラッグボタン・修飾キーを
+  JSから宣言でき、ハードコードされていた入力挙動を置換
 
 ### Phase 5に向けた拡張ポイント
 
@@ -431,7 +444,7 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 | 入力 | ○ | ポインタ座標をsurface原点基準に修正し、光学ズーム時は表示矩形でヒットテスト＋バッファ座標へ逆スケール。ホイール/タッチパッドのスクロール転送 (Ctrl+Alt同時押下時はズーム)。キー自動繰り返し、Caps/Num/AltGr。IME・タッチ/ペン/ジェスチャーは無し |
 | 描画性能 | △ | 変化検出で無変化時は描画スキップ (P2)。要素単位damage・vsyncは未対応、pixmapはCPU生成 |
 | 安定性/防御 | ○ | 非テストコードの `unwrap/expect` 撤廃済。ブリッジは既定 unix socket＋トークン必須 |
-| テスト | ○ | 単体49＋e2e 87 (Atlasタイル/航行/スライド/カメラアニメ・タイル×窓・idle-notify・キーボード状態・ポインタ座標変換含む)。ただしピクセル検証・入力系e2eゼロ、CI無し |
+| テスト | ○ | 単体49＋e2e 96 (Atlasタイル/航行/スライド/カメラアニメ・タイル×窓・per-windowスタイル/入力ポリシー・idle-notify・キーボード状態・ポインタ座標変換含む)。ただしピクセル検証・入力系e2eゼロ、CI無し |
 | 構造 | △ | `NexusState` 125フィールドのゴッドオブジェクト、`main.rs` 3,263行にWM/描画/設定が同居 |
 
 **要約**: 「設計 (作曲) は良いが実運用 (演奏) が未達」。特に**入力**と**描画ループ**が
