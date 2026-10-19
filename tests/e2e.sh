@@ -470,6 +470,34 @@ sleep 0.5
 n2=$(tcount)
 if [ -n "$n1" ] && [ "$n2" -gt "$n1" ] 2>/dev/null; then pass "add: another free cell added ($n1->$n2)"; else fail "add: another free cell ($n1->$n2)"; fi
 
+echo "== atlas add horizontal gap =="
+# 1行だけの空き (下が埋まっている) は横方向に伸ばして1つのタイルにする
+# 3x3: 縦一杯の1x3 → 分割 → 上の1x1を削除 → 下に1x2が残り、最上段が横3マス空く
+post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.7
+post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+post -d '{"name":"tile-split"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+post -d '{"name":"tile-del"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+before=$(tcount)
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.5
+after=$(tcount)
+ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("w",0))' 2>/dev/null)
+oh=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("h",0))' 2>/dev/null)
+wm=$(curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("layers",{}).get("window_margin",0))' 2>/dev/null)
+hgeom=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill") and x.get("w",0)>x.get("h",0)]; print((m[0].get("w",0), m[0].get("h",0)) if m else (0,0))' 2>/dev/null)
+ok=$(python3 -c "
+w,h=eval('${hgeom:-(0,0)}')
+print('${before}'!='' and ${after:-0}==${before:-0}+1 and abs(w-(${ow:-0}-2*${wm:-0}))<=12 and abs(h-(${oh:-0}/3-2*${wm:-0}))<=12)" 2>/dev/null)
+if [ "$ok" = "True" ]; then pass "add: horizontal 1-row gap becomes one wide tile ($before->$after, ${hgeom})"; else fail "add: horizontal gap ($before->$after, ${hgeom})"; fi
+
 echo "== atlas edge pan =="
 # 2x2表示でフォーカスタイルを可視端に置き、方向キーでビューポートがパンし窓は反対端へ移る
 tile_x() {

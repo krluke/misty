@@ -108,7 +108,9 @@
   // 可視グリッドに新しいタイルを1つ追加する。
   // 単一セル表示: そのセルに1x1。
   // 縮小表示: 列優先で最初の空きセルを探し、その下方向の連続空きを高さいっぱいの
-  //   縦タイルにする (空の列なら可視高さいっぱい)。空きセルが無ければ追加しない。
+  //   縦タイルにする (空の列なら可視高さいっぱい)。下に空きが無い (1行だけの空き)
+  //   場合は右方向へ伸ばして横タイルにする (横2マスの空き→2x1)。空きセルが無ければ
+  //   追加しない。
   const addTile = () => {
     // 全体表示 (グリッド全体) ではタイルを生成しない
     if (cam.z === 0) return;
@@ -124,7 +126,12 @@
         if (overlaps(c, r, 1, 1)) continue;
         let rs = 1;
         while (r + rs < cam.cy + vh() && !overlaps(c, r + rs, 1, 1)) rs++;
-        tiles.push({ col: c, row: r, cs: 1, rs, win: null, base: { cs: 1, rs } });
+        let cs = 1;
+        if (rs === 1) {
+          // 縦に伸びない (1行だけの空き) なら横方向の連続空きを1つのタイルにする
+          while (c + cs < cam.cx + vw() && !overlaps(c + cs, r, 1, 1)) cs++;
+        }
+        tiles.push({ col: c, row: r, cs, rs, win: null, base: { cs, rs } });
         sel = tiles.length - 1;
         return;
       }
