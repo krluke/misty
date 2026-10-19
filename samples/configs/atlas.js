@@ -106,36 +106,78 @@
   };
 
   // 可視グリッドに新しいタイルを1つ追加する。
-  // 単一セル表示: そのセルに1x1。
-  // 縮小表示: 列優先で最初の空きセルを探し、その下方向の連続空きを高さいっぱいの
-  //   縦タイルにする (空の列なら可視高さいっぱい)。下に空きが無い (1行だけの空き)
-  //   場合は右方向へ伸ばして横タイルにする (横2マスの空き→2x1)。空きセルが無ければ
-  //   追加しない。
+  // 単一セル表示: そのセルに1x1。空の可視領域: 最初の空き列へ縦タイル。
+  // それ以外: 可視領域の占有 bbox の短い辺を1マス伸ばし、もう一方の辺は
+  //   bbox の長さに合わせる (同寸なら下へ)。例: 左上1x1 → 下1x1 → 右1x2 と
+  //   正方形に近づく。上2マスが埋まっていれば下へ2x1。伸ばせない不整形な
+  //   配置では最初の空きセルへ縦タイル。
   const addTile = () => {
     // 全体表示 (グリッド全体) ではタイルを生成しない
     if (cam.z === 0) return;
+    const vx0 = cam.cx, vy0 = cam.cy;
+    const vx1 = cam.cx + vw() - 1, vy1 = cam.cy + vh() - 1;
     if (vw() === 1 && vh() === 1) {
-      if (!overlaps(cam.cx, cam.cy, 1, 1)) {
-        tiles.push({ col: cam.cx, row: cam.cy, cs: 1, rs: 1, win: null, base: { cs: 1, rs: 1 } });
+      if (!overlaps(vx0, vy0, 1, 1)) {
+        tiles.push({ col: vx0, row: vy0, cs: 1, rs: 1, win: null, base: { cs: 1, rs: 1 } });
       }
       sel = tiles.length - 1;
       return;
     }
-    for (let c = cam.cx; c < cam.cx + vw(); c++) {
-      for (let r = cam.cy; r < cam.cy + vh(); r++) {
-        if (overlaps(c, r, 1, 1)) continue;
-        let rs = 1;
-        while (r + rs < cam.cy + vh() && !overlaps(c, r + rs, 1, 1)) rs++;
-        let cs = 1;
-        if (rs === 1) {
-          // 縦に伸びない (1行だけの空き) なら横方向の連続空きを1つのタイルにする
-          while (c + cs < cam.cx + vw() && !overlaps(c + cs, r, 1, 1)) cs++;
+
+    // 可視領域を列優先で走査し、最初の空きセルから下方向へ伸ばす
+    const fillFirstFree = () => {
+      for (let c = vx0; c <= vx1; c++) {
+        for (let r = vy0; r <= vy1; r++) {
+          if (overlaps(c, r, 1, 1)) continue;
+          let rs = 1;
+          while (r + rs <= vy1 && !overlaps(c, r + rs, 1, 1)) rs++;
+          tiles.push({ col: c, row: r, cs: 1, rs, win: null, base: { cs: 1, rs } });
+          sel = tiles.length - 1;
+          return;
         }
-        tiles.push({ col: c, row: r, cs, rs, win: null, base: { cs, rs } });
-        sel = tiles.length - 1;
-        return;
       }
+    };
+
+    if (tiles.length === 0) {
+      fillFirstFree();
+      return;
     }
+
+    // 可視領域内の占有 bbox (可視外のタイルは除外)
+    let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+    for (const t of tiles) {
+      const b = baseOf(t);
+      const x0 = Math.max(t.col, vx0), x1 = Math.min(t.col + b.cs - 1, vx1);
+      const y0 = Math.max(t.row, vy0), y1 = Math.min(t.row + b.rs - 1, vy1);
+      if (x0 > x1 || y0 > y1) continue;
+      bx0 = Math.min(bx0, x0);
+      by0 = Math.min(by0, y0);
+      bx1 = Math.max(bx1, x1);
+      by1 = Math.max(by1, y1);
+    }
+    if (bx0 === Infinity) {
+      fillFirstFree();
+      return;
+    }
+
+    const push = (col, row, cs, rs) => {
+      if (col < vx0 || row < vy0 || col + cs - 1 > vx1 || row + rs - 1 > vy1) return false;
+      if (overlaps(col, row, cs, rs)) return false;
+      tiles.push({ col, row, cs, rs, win: null, base: { cs, rs } });
+      sel = tiles.length - 1;
+      return true;
+    };
+
+    const bw = bx1 - bx0 + 1, bh = by1 - by0 + 1;
+    // 短い辺を1マス伸ばす。同寸なら下→右の順。
+    if (bw < bh) {
+      if (push(bx1 + 1, by0, 1, bh)) return;
+      if (push(bx0, by1 + 1, bw, 1)) return;
+    } else {
+      if (push(bx0, by1 + 1, bw, 1)) return;
+      if (push(bx1 + 1, by0, 1, bh)) return;
+    }
+    fillFirstFree();
   };
 
   // base(本来の大きさ)を取り出す。無ければ現在サイズで初期化。
