@@ -44,6 +44,10 @@ pub enum JsRequest {
     Keybinds(String),
     /// `Nexus.setInputPolicy({...})` のJSON (click-to-focus等の入力ポリシー)
     InputPolicy(String),
+    /// `Nexus.setInputCapture({...})` のJSON (生入力フック/グラブ)
+    InputCapture(String),
+    /// `/api/input` からの疑似入力イベント (テスト・自動化用)
+    SyntheticInput(String),
     /// 設定リロード時にRust側の設定由来状態を初期化する内部通知
     ResetAppliedState,
 }
@@ -131,6 +135,8 @@ struct JsBridge {
     transition_result: Option<String>,
     /// 汎用フック (`__nexus_on_<name>`) 応答の一時置き場 (name→JSON)
     hook_results: std::collections::HashMap<String, String>,
+    /// `Nexus.hitTest` / `/api/hit-test` 用のシーン (直近レイアウトの窓と名前付きMarks)
+    hit_scene_json: String,
     /// SSE (/events) 配信先。切断済みは次回emit時に除去。
     sse: Vec<mpsc::Sender<String>>,
 }
@@ -246,6 +252,8 @@ pub(crate) fn capabilities_json() -> String {
         "drag",
         "style",
         "input-policy",
+        "input",
+        "hit-test",
     ])
     .unwrap_or_else(|_| "[]".into())
 }
@@ -615,6 +623,21 @@ fn op_nexus_input_policy(#[string] json: String) -> bool {
     true
 }
 
+/// `Nexus.setInputCapture({...})` を受け取り、そのままRust側へ渡す。
+#[op2(fast)]
+fn op_nexus_input_capture(#[string] json: String) -> bool {
+    bridge().requests.push(JsRequest::InputCapture(json));
+    true
+}
+
+/// `Nexus.hitTest(x, y)`。直近レイアウトのシーンから最前面の窓と
+/// 最前面の名前付きMarkを返す (同期)。座標は論理px。
+#[op2]
+#[string]
+fn op_nexus_hit_test(x: f64, y: f64) -> String {
+    hit_test_json(x, y)
+}
+
 /// `Nexus.configure({...})` を受け取り、そのままRust側へ渡す。
 /// 解釈はcompositor側 (将来のキーと互換のため未知キーは無視)。
 #[op2(fast)]
@@ -676,6 +699,8 @@ extension!(
         op_nexus_transition_result,
         op_nexus_hook_result,
         op_nexus_input_policy,
+        op_nexus_input_capture,
+        op_nexus_hit_test,
         op_nexus_configure,
         op_nexus_sleep,
         op_nexus_overlay_set,
@@ -704,6 +729,41 @@ pub fn set_snapshot(geoms: Vec<WindowGeom>, output_wh: (i32, i32)) {
     let mut b = bridge();
     b.window_geoms = geoms;
     b.output_wh = output_wh;
+}
+
+/// `Nexus.hitTest` / `/api/hit-test` 用のシーンを更新する。
+/// 形式: `{"windows":[{id,x,y,w,h}...], "marks":[{name,x,y,w,h}...]}`
+pub(crate) fn set_hit_scene(json: String) {
+    bridge().hit_scene_json = json;
+}
+
+/// 直近シーンから `(x,y)` を含む最前面の窓と名前付きMarkを返す。
+pub fn hit_test_json(x: f64, y: f64) -> String {
+    let scene: Value = {
+        let b = bridge();
+        serde_json::from_str(&b.hit_scene_json).unwrap_or(Value::Null)
+    };
+    let contains = |v: &Value| -> bool {
+        let (Some(px), Some(py), Some(w), Some(h)) = (
+            v["x"].as_f64(),
+            v["y"].as_f64(),
+            v["w"].as_f64(),
+            v["h"].as_f64(),
+        ) else {
+            return false;
+        };
+        x >= px && x < px + w && y >= py && y < py + h
+    };
+    let mark = scene["marks"]
+        .as_array()
+        .and_then(|a| a.iter().rev().find(|m| contains(m)))
+        .and_then(|m| m["name"].as_str())
+        .map(|s| s.to_string());
+    let window = scene["windows"]
+        .as_array()
+        .and_then(|a| a.iter().rev().find(|m| contains(m)))
+        .cloned();
+    json!({"window": window, "mark": mark}).to_string()
 }
 
 pub fn take_layout_result() -> Option<String> {
@@ -1036,6 +1096,12 @@ impl NexusJs {
     /// `{effects:{...},window:{...}}` を返す。
     pub fn request_style(&mut self, win_json: &str) -> Option<String> {
         self.call_hook("style", win_json)
+    }
+
+    /// 生入力フック (`__nexus_on_input`) に問い合わせる。
+    /// イベントJSONを渡し、`{handled?,pass?}` を返す。
+    pub fn request_input(&mut self, ev_json: &str) -> Option<String> {
+        self.call_hook("input", ev_json)
     }
 
     /// メインループから毎イテレーション呼ぶ。

@@ -177,7 +177,10 @@ Nexus.on("key", (e) => { /* cam更新 */ Nexus.relayout(); });
   (`{id,title,appId,maximized,fullscreen}`)、`window-closed` (`{id}`)、
   `key` (`{name}`)、`mark` (`{name}`)。`on()` は解除関数を返す
 - `capabilities()`: `windows/spawn/layout/overlay/configure/keybinds/sleep/apps/
-  theme/stats/bridge/animations/effects/style/input-policy`
+  theme/stats/bridge/animations/effects/style/input-policy/input/hit-test`
+- 生入力フック: `Nexus.setInputCapture({pointer,keyboard,axis,grabPointer,grabKeyboard})`
+  ＋ `__nexus_on_input(ev)`。`{handled:true}` で消費、`{pass:true}` で通常処理。
+  `Nexus.hitTest(x,y)` は直近レイアウトの窓/Markを返す
 - 詳細は `docs/js-api.md` を参照
 
 ## 描画機能の設定 (`Nexus.configure`)
@@ -247,7 +250,7 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
 - API: `GET /api/windows /api/output /api/outputs /api/version /api/capabilities
   /api/apps /api/theme /api/stats/cpu /api/stats/memory /api/debug /events(SSE) /ui/<path>`、
   `POST /api/spawn /api/focus /api/close /api/relayout /api/launch /api/keybinds
-  /api/overlay /api/configure /api/marks`
+  /api/overlay /api/configure /api/marks /api/input /api/hit-test`
 - `GET /api/debug` は最終フレームで有効な描画レイヤー
   (overlay/grid/titlebar/marks/shadow/border) を返す。窓の上に謎の帯が出る時の
   切り分けに使う
@@ -259,7 +262,7 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
 ```bash
 nix develop
 cargo test          # 単体テスト49件 (anim/effects/js/bridge/webui/keybind)
-./tests/e2e.sh      # headless統合テスト96件 (起動・spawn・装飾・メタデータ・close・API・ブリッジ認証・idle-notify・per-windowスタイル/入力ポリシー・Atlasタイル/航行/スライド/カメラアニメ品質・ログ検査)
+./tests/e2e.sh      # headless統合テスト110件 (起動・spawn・装飾・メタデータ・close・API・ブリッジ認証・idle-notify・per-windowスタイル/入力ポリシー・生入力/ヒットテスト・UI PNG生成・Atlasタイル/航行/スライド/カメラアニメ品質・ログ検査)
 cargo run
 ```
 
@@ -441,14 +444,27 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 | アーキテクチャ | ◎ | JS駆動設定＋HTTPブリッジで挙動を1ファイル (`nexus.js`) に記述できる |
 | プロトコル実装量 | ○ | 30+を委譲。ただし IME/layer-shell/screencopy/xwayland/session-lock/explicit-sync が欠落 |
 | ウィンドウ管理 | △ | 配置はJS委託。フォーカス追従・窓巡回・WS毎窓集合・フロート・常に前面が無い |
-| 入力 | ○ | ポインタ座標をsurface原点基準に修正し、光学ズーム時は表示矩形でヒットテスト＋バッファ座標へ逆スケール。ホイール/タッチパッドのスクロール転送 (Ctrl+Alt同時押下時はズーム)。キー自動繰り返し、Caps/Num/AltGr。IME・タッチ/ペン/ジェスチャーは無し |
+| 入力 | ○ | ポインタ座標をsurface原点基準に修正し、光学ズーム時は表示矩形でヒットテスト＋バッファ座標へ逆スケール。ホイール/タッチパッドのスクロール転送 (Ctrl+Alt同時押下時はズーム)。キー自動繰り返し、Caps/Num/AltGr。生入力フック＋グラブ (`setInputCapture`/`__nexus_on_input`) と `hitTest`。IME・タッチ/ペン/ジェスチャーは無し |
 | 描画性能 | △ | 変化検出で無変化時は描画スキップ (P2)。要素単位damage・vsyncは未対応、pixmapはCPU生成 |
 | 安定性/防御 | ○ | 非テストコードの `unwrap/expect` 撤廃済。ブリッジは既定 unix socket＋トークン必須 |
-| テスト | ○ | 単体49＋e2e 96 (Atlasタイル/航行/スライド/カメラアニメ・タイル×窓・per-windowスタイル/入力ポリシー・idle-notify・キーボード状態・ポインタ座標変換含む)。ただしピクセル検証・入力系e2eゼロ、CI無し |
-| 構造 | △ | `NexusState` 125フィールドのゴッドオブジェクト、`main.rs` 3,263行にWM/描画/設定が同居 |
+| テスト | ◎ | 単体49＋e2e 110 (Atlasタイル/航行/スライド/カメラアニメ・タイル×窓・per-windowスタイル/入力ポリシー・生入力/ヒットテスト・UI PNG生成・idle-notify・キーボード状態・ポインタ座標変換含む)。CI (`.github/workflows/ci.yml`) あり |
+| 構造 | △ | `NexusState` 82フィールドのゴッドオブジェクト、`main.rs` 4,000行超にWM/描画/設定が同居 |
 
 **要約**: 「設計 (作曲) は良いが実運用 (演奏) が未達」。特に**入力**と**描画ループ**が
 実機デプロイ (Phase 5) の前に必ず塞ぐべき項目。
+
+### 次期優先項目と状態 (2026-10 レビュー)
+
+自由度 (見た目・空間配置・操作体型) を上げるための優先項目。状態を実測で記載する。
+
+| # | 項目 | 状態 | 内容・ブロッカー |
+|---|---|---|---|
+| A | 生入力イベント＋モード/グラブ＋ヒットテスト | 完了 | `Nexus.setInputCapture` で key/pointer/axis を `__nexus_on_input` へ配送。`{handled}` で消費、`grabPointer`/`grabKeyboard` で既定消費。`Nexus.hitTest`、`POST /api/input`・`/api/hit-test` |
+| B | DRM/libinput/session バックエンド (実機) | ブロック | `input`/`udev`/`libseat` がCargoキャッシュ未取得＋`crates.io` 遮断 (403) でビルド不可。ネットワーク開放後に着手 |
+| C | layer-shell / IME / screencopy / xwayland | 未着手 | 依存上は layer-shell/IME が可能だが大規模。xwayland は実行環境依存で非現実的。優先度は IME > layer-shell > screencopy > xwayland |
+| D | 描画: 要素単位 damage / シェーダ・マテリアル / blur・clip | 一部 | 無変化スキップ・pixmapキャッシュ済。per-window effects で blur の一部。要素damage・カスタムシェーダ・clip は未着手 |
+| E | `main.rs` 分割・マルチ出力・配置制約 | 未着手 | `NexusState`/`main.rs` が巨大。マルチ出力は winit 単一ウィンドウのバックエンド制約で不可 (DRM移行後) |
+| F | CI ＋ ピクセル/入力 e2e | 完了 | `.github/workflows/ci.yml` (nix develop＋weston headless)。e2e に生入力・ヒットテスト・UI PNG 生成検証を追加 |
 
 ## 改善ロードマップ
 
@@ -483,6 +499,7 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 | P1-11 | フォーカス/描画の一貫性 (背景クリックで非アクティブ化、close時フォーカス移動、開くアニメを画面中心に、グリッド背面化、角丸dim) | 完了 |
 | P1-12 | タイルスナップ式ドラッグ移動 (`Ctrl+Alt+左ドラッグ`→`window-drag-drop`) と `Nexus.blur()` | 完了 |
 | P1-13 | タイル×窓の統合 (窓はタイルの `win`、割当/フォーカス同期/reflow-optical/`tile:<i>` mark) | 完了 |
+| P1-14 | 生入力フック＋グラブ (`setInputCapture`/`__nexus_on_input`/`hitTest`/`/api/input`/`/api/hit-test`) | 完了 |
 
 ### P2: 描画性能・体験 (1〜2ヶ月、P0-5と同時進行)
 
@@ -511,7 +528,8 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 ### P5: 出荷準備 (1ヶ月)
 
 - ブリッジ認証のデフォルト有効化
-- CI導入 (`nix develop` 下で `cargo test`＋e2e、Clippy/fmt gate)
+- CI導入 (完了: `.github/workflows/ci.yml`。`nix develop` 下で `cargo test`＋headless weston 上の e2e)
+- Clippy/fmt gate の追加 (現状 `cargo fmt --check` は未整形のため未導入)
 - README の記述を実態に合わせる (虚記載の削除)
 
 ## 改善案リスト (分野別)

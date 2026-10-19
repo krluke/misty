@@ -304,6 +304,32 @@ struct InputPolicyJson {
     drag_mods: Option<Vec<String>>,
 }
 
+/// 生入力の購読/グラブ設定 (`Nexus.setInputCapture`)。すべて既定OFF。
+#[derive(Debug, Clone, Copy, Default)]
+struct InputCapture {
+    /// pointer motion/button を `__nexus_on_input` に渡す
+    pointer: bool,
+    /// key press/release を渡す
+    keyboard: bool,
+    /// pointer axis を渡す
+    axis: bool,
+    /// フックが `pass` を返さない限り pointer イベントを消費する
+    grab_pointer: bool,
+    /// フックが `pass` を返さない限り key イベントを消費する
+    grab_keyboard: bool,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct InputCaptureJson {
+    pointer: Option<bool>,
+    keyboard: Option<bool>,
+    axis: Option<bool>,
+    #[serde(rename = "grabPointer")]
+    grab_pointer: Option<bool>,
+    #[serde(rename = "grabKeyboard")]
+    grab_keyboard: Option<bool>,
+}
+
 /// per-windowスタイル (`__nexus_on_style`)。窓ごとに全体設定を上書きする。
 #[derive(Debug, Clone, Copy)]
 struct WindowStyle {
@@ -614,6 +640,10 @@ struct NexusState {
     window_config: WindowConfig,
     /// 入力ポリシー (`Nexus.setInputPolicy`)
     input_policy: InputPolicy,
+    /// 生入力の購読/グラブ (`Nexus.setInputCapture`)
+    input_capture: InputCapture,
+    /// `/api/input` の疑似入力キュー (テスト・自動化用)
+    pending_inputs: std::collections::VecDeque<String>,
     /// per-windowスタイル (`__nexus_on_style`) の解決結果: id→スタイル
     window_styles: HashMap<u32, WindowStyle>,
     /// per-windowスタイルを再解決すべきか (焦点/タイトル/レイアウト変化で立てる)
@@ -855,6 +885,8 @@ impl NexusState {
             hidden_windows: HashMap::new(),
             window_config: WindowConfig::default(),
             input_policy: InputPolicy::default(),
+            input_capture: InputCapture::default(),
+            pending_inputs: std::collections::VecDeque::new(),
             window_styles: HashMap::new(),
             style_dirty: true,
             title_tex: HashMap::new(),
@@ -1752,6 +1784,7 @@ fn refresh_snapshot(state: &mut NexusState) {
         .unwrap_or((0, 0));
     js::set_snapshot(geoms, out_wh);
     js::set_outputs(state.output_infos());
+    update_hit_scene(state);
 }
 
 /// 配置を適用する: 移動 + サイズconfigure + 除外/重ね順 + スナップショット更新。
@@ -2339,6 +2372,183 @@ fn apply_input_policy(state: &mut NexusState, json: &str) {
     );
 }
 
+/// `Nexus.setInputCapture({...})` を適用する。省略キーは現状維持。
+fn apply_input_capture(state: &mut NexusState, json: &str) {
+    let j = match serde_json::from_str::<InputCaptureJson>(json) {
+        Ok(j) => j,
+        Err(e) => {
+            tracing::warn!("input capture: invalid JSON, ignored: {e}");
+            return;
+        }
+    };
+    let c = &mut state.input_capture;
+    if let Some(v) = j.pointer {
+        c.pointer = v;
+    }
+    if let Some(v) = j.keyboard {
+        c.keyboard = v;
+    }
+    if let Some(v) = j.axis {
+        c.axis = v;
+    }
+    if let Some(v) = j.grab_pointer {
+        c.grab_pointer = v;
+    }
+    if let Some(v) = j.grab_keyboard {
+        c.grab_keyboard = v;
+    }
+    tracing::info!(
+        "input capture applied: pointer={} keyboard={} axis={} grabPointer={} grabKeyboard={}",
+        c.pointer,
+        c.keyboard,
+        c.axis,
+        c.grab_pointer,
+        c.grab_keyboard
+    );
+}
+
+/// カーソル下の窓IDと名前付きMarkをJSONで返す (入力イベントへ添付する)。
+fn hit_json(state: &NexusState, x: f64, y: f64) -> serde_json::Value {
+    let mark = state
+        .marks
+        .iter()
+        .rev()
+        .find(|m| {
+            x >= m.x as f64
+                && x < (m.x + m.w) as f64
+                && y >= m.y as f64
+                && y < (m.y + m.h) as f64
+        })
+        .and_then(|m| m.name.clone());
+    let window = pointer_target(state, Point::<f64, Logical>::from((x, y)))
+        .and_then(|t| state.window_ids.get(&t.surface).copied());
+    serde_json::json!({ "mark": mark, "window": window })
+}
+
+/// `__nexus_on_input` にイベントを渡し、消費すべきか返す。
+/// - `{pass:true}` / `{handled:false}` → 通常処理へ
+/// - `{handled:true}` → 消費 (クライアント・WM・キーバインドへ流さない)
+/// - 戻りなし/null → グラブ中なら消費、それ以外は通常処理
+fn js_input_handled(
+    js: &mut js::NexusJs,
+    ev: serde_json::Value,
+    enabled: bool,
+    grab: bool,
+) -> bool {
+    if !enabled && !grab {
+        return false;
+    }
+    let Some(resp) = js.request_input(&ev.to_string()) else {
+        return grab;
+    };
+    let v: serde_json::Value = serde_json::from_str(&resp).unwrap_or(serde_json::Value::Null);
+    if v.get("pass").and_then(|b| b.as_bool()).unwrap_or(false) {
+        return false;
+    }
+    match v.get("handled").and_then(|b| b.as_bool()) {
+        Some(handled) => handled,
+        None => grab,
+    }
+}
+
+/// 直近レイアウトの窓と名前付きMarksを `Nexus.hitTest` 用に保存する。
+fn update_hit_scene(state: &NexusState) {
+    let windows: Vec<serde_json::Value> = state
+        .space
+        .elements()
+        .filter_map(|w| {
+            let surface = w.toplevel()?.wl_surface().clone();
+            let id = *state.window_ids.get(&surface)?;
+            let loc = state.space.element_location(w)?;
+            let (gw, gh) = state
+                .window_display
+                .get(&surface)
+                .copied()
+                .or_else(|| state.window_sizes.get(&surface).copied())
+                .unwrap_or((0, 0));
+            Some(serde_json::json!({"id":id,"x":loc.x,"y":loc.y,"w":gw,"h":gh}))
+        })
+        .collect();
+    let marks: Vec<serde_json::Value> = state
+        .marks
+        .iter()
+        .filter_map(|m| {
+            m.name.as_ref().map(|n| {
+                serde_json::json!({"name":n,"x":m.x,"y":m.y,"w":m.w,"h":m.h})
+            })
+        })
+        .collect();
+    js::set_hit_scene(serde_json::json!({"windows":windows,"marks":marks}).to_string());
+}
+
+/// `/api/input` の疑似入力を処理する (テスト・自動化用)。
+/// JSフックへの配送と最小限のWM挙動のみ行い、クライアントへは転送しない。
+fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJs, raw: &str) {
+    let Ok(mut ev) = serde_json::from_str::<serde_json::Value>(raw) else {
+        tracing::warn!("synthetic input: invalid JSON, ignored");
+        return;
+    };
+    let ty = ev
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let (capture, grab) = match ty.as_str() {
+        "key" => (
+            state.input_capture.keyboard,
+            state.input_capture.grab_keyboard,
+        ),
+        "pointer-axis" => (
+            state.input_capture.axis,
+            state.input_capture.grab_pointer,
+        ),
+        "pointer-motion" | "pointer-button" => (
+            state.input_capture.pointer,
+            state.input_capture.grab_pointer,
+        ),
+        _ => {
+            tracing::warn!("synthetic input: unknown type '{ty}'");
+            return;
+        }
+    };
+    state.redraw_dirty = true;
+    if ty == "pointer-motion" {
+        if let (Some(x), Some(y)) = (ev["x"].as_f64(), ev["y"].as_f64()) {
+            state.pointer_pos = Point::from((x, y));
+        }
+    }
+    if ty.starts_with("pointer") {
+        let pos = state.pointer_pos;
+        ev["hit"] = hit_json(state, pos.x, pos.y);
+    }
+    if js_input_handled(js, ev.clone(), capture, grab) {
+        return;
+    }
+    // 最小限のWM挙動 (フォーカス/最前面/背景blur)
+    if ty == "pointer-button" && ev["pressed"].as_bool().unwrap_or(false) {
+        let pos = state.pointer_pos;
+        let clicked = pointer_target(state, pos).map(|t| t.window);
+        let policy = state.input_policy;
+        match clicked {
+            Some(window) => {
+                if policy.click_to_focus {
+                    activate_window(state, &window);
+                    let surface = window.toplevel().map(|t| t.wl_surface().clone());
+                    set_keyboard_focus(state, surface);
+                } else if policy.raise_on_click {
+                    state.space.raise_element(&window, true);
+                }
+            }
+            None => {
+                if policy.blur_on_background_click {
+                    deactivate_all(state);
+                }
+            }
+        }
+        update_hit_scene(state);
+    }
+}
+
 /// JS宣言的キーバインド (Nexus.setKeybinds) の1件。
 #[derive(Debug, Clone, Copy, Default)]
 struct KeyMods {
@@ -2415,6 +2625,9 @@ fn reset_applied_state(state: &mut NexusState) {
     state.effects_config = effects::EffectsConfig::default();
     state.window_config = WindowConfig::default();
     state.input_policy = InputPolicy::default();
+    state.input_capture = InputCapture::default();
+    state.pending_inputs.clear();
+    js::set_hit_scene(String::new());
     state.window_styles.clear();
     state.style_dirty = true;
     state.anim_config = anim::AnimConfig::default();
@@ -2608,7 +2821,7 @@ fn publish_keyboard_state(state: &NexusState) {
     js::set_keyboard_snapshot(json);
 }
 
-fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
+fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, event: WinitEvent) {
     state.redraw_dirty = true;
     use smithay::backend::input::{
         AbsolutePositionEvent, Axis, ButtonState, Event, InputEvent, KeyState, KeyboardKeyEvent,
@@ -2666,6 +2879,29 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                     state.held_hotkey = None;
                     return;
                 }
+                let (capture, grab) = (
+                    state.input_capture.keyboard,
+                    state.input_capture.grab_keyboard,
+                );
+                if capture || grab {
+                    let ev = serde_json::json!({
+                        "type": "key",
+                        "code": code,
+                        "pressed": is_press,
+                        "mods": {
+                            "ctrl": mods.ctrl,
+                            "alt": mods.alt,
+                            "shift": mods.shift,
+                            "logo": mods.logo,
+                            "caps": mods.caps_lock,
+                            "num": mods.num_lock,
+                            "altgr": mods.iso_level3_shift,
+                        },
+                    });
+                    if js_input_handled(js, ev, capture, grab) {
+                        return;
+                    }
+                }
                 // Super+? / Ctrl+Alt+? はクライアントに転送せずコンポジタが横取りする
                 if hotkey_mod && is_press {
                     // 長押し中の再イベント (winit repeat等) はタイマー側で処理済み
@@ -2718,6 +2954,23 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                 // relative-pointer用に移動量を算出 (更新前の位置との差)
                 let delta = location - state.pointer_pos;
                 state.pointer_pos = location;
+                let (capture, grab) = (
+                    state.input_capture.pointer,
+                    state.input_capture.grab_pointer,
+                );
+                if capture || grab {
+                    let ev = serde_json::json!({
+                        "type": "pointer-motion",
+                        "x": location.x,
+                        "y": location.y,
+                        "dx": delta.x,
+                        "dy": delta.y,
+                        "hit": hit_json(state, location.x, location.y),
+                    });
+                    if js_input_handled(js, ev, capture, grab) {
+                        return;
+                    }
+                }
                 // タイルスナップ移動中: 窓をポインタに追従させ、クライアントには流さない
                 if let Some(d) = state.drag.as_mut() {
                     let nx = (location.x - d.grab.0).round() as i32;
@@ -2778,6 +3031,33 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                         state.redraw_dirty = true;
                         let pointer = state.pointer.clone();
                         pointer.frame(state);
+                        return;
+                    }
+                }
+                let pos = state.pointer_pos;
+                let (capture, grab) = (
+                    state.input_capture.pointer,
+                    state.input_capture.grab_pointer,
+                );
+                if capture || grab {
+                    let ev = serde_json::json!({
+                        "type": "pointer-button",
+                        "button": event.button_code(),
+                        "pressed": pressed,
+                        "x": pos.x,
+                        "y": pos.y,
+                        "mods": {
+                            "ctrl": mods.ctrl,
+                            "alt": mods.alt,
+                            "shift": mods.shift,
+                            "logo": mods.logo,
+                            "caps": mods.caps_lock,
+                            "num": mods.num_lock,
+                            "altgr": mods.iso_level3_shift,
+                        },
+                        "hit": hit_json(state, pos.x, pos.y),
+                    });
+                    if js_input_handled(js, ev, capture, grab) {
                         return;
                     }
                 }
@@ -2887,6 +3167,25 @@ fn process_winit_event(state: &mut NexusState, event: WinitEvent) {
                     .amount(Axis::Vertical)
                     .or_else(|| event.amount_v120(Axis::Vertical).map(|v| v * 15.0 / 120.0))
                     .unwrap_or(0.0);
+                let (capture, grab) = (
+                    state.input_capture.axis,
+                    state.input_capture.grab_pointer,
+                );
+                if capture || grab {
+                    let pos = state.pointer_pos;
+                    let ev = serde_json::json!({
+                        "type": "pointer-axis",
+                        "dx": h,
+                        "dy": v,
+                        "source": format!("{source:?}"),
+                        "x": pos.x,
+                        "y": pos.y,
+                        "hit": hit_json(state, pos.x, pos.y),
+                    });
+                    if js_input_handled(js, ev, capture, grab) {
+                        return;
+                    }
+                }
                 // Ctrl+Alt+スクロール = ズーム (Ctrl+Alt+-/+ と同等)。
                 // クライアントへは流さない。ホイールはv120(1ノッチ=120)、
                 // タッチパッドは連続量なので閾値で1段ずつに丸める。
@@ -3817,7 +4116,7 @@ fn main() -> anyhow::Result<()> {
             WinitEvent::CloseRequested => {
                 state.running.store(false, Ordering::SeqCst);
             }
-            other => process_winit_event(&mut state, other),
+            other => process_winit_event(&mut state, &mut js, other),
         });
 
         // 待機はsleepではなくdispatchのタイムアウトで行う (P0-5)。
@@ -3867,6 +4166,8 @@ fn main() -> anyhow::Result<()> {
                         tracing::info!("keybinds registered: {}", state.keybinds.len());
                     }
                     js::JsRequest::InputPolicy(json) => apply_input_policy(&mut state, &json),
+                    js::JsRequest::InputCapture(json) => apply_input_capture(&mut state, &json),
+                    js::JsRequest::SyntheticInput(json) => state.pending_inputs.push_back(json),
                     js::JsRequest::ResetAppliedState => reset_applied_state(&mut state),
                     js::JsRequest::Overlay(html) => {
                         if html.is_empty() {
@@ -3913,6 +4214,7 @@ fn main() -> anyhow::Result<()> {
                             std::time::Instant::now(),
                         );
                         state.marks = new_marks;
+                        update_hit_scene(&state);
                         js::set_marks_snapshot(
                             serde_json::to_string(&state.marks_debug()).unwrap_or_else(|_| "[]".into()),
                         );
@@ -3922,6 +4224,11 @@ fn main() -> anyhow::Result<()> {
                 }
             }
         });
+
+        // /api/input の疑似入力をJSフックへ流す (テスト・自動化用)
+        while let Some(raw) = state.pending_inputs.pop_front() {
+            handle_synthetic_input(&mut state, &mut js, &raw);
+        }
 
         // Phase 2.2: レイアウトが必要ならJS (なければ内蔵グリッド) で配置する
         layout_step(&mut state, &mut js);

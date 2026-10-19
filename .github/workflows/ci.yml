@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+
+      - name: cargo test
+        run: nix develop --command cargo test --locked
+
+      - name: e2e (headless weston)
+        run: |
+          nix develop --command bash -euo pipefail -c '
+            export LIBGL_ALWAYS_SOFTWARE=1
+            weston --backend=headless-backend.so --socket=wayland-1 --width=1920 --height=1080 &
+            WESTON_PID=$!
+            trap "kill $WESTON_PID 2>/dev/null || true" EXIT
+            sleep 3
+            export WAYLAND_DISPLAY=wayland-1
+            ./tests/e2e.sh
+          '

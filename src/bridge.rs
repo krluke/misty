@@ -12,6 +12,8 @@
 //! - `POST /api/close` `{}` / `/api/configure` `{...}`
 //! - `POST /api/launch` `{"id":"..."}` / `/api/keybinds` `[...]`
 //! - `POST /api/overlay` `{"html":"..."}`
+//! - `POST /api/input` `{"type":"pointer-motion",...}` (疑似入力・テスト用)
+//! - `POST /api/hit-test` `{"x":n,"y":n}` → 最前面の窓/Mark
 //! - `GET /events` → Server-Sent Events (window-opened/closed等)
 //! - `GET /ui/<path>` → `./samples/` 以下の静的配信 (同一オリジン用)
 //!
@@ -666,6 +668,26 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
                     js::emit_key(name);
                     ok_json(stream, cors);
                 }
+                _ => err_json(stream, cors),
+            }
+        }
+        ("POST", "/api/input") => {
+            // 疑似入力 (テスト・自動化用)。JSの `__nexus_on_input` と最小WM挙動へ流す。
+            let raw = String::from_utf8_lossy(&req.body).into_owned();
+            if serde_json::from_str::<serde_json::Value>(&raw).is_ok() {
+                js::push_request(JsRequest::SyntheticInput(raw));
+                ok_json(stream, cors);
+            } else {
+                err_json(stream, cors);
+            }
+        }
+        ("POST", "/api/hit-test") => {
+            let body = body_json(&req.body);
+            match (
+                body.get("x").and_then(|v| v.as_f64()),
+                body.get("y").and_then(|v| v.as_f64()),
+            ) {
+                (Some(x), Some(y)) => respond_json(stream, cors, js::hit_test_json(x, y)),
                 _ => err_json(stream, cors),
             }
         }

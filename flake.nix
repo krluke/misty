@@ -48,8 +48,9 @@
             foot
             wayland-utils # wayland-info, wayland-scanner等
 
-            # GitHub
+            # GitHub / CI
             gh
+            curl
           ];
 
           shellHook = ''

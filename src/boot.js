@@ -65,6 +65,12 @@
     setInputPolicy(obj) {
       return immediate(ops.op_nexus_input_policy(JSON.stringify(obj ?? {})));
     },
+    setInputCapture(obj) {
+      return immediate(ops.op_nexus_input_capture(JSON.stringify(obj ?? {})));
+    },
+    hitTest(x, y) {
+      return JSON.parse(ops.op_nexus_hit_test(Number(x) || 0, Number(y) || 0));
+    },
     relayout() {
       return immediate(ops.op_nexus_relayout());
     },

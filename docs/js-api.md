@@ -419,13 +419,80 @@ Nexus.setInputPolicy({
 });
 ```
 
+## Nexus.setInputCapture(obj) -> Promise<bool>
+
+生入力を `__nexus_on_input` へ流すか、グラブするかを宣言する。
+すべて既定OFF。必要な種別だけ有効化する (pointer motionは高頻度なので注意)。
+
+```js
+await Nexus.setInputCapture({
+  pointer: true,       // pointer motion / button を渡す
+  keyboard: true,      // key press / release を渡す
+  axis: true,          // wheel / touchpad を渡す
+  grabPointer: false,  // フックが pass を返さない限り pointer を消費
+  grabKeyboard: false, // フックが pass を返さない限り key を消費
+});
+```
+
+グラブ中は「既定で消費」になり、`__nexus_on_input` が `{pass:true}` を
+返したイベントだけがクライアント・WM・キーバインドへ流れる。
+終了キー (`Ctrl+Alt+Esc` / `Super+Esc`) もフックの後に評価されるため、
+グラブ中でもフックが `pass` を返せば通常どおり終了できる。
+
+## __nexus_on_input(ev) -> {handled?, pass?} | null
+
+生入力フック。戻り値の意味:
+
+| 戻り値 | 動作 |
+|---|---|
+| `{handled:true}` | 消費。クライアント・WM・キーバインドへ流さない |
+| `{handled:false}` / `{pass:true}` | 通常処理へ流す |
+| `null` / 未定義 / 戻りなし | グラブ中なら消費、それ以外は通常処理 |
+
+イベント `ev`:
+
+```js
+// key: code はXKBコード (設定の setKeybinds と同じ)
+{ type:"key", code:38, pressed:true,
+  mods:{ctrl,alt,shift,logo,caps,num,altgr} }
+
+// ポインタ系は logical px。hit はイベント時点の最前面窓IDとMark名
+{ type:"pointer-motion", x:640, y:360, dx:4, dy:-2,
+  hit:{window:3, mark:"tile:1"} }
+{ type:"pointer-button", button:272, pressed:true, x:640, y:360,
+  mods:{...}, hit:{window:3, mark:null} }
+{ type:"pointer-axis", dx:0, dy:-15, source:"Wheel", x:640, y:360,
+  hit:{window:3, mark:null} }
+```
+
+```js
+globalThis.__nexus_on_input = (ev) => {
+  if (ev.type === "key" && ev.pressed && ev.code === 9) {
+    // Esc をコンポジタ側で使う
+    return { handled: true };
+  }
+  return { pass: true };
+};
+```
+
+## Nexus.hitTest(x, y) -> {window, mark}
+
+直近レイアウト時点のシーンから、`(x,y)` を含む最前面の窓と
+最前面の名前付きMarkを返す (同期)。窓は `{id,x,y,w,h}`、無ければ `null`。
+光学ズーム中でも表示座標 (logical px) で判定する。
+
+```js
+const { window, mark } = Nexus.hitTest(120, 80);
+if (mark) console.log("mark", mark);
+else if (window) console.log("window", window.id);
+```
+
 ## 汎用フック (`__nexus_hook`)
 
 内部では `__nexus_on_<name>(...args)` を汎用に呼ぶ仕組み (`__nexus_hook`) を
-土台として使う。`__nexus_on_style` はこの経路で呼ばれ、戻りJSONが
-窓ID単位のキャッシュに反映される。`__nexus_on_layout` /
-`__nexus_on_transition` は従来の専用経路 (`__nexus_request_*`) のまま。
-将来のフックは汎用経路 (`__nexus_hook`) に追加される。
+土台として使う。`__nexus_on_style` / `__nexus_on_input` はこの経路で呼ばれる。
+`__nexus_on_layout` / `__nexus_on_transition` は従来の専用経路
+(`__nexus_request_*`) のまま。将来のフックは汎用経路 (`__nexus_hook`) に追加される。
 
 ## Nexus.configure({layout})
 
@@ -465,6 +532,8 @@ Nexus.configure({ layout: { gap: 12, margin: 16 } });
 | POST | `/api/configure` `{...}` | `Nexus.configure` 相当 |
 | POST | `/api/launch` `{"id"}` | アプリID指定起動 |
 | POST | `/api/keybinds` `[...]` | `Nexus.setKeybinds` 相当 |
+| POST | `/api/input` `{"type":...}` | 疑似入力 (`__nexus_on_input` と最小WM挙動。テスト・自動化用) |
+| POST | `/api/hit-test` `{"x","y"}` | `Nexus.hitTest` 相当 |
 | POST | `/api/overlay` `{"html"}` | `Nexus.setOverlay` 相当 |
 
 127.0.0.1のみ・認証なし (ローカル開発用)。

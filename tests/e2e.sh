@@ -151,7 +151,7 @@ ver=$(curl -sf --max-time 5 "$BASE/api/version" 2>/dev/null)
 api=$(echo "$ver" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("api",""))' 2>/dev/null)
 if [ "$api" = "1" ]; then pass "version (api=1)"; else fail "version ($ver)"; fi
 caps=$(curl -sf --max-time 5 "$BASE/api/capabilities" 2>/dev/null)
-for c in windows spawn apps theme stats animations effects keybinds keyboard drag style input-policy; do
+for c in windows spawn apps theme stats animations effects keybinds keyboard drag style input-policy input hit-test; do
     if echo "$caps" | grep -q "\"$c\""; then pass "capability ($c)"; else fail "capability ($c)"; fi
 done
 outs=$(curl -sf --max-time 5 "$BASE/api/outputs" 2>/dev/null)
@@ -230,6 +230,80 @@ if grep -a 'style hook error' "$LOG" >/dev/null 2>&1; then fail "style hook (no 
 # focusNewWindows=false: 新規窓はアクティブにならない
 act=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0].get("active") if d else "none")' 2>/dev/null)
 if [ "$act" = "False" ]; then pass "focusNewWindows=false (window inactive)"; else fail "focusNewWindows=false (active=$act)"; fi
+sleep 1
+
+echo "== raw input + hit-test =="
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+sleep 1
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+NEXUS_CONFIG="$ROOT/samples/configs/input-example.js" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
+booted=0
+for _ in $(seq 1 50); do
+    if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then
+        booted=1
+        break
+    fi
+    sleep 0.2
+done
+if [ "$booted" -eq 1 ]; then pass "input boot (bridge up)"; else fail "input boot (bridge up)"; fi
+if grep -a '\[input-example\] ready' "$LOG" >/dev/null 2>&1; then
+    pass "input config (ready log)"
+else
+    fail "input config (no ready log)"
+fi
+post -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
+count=""
+for _ in $(seq 1 75); do
+    count=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
+    if [ "$count" = "1" ]; then break; fi
+    sleep 0.2
+done
+if [ "$count" = "1" ]; then pass "input window spawned"; else fail "input window spawned (count=$count)"; fi
+sleep 0.5
+geo=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); w=d[0]; print(w["id"],w["x"],w["y"],w["w"],w["h"])' 2>/dev/null)
+set -- $geo
+wid=${1:-0}
+wx=${2:-0}
+wy=${3:-0}
+ww=${4:-0}
+wh=${5:-0}
+cx=$((wx + ww / 2))
+cy=$((wy + wh / 2))
+hit=$(post -d "{\"x\":$cx,\"y\":$cy}" "$BASE/api/hit-test" 2>/dev/null)
+hid=$(echo "$hit" | python3 -c 'import json,sys; d=json.load(sys.stdin); w=d.get("window") or {}; print(w.get("id",""))' 2>/dev/null)
+if [ "$hid" = "$wid" ]; then pass "hit-test: window at center ($wid)"; else fail "hit-test: window at center (got $hid want $wid)"; fi
+ohit=$(post -d '{"x":-100,"y":-100}' "$BASE/api/hit-test" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("window") is None and d.get("mark") is None)' 2>/dev/null)
+if [ "$ohit" = "True" ]; then pass "hit-test: empty outside"; else fail "hit-test: empty outside ($ohit)"; fi
+post -d "{\"type\":\"pointer-motion\",\"x\":$cx,\"y\":$cy}" "$BASE/api/input" >/dev/null 2>&1
+sleep 0.3
+if grep -a "\[input-example\] pointer-motion x=$cx y=$cy window=$wid" "$LOG" >/dev/null 2>&1; then
+    pass "raw pointer-motion (with hit)"
+else
+    fail "raw pointer-motion (with hit)"
+fi
+post -d "{\"type\":\"pointer-button\",\"button\":272,\"pressed\":true,\"x\":$cx,\"y\":$cy}" "$BASE/api/input" >/dev/null 2>&1
+sleep 0.3
+if grep -a "\[input-example\] pointer-button b=272 pressed=true window=$wid" "$LOG" >/dev/null 2>&1; then
+    pass "raw pointer-button (with hit)"
+else
+    fail "raw pointer-button (with hit)"
+fi
+post -d "{\"type\":\"pointer-axis\",\"dx\":0,\"dy\":-15,\"x\":$cx,\"y\":$cy}" "$BASE/api/input" >/dev/null 2>&1
+sleep 0.3
+if grep -a '\[input-example\] pointer-axis dx=0 dy=-15' "$LOG" >/dev/null 2>&1; then
+    pass "raw pointer-axis"
+else
+    fail "raw pointer-axis"
+fi
+post -d '{"type":"key","code":38,"pressed":true}' "$BASE/api/input" >/dev/null 2>&1
+sleep 0.3
+if grep -a '\[input-example\] key code=38 pressed=true' "$LOG" >/dev/null 2>&1; then
+    pass "raw key event"
+else
+    fail "raw key event"
+fi
 sleep 1
 
 echo "== atlas config =="
@@ -721,6 +795,37 @@ if [ "$a1" != "-1" ] && [ "$a2" != "-1" ] && [ "$a1" != "$a2" ]; then pass "tile
 # 選択タイルの窓が active (ちょうど1つ)
 na=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(sum(1 for w in json.load(sys.stdin) if w.get("active")))' 2>/dev/null)
 if [ "$na" = "1" ]; then pass "tile-window: exactly one focused window"; else fail "tile-window: focused window count ($na)"; fi
+
+echo "== ui pixel test =="
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+sleep 1
+rm -f /tmp/nexus-ui-test.png /tmp/nexus-ui-test-custom.png
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+NEXUS_UI_TEST=1 NEXUS_UI_TEST_HTML='<div style="width:64px;height:64px;background:#ff0000"></div>' "$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
+for _ in $(seq 1 60); do
+    [ -s /tmp/nexus-ui-test.png ] && [ -s /tmp/nexus-ui-test-custom.png ] && break
+    sleep 0.2
+done
+if [ -s /tmp/nexus-ui-test.png ]; then pass "ui pixel test (png written)"; else fail "ui pixel test (png written)"; fi
+pix=$(python3 - <<'PY' 2>/dev/null
+import struct, sys
+try:
+    d = open('/tmp/nexus-ui-test.png', 'rb').read()
+except OSError:
+    print('none'); sys.exit()
+if d[:8] != b'\x89PNG\r\n\x1a\n':
+    print('badsig'); sys.exit()
+w, h = struct.unpack('>II', d[16:24])
+print(f'{w}x{h}:{len(d)}')
+PY
+)
+if echo "$pix" | grep -qE '^[0-9]+x[0-9]+:[0-9]{4,}$'; then pass "ui pixel test (png $pix)"; else fail "ui pixel test (png $pix)"; fi
+if [ -s /tmp/nexus-ui-test-custom.png ]; then pass "ui pixel test (custom png)"; else fail "ui pixel test (custom png)"; fi
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+sleep 1
 
 echo "== log hygiene =="
 if grep -aE 'panicked|BAD_ALLOC|BAD_SURFACE' "$LOG" >/dev/null 2>&1; then
