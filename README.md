@@ -262,7 +262,7 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
 ```bash
 nix develop
 cargo test          # 単体テスト49件 (anim/effects/js/bridge/webui/keybind)
-./tests/e2e.sh      # headless統合テスト110件 (起動・spawn・装飾・メタデータ・close・API・ブリッジ認証・idle-notify・per-windowスタイル/入力ポリシー・生入力/ヒットテスト・UI PNG生成・Atlasタイル/航行/スライド/カメラアニメ品質・ログ検査)
+./tests/e2e.sh      # headless統合テスト114件 (起動・spawn・装飾・メタデータ・close・API・ブリッジ認証・idle-notify・IME (text-input/input-method)・per-windowスタイル/入力ポリシー・生入力/ヒットテスト・UI PNG生成・Atlasタイル/航行/スライド/カメラアニメ品質・ログ検査)
 cargo run
 ```
 
@@ -442,12 +442,12 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 | 観点 | 評価 | 根拠 |
 |---|---|---|
 | アーキテクチャ | ◎ | JS駆動設定＋HTTPブリッジで挙動を1ファイル (`nexus.js`) に記述できる |
-| プロトコル実装量 | ○ | 30+を委譲。ただし IME/layer-shell/screencopy/xwayland/session-lock/explicit-sync が欠落 |
+| プロトコル実装量 | ○ | 30+を委譲。IME (text-input-v3 + input-method-v2) 対応。layer-shell/screencopy/xwayland/session-lock/explicit-sync が欠落 |
 | ウィンドウ管理 | △ | 配置はJS委託。フォーカス追従・窓巡回・WS毎窓集合・フロート・常に前面が無い |
-| 入力 | ○ | ポインタ座標をsurface原点基準に修正し、光学ズーム時は表示矩形でヒットテスト＋バッファ座標へ逆スケール。ホイール/タッチパッドのスクロール転送 (Ctrl+Alt同時押下時はズーム)。キー自動繰り返し、Caps/Num/AltGr。生入力フック＋グラブ (`setInputCapture`/`__nexus_on_input`) と `hitTest`。IME・タッチ/ペン/ジェスチャーは無し |
+| 入力 | ○ | ポインタ座標をsurface原点基準に修正し、光学ズーム時は表示矩形でヒットテスト＋バッファ座標へ逆スケール。ホイール/タッチパッドのスクロール転送 (Ctrl+Alt同時押下時はズーム)。キー自動繰り返し、Caps/Num/AltGr。生入力フック＋グラブ (`setInputCapture`/`__nexus_on_input`) と `hitTest`。**IME (text-input-v3 + input-method-v2) 対応＝任意言語入力可**。タッチ/ペン/ジェスチャーは無し |
 | 描画性能 | △ | 変化検出で無変化時は描画スキップ (P2)。要素単位damage・vsyncは未対応、pixmapはCPU生成 |
 | 安定性/防御 | ○ | 非テストコードの `unwrap/expect` 撤廃済。ブリッジは既定 unix socket＋トークン必須 |
-| テスト | ◎ | 単体49＋e2e 110 (Atlasタイル/航行/スライド/カメラアニメ・タイル×窓・per-windowスタイル/入力ポリシー・生入力/ヒットテスト・UI PNG生成・idle-notify・キーボード状態・ポインタ座標変換含む)。CI (`.github/workflows/ci.yml`) あり |
+| テスト | ◎ | 単体49＋e2e 114 (Atlasタイル/航行/スライド/カメラアニメ・タイル×窓・per-windowスタイル/入力ポリシー・生入力/ヒットテスト・UI PNG生成・idle-notify・キーボード状態・ポインタ座標変換含む)。CI (`.github/workflows/ci.yml`) あり |
 | 構造 | △ | `NexusState` 82フィールドのゴッドオブジェクト、`main.rs` 4,000行超にWM/描画/設定が同居 |
 
 **要約**: 「設計 (作曲) は良いが実運用 (演奏) が未達」。特に**入力**と**描画ループ**が
@@ -461,7 +461,7 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 |---|---|---|---|
 | A | 生入力イベント＋モード/グラブ＋ヒットテスト | 完了 | `Nexus.setInputCapture` で key/pointer/axis を `__nexus_on_input` へ配送。`{handled}` で消費、`grabPointer`/`grabKeyboard` で既定消費。`Nexus.hitTest`、`POST /api/input`・`/api/hit-test` |
 | B | DRM/libinput/session バックエンド (実機) | ブロック | `input`/`udev`/`libseat` がCargoキャッシュ未取得＋`crates.io` 遮断 (403) でビルド不可。ネットワーク開放後に着手 |
-| C | layer-shell / IME / screencopy / xwayland | 未着手 | 依存上は layer-shell/IME が可能だが大規模。xwayland は実行環境依存で非現実的。優先度は IME > layer-shell > screencopy > xwayland |
+| C | layer-shell / IME / screencopy / xwayland | IME完了 / 他未着手 | **IME (text-input-v3 + input-method-v2) 実装済＝任意言語対応**。候補ウィンドウ追従描画・`/api/ime`。残りは layer-shell > screencopy > xwayland (xwaylandは実行環境依存) |
 | D | 描画: 要素単位 damage / シェーダ・マテリアル / blur・clip | 一部 | 無変化スキップ・pixmapキャッシュ済。per-window effects で blur の一部。要素damage・カスタムシェーダ・clip は未着手 |
 | E | `main.rs` 分割・マルチ出力・配置制約 | 未着手 | `NexusState`/`main.rs` が巨大。マルチ出力は winit 単一ウィンドウのバックエンド制約で不可 (DRM移行後) |
 | F | CI ＋ ピクセル/入力 e2e | 完了 | `.github/workflows/ci.yml` (nix develop＋weston headless)。e2e に生入力・ヒットテスト・UI PNG 生成検証を追加 |
@@ -486,7 +486,7 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 
 | # | タスク | 状態 |
 |---|---|---|
-| P1-1 | text-input-v3 + input-method 実装 (日本語IME必須) | |
+| P1-1 | text-input-v3 + input-method-v2 実装 (任意言語のIME) | 完了 |
 | P1-2 | 日本語フォント/合成テキストの再描画経路 | |
 | P1-3 | フォーカス管理 (focus_follows_mouse、窓巡回、raise_on_click) | |
 | P1-4 | WS毎の窓集合・復元 (現状WS切替はカメラ移動のみ) | |
@@ -529,7 +529,7 @@ smithayは自動再作成を試みるが、Mesaが古いサーフェスを掴ん
 
 - ブリッジ認証のデフォルト有効化
 - CI導入 (完了: `.github/workflows/ci.yml`。`nix develop` 下で `cargo test`＋headless weston 上の e2e)
-- Clippy/fmt gate の追加 (現状 `cargo fmt --check` は未整形のため未導入)
+- Clippy/fmt gate (完了: CI で `cargo fmt --check` と `cargo clippy -- -D warnings` を実行)
 - README の記述を実態に合わせる (虚記載の削除)
 
 ## 改善案リスト (分野別)

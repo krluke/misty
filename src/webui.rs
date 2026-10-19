@@ -13,11 +13,12 @@
 use std::{borrow::Cow, cell::RefCell, collections::HashMap, rc::Rc};
 
 use cosmic_text::{Attrs, Buffer, Color as CosmicColor, FontSystem, Metrics, Shaping, SwashCache};
+use html5ever::interface::{ElemName, ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::{
-    Attribute, LocalName, Namespace, ParseOpts, QualName, parse_document,
+    parse_document,
     tendril::{StrTendril, TendrilSink},
+    Attribute, LocalName, Namespace, ParseOpts, QualName,
 };
-use html5ever::interface::{ElementFlags, ElemName, NodeOrText, QuirksMode, TreeSink};
 use taffy::{
     prelude::*,
     style::AvailableSpace,
@@ -96,10 +97,7 @@ impl TreeSink for DomSink {
     type ElemName<'a> = DomElemName;
 
     fn finish(self) -> DomHandle {
-        self.root
-            .borrow()
-            .clone()
-            .expect("no document parsed")
+        self.root.borrow().clone().expect("no document parsed")
     }
 
     fn parse_error(&self, _msg: Cow<'static, str>) {}
@@ -228,7 +226,10 @@ fn insert_before_recursive(
 ) -> bool {
     let pos = {
         let borrowed = parent.0.borrow();
-        borrowed.children.iter().position(|c| Rc::ptr_eq(&c.0, &sibling.0))
+        borrowed
+            .children
+            .iter()
+            .position(|c| Rc::ptr_eq(&c.0, &sibling.0))
     };
     if let Some(pos) = pos {
         let node = match new_node {
@@ -590,7 +591,11 @@ impl WebUi {
         if let Some(rect) = SkRect::from_xywh(0.0, 0.0, w as f32, H as f32) {
             pixmap.fill_rect(rect, &bg, SkTransform::identity(), None);
         }
-        let text = if title.is_empty() { "(untitled)" } else { title };
+        let text = if title.is_empty() {
+            "(untitled)"
+        } else {
+            title
+        };
         let mut fonts = self.fonts.borrow_mut();
         draw_text(
             &mut fonts,
@@ -644,7 +649,10 @@ impl WebUi {
                                 max_w,
                             );
                             LayoutOutput::from_sizes_and_baselines(
-                                Size { width: w, height: h },
+                                Size {
+                                    width: w,
+                                    height: h,
+                                },
                                 Rect::ZERO,
                                 Baselines::NONE,
                             )
@@ -1067,7 +1075,13 @@ fn fill_rounded_rect(
     pb.quad_to(x, y, x + r, y);
     pb.close();
     if let Some(path) = pb.finish() {
-        pixmap.fill_path(&path, &paint, FillRule::Winding, SkTransform::identity(), None);
+        pixmap.fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            SkTransform::identity(),
+            None,
+        );
     }
 }
 

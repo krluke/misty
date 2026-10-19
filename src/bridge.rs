@@ -14,6 +14,7 @@
 //! - `POST /api/overlay` `{"html":"..."}`
 //! - `POST /api/input` `{"type":"pointer-motion",...}` (疑似入力・テスト用)
 //! - `POST /api/hit-test` `{"x":n,"y":n}` → 最前面の窓/Mark
+//! - `GET /api/ime` → IME (text-input-v3 / input-method-v2) の状態
 //! - `GET /events` → Server-Sent Events (window-opened/closed等)
 //! - `GET /ui/<path>` → `./samples/` 以下の静的配信 (同一オリジン用)
 //!
@@ -28,6 +29,7 @@
 //! - Originは**完全一致** (scheme://loopback[:port]) のみ許可し、外部サイトからの
 //!   CSRF/DNSリバインドを拒否する。
 //! - 状態変更系はレート制限し、監査ログ (AUDIT) を残す。
+//!
 //! 依存なし (stdのみ)。compositorとはstaticブリッジ経由で疎通するため
 //! NexusStateを一切触らない。
 
@@ -115,10 +117,7 @@ pub fn start() {
             Ok(listener) => {
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(
-                        &path,
-                        std::fs::Permissions::from_mode(0o600),
-                    );
+                    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
                 }
                 tracing::info!("bridge listening on unix:{}", path.display());
                 let ctx = ctx.clone();
@@ -211,7 +210,10 @@ fn resolve_token() -> Option<String> {
         }
     }
     let token = random_token();
-    if let Some(dir) = std::env::var("XDG_RUNTIME_DIR").ok().filter(|d| !d.is_empty()) {
+    if let Some(dir) = std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .filter(|d| !d.is_empty())
+    {
         let path = std::path::Path::new(&dir).join("nexus-bridge-token");
         use std::os::unix::fs::OpenOptionsExt;
         match std::fs::OpenOptions::new()
@@ -579,26 +581,27 @@ fn handle_stream<S: BridgeIo>(mut stream: S, ctx: Arc<BridgeCtx>, via_unix: bool
         // レート制限
         let allowed = ctx.rate.lock().map(|mut r| r.allow()).unwrap_or(false);
         if !allowed {
-            tracing::warn!("bridge rate limited: {} {} from {peer}", req.method, req.path);
+            tracing::warn!(
+                "bridge rate limited: {} {} from {peer}",
+                req.method,
+                req.path
+            );
             too_many(&mut stream, cors.as_deref());
             return;
         }
         // 状態変更系はトークン必須 (unix socket はファイル権限で認証済み)
         if !via_unix {
-            match &ctx.token {
-                Some(t) => {
-                    let ok = req.presented_token() == Some(t.as_str());
-                    if !ok {
-                        tracing::warn!(
-                            "bridge forbidden (bad token): {} {} from {peer}",
-                            req.method,
-                            req.path
-                        );
-                        forbidden(&mut stream, cors.as_deref());
-                        return;
-                    }
+            if let Some(t) = &ctx.token {
+                let ok = req.presented_token() == Some(t.as_str());
+                if !ok {
+                    tracing::warn!(
+                        "bridge forbidden (bad token): {} {} from {peer}",
+                        req.method,
+                        req.path
+                    );
+                    forbidden(&mut stream, cors.as_deref());
+                    return;
                 }
-                None => {}
             }
         }
         // 監査ログ
@@ -620,37 +623,32 @@ fn handle_stream<S: BridgeIo>(mut stream: S, ctx: Arc<BridgeCtx>, via_unix: bool
 fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
     match (req.method.as_str(), req.path.as_str()) {
         ("OPTIONS", _) => respond_with_cors(stream, "204 No Content", "text/plain", b"", cors),
-        ("GET", "/api/windows") => {
-            respond_json(stream, cors, js::snapshot_windows_json())
-        }
+        ("GET", "/api/windows") => respond_json(stream, cors, js::snapshot_windows_json()),
         ("GET", "/api/output") => respond_json(stream, cors, js::snapshot_output_json()),
         ("GET", "/api/outputs") => respond_json(stream, cors, js::outputs_json()),
         ("GET", "/api/version") => respond_json(stream, cors, js::version_json()),
         ("GET", "/api/capabilities") => respond_json(stream, cors, js::capabilities_json()),
+        ("GET", "/api/ime") => respond_json(stream, cors, js::ime_json()),
         ("GET", "/api/apps") => respond_json(stream, cors, js::apps_json()),
         ("GET", "/api/theme") => respond_json(stream, cors, js::theme_json()),
         ("GET", "/api/stats/cpu") => respond_json(stream, cors, js::stats_cpu_json()),
         ("GET", "/api/stats/memory") => respond_json(stream, cors, js::stats_memory_json()),
         ("GET", "/events") => serve_sse(stream, cors),
         ("GET", path) if path.starts_with("/ui/") => serve_ui(stream, path),
-        ("POST", "/api/spawn") => {
-            match body_json(&req.body).get("cmd").and_then(|v| v.as_str()) {
-                Some(cmd) if !cmd.is_empty() => {
-                    js::push_request(JsRequest::Spawn(cmd.to_string()));
-                    ok_json(stream, cors);
-                }
-                _ => err_json(stream, cors),
+        ("POST", "/api/spawn") => match body_json(&req.body).get("cmd").and_then(|v| v.as_str()) {
+            Some(cmd) if !cmd.is_empty() => {
+                js::push_request(JsRequest::Spawn(cmd.to_string()));
+                ok_json(stream, cors);
             }
-        }
-        ("POST", "/api/focus") => {
-            match body_json(&req.body).get("id").and_then(|v| v.as_u64()) {
-                Some(id) => {
-                    js::push_request(JsRequest::Focus(id as u32));
-                    ok_json(stream, cors);
-                }
-                _ => err_json(stream, cors),
+            _ => err_json(stream, cors),
+        },
+        ("POST", "/api/focus") => match body_json(&req.body).get("id").and_then(|v| v.as_u64()) {
+            Some(id) => {
+                js::push_request(JsRequest::Focus(id as u32));
+                ok_json(stream, cors);
             }
-        }
+            _ => err_json(stream, cors),
+        },
         ("POST", "/api/close") => {
             js::push_request(JsRequest::CloseActive);
             ok_json(stream, cors);
@@ -700,15 +698,13 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
                 err_json(stream, cors);
             }
         }
-        ("POST", "/api/launch") => {
-            match body_json(&req.body).get("id").and_then(|v| v.as_str()) {
-                Some(id) if !id.is_empty() => {
-                    js::push_request(JsRequest::Launch(id.to_string()));
-                    ok_json(stream, cors);
-                }
-                _ => err_json(stream, cors),
+        ("POST", "/api/launch") => match body_json(&req.body).get("id").and_then(|v| v.as_str()) {
+            Some(id) if !id.is_empty() => {
+                js::push_request(JsRequest::Launch(id.to_string()));
+                ok_json(stream, cors);
             }
-        }
+            _ => err_json(stream, cors),
+        },
         ("POST", "/api/keybinds") => {
             let raw = String::from_utf8_lossy(&req.body).into_owned();
             if serde_json::from_str::<serde_json::Value>(&raw).is_ok() {

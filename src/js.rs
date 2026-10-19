@@ -10,12 +10,12 @@
 
 use std::{
     path::PathBuf,
-    sync::{LazyLock, Mutex, mpsc},
+    sync::{mpsc, LazyLock, Mutex},
 };
 
 use deno_core::{extension, op2};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 // ---------------------------------------------------------------------------
 // 共有型
@@ -137,6 +137,8 @@ struct JsBridge {
     hook_results: std::collections::HashMap<String, String>,
     /// `Nexus.hitTest` / `/api/hit-test` 用のシーン (直近レイアウトの窓と名前付きMarks)
     hit_scene_json: String,
+    /// `/api/ime` が返すIME状態JSON (compositorが更新)
+    ime_json: String,
     /// SSE (/events) 配信先。切断済みは次回emit時に除去。
     sse: Vec<mpsc::Sender<String>>,
 }
@@ -254,6 +256,7 @@ pub(crate) fn capabilities_json() -> String {
         "input-policy",
         "input",
         "hit-test",
+        "ime",
     ])
     .unwrap_or_else(|_| "[]".into())
 }
@@ -737,6 +740,21 @@ pub(crate) fn set_hit_scene(json: String) {
     bridge().hit_scene_json = json;
 }
 
+/// `/api/ime` が返すIME状態を更新する。
+pub(crate) fn set_ime_status(json: String) {
+    bridge().ime_json = json;
+}
+
+/// 直近のIME状態 (未初期化時は空オブジェクト)。
+pub fn ime_json() -> String {
+    let b = bridge();
+    if b.ime_json.is_empty() {
+        "{}".to_string()
+    } else {
+        b.ime_json.clone()
+    }
+}
+
 /// 直近シーンから `(x,y)` を含む最前面の窓と名前付きMarkを返す。
 pub fn hit_test_json(x: f64, y: f64) -> String {
     let scene: Value = {
@@ -840,7 +858,9 @@ pub(crate) fn register_sse() -> mpsc::Receiver<String> {
 }
 
 pub fn emit_window_opened(id: u32, title: &str, app_id: &str, pid: i32, cmd: &str) {
-    emit(json!({ "type": "window-opened", "id": id, "title": title, "appId": app_id, "pid": pid, "cmd": cmd }));
+    emit(
+        json!({ "type": "window-opened", "id": id, "title": title, "appId": app_id, "pid": pid, "cmd": cmd }),
+    );
 }
 
 pub fn emit_window_closed(id: u32) {
@@ -863,7 +883,9 @@ pub fn emit_window_focused(id: u32) {
 }
 
 pub fn emit_window_updated(id: u32, title: &str, app_id: &str, maximized: bool, fullscreen: bool) {
-    emit(json!({ "type": "window-updated", "id": id, "title": title, "appId": app_id, "maximized": maximized, "fullscreen": fullscreen }));
+    emit(
+        json!({ "type": "window-updated", "id": id, "title": title, "appId": app_id, "maximized": maximized, "fullscreen": fullscreen }),
+    );
 }
 
 /// Ctrl+Alt+左ドラッグの終了位置を配送 (`Nexus.on("window-drag-drop", e => ...)`)。
@@ -915,7 +937,10 @@ pub fn config_path() -> Option<PathBuf> {
 fn run_config_code(js: &mut NexusJs, name: &'static str, code: String) {
     // 購読の重複登録を避けるため、設定実行前にリセットする
     if js
-        .exec("nexus:reset-handlers", "__nexus_reset_handlers();".to_string())
+        .exec(
+            "nexus:reset-handlers",
+            "__nexus_reset_handlers();".to_string(),
+        )
         .is_err()
     {
         return;
@@ -1179,10 +1204,9 @@ mod tests {
         assert_eq!(p.output.as_deref(), Some("HDMI-1"));
         assert_eq!(p.buf_w, None);
         // 光学ズーム形状
-        let p: Placement = serde_json::from_str(
-            r#"{"id":3,"x":0,"y":0,"w":100,"h":100,"bufW":800,"bufH":600}"#,
-        )
-        .expect("parse");
+        let p: Placement =
+            serde_json::from_str(r#"{"id":3,"x":0,"y":0,"w":100,"h":100,"bufW":800,"bufH":600}"#)
+                .expect("parse");
         assert_eq!(p.buf_w, Some(800));
         assert_eq!(p.buf_h, Some(600));
     }
@@ -1203,14 +1227,12 @@ mod tests {
 
     #[test]
     fn desktop_hidden_and_type_filtered() {
-        assert!(
-            parse_desktop("x", "[Desktop Entry]\nName=X\nExec=x\nNoDisplay=true\n")
-                .is_none()
-        );
-        assert!(
-            parse_desktop("x", "[Desktop Entry]\nName=X\nExec=x\nType=Link\nURL=https://x\n")
-                .is_none()
-        );
+        assert!(parse_desktop("x", "[Desktop Entry]\nName=X\nExec=x\nNoDisplay=true\n").is_none());
+        assert!(parse_desktop(
+            "x",
+            "[Desktop Entry]\nName=X\nExec=x\nType=Link\nURL=https://x\n"
+        )
+        .is_none());
         assert!(parse_desktop("x", "[Desktop Entry]\nName=X\n").is_none());
     }
 
@@ -1235,10 +1257,7 @@ mod tests {
     #[test]
     fn argv_splitter() {
         assert_eq!(split_argv("foot -e sh"), vec!["foot", "-e", "sh"]);
-        assert_eq!(
-            split_argv("prog \"a b\" c"),
-            vec!["prog", "a b", "c"]
-        );
+        assert_eq!(split_argv("prog \"a b\" c"), vec!["prog", "a b", "c"]);
         assert_eq!(split_argv("  "), Vec::<String>::new());
     }
 }

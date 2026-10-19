@@ -13,9 +13,9 @@ use smithay::{
     backend::{
         allocator::Fourcc,
         renderer::{
-            ImportMem,
             element::texture::TextureBuffer,
             gles::{GlesRenderer, GlesTexture},
+            ImportMem,
         },
     },
     utils::{Buffer as BufferCoord, Size, Transform},
@@ -162,14 +162,21 @@ impl EffectsConfig {
     }
 }
 
+/// 影テクスチャのキー: (幅, 高さ, ぼかし, r, g, b, オフセット)
+type ShadowKey = (i32, i32, i32, u8, u8, u8, i32);
+/// 縁テクスチャのキー: (幅, 高さ, 角丸, r, g, b, 線幅)
+type BorderKey = (i32, i32, i32, i32, u8, u8, u8);
+/// 角丸塗りのキー: (幅, 高さ, 角丸, r, g, b)
+type RoundFillKey = (i32, i32, i32, u8, u8, u8);
+
 #[derive(Default)]
 pub struct EffectsCache {
-    shadows: HashMap<(i32, i32, i32, u8, u8, u8, i32), TextureBuffer<GlesTexture>>,
-    borders: HashMap<(i32, i32, i32, i32, u8, u8, u8), TextureBuffer<GlesTexture>>,
+    shadows: HashMap<ShadowKey, TextureBuffer<GlesTexture>>,
+    borders: HashMap<BorderKey, TextureBuffer<GlesTexture>>,
     fills: HashMap<Rgb, TextureBuffer<GlesTexture>>,
-    round_fills: HashMap<(i32, i32, i32, u8, u8, u8), TextureBuffer<GlesTexture>>,
+    round_fills: HashMap<RoundFillKey, TextureBuffer<GlesTexture>>,
     /// カメラアニメHigh用: 補間サイズの角丸塗り。毎フレーム破棄する。
-    anim_fills: HashMap<(i32, i32, i32, u8, u8, u8), TextureBuffer<GlesTexture>>,
+    anim_fills: HashMap<RoundFillKey, TextureBuffer<GlesTexture>>,
 }
 
 /// High品質アニメ塗りの生成解像度上限 (長辺px)。描画時に目標サイズへ拡大する。
@@ -198,9 +205,9 @@ impl EffectsCache {
         let pad = cfg.shadow_blur;
         let (r, g, b) = cfg.shadow_color;
         let key = (w, h, cfg.radius, r, g, b, pad);
-        if !self.shadows.contains_key(&key) {
+        if let std::collections::hash_map::Entry::Vacant(e) = self.shadows.entry(key) {
             let buf = build_shadow(renderer, w, h, cfg)?;
-            self.shadows.insert(key, buf);
+            e.insert(buf);
         }
         self.shadows.get(&key).map(|b| (b, pad))
     }
@@ -221,9 +228,9 @@ impl EffectsCache {
         }
         let (r, g, b) = cfg.border_color;
         let key = (w, h, cfg.radius, cfg.border_width, r, g, b);
-        if !self.borders.contains_key(&key) {
+        if let std::collections::hash_map::Entry::Vacant(e) = self.borders.entry(key) {
             let buf = build_border(renderer, w, h, cfg)?;
-            self.borders.insert(key, buf);
+            e.insert(buf);
         }
         self.borders.get(&key)
     }
@@ -450,7 +457,14 @@ fn build_border(
     h: i32,
     cfg: &EffectsConfig,
 ) -> Option<TextureBuffer<GlesTexture>> {
-    border_texture(renderer, w, h, cfg.radius, cfg.border_width, cfg.border_color)
+    border_texture(
+        renderer,
+        w,
+        h,
+        cfg.radius,
+        cfg.border_width,
+        cfg.border_color,
+    )
 }
 
 /// 汎用縁テクスチャ (Marks表示用に公開)。(w,h)の矩形を囲むストローク。
@@ -507,7 +521,9 @@ fn border_pixmap(
     }
     let (pw, ph) = (w + border_width * 2, h + border_width * 2);
     let mut pixmap = tiny_skia::Pixmap::new(pw as u32, ph as u32)?;
-    let r = (radius as f32 + bw).min(pw as f32 / 2.0).min(ph as f32 / 2.0);
+    let r = (radius as f32 + bw)
+        .min(pw as f32 / 2.0)
+        .min(ph as f32 / 2.0);
     let inset = bw / 2.0 + 1.0;
     let (bw_w, bw_h) = ((pw as f32) - inset * 2.0, (ph as f32) - inset * 2.0);
     if bw_w <= 0.0 || bw_h <= 0.0 {
@@ -635,7 +651,13 @@ fn fill_rounded(
     pb.quad_to(x, y, x + r, y);
     pb.close();
     if let Some(path) = pb.finish() {
-        pixmap.fill_path(&path, &paint, FillRule::Winding, SkTransform::identity(), None);
+        pixmap.fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            SkTransform::identity(),
+            None,
+        );
     }
 }
 

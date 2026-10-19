@@ -11,16 +11,16 @@ use smithay::{
     backend::{
         allocator::Fourcc,
         renderer::{
-            ImportMem,
             element::texture::TextureBuffer,
             gles::{GlesRenderer, GlesTexture},
+            ImportMem,
         },
     },
     utils::{Buffer as BufferCoord, Physical, Point, Size, Transform},
 };
 use xcursor::{
+    parser::{parse_xcursor, Image},
     CursorTheme,
-    parser::{Image, parse_xcursor},
 };
 
 /// 解決できなかった場合の代替カーソル画像 (32x32 RGBA)。
@@ -67,9 +67,7 @@ impl CursorThemeCache {
     ) -> Option<(&TextureBuffer<GlesTexture>, Point<i32, Physical>)> {
         let key = format!("{icon}:{scale}");
         if !self.textures.contains_key(&key) {
-            let Some(data) = self.load_icon(renderer, icon, scale) else {
-                return None;
-            };
+            let data = self.load_icon(renderer, icon, scale)?;
             self.textures.insert(key.clone(), data);
         }
         let (buffer, hotspot) = self.textures.get(&key)?;
@@ -82,9 +80,8 @@ impl CursorThemeCache {
         icon: &str,
         scale: u32,
     ) -> Option<(TextureBuffer<GlesTexture>, Point<i32, Physical>)> {
-        let theme = CursorTheme::load(
-            &std::env::var("XCURSOR_THEME").unwrap_or_else(|_| "default".into()),
-        );
+        let theme =
+            CursorTheme::load(&std::env::var("XCURSOR_THEME").unwrap_or_else(|_| "default".into()));
         let size = std::env::var("XCURSOR_SIZE")
             .ok()
             .and_then(|s| s.parse::<u32>().ok())

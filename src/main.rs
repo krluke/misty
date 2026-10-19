@@ -10,42 +10,45 @@ use std::{
     collections::HashMap,
     ffi::OsString,
     sync::{
-        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
     },
     time::Duration,
 };
 
-mod js;
-mod cursor;
-mod bridge;
-mod webui;
 mod anim;
+mod bridge;
+mod cursor;
 mod effects;
+mod ime;
+mod js;
+mod webui;
 
 use smithay::{
     backend::{
-        allocator::{Fourcc, dmabuf::Dmabuf},
+        allocator::{dmabuf::Dmabuf, Fourcc},
         renderer::{
-            ImportDma, ImportEgl, ImportMem,
             element::{
-                AsRenderElements, Element, Kind, RenderElement,
                 surface::WaylandSurfaceRenderElement,
                 texture::{TextureBuffer, TextureRenderElement},
+                AsRenderElements, Element, Kind, RenderElement,
             },
             gles::{GlesRenderer, GlesTexture},
+            ImportDma, ImportEgl, ImportMem,
         },
         winit::{self, WinitEvent},
     },
     desktop::{
-        PopupKind, PopupManager, Space, Window, find_popup_root_surface,
-        get_popup_toplevel_coords,
-        space::SpaceElement,
+        find_popup_root_surface, get_popup_toplevel_coords, space::SpaceElement, PopupKind,
+        PopupManager, Space, Window,
     },
     input::{
-        Seat, SeatHandler, SeatState,
         keyboard::{FilterResult, XkbConfig},
-        pointer::{AxisFrame, CursorIcon, CursorImageAttributes, CursorImageStatus, PointerHandle, RelativeMotionEvent},
+        pointer::{
+            AxisFrame, CursorIcon, CursorImageAttributes, CursorImageStatus, PointerHandle,
+            RelativeMotionEvent,
+        },
+        Seat, SeatHandler, SeatState,
     },
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
@@ -55,59 +58,64 @@ use smithay::{
             xdg::shell::server::xdg_toplevel,
         },
         wayland_server::{
-            Client, Display, DisplayHandle, Resource,
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::{
                 wl_buffer::WlBuffer, wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface,
             },
+            Client, Display, DisplayHandle, Resource,
         },
     },
     utils::{
         Clock, IsAlive, Logical, Monotonic, Physical, Point, Rectangle, Scale, Serial, Size,
         Transform, SERIAL_COUNTER,
     },
+    wayland::seat::WaylandFocus,
     wayland::{
         alpha_modifier::AlphaModifierState,
         buffer::BufferHandler,
         commit_timing::CommitTimingManagerState,
-        compositor::{
-            CompositorClientState, CompositorHandler, CompositorState, with_states,
-        },
+        compositor::{with_states, CompositorClientState, CompositorHandler, CompositorState},
         content_type::ContentTypeState,
         cursor_shape::CursorShapeManagerState,
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         fifo::FifoManagerState,
-        foreign_toplevel_list::{ForeignToplevelHandle, ForeignToplevelListHandler, ForeignToplevelListState},
+        foreign_toplevel_list::{
+            ForeignToplevelHandle, ForeignToplevelListHandler, ForeignToplevelListState,
+        },
         fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState},
         idle_inhibit::{IdleInhibitHandler, IdleInhibitManagerState},
         idle_notify::{IdleNotifierHandler, IdleNotifierState},
+        input_method::InputMethodManagerState,
         output::{OutputHandler, OutputManagerState},
         presentation::{PresentationFeedbackCachedState, PresentationState, Refresh},
         relative_pointer::RelativePointerManagerState,
         selection::{
-            SelectionHandler,
             data_device::{
-                ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
-                set_data_device_focus,
+                set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState,
+                ServerDndGrabHandler,
             },
             primary_selection::{PrimarySelectionHandler, PrimarySelectionState},
+            SelectionHandler,
         },
         shell::xdg::{
-            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
-            XdgToplevelSurfaceData,
             decoration::{XdgDecorationHandler, XdgDecorationState},
             dialog::{XdgDialogHandler, XdgDialogState},
+            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+            XdgToplevelSurfaceData,
         },
         shm::{ShmHandler, ShmState},
         single_pixel_buffer::SinglePixelBufferState,
         socket::ListeningSocketSource,
+        text_input::TextInputManagerState,
         viewporter::ViewporterState,
-        xdg_activation::{XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData},
+        xdg_activation::{
+            XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
+        },
         xdg_system_bell::{XdgSystemBellHandler, XdgSystemBellState},
         xdg_toplevel_icon::{XdgToplevelIconHandler, XdgToplevelIconManager},
     },
-    wayland::seat::WaylandFocus,
 };
+use smithay::{delegate_input_method_manager, delegate_text_input_manager};
 
 /// 描画要素のまとめ。ウィンドウ/カーソルの異種 texture を同一配列で扱う。
 /// `ScaledSurface` は光学ズーム用: 要素を窓原点基準で表示サイズへ縮小する。
@@ -218,21 +226,12 @@ struct LayoutPolicyJson {
 pub(crate) const TITLEBAR_H: i32 = 28;
 
 /// 窓装飾設定 (`Nexus.configure({window})`)。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct WindowConfig {
     /// 窓周囲の余白px (タイル内に収める。既定0)
     margin: i32,
     /// 窓上部に名前欄 (タイトルバー) を描くか (既定false=描かない)
     titlebar: bool,
-}
-
-impl Default for WindowConfig {
-    fn default() -> Self {
-        Self {
-            margin: 0,
-            titlebar: false,
-        }
-    }
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -413,14 +412,16 @@ fn parse_marks_message(json: &str) -> (Vec<Mark>, Option<anim::Affine>) {
         serde_json::Value::Array(_) => (build_marks(&v), None),
         serde_json::Value::Object(o) => {
             let affine = o.get("camera").and_then(|c| {
-                serde_json::from_value::<AffineJson>(c.clone()).ok().map(|a| anim::Affine {
-                    sx: a.sx,
-                    sy: a.sy,
-                    tx: a.tx,
-                    ty: a.ty,
-                    tw: a.tw,
-                    th: a.th,
-                })
+                serde_json::from_value::<AffineJson>(c.clone())
+                    .ok()
+                    .map(|a| anim::Affine {
+                        sx: a.sx,
+                        sy: a.sy,
+                        tx: a.tx,
+                        ty: a.ty,
+                        tw: a.tw,
+                        th: a.th,
+                    })
             });
             let marks = o.get("marks").map(build_marks).unwrap_or_default();
             (marks, affine)
@@ -518,6 +519,11 @@ struct GridConfigJson {
     fill_alpha: Option<f32>,
 }
 
+/// 方眼テクスチャのキー: (w,h,sx,sy,r,g,b,fr,fg,fb,fa8)
+type GridTexKey = (i32, i32, i32, i32, u8, u8, u8, u8, u8, u8, u8);
+/// Marks縁テクスチャのキー: (w,h,radius,r,g,b,bw)
+type MarkTexKey = (i32, i32, i32, u8, u8, u8, i32);
+
 struct NexusState {
     display_handle: DisplayHandle,
     space: Space<Window>,
@@ -527,6 +533,7 @@ struct NexusState {
     compositor_state: CompositorState,
     xdg_shell_state: XdgShellState,
     /// xdg-decoration (サーバ側装飾)。無いとクライアントが自前タイトルバーを描く
+    #[allow(dead_code)]
     xdg_decoration_state: XdgDecorationState,
     shm_state: ShmState,
     dmabuf_state: DmabufState,
@@ -534,6 +541,14 @@ struct NexusState {
     #[allow(dead_code)]
     dmabuf_global: Option<DmabufGlobal>,
     popups: PopupManager,
+    /// wp_text_input_v3 (アプリ側) マネージャ。IMEと組み合わせて使う。
+    #[allow(dead_code)]
+    text_input_state: TextInputManagerState,
+    /// zwp_input_method_v2 (IME側) マネージャ。
+    #[allow(dead_code)]
+    input_method_state: InputMethodManagerState,
+    /// IME候補ウィンドウ (input-method popup surface) の追跡。
+    input_popups: ime::InputPopups,
     #[allow(dead_code)]
     fractional_scale_state: FractionalScaleManagerState,
     #[allow(dead_code)]
@@ -654,10 +669,10 @@ struct NexusState {
     marks: Vec<Mark>,
     /// 方眼グリッド設定 (`Nexus.configure({grid})`)
     grid_config: GridConfig,
-    /// 方眼テクスチャキャッシュ: (w,h,sx,sy,r,g,b,fr,fg,fb,fa8)
-    grid_tex: Option<((i32, i32, i32, i32, u8, u8, u8, u8, u8, u8, u8), GlesTexture)>,
-    /// Marks縁テクスチャキャッシュ: (w,h,radius,r,g,b,bw)
-    mark_tex: HashMap<(i32, i32, i32, u8, u8, u8, i32), GlesTexture>,
+    /// 方眼テクスチャキャッシュ
+    grid_tex: Option<(GridTexKey, GlesTexture)>,
+    /// Marks縁テクスチャキャッシュ
+    mark_tex: HashMap<MarkTexKey, GlesTexture>,
     /// 破棄フェードアウト中 (描画後にunmapする)
     closing: Vec<ClosingWindow>,
     /// toplevel状態変化検出用キャッシュ surface→(maximized,fullscreen)
@@ -735,10 +750,8 @@ impl NexusState {
 
     /// 出力一覧をJS/HTTPブリッジ用に収集する (マルチ出力足場)。
     fn output_infos(&self) -> Vec<js::OutputInfo> {
-        self
-            .space
+        self.space
             .outputs()
-            .cloned()
             .map(|o| {
                 let (w, h) = o
                     .current_mode()
@@ -746,7 +759,7 @@ impl NexusState {
                     .unwrap_or((0, 0));
                 let (x, y) = self
                     .space
-                    .output_geometry(&o)
+                    .output_geometry(o)
                     .map(|g| (g.loc.x, g.loc.y))
                     .unwrap_or((0, 0));
                 js::OutputInfo {
@@ -771,10 +784,7 @@ impl NexusState {
             .iter()
             .map(|m| {
                 let (border, border_width) = match m.border {
-                    Some(((r, g, b), bw)) => (
-                        Some(format!("#{r:02x}{g:02x}{b:02x}")),
-                        Some(bw),
-                    ),
+                    Some(((r, g, b), bw)) => (Some(format!("#{r:02x}{g:02x}{b:02x}")), Some(bw)),
                     None => (None, None),
                 };
                 let (fill, fill_alpha) = match m.fill {
@@ -805,8 +815,7 @@ impl NexusState {
         };
         let pointer = seat.add_pointer();
 
-        let idle_notifier_state =
-            IdleNotifierState::new(&display_handle, loop_handle.clone());
+        let idle_notifier_state = IdleNotifierState::new(&display_handle, loop_handle.clone());
 
         Self {
             display_handle: display_handle.clone(),
@@ -820,6 +829,9 @@ impl NexusState {
             dmabuf_state: DmabufState::new(),
             dmabuf_global: None,
             popups: PopupManager::default(),
+            text_input_state: TextInputManagerState::new::<Self>(&display_handle),
+            input_method_state: InputMethodManagerState::new::<Self, _>(&display_handle, |_| true),
+            input_popups: HashMap::new(),
             fractional_scale_state: FractionalScaleManagerState::new::<Self>(&display_handle),
             viewporter_state: ViewporterState::new::<Self>(&display_handle),
             activation_state: XdgActivationState::new::<Self>(&display_handle),
@@ -844,9 +856,7 @@ impl NexusState {
             foreign_toplevel_state: ForeignToplevelListState::new::<Self>(&display_handle),
             foreign_handles: HashMap::new(),
             dialog_state: XdgDialogState::new::<Self>(&display_handle),
-            output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(
-                &display_handle,
-            ),
+            output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(&display_handle),
             seat_state,
             data_device_state: DataDeviceState::new::<Self>(&display_handle),
             seat,
@@ -934,6 +944,13 @@ impl CompositorHandler for NexusState {
         // render_elementsが表面を黙ってスキップし続ける (真っ暗の原因)。
         smithay::backend::renderer::utils::on_commit_buffer_handler::<NexusState>(surface);
         self.popups.commit(surface);
+        // IME候補ウィンドウの再描画と、消えた候補の掃除。
+        if self.input_popups.contains_key(surface) {
+            self.redraw_dirty = true;
+        }
+        if !self.input_popups.is_empty() {
+            self.input_popups.retain(|_, p| p.alive());
+        }
         self.commits += 1;
     }
 }
@@ -981,7 +998,7 @@ fn unconstrain_popup(state: &NexusState, popup: &PopupSurface) {
         .space
         .elements()
         .find(|w| w.wl_surface().map(|s| *s == root).unwrap_or(false))
-        .and_then(|w| state.space.element_location(&w));
+        .and_then(|w| state.space.element_location(w));
     let Some(parent_loc) = parent_loc else {
         return;
     };
@@ -1011,16 +1028,18 @@ impl XdgShellHandler for NexusState {
         });
         surface.send_configure();
         // 仮配置 (次回layout_stepで正規位置・サイズに直す)
-        self.space
-            .map_element(window.clone(), Point::<i32, Logical>::from((100, 100)), false);
+        self.space.map_element(
+            window.clone(),
+            Point::<i32, Logical>::from((100, 100)),
+            false,
+        );
         tracing::info!("new toplevel mapped");
         self.layout_dirty = true;
         self.overlay_dirty = true;
         // JSブリッジに通知するためIDを採番
         let wid = self.next_window_id;
         self.next_window_id += 1;
-        self.window_ids
-            .insert(surface.wl_surface().clone(), wid);
+        self.window_ids.insert(surface.wl_surface().clone(), wid);
         let (title, app_id) = Self::surface_title_appid(surface.wl_surface());
         let (pid, cmd) = self.surface_pid_cmd(surface.wl_surface());
         self.window_procs
@@ -1102,7 +1121,12 @@ impl XdgShellHandler for NexusState {
         self.window_procs.remove(&dead);
         self.window_states.remove(&dead);
         // ドラッグ中の窓が消えたらドラッグを中断する
-        if self.drag.as_ref().map(|d| d.surface == dead).unwrap_or(false) {
+        if self
+            .drag
+            .as_ref()
+            .map(|d| d.surface == dead)
+            .unwrap_or(false)
+        {
             self.drag = None;
         }
         let gone: Vec<Window> = self
@@ -1147,12 +1171,12 @@ impl XdgShellHandler for NexusState {
                 .space
                 .elements()
                 .rev()
-                .cloned()
-                .find(|cand| {
+                .find(|&cand| {
                     cand.toplevel()
                         .map(|t| !self.is_closing(t.wl_surface()))
                         .unwrap_or(false)
-                });
+                })
+                .cloned();
             match next {
                 Some(next) => {
                     let surf = next.toplevel().map(|t| t.wl_surface().clone());
@@ -1179,7 +1203,12 @@ impl XdgShellHandler for NexusState {
     fn maximize_request(&mut self, surface: ToplevelSurface) {
         let (w, h) = active_output(self)
             .and_then(|o| o.current_mode())
-            .map(|m| (m.size.w - self.layout_policy.margin * 2, m.size.h - self.layout_policy.margin * 2))
+            .map(|m| {
+                (
+                    m.size.w - self.layout_policy.margin * 2,
+                    m.size.h - self.layout_policy.margin * 2,
+                )
+            })
             .unwrap_or((800, 600));
         surface.with_pending_state(|s| {
             s.states.set(xdg_toplevel::State::Maximized);
@@ -1350,15 +1379,13 @@ impl XdgDecorationHandler for NexusState {
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
 
 use smithay::{
-    delegate_alpha_modifier, delegate_commit_timing, delegate_compositor, delegate_data_device,
-    delegate_dmabuf, delegate_fifo, delegate_foreign_toplevel_list, delegate_fractional_scale,
-    delegate_output, delegate_primary_selection, delegate_seat, delegate_shm,
-    delegate_single_pixel_buffer, delegate_viewporter, delegate_xdg_activation,
-    delegate_xdg_dialog, delegate_xdg_shell, delegate_xdg_system_bell, delegate_xdg_toplevel_icon,
-    delegate_xdg_decoration,
-    delegate_cursor_shape, delegate_relative_pointer, delegate_content_type, delegate_idle_inhibit,
-    delegate_idle_notify,
-    delegate_presentation,
+    delegate_alpha_modifier, delegate_commit_timing, delegate_compositor, delegate_content_type,
+    delegate_cursor_shape, delegate_data_device, delegate_dmabuf, delegate_fifo,
+    delegate_foreign_toplevel_list, delegate_fractional_scale, delegate_idle_inhibit,
+    delegate_idle_notify, delegate_output, delegate_presentation, delegate_primary_selection,
+    delegate_relative_pointer, delegate_seat, delegate_shm, delegate_single_pixel_buffer,
+    delegate_viewporter, delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_dialog,
+    delegate_xdg_shell, delegate_xdg_system_bell, delegate_xdg_toplevel_icon,
 };
 delegate_compositor!(NexusState);
 delegate_shm!(NexusState);
@@ -1386,6 +1413,8 @@ delegate_commit_timing!(NexusState);
 delegate_fifo!(NexusState);
 delegate_foreign_toplevel_list!(NexusState);
 delegate_cursor_shape!(NexusState);
+delegate_text_input_manager!(NexusState);
+delegate_input_method_manager!(NexusState);
 
 // --- input ---
 
@@ -1454,8 +1483,16 @@ fn inverse_scaled(
     buf: (i32, i32),
     disp: (i32, i32),
 ) -> Point<f64, Logical> {
-    let sx = if disp.0 > 0 { buf.0 as f64 / disp.0 as f64 } else { 1.0 };
-    let sy = if disp.1 > 0 { buf.1 as f64 / disp.1 as f64 } else { 1.0 };
+    let sx = if disp.0 > 0 {
+        buf.0 as f64 / disp.0 as f64
+    } else {
+        1.0
+    };
+    let sy = if disp.1 > 0 {
+        buf.1 as f64 / disp.1 as f64
+    } else {
+        1.0
+    };
     Point::from((rel.x * sx, rel.y * sy))
 }
 
@@ -1596,7 +1633,7 @@ fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
     let mut tiled = Vec::new();
     for id in ids.drain(..) {
         let full = window_by_id(state, id)
-            .map(|(w, _)| w.toplevel().map(|t| toplevel_states(&t).1).unwrap_or(false))
+            .map(|(w, _)| w.toplevel().map(|t| toplevel_states(t).1).unwrap_or(false))
             .unwrap_or(false);
         if full {
             out.push(js::Placement {
@@ -1623,7 +1660,7 @@ fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
     let mut grid_ids = Vec::new();
     for id in tiled {
         let (max, _) = window_by_id(state, id)
-            .map(|(w, _)| w.toplevel().map(|t| toplevel_states(&t)).unwrap_or((false, false)))
+            .map(|(w, _)| w.toplevel().map(toplevel_states).unwrap_or((false, false)))
             .unwrap_or((false, false));
         if max {
             out.push(js::Placement {
@@ -1701,7 +1738,7 @@ fn refresh_snapshot(state: &mut NexusState) {
                 .get(&surface)
                 .cloned()
                 .unwrap_or((0, String::new()));
-            let (maximized, fullscreen) = toplevel_states(&tl);
+            let (maximized, fullscreen) = toplevel_states(tl);
             let output = output_name_for(state, &w);
             Some(js::WindowGeom {
                 id,
@@ -1742,7 +1779,7 @@ fn refresh_snapshot(state: &mut NexusState) {
             .get(&surface)
             .cloned()
             .unwrap_or((0, String::new()));
-        let (maximized, fullscreen) = toplevel_states(&tl);
+        let (maximized, fullscreen) = toplevel_states(tl);
         geoms.push(js::WindowGeom {
             id,
             x: hx,
@@ -1804,7 +1841,9 @@ fn apply_placements(
                 let loc = state.space.element_location(&win).unwrap_or((0, 0).into());
                 let was_active = state.active_window.as_ref() == Some(&win);
                 state.space.unmap_elem(&win);
-                state.hidden_windows.insert(p.id, (win.clone(), loc.x, loc.y));
+                state
+                    .hidden_windows
+                    .insert(p.id, (win.clone(), loc.x, loc.y));
                 state.anim.remove(p.id);
                 if was_active {
                     state.active_window = None;
@@ -1852,7 +1891,7 @@ fn apply_placements(
                 .space
                 .outputs()
                 .find(|o| &o.name() == name)
-                .and_then(|o| state.space.output_geometry(&o).map(|g| (g.loc.x, g.loc.y)))
+                .and_then(|o| state.space.output_geometry(o).map(|g| (g.loc.x, g.loc.y)))
                 .unwrap_or_else(|| {
                     tracing::warn!("layout: unknown output '{}', using active", name);
                     (0, 0)
@@ -1964,7 +2003,11 @@ fn apply_placements(
     }
     // 重ね順: z昇順に前面化する (指定がある場合のみ。フォーカスは変えない)
     if !zorder.is_empty() {
-        zorder.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+        zorder.sort_by(|a, b| {
+            a.0.partial_cmp(&b.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.1.cmp(&b.1))
+        });
         for (_, _, win) in zorder {
             state.space.raise_element(&win, false);
         }
@@ -2016,7 +2059,7 @@ fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
                 .or_else(|| state.window_sizes.get(&surface).copied())
                 .unwrap_or((0, 0));
             let (title, app_id) = NexusState::surface_title_appid(&surface);
-            let (maximized, fullscreen) = toplevel_states(&tl);
+            let (maximized, fullscreen) = toplevel_states(tl);
             let output = output_name_for(state, &w);
             Some((
                 id,
@@ -2038,8 +2081,7 @@ fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
         .and_then(|o| o.current_mode())
         .map(|m| format!(r#"{{"w":{},"h":{}}}"#, m.size.w, m.size.h))
         .unwrap_or_else(|| r#"{"w":0,"h":0}"#.into());
-    let outputs_json =
-        serde_json::to_string(&state.output_infos()).unwrap_or_else(|_| "[]".into());
+    let outputs_json = serde_json::to_string(&state.output_infos()).unwrap_or_else(|_| "[]".into());
     let placements = js
         .request_layout(&wins_json, &out_json, &outputs_json)
         .and_then(|s| {
@@ -2076,7 +2118,7 @@ fn style_step(state: &mut NexusState, js: &mut js::NexusJs) {
             continue;
         };
         let (title, app_id) = NexusState::surface_title_appid(&surface);
-        let (maximized, fullscreen) = toplevel_states(&tl);
+        let (maximized, fullscreen) = toplevel_states(tl);
         let active = active_surface.as_ref() == Some(&surface);
         let win_json = serde_json::json!({
             "id": id,
@@ -2183,7 +2225,10 @@ fn set_keyboard_focus(state: &mut NexusState, focus: Option<WlSurface>) {
         kb.set_focus(state, focus.clone(), serial);
     }
     // JS側へフォーカス通知 (Atlasの緑タイル追従等)
-    if let Some(id) = focus.as_ref().and_then(|s| state.window_ids.get(s).copied()) {
+    if let Some(id) = focus
+        .as_ref()
+        .and_then(|s| state.window_ids.get(s).copied())
+    {
         js::emit_window_focused(id);
     }
     let client = focus.and_then(|s| state.display_handle.get_client(s.id()).ok());
@@ -2201,11 +2246,9 @@ fn focus_window_by_id(state: &mut NexusState, id: u32) {
         let surface = win.toplevel().map(|t| t.wl_surface().clone());
         match surface {
             Some(surface) => {
-                state.space.map_element(
-                    win.clone(),
-                    Point::<i32, Logical>::from((hx, hy)),
-                    false,
-                );
+                state
+                    .space
+                    .map_element(win.clone(), Point::<i32, Logical>::from((hx, hy)), false);
                 state.layout_dirty = true;
                 tracing::info!("focus: window id={id} unhidden");
                 activate_window(state, &win);
@@ -2414,10 +2457,7 @@ fn hit_json(state: &NexusState, x: f64, y: f64) -> serde_json::Value {
         .iter()
         .rev()
         .find(|m| {
-            x >= m.x as f64
-                && x < (m.x + m.w) as f64
-                && y >= m.y as f64
-                && y < (m.y + m.h) as f64
+            x >= m.x as f64 && x < (m.x + m.w) as f64 && y >= m.y as f64 && y < (m.y + m.h) as f64
         })
         .and_then(|m| m.name.clone());
     let window = pointer_target(state, Point::<f64, Logical>::from((x, y)))
@@ -2473,9 +2513,9 @@ fn update_hit_scene(state: &NexusState) {
         .marks
         .iter()
         .filter_map(|m| {
-            m.name.as_ref().map(|n| {
-                serde_json::json!({"name":n,"x":m.x,"y":m.y,"w":m.w,"h":m.h})
-            })
+            m.name
+                .as_ref()
+                .map(|n| serde_json::json!({"name":n,"x":m.x,"y":m.y,"w":m.w,"h":m.h}))
         })
         .collect();
     js::set_hit_scene(serde_json::json!({"windows":windows,"marks":marks}).to_string());
@@ -2498,10 +2538,7 @@ fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJs, raw: &st
             state.input_capture.keyboard,
             state.input_capture.grab_keyboard,
         ),
-        "pointer-axis" => (
-            state.input_capture.axis,
-            state.input_capture.grab_pointer,
-        ),
+        "pointer-axis" => (state.input_capture.axis, state.input_capture.grab_pointer),
         "pointer-motion" | "pointer-button" => (
             state.input_capture.pointer,
             state.input_capture.grab_pointer,
@@ -2779,12 +2816,12 @@ fn cycle_focus(state: &mut NexusState, dir: i32) {
     let wins: Vec<Window> = state
         .space
         .elements()
-        .cloned()
-        .filter(|w| {
+        .filter(|&w| {
             w.toplevel()
                 .map(|t| !state.is_closing(t.wl_surface()))
                 .unwrap_or(false)
         })
+        .cloned()
         .collect();
     if wins.is_empty() {
         return;
@@ -2849,394 +2886,396 @@ fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, event: Wini
             // 修飾キー/ロック状態の変化をJSへ公開
             publish_keyboard_state(state);
             match event {
-            InputEvent::Keyboard { event, .. } => {
-                // winitのscancodeはevdev値、smithayが+8してXKBコードになる。
-                // よってここではXKBコード (= evdev + 8) で比較する。
-                // 実測: T=28, J=44, K=45, Q=24, Enter=36, R=27, Esc=9
-                const KEY_ESC: u32 = 9;
-                let code = event.key_code().raw();
-                let is_press = event.state() == KeyState::Pressed;
-                // ネスト時は親コンポジタがSuper系を横取りするため、
-                // Super または Ctrl+Alt のどちらでも発火する。
-                // (niriデフォルトはCtrl+Alt+T/Q/J/K/Enterを使っていない)
-                let mods = state
-                    .seat
-                    .get_keyboard()
-                    .map(|kb| kb.modifier_state())
-                    .unwrap_or_default();
-                let hotkey_mod = mods.logo || (mods.ctrl && mods.alt);
-                let held = KeyMods {
-                    logo: mods.logo,
-                    ctrl: mods.ctrl,
-                    alt: mods.alt,
-                    shift: mods.shift,
-                    caps: mods.caps_lock,
-                    num: mods.num_lock,
-                    altgr: mods.iso_level3_shift,
-                };
-                // ホットキーの解放: 長押し状態を解除しクライアントへは流さない
-                if !is_press && state.held_hotkey.as_ref().map(|h| h.code) == Some(code) {
-                    state.held_hotkey = None;
-                    return;
-                }
-                let (capture, grab) = (
-                    state.input_capture.keyboard,
-                    state.input_capture.grab_keyboard,
-                );
-                if capture || grab {
-                    let ev = serde_json::json!({
-                        "type": "key",
-                        "code": code,
-                        "pressed": is_press,
-                        "mods": {
-                            "ctrl": mods.ctrl,
-                            "alt": mods.alt,
-                            "shift": mods.shift,
-                            "logo": mods.logo,
-                            "caps": mods.caps_lock,
-                            "num": mods.num_lock,
-                            "altgr": mods.iso_level3_shift,
-                        },
-                    });
-                    if js_input_handled(js, ev, capture, grab) {
+                InputEvent::Keyboard { event, .. } => {
+                    // winitのscancodeはevdev値、smithayが+8してXKBコードになる。
+                    // よってここではXKBコード (= evdev + 8) で比較する。
+                    // 実測: T=28, J=44, K=45, Q=24, Enter=36, R=27, Esc=9
+                    const KEY_ESC: u32 = 9;
+                    let code = event.key_code().raw();
+                    let is_press = event.state() == KeyState::Pressed;
+                    // ネスト時は親コンポジタがSuper系を横取りするため、
+                    // Super または Ctrl+Alt のどちらでも発火する。
+                    // (niriデフォルトはCtrl+Alt+T/Q/J/K/Enterを使っていない)
+                    let mods = state
+                        .seat
+                        .get_keyboard()
+                        .map(|kb| kb.modifier_state())
+                        .unwrap_or_default();
+                    let hotkey_mod = mods.logo || (mods.ctrl && mods.alt);
+                    let held = KeyMods {
+                        logo: mods.logo,
+                        ctrl: mods.ctrl,
+                        alt: mods.alt,
+                        shift: mods.shift,
+                        caps: mods.caps_lock,
+                        num: mods.num_lock,
+                        altgr: mods.iso_level3_shift,
+                    };
+                    // ホットキーの解放: 長押し状態を解除しクライアントへは流さない
+                    if !is_press && state.held_hotkey.as_ref().map(|h| h.code) == Some(code) {
+                        state.held_hotkey = None;
                         return;
                     }
-                }
-                // Super+? / Ctrl+Alt+? はクライアントに転送せずコンポジタが横取りする
-                if hotkey_mod && is_press {
-                    // 長押し中の再イベント (winit repeat等) はタイマー側で処理済み
-                    if state.held_hotkey.as_ref().map(|h| h.code) == Some(code) {
-                        return;
-                    }
-                    // 解決できたアクションのみ実行 (未割当はクライアントへ転送)
-                    if let Some((action, repeat)) = resolve_hotkey(state, code, &held) {
-                        tracing::debug!("hotkey: code={code}");
-                        run_key_action(state, &action);
-                        let repeat = repeat && action.is_repeatable();
-                        // 長押しrepeatのため保持 (repeat指定かつrepeatableのみ再実行)
-                        state.held_hotkey = Some(HeldHotkey {
-                            code,
-                            action,
-                            repeat,
-                            next: std::time::Instant::now() + HOTKEY_REPEAT_DELAY,
-                        });
-                        return;
-                    }
-                }
-                let serial = SERIAL_COUNTER.next_serial();
-                let time = Event::time(&event) as u32;
-                if let Some(keyboard) = state.seat.get_keyboard() {
-                    let _ = keyboard.input::<(), _>(
-                        state,
-                        event.key_code(),
-                        event.state(),
-                        serial,
-                        time,
-                        |_, _, _| FilterResult::Forward,
+                    let (capture, grab) = (
+                        state.input_capture.keyboard,
+                        state.input_capture.grab_keyboard,
                     );
-                }
-                // 終了は Super+Esc / Ctrl+Alt+Esc のみ (単押しEscはクライアントに転送)。
-                // 単押しで落とすと編集中のvim等が巻き添えになるため。
-                if event.state() == KeyState::Pressed
-                    && event.key_code().raw() == KEY_ESC
-                    && hotkey_mod
-                {
-                    tracing::info!("quit hotkey (Esc + modifier), shutting down");
-                    state.running.store(false, Ordering::SeqCst);
-                    return;
-                }
-            }
-            InputEvent::PointerMotionAbsolute { event, .. } => {
-                let serial = SERIAL_COUNTER.next_serial();
-                let time = Event::time(&event) as u32;
-                // winitのグローバル座標をそのままlogical座標として扱う (scale=1想定)
-                let location = Point::<f64, Logical>::from((event.x(), event.y()));
-                // relative-pointer用に移動量を算出 (更新前の位置との差)
-                let delta = location - state.pointer_pos;
-                state.pointer_pos = location;
-                let (capture, grab) = (
-                    state.input_capture.pointer,
-                    state.input_capture.grab_pointer,
-                );
-                if capture || grab {
-                    let ev = serde_json::json!({
-                        "type": "pointer-motion",
-                        "x": location.x,
-                        "y": location.y,
-                        "dx": delta.x,
-                        "dy": delta.y,
-                        "hit": hit_json(state, location.x, location.y),
-                    });
-                    if js_input_handled(js, ev, capture, grab) {
-                        return;
+                    if capture || grab {
+                        let ev = serde_json::json!({
+                            "type": "key",
+                            "code": code,
+                            "pressed": is_press,
+                            "mods": {
+                                "ctrl": mods.ctrl,
+                                "alt": mods.alt,
+                                "shift": mods.shift,
+                                "logo": mods.logo,
+                                "caps": mods.caps_lock,
+                                "num": mods.num_lock,
+                                "altgr": mods.iso_level3_shift,
+                            },
+                        });
+                        if js_input_handled(js, ev, capture, grab) {
+                            return;
+                        }
+                    }
+                    // Super+? / Ctrl+Alt+? はクライアントに転送せずコンポジタが横取りする
+                    if hotkey_mod && is_press {
+                        // 長押し中の再イベント (winit repeat等) はタイマー側で処理済み
+                        if state.held_hotkey.as_ref().map(|h| h.code) == Some(code) {
+                            return;
+                        }
+                        // 解決できたアクションのみ実行 (未割当はクライアントへ転送)
+                        if let Some((action, repeat)) = resolve_hotkey(state, code, &held) {
+                            tracing::debug!("hotkey: code={code}");
+                            run_key_action(state, &action);
+                            let repeat = repeat && action.is_repeatable();
+                            // 長押しrepeatのため保持 (repeat指定かつrepeatableのみ再実行)
+                            state.held_hotkey = Some(HeldHotkey {
+                                code,
+                                action,
+                                repeat,
+                                next: std::time::Instant::now() + HOTKEY_REPEAT_DELAY,
+                            });
+                            return;
+                        }
+                    }
+                    let serial = SERIAL_COUNTER.next_serial();
+                    let time = Event::time(&event) as u32;
+                    if let Some(keyboard) = state.seat.get_keyboard() {
+                        let _ = keyboard.input::<(), _>(
+                            state,
+                            event.key_code(),
+                            event.state(),
+                            serial,
+                            time,
+                            |_, _, _| FilterResult::Forward,
+                        );
+                    }
+                    // 終了は Super+Esc / Ctrl+Alt+Esc のみ (単押しEscはクライアントに転送)。
+                    // 単押しで落とすと編集中のvim等が巻き添えになるため。
+                    if event.state() == KeyState::Pressed
+                        && event.key_code().raw() == KEY_ESC
+                        && hotkey_mod
+                    {
+                        tracing::info!("quit hotkey (Esc + modifier), shutting down");
+                        state.running.store(false, Ordering::SeqCst);
                     }
                 }
-                // タイルスナップ移動中: 窓をポインタに追従させ、クライアントには流さない
-                if let Some(d) = state.drag.as_mut() {
-                    let nx = (location.x - d.grab.0).round() as i32;
-                    let ny = (location.y - d.grab.1).round() as i32;
-                    d.moved = true;
-                    let wid = d.wid;
-                    let win = d.window.clone();
-                    state.anim.remove(wid);
-                    state.space.map_element(win, Point::from((nx, ny)), false);
-                    state.redraw_dirty = true;
-                    let pointer = state.pointer.clone();
-                    pointer.frame(state);
-                    return;
-                }
-                // カーソル下のsurfaceにpointer enter/leaveを流す
-                // (closing中・光学ズーム時の逆スケールはpointer_targetが処理)
-                let target = pointer_target(state, location);
-                let focus = target.as_ref().map(|t| (t.surface.clone(), t.origin));
-                let motion_location = target.as_ref().map(|t| t.location).unwrap_or(location);
-                let pointer = state.pointer.clone();
-                pointer.motion(
-                    state,
-                    focus.clone(),
-                    &smithay::input::pointer::MotionEvent {
-                        location: motion_location,
-                        serial,
-                        time,
-                    },
-                );
-                // relative-pointer利用クライアント (ゲーム等) に移動量を流す
-                pointer.relative_motion(
-                    state,
-                    focus,
-                    &RelativeMotionEvent {
-                        delta,
-                        delta_unaccel: delta,
-                        utime: state.clock.now().as_micros(),
-                    },
-                );
-                pointer.frame(state);
-            }
-            InputEvent::PointerButton { event, .. } => {
-                let serial = SERIAL_COUNTER.next_serial();
-                let time = Event::time(&event) as u32;
-                let pressed = event.state() == ButtonState::Pressed;
-                let mods = state
-                    .seat
-                    .get_keyboard()
-                    .map(|kb| kb.modifier_state())
-                    .unwrap_or_default();
-                // ドラッグ終了: 落とした位置をJSへ通知しスナップさせる
-                if !pressed {
-                    if let Some(d) = state.drag.take() {
-                        if d.moved {
-                            let pos = state.pointer_pos;
-                            js::emit_window_drag_drop(d.wid, pos.x, pos.y);
+                InputEvent::PointerMotionAbsolute { event, .. } => {
+                    let serial = SERIAL_COUNTER.next_serial();
+                    let time = Event::time(&event) as u32;
+                    // winitのグローバル座標をそのままlogical座標として扱う (scale=1想定)
+                    let location = Point::<f64, Logical>::from((event.x(), event.y()));
+                    // relative-pointer用に移動量を算出 (更新前の位置との差)
+                    let delta = location - state.pointer_pos;
+                    state.pointer_pos = location;
+                    let (capture, grab) = (
+                        state.input_capture.pointer,
+                        state.input_capture.grab_pointer,
+                    );
+                    if capture || grab {
+                        let ev = serde_json::json!({
+                            "type": "pointer-motion",
+                            "x": location.x,
+                            "y": location.y,
+                            "dx": delta.x,
+                            "dy": delta.y,
+                            "hit": hit_json(state, location.x, location.y),
+                        });
+                        if js_input_handled(js, ev, capture, grab) {
+                            return;
                         }
+                    }
+                    // タイルスナップ移動中: 窓をポインタに追従させ、クライアントには流さない
+                    if let Some(d) = state.drag.as_mut() {
+                        let nx = (location.x - d.grab.0).round() as i32;
+                        let ny = (location.y - d.grab.1).round() as i32;
+                        d.moved = true;
+                        let wid = d.wid;
+                        let win = d.window.clone();
+                        state.anim.remove(wid);
+                        state.space.map_element(win, Point::from((nx, ny)), false);
                         state.redraw_dirty = true;
                         let pointer = state.pointer.clone();
                         pointer.frame(state);
                         return;
                     }
-                }
-                let pos = state.pointer_pos;
-                let (capture, grab) = (
-                    state.input_capture.pointer,
-                    state.input_capture.grab_pointer,
-                );
-                if capture || grab {
-                    let ev = serde_json::json!({
-                        "type": "pointer-button",
-                        "button": event.button_code(),
-                        "pressed": pressed,
-                        "x": pos.x,
-                        "y": pos.y,
-                        "mods": {
-                            "ctrl": mods.ctrl,
-                            "alt": mods.alt,
-                            "shift": mods.shift,
-                            "logo": mods.logo,
-                            "caps": mods.caps_lock,
-                            "num": mods.num_lock,
-                            "altgr": mods.iso_level3_shift,
+                    // カーソル下のsurfaceにpointer enter/leaveを流す
+                    // (closing中・光学ズーム時の逆スケールはpointer_targetが処理)
+                    let target = pointer_target(state, location);
+                    let focus = target.as_ref().map(|t| (t.surface.clone(), t.origin));
+                    let motion_location = target.as_ref().map(|t| t.location).unwrap_or(location);
+                    let pointer = state.pointer.clone();
+                    pointer.motion(
+                        state,
+                        focus.clone(),
+                        &smithay::input::pointer::MotionEvent {
+                            location: motion_location,
+                            serial,
+                            time,
                         },
-                        "hit": hit_json(state, pos.x, pos.y),
-                    });
-                    if js_input_handled(js, ev, capture, grab) {
-                        return;
-                    }
+                    );
+                    // relative-pointer利用クライアント (ゲーム等) に移動量を流す
+                    pointer.relative_motion(
+                        state,
+                        focus,
+                        &RelativeMotionEvent {
+                            delta,
+                            delta_unaccel: delta,
+                            utime: state.clock.now().as_micros(),
+                        },
+                    );
+                    pointer.frame(state);
                 }
-                // ドラッグ開始: ポリシー指定のボタン+修飾キーが窓の上。
-                // クライアントには流さない。
-                let drag_mods = KeyMods {
-                    logo: mods.logo,
-                    ctrl: mods.ctrl,
-                    alt: mods.alt,
-                    shift: mods.shift,
-                    ..Default::default()
-                };
-                if pressed
-                    && state
-                        .input_policy
-                        .is_drag_start(&drag_mods, event.button_code())
-                {
-                    let pos = state.pointer_pos;
-                    if let Some(t) = pointer_target(state, pos) {
-                        if let Some(wid) = state.window_ids.get(&t.surface).copied() {
-                            let origin = state
-                                .space
-                                .element_location(&t.window)
-                                .map(|l| (l.x, l.y))
-                                .unwrap_or((0, 0));
-                            let PointerTarget { window, surface, .. } = t;
-                            state.drag = Some(DragMove {
-                                wid,
-                                window,
-                                surface,
-                                grab: (pos.x - origin.0 as f64, pos.y - origin.1 as f64),
-                                moved: false,
-                            });
+                InputEvent::PointerButton { event, .. } => {
+                    let serial = SERIAL_COUNTER.next_serial();
+                    let time = Event::time(&event) as u32;
+                    let pressed = event.state() == ButtonState::Pressed;
+                    let mods = state
+                        .seat
+                        .get_keyboard()
+                        .map(|kb| kb.modifier_state())
+                        .unwrap_or_default();
+                    // ドラッグ終了: 落とした位置をJSへ通知しスナップさせる
+                    if !pressed {
+                        if let Some(d) = state.drag.take() {
+                            if d.moved {
+                                let pos = state.pointer_pos;
+                                js::emit_window_drag_drop(d.wid, pos.x, pos.y);
+                            }
                             state.redraw_dirty = true;
                             let pointer = state.pointer.clone();
                             pointer.frame(state);
                             return;
                         }
                     }
-                }
-                // press時に click-to-focus: activate + 最前面化 + キーボードフォーカス。
-                // ただし名前付きMarks上はそちらを優先し、窓操作もポインタ転送もしない。
-                if pressed {
                     let pos = state.pointer_pos;
-                    let mark_hit = state
-                        .marks
-                        .iter()
-                        .rev()
-                        .filter(|m| {
-                            pos.x >= m.x as f64
-                                && pos.x < (m.x + m.w) as f64
-                                && pos.y >= m.y as f64
-                                && pos.y < (m.y + m.h) as f64
-                        })
-                        .find_map(|m| m.name.clone());
-                    if let Some(name) = mark_hit {
-                        js::emit_mark(&name);
-                        let pointer = state.pointer.clone();
-                        pointer.frame(state);
-                        return;
+                    let (capture, grab) = (
+                        state.input_capture.pointer,
+                        state.input_capture.grab_pointer,
+                    );
+                    if capture || grab {
+                        let ev = serde_json::json!({
+                            "type": "pointer-button",
+                            "button": event.button_code(),
+                            "pressed": pressed,
+                            "x": pos.x,
+                            "y": pos.y,
+                            "mods": {
+                                "ctrl": mods.ctrl,
+                                "alt": mods.alt,
+                                "shift": mods.shift,
+                                "logo": mods.logo,
+                                "caps": mods.caps_lock,
+                                "num": mods.num_lock,
+                                "altgr": mods.iso_level3_shift,
+                            },
+                            "hit": hit_json(state, pos.x, pos.y),
+                        });
+                        if js_input_handled(js, ev, capture, grab) {
+                            return;
+                        }
                     }
-                    let clicked = pointer_target(state, pos).map(|t| t.window);
-                    let policy = state.input_policy;
-                    match clicked {
-                        Some(window) => {
-                            if policy.click_to_focus {
-                                activate_window(state, &window);
-                                let surface =
-                                    window.toplevel().map(|t| t.wl_surface().clone());
-                                set_keyboard_focus(state, surface);
-                            } else if policy.raise_on_click {
-                                // フォーカスは移さず最前面化だけ行う
-                                state.space.raise_element(&window, true);
+                    // ドラッグ開始: ポリシー指定のボタン+修飾キーが窓の上。
+                    // クライアントには流さない。
+                    let drag_mods = KeyMods {
+                        logo: mods.logo,
+                        ctrl: mods.ctrl,
+                        alt: mods.alt,
+                        shift: mods.shift,
+                        ..Default::default()
+                    };
+                    if pressed
+                        && state
+                            .input_policy
+                            .is_drag_start(&drag_mods, event.button_code())
+                    {
+                        let pos = state.pointer_pos;
+                        if let Some(t) = pointer_target(state, pos) {
+                            if let Some(wid) = state.window_ids.get(&t.surface).copied() {
+                                let origin = state
+                                    .space
+                                    .element_location(&t.window)
+                                    .map(|l| (l.x, l.y))
+                                    .unwrap_or((0, 0));
+                                let PointerTarget {
+                                    window, surface, ..
+                                } = t;
+                                state.drag = Some(DragMove {
+                                    wid,
+                                    window,
+                                    surface,
+                                    grab: (pos.x - origin.0 as f64, pos.y - origin.1 as f64),
+                                    moved: false,
+                                });
                                 state.redraw_dirty = true;
-                            }
-                        }
-                        None => {
-                            if policy.blur_on_background_click {
-                                // 背景クリック: 全窓を非アクティブ化しフォーカスを外す
-                                deactivate_all(state);
+                                let pointer = state.pointer.clone();
+                                pointer.frame(state);
+                                return;
                             }
                         }
                     }
-                }
-                let pointer = state.pointer.clone();
-                pointer.button(
-                    state,
-                    &smithay::input::pointer::ButtonEvent {
-                        button: event.button_code(),
-                        state: event.state(),
-                        serial,
-                        time,
-                    },
-                );
-                pointer.frame(state);
-            }
-            InputEvent::PointerAxis { event, .. } => {
-                let time = Event::time(&event) as u32;
-                let source = event.source();
-                // マウスホイールはLineDelta (v120)、タッチパッドはPixelDelta (amount)。
-                // v120しか無い場合は1ノッチ=15px相当として値を補完する。
-                let h = event
-                    .amount(Axis::Horizontal)
-                    .or_else(|| event.amount_v120(Axis::Horizontal).map(|v| v * 15.0 / 120.0))
-                    .unwrap_or(0.0);
-                let v = event
-                    .amount(Axis::Vertical)
-                    .or_else(|| event.amount_v120(Axis::Vertical).map(|v| v * 15.0 / 120.0))
-                    .unwrap_or(0.0);
-                let (capture, grab) = (
-                    state.input_capture.axis,
-                    state.input_capture.grab_pointer,
-                );
-                if capture || grab {
-                    let pos = state.pointer_pos;
-                    let ev = serde_json::json!({
-                        "type": "pointer-axis",
-                        "dx": h,
-                        "dy": v,
-                        "source": format!("{source:?}"),
-                        "x": pos.x,
-                        "y": pos.y,
-                        "hit": hit_json(state, pos.x, pos.y),
-                    });
-                    if js_input_handled(js, ev, capture, grab) {
-                        return;
-                    }
-                }
-                // Ctrl+Alt+スクロール = ズーム (Ctrl+Alt+-/+ と同等)。
-                // クライアントへは流さない。ホイールはv120(1ノッチ=120)、
-                // タッチパッドは連続量なので閾値で1段ずつに丸める。
-                let mods = state
-                    .seat
-                    .get_keyboard()
-                    .map(|kb| kb.modifier_state())
-                    .unwrap_or_default();
-                if mods.ctrl && mods.alt {
-                    let steps = zoom_scroll_steps(
-                        event.amount_v120(Axis::Vertical),
-                        v,
-                        &mut state.zoom_scroll_accum,
-                    );
-                    if steps != 0 {
-                        let name = if steps > 0 { "zoom-out" } else { "zoom-in" };
-                        for _ in 0..steps.unsigned_abs() {
-                            js::emit_key(name);
+                    // press時に click-to-focus: activate + 最前面化 + キーボードフォーカス。
+                    // ただし名前付きMarks上はそちらを優先し、窓操作もポインタ転送もしない。
+                    if pressed {
+                        let pos = state.pointer_pos;
+                        let mark_hit = state
+                            .marks
+                            .iter()
+                            .rev()
+                            .filter(|m| {
+                                pos.x >= m.x as f64
+                                    && pos.x < (m.x + m.w) as f64
+                                    && pos.y >= m.y as f64
+                                    && pos.y < (m.y + m.h) as f64
+                            })
+                            .find_map(|m| m.name.clone());
+                        if let Some(name) = mark_hit {
+                            js::emit_mark(&name);
+                            let pointer = state.pointer.clone();
+                            pointer.frame(state);
+                            return;
                         }
-                        let pointer = state.pointer.clone();
-                        pointer.frame(state);
-                        return;
+                        let clicked = pointer_target(state, pos).map(|t| t.window);
+                        let policy = state.input_policy;
+                        match clicked {
+                            Some(window) => {
+                                if policy.click_to_focus {
+                                    activate_window(state, &window);
+                                    let surface = window.toplevel().map(|t| t.wl_surface().clone());
+                                    set_keyboard_focus(state, surface);
+                                } else if policy.raise_on_click {
+                                    // フォーカスは移さず最前面化だけ行う
+                                    state.space.raise_element(&window, true);
+                                    state.redraw_dirty = true;
+                                }
+                            }
+                            None => {
+                                if policy.blur_on_background_click {
+                                    // 背景クリック: 全窓を非アクティブ化しフォーカスを外す
+                                    deactivate_all(state);
+                                }
+                            }
+                        }
                     }
-                }
-                let mut frame = AxisFrame::new(time)
-                    .source(source)
-                    .relative_direction(
-                        Axis::Horizontal,
-                        event.relative_direction(Axis::Horizontal),
-                    )
-                    .relative_direction(
-                        Axis::Vertical,
-                        event.relative_direction(Axis::Vertical),
+                    let pointer = state.pointer.clone();
+                    pointer.button(
+                        state,
+                        &smithay::input::pointer::ButtonEvent {
+                            button: event.button_code(),
+                            state: event.state(),
+                            serial,
+                            time,
+                        },
                     );
-                if h != 0.0 {
-                    frame = frame.value(Axis::Horizontal, h);
-                    if let Some(s) = event.amount_v120(Axis::Horizontal) {
-                        frame = frame.v120(Axis::Horizontal, s.round() as i32);
-                    }
+                    pointer.frame(state);
                 }
-                if v != 0.0 {
-                    frame = frame.value(Axis::Vertical, v);
-                    if let Some(s) = event.amount_v120(Axis::Vertical) {
-                        frame = frame.v120(Axis::Vertical, s.round() as i32);
+                InputEvent::PointerAxis { event, .. } => {
+                    let time = Event::time(&event) as u32;
+                    let source = event.source();
+                    // マウスホイールはLineDelta (v120)、タッチパッドはPixelDelta (amount)。
+                    // v120しか無い場合は1ノッチ=15px相当として値を補完する。
+                    let h = event
+                        .amount(Axis::Horizontal)
+                        .or_else(|| {
+                            event
+                                .amount_v120(Axis::Horizontal)
+                                .map(|v| v * 15.0 / 120.0)
+                        })
+                        .unwrap_or(0.0);
+                    let v = event
+                        .amount(Axis::Vertical)
+                        .or_else(|| event.amount_v120(Axis::Vertical).map(|v| v * 15.0 / 120.0))
+                        .unwrap_or(0.0);
+                    let (capture, grab) =
+                        (state.input_capture.axis, state.input_capture.grab_pointer);
+                    if capture || grab {
+                        let pos = state.pointer_pos;
+                        let ev = serde_json::json!({
+                            "type": "pointer-axis",
+                            "dx": h,
+                            "dy": v,
+                            "source": format!("{source:?}"),
+                            "x": pos.x,
+                            "y": pos.y,
+                            "hit": hit_json(state, pos.x, pos.y),
+                        });
+                        if js_input_handled(js, ev, capture, grab) {
+                            return;
+                        }
                     }
+                    // Ctrl+Alt+スクロール = ズーム (Ctrl+Alt+-/+ と同等)。
+                    // クライアントへは流さない。ホイールはv120(1ノッチ=120)、
+                    // タッチパッドは連続量なので閾値で1段ずつに丸める。
+                    let mods = state
+                        .seat
+                        .get_keyboard()
+                        .map(|kb| kb.modifier_state())
+                        .unwrap_or_default();
+                    if mods.ctrl && mods.alt {
+                        let steps = zoom_scroll_steps(
+                            event.amount_v120(Axis::Vertical),
+                            v,
+                            &mut state.zoom_scroll_accum,
+                        );
+                        if steps != 0 {
+                            let name = if steps > 0 { "zoom-out" } else { "zoom-in" };
+                            for _ in 0..steps.unsigned_abs() {
+                                js::emit_key(name);
+                            }
+                            let pointer = state.pointer.clone();
+                            pointer.frame(state);
+                            return;
+                        }
+                    }
+                    let mut frame = AxisFrame::new(time)
+                        .source(source)
+                        .relative_direction(
+                            Axis::Horizontal,
+                            event.relative_direction(Axis::Horizontal),
+                        )
+                        .relative_direction(
+                            Axis::Vertical,
+                            event.relative_direction(Axis::Vertical),
+                        );
+                    if h != 0.0 {
+                        frame = frame.value(Axis::Horizontal, h);
+                        if let Some(s) = event.amount_v120(Axis::Horizontal) {
+                            frame = frame.v120(Axis::Horizontal, s.round() as i32);
+                        }
+                    }
+                    if v != 0.0 {
+                        frame = frame.value(Axis::Vertical, v);
+                        if let Some(s) = event.amount_v120(Axis::Vertical) {
+                            frame = frame.v120(Axis::Vertical, s.round() as i32);
+                        }
+                    }
+                    let pointer = state.pointer.clone();
+                    pointer.axis(state, frame);
+                    pointer.frame(state);
                 }
-                let pointer = state.pointer.clone();
-                pointer.axis(state, frame);
-                pointer.frame(state);
-            }
-            _ => {}
+                _ => {}
             }
         }
         _ => {}
@@ -3296,8 +3335,7 @@ fn render(
                         .map(|attrs| attrs.lock().unwrap_or_else(|e| e.into_inner()).hotspot)
                 })
                 .unwrap_or_else(|| (0, 0).into());
-                let pos =
-                    (state.pointer_pos - hotspot.to_f64()).to_physical_precise_round(scale);
+                let pos = (state.pointer_pos - hotspot.to_f64()).to_physical_precise_round(scale);
                 cursor_draw = Some(CursorDraw::ClientSurface(surface, pos));
             }
             CursorImageStatus::Named(icon) => {
@@ -3345,8 +3383,7 @@ fn render(
             size.h.hash(&mut h);
             h.finish()
         };
-        if state.overlay_dirty || state.overlay_tex.is_none() || hash != state.overlay_html_hash
-        {
+        if state.overlay_dirty || state.overlay_tex.is_none() || hash != state.overlay_html_hash {
             match state.webui.render(&html, size.w as u32, size.h as u32) {
                 Ok(pixmap) => {
                     new_overlay = Some(pixmap);
@@ -3410,10 +3447,12 @@ fn render(
                 match m.radius.filter(|r| *r > 0) {
                     // High: サイズが変化している間だけ補間サイズで角丸を生成する
                     // (平行移動はサイズ不変なので通常キャッシュを等倍描画)。
-                    Some(r) if high_marks && (mw, mh) != (m.w, m.h) => {
-                        state.effects.ensure_anim_round_fill(renderer, mw, mh, r, color)
-                    }
-                    Some(r) => state.effects.ensure_round_fill(renderer, m.w, m.h, r, color),
+                    Some(r) if high_marks && (mw, mh) != (m.w, m.h) => state
+                        .effects
+                        .ensure_anim_round_fill(renderer, mw, mh, r, color),
+                    Some(r) => state
+                        .effects
+                        .ensure_round_fill(renderer, m.w, m.h, r, color),
                     None => state.effects.ensure_fill(renderer, color),
                 }
             }
@@ -3424,8 +3463,7 @@ fn render(
                 continue;
             };
             // 補間中は補間矩形で位置・サイズを描く (カメラ移動のアニメ)
-            let (mx, my, mw, mh) =
-                mark_rect.get(&i).copied().unwrap_or((m.x, m.y, m.w, m.h));
+            let (mx, my, mw, mh) = mark_rect.get(&i).copied().unwrap_or((m.x, m.y, m.w, m.h));
             // radius指定時は窓と同じ角丸形状で塗る (タイルとウィンドウの形を一致させる)。
             // High はサイズ変化中だけ補間サイズのテクスチャを等倍で描く (滲みなし)。
             let buf = match m.radius.filter(|r| *r > 0) {
@@ -3494,10 +3532,7 @@ fn render(
                 .as_ref()
                 .and_then(|s| state.window_sizes.get(s).copied())
                 .unwrap_or((gw.max(1), gh.max(1)));
-            let (fx, fy) = (
-                gw as f64 / bw.max(1) as f64,
-                gh as f64 / bh.max(1) as f64,
-            );
+            let (fx, fy) = (gw as f64 / bw.max(1) as f64, gh as f64 / bh.max(1) as f64);
             let scaled = (fx - 1.0).abs() > 0.001 || (fy - 1.0).abs() > 0.001;
             // シャドウ (窓の背後。色・ブラー・オフセットはJS設定可)
             if wcfg.effects.shadows_active() && gw > 0 && gh > 0 {
@@ -3537,8 +3572,13 @@ fn render(
             if wcfg.effects.dim_active() && !is_active && gw > 0 && gh > 0 {
                 // 角丸でクリップするため、1x1伸長ではなく窓と同形の黒塗りを使う
                 let cfg = wcfg.effects;
-                state.effects.ensure_round_fill(renderer, gw, gh, cfg.radius, (0, 0, 0));
-                if let Some(buf) = state.effects.round_fill_buffer(gw, gh, cfg.radius, (0, 0, 0)) {
+                state
+                    .effects
+                    .ensure_round_fill(renderer, gw, gh, cfg.radius, (0, 0, 0));
+                if let Some(buf) = state
+                    .effects
+                    .round_fill_buffer(gw, gh, cfg.radius, (0, 0, 0))
+                {
                     elements.push(NexusRenderElement::Cursor(
                         TextureRenderElement::from_texture_buffer(
                             phys.to_f64(),
@@ -3557,7 +3597,11 @@ fn render(
                     .as_ref()
                     .map(|s| {
                         let (t, a) = NexusState::surface_title_appid(s);
-                        if t.is_empty() { a } else { t }
+                        if t.is_empty() {
+                            a
+                        } else {
+                            t
+                        }
                     })
                     .unwrap_or_default();
                 let key = (gw, title.clone());
@@ -3644,7 +3688,9 @@ fn render(
 
         // カーソルは別配列に集める。オーバーレイ・方眼・Marksより後 (最前面) に
         // 描画し、何にも隠れないようにする。
-        let mut cursor_elements: Vec<NexusRenderElement> = Vec::new();
+        // IME候補ウィンドウは窓・オーバーレイの上、カーソルの下に描く。
+        let mut cursor_elements: Vec<NexusRenderElement> =
+            ime::render_popups(state, renderer, scale);
         match &cursor_draw {
             Some(CursorDraw::ClientSurface(surface, pos)) => {
                 cursor_elements.extend(
@@ -3657,7 +3703,9 @@ fn render(
             Some(CursorDraw::Named(icon, pos)) => {
                 let scale_u32 = output.current_scale().integer_scale().max(1) as u32;
                 if let Some((buffer, hotspot)) =
-                    state.cursor_theme.get_or_load(renderer, icon.name(), scale_u32)
+                    state
+                        .cursor_theme
+                        .get_or_load(renderer, icon.name(), scale_u32)
                 {
                     let pos = *pos - hotspot;
                     cursor_elements.push(NexusRenderElement::Cursor(
@@ -3694,8 +3742,7 @@ fn render(
         // 内蔵HTMLオーバーレイのテクスチャ化 (frame生成前にimportを済ませる)
         if let Some(pixmap) = new_overlay {
             let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
-            match renderer.import_memory(pixmap.data(), Fourcc::Abgr8888, (pw, ph).into(), false)
-            {
+            match renderer.import_memory(pixmap.data(), Fourcc::Abgr8888, (pw, ph).into(), false) {
                 Ok(tex) => {
                     state.overlay_tex = Some(tex);
                     state.overlay_tex_size = (pw, ph);
@@ -3710,8 +3757,7 @@ fn render(
             if let Some(((r, g, b), bw)) = m.border {
                 let base_radius = m.radius.unwrap_or(8);
                 // 補間中は補間矩形で縁も位置・サイズを合わせる (タイル基盤のアニメ)
-                let (mx, my, mw, mh) =
-                    mark_rect.get(&i).copied().unwrap_or((m.x, m.y, m.w, m.h));
+                let (mx, my, mw, mh) = mark_rect.get(&i).copied().unwrap_or((m.x, m.y, m.w, m.h));
                 let (mw, mh) = (mw.max(bw * 2 + 2), mh.max(bw * 2 + 2));
                 // Medium: 塗りは目標サイズのテクスチャを縮尺描画するため、縁の角丸も
                 // 同じ比率でスケールさせて角を一致させる。Highは等倍描画なので固定。
@@ -3903,7 +3949,7 @@ fn render(
         // 以降のswapをBAD_SURFACEにする (radeonsi+Mesaで確認)。
         // anvilのwinitバックエンドもwait()していない。
     } // renderer / framebuffer の借用をここで終わらせる
-    // anvil同様に全画面damage付きでsubmitする (submit(None)との差異切り分け)
+      // anvil同様に全画面damage付きでsubmitする (submit(None)との差異切り分け)
     let full_damage = [Rectangle::from_size(size)];
     match backend.submit(Some(&full_damage)) {
         Ok(()) => {}
@@ -3947,7 +3993,13 @@ fn render(
             }
         }
         for feedback in feeds {
-            feedback.presented(output, time, refresh, state.presentation_seq, wp_presentation_feedback::Kind::Vsync);
+            feedback.presented(
+                output,
+                time,
+                refresh,
+                state.presentation_seq,
+                wp_presentation_feedback::Kind::Vsync,
+            );
         }
     }
     state.presentation_seq += 1;
@@ -3984,9 +4036,9 @@ fn main() -> anyhow::Result<()> {
     // フルスクリーンを要求する。親が受諾すれば実画面大で起動する。
     // `NEXUS_NO_FULLSCREEN=1` で無効化 (ウィンドウのまま起動)。
     if std::env::var_os("NEXUS_NO_FULLSCREEN").is_none() {
-        backend.window().set_fullscreen(Some(
-            ::winit::window::Fullscreen::Borderless(None),
-        ));
+        backend
+            .window()
+            .set_fullscreen(Some(::winit::window::Fullscreen::Borderless(None)));
         tracing::info!("winit fullscreen requested (borderless)");
     }
     tracing::info!("winit size: {:?}", backend.window_size());
@@ -4026,10 +4078,9 @@ fn main() -> anyhow::Result<()> {
         Ok(_) => tracing::info!("EGL hardware-acceleration enabled (bind_wl_display)"),
         Err(e) => tracing::warn!("bind_wl_display failed, GPU clients may not work: {e:?}"),
     }
-    let dmabuf_global = state.dmabuf_state.create_global::<NexusState>(
-        &display_handle,
-        backend.renderer().dmabuf_formats(),
-    );
+    let dmabuf_global = state
+        .dmabuf_state
+        .create_global::<NexusState>(&display_handle, backend.renderer().dmabuf_formats());
     tracing::info!("zwp_linux_dmabuf_v1 advertised");
     state.dmabuf_global = Some(dmabuf_global);
 
@@ -4058,10 +4109,9 @@ fn main() -> anyhow::Result<()> {
             match webui.render(&custom, size.w as u32, size.h as u32) {
                 Ok(pixmap) => match pixmap.encode_png() {
                     Ok(png) => match std::fs::write("/tmp/nexus-ui-test-custom.png", &png) {
-                        Ok(()) => tracing::info!(
-                            "UI test custom PNG written ({} bytes)",
-                            png.len()
-                        ),
+                        Ok(()) => {
+                            tracing::info!("UI test custom PNG written ({} bytes)", png.len())
+                        }
                         Err(e) => tracing::warn!("UI test custom PNG write failed: {e}"),
                     },
                     Err(e) => tracing::warn!("UI test custom PNG encode failed: {e:?}"),
@@ -4099,8 +4149,7 @@ fn main() -> anyhow::Result<()> {
     bridge::start();
 
     let mut consecutive_render_errors: u32 = 0;
-    let mut last_render_error_log =
-        std::time::Instant::now() - Duration::from_secs(10);
+    let mut last_render_error_log = std::time::Instant::now() - Duration::from_secs(10);
     // 連続失敗が続く間は描画リトライを間引く (EGLスパム防止)
     let mut render_suspended_until = std::time::Instant::now();
     // アイドル検出用: 変化がなければスリープを延ばしてCPUを休める
@@ -4174,10 +4223,7 @@ fn main() -> anyhow::Result<()> {
                             state.overlay_custom = None;
                             tracing::info!("overlay source: built-in default");
                         } else {
-                            tracing::info!(
-                                "overlay source: custom HTML ({} bytes)",
-                                html.len()
-                            );
+                            tracing::info!("overlay source: custom HTML ({} bytes)", html.len());
                             state.overlay_custom = Some(html);
                         }
                         state.overlay_dirty = true;
@@ -4202,7 +4248,12 @@ fn main() -> anyhow::Result<()> {
                                 m.name.as_ref().map(|n| {
                                     (
                                         n.clone(),
-                                        anim::Rect { x: m.x, y: m.y, w: m.w, h: m.h },
+                                        anim::Rect {
+                                            x: m.x,
+                                            y: m.y,
+                                            w: m.w,
+                                            h: m.h,
+                                        },
                                     )
                                 })
                             })
@@ -4216,7 +4267,8 @@ fn main() -> anyhow::Result<()> {
                         state.marks = new_marks;
                         update_hit_scene(&state);
                         js::set_marks_snapshot(
-                            serde_json::to_string(&state.marks_debug()).unwrap_or_else(|_| "[]".into()),
+                            serde_json::to_string(&state.marks_debug())
+                                .unwrap_or_else(|_| "[]".into()),
                         );
                         tracing::info!("marks registered: {}", state.marks.len());
                         state.redraw_dirty = true;
@@ -4235,6 +4287,9 @@ fn main() -> anyhow::Result<()> {
 
         // Phase 2.3: per-windowスタイル (見た目) を変化時のみJSで解決する
         style_step(&mut state, &mut js);
+
+        // IME状態を /api/ime 用に公開する (候補ウィンドウ/グラブ/フォーカス)
+        js::set_ime_status(ime::status_json(&state).to_string());
 
         let Some(output) = active_output(&state) else {
             // 出力未確定: 次回dispatchで50ms待つ (sleepしない)
@@ -4285,8 +4340,7 @@ fn main() -> anyhow::Result<()> {
                     let _context_lost = matches!(e, RenderError::ContextLost(_));
                     if consecutive_render_errors >= 10 {
                         // 恒常的失敗とみなし、リトライを2秒間隔に間引く
-                        render_suspended_until =
-                            std::time::Instant::now() + Duration::from_secs(2);
+                        render_suspended_until = std::time::Instant::now() + Duration::from_secs(2);
                     } else {
                         // ドライバをビジーループさせないためのバックオフ
                         // (sleepせず次回描画を遅らせる)
@@ -4406,15 +4460,28 @@ mod keybind_tests {
         };
         // 要求modは全て一致、余分は許容
         assert!(mods_match(
-            &KeyMods { ctrl: true, ..KeyMods::default() },
+            &KeyMods {
+                ctrl: true,
+                ..KeyMods::default()
+            },
             &held
         ));
         assert!(mods_match(
-            &KeyMods { ctrl: true, caps: true, ..KeyMods::default() },
+            &KeyMods {
+                ctrl: true,
+                caps: true,
+                ..KeyMods::default()
+            },
             &held
         ));
         // NumLock未押下なら発火しない
-        assert!(!mods_match(&KeyMods { num: true, ..KeyMods::default() }, &held));
+        assert!(!mods_match(
+            &KeyMods {
+                num: true,
+                ..KeyMods::default()
+            },
+            &held
+        ));
     }
 
     #[test]
@@ -4443,10 +4510,7 @@ mod keybind_tests {
         use super::scale_rect_about;
         use smithay::utils::{Physical, Point, Rectangle, Size};
         let origin = Point::<i32, Physical>::from((100, 100));
-        let rect = Rectangle::<i32, Physical>::new(
-            Point::from((100, 100)),
-            Size::from((800, 600)),
-        );
+        let rect = Rectangle::<i32, Physical>::new(Point::from((100, 100)), Size::from((800, 600)));
         let half = scale_rect_about(origin, rect, 0.5, 0.5);
         assert_eq!(half.loc, Point::from((100, 100)));
         assert_eq!(half.size, Size::from((400, 300)));
@@ -4485,9 +4549,7 @@ mod keybind_tests {
 
     #[test]
     fn parse_mod_aliases() {
-        let v = parse_keybinds(
-            r#"[{"mods":["super","control"],"code":1,"action":"close"}]"#,
-        );
+        let v = parse_keybinds(r#"[{"mods":["super","control"],"code":1,"action":"close"}]"#);
         assert_eq!(v.len(), 1);
         assert!(v[0].mods.logo && v[0].mods.ctrl);
     }
@@ -4511,7 +4573,10 @@ mod keybind_tests {
         assert!(mods_match(&req2, &held(false, true, true, false)));
         assert!(!mods_match(&req2, &held(false, true, false, false)));
         // 空要求は常に発火
-        assert!(mods_match(&KeyMods::default(), &held(false, false, false, false)));
+        assert!(mods_match(
+            &KeyMods::default(),
+            &held(false, false, false, false)
+        ));
     }
 }
 
@@ -4550,7 +4615,10 @@ mod pointer_tests {
     #[test]
     fn identity_when_not_zoomed() {
         // canvas==display: 表示座標がそのままバッファ座標
-        assert_eq!(inverse_scaled(p(10.0, 20.0), (800, 600), (800, 600)), p(10.0, 20.0));
+        assert_eq!(
+            inverse_scaled(p(10.0, 20.0), (800, 600), (800, 600)),
+            p(10.0, 20.0)
+        );
     }
 
     #[test]

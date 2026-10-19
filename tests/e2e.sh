@@ -100,6 +100,22 @@ else
     echo "SKIP: wayland-info not installed"
 fi
 
+echo "== IME globals =="
+if command -v wayland-info >/dev/null 2>&1; then
+    ti=$(WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null | grep -c 'zwp_text_input_manager_v3')
+    im=$(WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null | grep -c 'zwp_input_method_manager_v2')
+    if [ "$ti" -ge 1 ]; then pass "zwp_text_input_manager_v3 advertised"; else fail "zwp_text_input_manager_v3 advertised"; fi
+    if [ "$im" -ge 1 ]; then pass "zwp_input_method_manager_v2 advertised"; else fail "zwp_input_method_manager_v2 advertised"; fi
+else
+    echo "SKIP: wayland-info not installed"
+fi
+ime=$(curl -sf --max-time 2 "$BASE/api/ime" 2>/dev/null)
+if echo "$ime" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("available") is True else 1)' 2>/dev/null; then
+    pass "api/ime available"
+else
+    fail "api/ime available ($ime)"
+fi
+
 echo "== spawn round-trip =="
 post \
     -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
@@ -151,7 +167,7 @@ ver=$(curl -sf --max-time 5 "$BASE/api/version" 2>/dev/null)
 api=$(echo "$ver" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("api",""))' 2>/dev/null)
 if [ "$api" = "1" ]; then pass "version (api=1)"; else fail "version ($ver)"; fi
 caps=$(curl -sf --max-time 5 "$BASE/api/capabilities" 2>/dev/null)
-for c in windows spawn apps theme stats animations effects keybinds keyboard drag style input-policy input hit-test; do
+for c in windows spawn apps theme stats animations effects keybinds keyboard drag style input-policy input hit-test ime; do
     if echo "$caps" | grep -q "\"$c\""; then pass "capability ($c)"; else fail "capability ($c)"; fi
 done
 outs=$(curl -sf --max-time 5 "$BASE/api/outputs" 2>/dev/null)

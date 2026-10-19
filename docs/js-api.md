@@ -487,6 +487,33 @@ if (mark) console.log("mark", mark);
 else if (window) console.log("window", window.id);
 ```
 
+## IME / 多言語入力 (text-input-v3 + input-method-v2)
+
+特定言語に依存しない。コンポジタは次の2つのグローバルを広告する:
+
+- `zwp_text_input_manager_v3` … アプリ側 (GTK/Qt/Electron等) の入力欄
+- `zwp_input_method_manager_v2` … IME側 (fcitx5 / ibus / uim 等)
+
+アプリとIMEの間の commit_string / preedit_string / delete_surrounding_text、
+キーボードグラブ、カーソル位置に応じた候補ウィンドウ再配置はコンポジタが
+自動で橋渡しする。日本語・中国語・韓国語・ベトナム語など、**使用するIMEが
+対応している言語ならそのまま入力できる** (コンポジタ側に言語別コードは無い)。
+
+候補ウィンドウ (input-method popup surface) は対応するウィンドウに追従して
+描画され、最前面 (カーソルの直下) に表示される。
+
+セットアップ例:
+
+```sh
+# fcitx5 を input-method-v2 で起動 (Wayland接続)
+fcitx5 --replace -d
+# 環境変数 (アプリ側が text-input-v3 を使う)
+export GTK_IM_MODULE=wayland QT_IM_MODULE=wayland XMODIFIERS=@im=fcitx
+```
+
+観測: `GET /api/ime` が `{available, protocols, keyboard_grabbed, popups,
+focused_window}` を返す。IMEが繋がると `keyboard_grabbed` や `popups` が変化する。
+
 ## 汎用フック (`__nexus_hook`)
 
 内部では `__nexus_on_<name>(...args)` を汎用に呼ぶ仕組み (`__nexus_hook`) を
@@ -520,6 +547,7 @@ Nexus.configure({ layout: { gap: 12, margin: 16 } });
 | GET | `/api/theme` | `Nexus.theme.get()` と同内容 |
 | GET | `/api/stats/cpu` | `{usage,total,idle}` |
 | GET | `/api/stats/memory` | `{totalKb,availKb}` |
+| GET | `/api/ime` | IME状態 `{available,protocols,keyboard_grabbed,popups,focused_window}` |
 | GET | `/events` | SSEで `window-opened/closed/updated` を生配信 |
 | GET | `/ui/<path>` | `./samples/` 以下の静的配信 |
 | POST | `/api/spawn` `{"cmd"}` | 起動 |

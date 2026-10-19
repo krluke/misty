@@ -66,9 +66,10 @@ impl Default for ZoomAnim {
 /// - `Low`: 補間しない (即時配置)
 /// - `Medium`: 目標サイズの角丸テクスチャを縮尺して描く (軽い。既定)
 /// - `High`: 補間サイズの角丸テクスチャを毎フレーム生成する (重いが滑らかで滲まない)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MarkQuality {
     Low,
+    #[default]
     Medium,
     High,
 }
@@ -89,12 +90,6 @@ impl MarkQuality {
             MarkQuality::Medium => "medium",
             MarkQuality::High => "high",
         }
-    }
-}
-
-impl Default for MarkQuality {
-    fn default() -> Self {
-        MarkQuality::Medium
     }
 }
 
@@ -563,7 +558,14 @@ mod tests {
         let mut cfg = AnimConfig::default();
         cfg.zoom.duration_ms = 200;
         let t0 = Instant::now();
-        let kind = m.start(7, (0, 0, 100, 100), (0, 0, 200, 400), false, &cfg.zoomed(), t0);
+        let kind = m.start(
+            7,
+            (0, 0, 100, 100),
+            (0, 0, 200, 400),
+            false,
+            &cfg.zoomed(),
+            t0,
+        );
         assert_eq!(kind, super::TransitionKind::Zoom);
         let mid = t0 + Duration::from_millis(100);
         let (_, _, w, h, _) = m.sample(7, mid).expect("active");
@@ -576,16 +578,32 @@ mod tests {
         let mut m = AnimManager::new();
         let mut cfg = AnimConfig::default();
         cfg.zoom.enabled = false;
-        m.start(7, (0, 0, 100, 100), (0, 0, 200, 200), false, &cfg.zoomed(), Instant::now());
+        m.start(
+            7,
+            (0, 0, 100, 100),
+            (0, 0, 200, 200),
+            false,
+            &cfg.zoomed(),
+            Instant::now(),
+        );
         assert_eq!(m.len(), 0);
     }
 
     #[test]
     fn disabled_registers_nothing() {
         let mut m = AnimManager::new();
-        let mut cfg = AnimConfig::default();
-        cfg.enabled = false;
-        m.start(1, (0, 0, 10, 10), (100, 100, 10, 10), true, &cfg, Instant::now());
+        let cfg = AnimConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        m.start(
+            1,
+            (0, 0, 10, 10),
+            (100, 100, 10, 10),
+            true,
+            &cfg,
+            Instant::now(),
+        );
         assert_eq!(m.len(), 0);
     }
 
@@ -601,8 +619,7 @@ mod tests {
         assert!(!eff.fade);
         assert_eq!(eff.slide, cfg.slide);
         // 空指定は全体設定のまま
-        let empty: super::TransitionSpec =
-            serde_json::from_str(r#"{"unknown":1}"#).expect("parse");
+        let empty: super::TransitionSpec = serde_json::from_str(r#"{"unknown":1}"#).expect("parse");
         let eff2 = cfg.with_override(&empty);
         assert_eq!(eff2.duration_ms, cfg.duration_ms);
     }
@@ -657,8 +674,24 @@ mod tests {
             th: 0.0,
         };
         let targets = [
-            ("a".into(), Rect { x: 200, y: 0, w: 10, h: 10 }),
-            ("b".into(), Rect { x: 400, y: 0, w: 10, h: 10 }),
+            (
+                "a".into(),
+                Rect {
+                    x: 200,
+                    y: 0,
+                    w: 10,
+                    h: 10,
+                },
+            ),
+            (
+                "b".into(),
+                Rect {
+                    x: 400,
+                    y: 0,
+                    w: 10,
+                    h: 10,
+                },
+            ),
         ];
         m.set(&targets, Some(a), &cfg, t0);
         assert!(m.has_active());
@@ -683,8 +716,10 @@ mod tests {
     fn rect_anim_disabled_is_instant() {
         use super::{Affine, AnimConfig, Rect, RectAnim};
         let mut m = RectAnim::new();
-        let mut cfg = AnimConfig::default();
-        cfg.slide = false;
+        let cfg = AnimConfig {
+            slide: false,
+            ..Default::default()
+        };
         let t0 = Instant::now();
         let a = Affine {
             sx: 1.0,
@@ -694,7 +729,20 @@ mod tests {
             tw: 0.0,
             th: 0.0,
         };
-        m.set(&[("a".into(), Rect { x: 100, y: 0, w: 10, h: 10 })], Some(a), &cfg, t0);
+        m.set(
+            &[(
+                "a".into(),
+                Rect {
+                    x: 100,
+                    y: 0,
+                    w: 10,
+                    h: 10,
+                },
+            )],
+            Some(a),
+            &cfg,
+            t0,
+        );
         assert!(!m.has_active());
     }
 }

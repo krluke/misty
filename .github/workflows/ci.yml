@@ -12,6 +12,12 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@main
       - uses: DeterminateSystems/magic-nix-cache-action@main
 
+      - name: fmt
+        run: nix develop --command cargo fmt --check
+
+      - name: clippy
+        run: nix develop --command cargo clippy --all-targets --locked -- -D warnings
+
       - name: cargo test
         run: nix develop --command cargo test --locked
 
