@@ -69,6 +69,12 @@
               pkgs.vulkan-loader
               pkgs.fontconfig
             ]}"
+            # libglvnd/mesa の EGL vendor と DRI ドライバの探索パスを明示する。
+            # NixOS では /run/opengl-driver があるため不要だが、非NixOS (CIの
+            # Ubuntu runner等) ではこれが無いと libEGL がベンダを発見できず
+            # EGL 初期化に失敗し、winit バックエンドが起動できない。
+            export __EGL_VENDOR_LIBRARY_DIRS="${pkgs.mesa}/share/glvnd/egl_vendor.d''${__EGL_VENDOR_LIBRARY_DIRS:+:$__EGL_VENDOR_LIBRARY_DIRS}"
+            export LIBGL_DRIVERS_PATH="${pkgs.mesa}/lib/dri''${LIBGL_DRIVERS_PATH:+:$LIBGL_DRIVERS_PATH}"
             echo "=== Nexus Compositor devShell ==="
             echo "  rustc $(rustc --version 2>/dev/null || echo missing)"
             echo "  cargo $(cargo --version 2>/dev/null || echo missing)"
