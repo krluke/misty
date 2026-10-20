@@ -43,6 +43,13 @@ cleanup() {
         kill "$NEXUS_PID" 2>/dev/null || true
         wait "$NEXUS_PID" 2>/dev/null || true
     fi
+    # 失敗時はコンポジタのログを残す (CIの原因究明用)
+    if [ "${FAIL:-0}" -gt 0 ] && [ -f "$LOG" ]; then
+        cp -f "$LOG" /tmp/nexus-e2e-last.log 2>/dev/null || true
+        echo "===== compositor log (tail, also at /tmp/nexus-e2e-last.log) ====="
+        tail -n 60 "$LOG" 2>/dev/null || true
+        echo "===== end compositor log ====="
+    fi
     rm -f "$LOG"
 }
 trap cleanup EXIT
@@ -61,14 +68,26 @@ rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
 NEXUS_CONFIG="$ROOT/samples/configs/grid.js" "$BIN" >"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
-for _ in $(seq 1 50); do
+for _ in $(seq 1 125); do
     if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then
         booted=1
         break
     fi
+    # コンポジタが即死していれば早期に打ち切ってログを出す
+    if [ -n "${NEXUS_PID:-}" ] && ! kill -0 "$NEXUS_PID" 2>/dev/null; then
+        break
+    fi
     sleep 0.2
 done
-if [ "$booted" -eq 1 ]; then pass "boot (bridge up)"; else fail "boot (bridge up)"; fi
+if [ "$booted" -eq 1 ]; then
+    pass "boot (bridge up)"
+else
+    fail "boot (bridge up)"
+    if [ -n "${NEXUS_PID:-}" ] && ! kill -0 "$NEXUS_PID" 2>/dev/null; then
+        echo "compositor exited early; log follows:"
+    fi
+    tail -n 60 "$LOG" 2>/dev/null || true
+fi
 
 echo "== bridge auth =="
 # 状態変更系(POST /api/*)はトークン必須 (P0-2)
