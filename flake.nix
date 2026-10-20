@@ -46,6 +46,8 @@
             weston
             alacritty
             foot
+            swaybg        # layer-shell (背景) クライアント。e2eのlayer-shell検証用
+            grim          # wlr-screencopy クライアント。e2eのscreencopy検証用
             wayland-utils # wayland-info, wayland-scanner等
 
             # GitHub / CI

@@ -35,6 +35,10 @@ need() {
 }
 
 cleanup() {
+    if [ -n "${SWAYBG_PID:-}" ]; then
+        kill "$SWAYBG_PID" 2>/dev/null || true
+        wait "$SWAYBG_PID" 2>/dev/null || true
+    fi
     if [ -n "${NEXUS_PID:-}" ]; then
         kill "$NEXUS_PID" 2>/dev/null || true
         wait "$NEXUS_PID" 2>/dev/null || true
@@ -116,6 +120,71 @@ else
     fail "api/ime available ($ime)"
 fi
 
+echo "== layer-shell global =="
+if command -v wayland-info >/dev/null 2>&1; then
+    if WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null | grep -q 'zwlr_layer_shell_v1'; then
+        pass "zwlr_layer_shell_v1 advertised"
+    else
+        fail "zwlr_layer_shell_v1 advertised"
+    fi
+else
+    echo "SKIP: wayland-info not installed"
+fi
+
+echo "== protocol globals =="
+if command -v wayland-info >/dev/null 2>&1; then
+    info=$(WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null)
+    for g in wp_pointer_constraints_v1 wp_keyboard_shortcuts_inhibit_manager_v1 zwlr_data_control_manager_v1 wp_tearing_control_manager_v1 ext_session_lock_manager_v1 zwlr_screencopy_manager_v1 zwp_pointer_gestures_v1; do
+        if echo "$info" | grep -q "$g"; then pass "$g advertised"; else fail "$g advertised"; fi
+    done
+else
+    echo "SKIP: wayland-info not installed"
+fi
+
+echo "== layer-shell surface =="
+if command -v swaybg >/dev/null 2>&1; then
+    WAYLAND_DISPLAY="$SOCK" swaybg -c 223344 -o '*' >/dev/null 2>&1 &
+    SWAYBG_PID=$!
+    n=""
+    for _ in $(seq 1 40); do
+        n=$(curl -sf --max-time 2 "$BASE/api/layers" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
+        [ "$n" = "1" ] && break
+        sleep 0.25
+    done
+    if [ "$n" = "1" ]; then pass "swaybg layer mapped (1)"; else fail "swaybg layer mapped ($n)"; fi
+    layer=$(curl -sf --max-time 2 "$BASE/api/layers" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0].get("layer") if d else "")' 2>/dev/null)
+    if [ "$layer" = "background" ]; then pass "swaybg layer = background"; else fail "swaybg layer = background ($layer)"; fi
+    ws=$(curl -sf --max-time 2 "$BASE/api/layers" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); v=d[0] if d else {}; print(1 if v.get("w",0) > 0 and v.get("h",0) > 0 else 0)' 2>/dev/null)
+    if [ "$ws" = "1" ]; then pass "swaybg layer geometry"; else fail "swaybg layer geometry"; fi
+    lm=$(curl -sf --max-time 2 "$BASE/api/layers" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); v=d[0] if d else {}; print(1 if isinstance(v.get("margin"),dict) and isinstance(v.get("anchor"),dict) and "exclusive_zone" in v else 0)' 2>/dev/null)
+    if [ "$lm" = "1" ]; then pass "swaybg layer anchor/margin"; else fail "swaybg layer anchor/margin"; fi
+    kill "$SWAYBG_PID" 2>/dev/null || true
+    wait "$SWAYBG_PID" 2>/dev/null || true
+    SWAYBG_PID=""
+    n=""
+    for _ in $(seq 1 40); do
+        n=$(curl -sf --max-time 2 "$BASE/api/layers" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
+        [ "$n" = "0" ] && break
+        sleep 0.25
+    done
+    if [ "$n" = "0" ]; then pass "swaybg layer destroyed (0)"; else fail "swaybg layer destroyed ($n)"; fi
+else
+    echo "SKIP: swaybg not installed"
+fi
+
+echo "== screencopy =="
+if command -v grim >/dev/null 2>&1; then
+    shot=$(mktemp /tmp/nexus-shot-XXXXXX.png)
+    if WAYLAND_DISPLAY="$SOCK" timeout 20 grim -o nexus-winit-0 "$shot" >/dev/null 2>&1 && [ -s "$shot" ]; then
+        pass "screencopy (grim) $(wc -c < "$shot") bytes"
+    else
+        fail "screencopy (grim)"
+    fi
+    rm -f "$shot"
+else
+    echo "SKIP: grim not installed"
+fi
+
 echo "== spawn round-trip =="
 post \
     -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
@@ -167,9 +236,15 @@ ver=$(curl -sf --max-time 5 "$BASE/api/version" 2>/dev/null)
 api=$(echo "$ver" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("api",""))' 2>/dev/null)
 if [ "$api" = "1" ]; then pass "version (api=1)"; else fail "version ($ver)"; fi
 caps=$(curl -sf --max-time 5 "$BASE/api/capabilities" 2>/dev/null)
-for c in windows spawn apps theme stats animations effects keybinds keyboard drag style input-policy input hit-test ime; do
+for c in windows spawn apps theme stats animations effects keybinds keyboard drag style input-policy input hit-test ime layer-shell screencopy pointer-gestures pointer-constraints keyboard-shortcuts-inhibit data-control tearing-control session-lock; do
     if echo "$caps" | grep -q "\"$c\""; then pass "capability ($c)"; else fail "capability ($c)"; fi
 done
+fr=$(curl -sf --max-time 5 "$BASE/api/stats/frame" 2>/dev/null)
+if echo "$fr" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if all(k in d for k in ("frames_total","textures","damage_full","damage_rects","damage_area")) else 1)' 2>/dev/null; then
+    pass "api/stats/frame"
+else
+    fail "api/stats/frame ($fr)"
+fi
 outs=$(curl -sf --max-time 5 "$BASE/api/outputs" 2>/dev/null)
 nw=$(echo "$outs" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d))' 2>/dev/null)
 ww=$(echo "$outs" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0].get("w",0) if d else 0)' 2>/dev/null)

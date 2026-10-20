@@ -22,6 +22,10 @@ mod cursor;
 mod effects;
 mod ime;
 mod js;
+mod layer_shell;
+mod screencopy;
+mod session_lock;
+mod tearing;
 mod webui;
 
 use smithay::{
@@ -86,7 +90,16 @@ use smithay::{
         idle_inhibit::{IdleInhibitHandler, IdleInhibitManagerState},
         idle_notify::{IdleNotifierHandler, IdleNotifierState},
         input_method::InputMethodManagerState,
+        keyboard_shortcuts_inhibit::{
+            KeyboardShortcutsInhibitHandler, KeyboardShortcutsInhibitState,
+            KeyboardShortcutsInhibitor, KeyboardShortcutsInhibitorSeat,
+        },
         output::{OutputHandler, OutputManagerState},
+        pointer_constraints::{
+            with_pointer_constraint, PointerConstraint, PointerConstraintsHandler,
+            PointerConstraintsState,
+        },
+        pointer_gestures::PointerGesturesState,
         presentation::{PresentationFeedbackCachedState, PresentationState, Refresh},
         relative_pointer::RelativePointerManagerState,
         selection::{
@@ -95,13 +108,18 @@ use smithay::{
                 ServerDndGrabHandler,
             },
             primary_selection::{PrimarySelectionHandler, PrimarySelectionState},
+            wlr_data_control::{DataControlHandler, DataControlState},
             SelectionHandler,
         },
-        shell::xdg::{
-            decoration::{XdgDecorationHandler, XdgDecorationState},
-            dialog::{XdgDialogHandler, XdgDialogState},
-            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
-            XdgToplevelSurfaceData,
+        session_lock::SessionLockManagerState,
+        shell::{
+            wlr_layer::{Layer as WlrLayer, WlrLayerShellState},
+            xdg::{
+                decoration::{XdgDecorationHandler, XdgDecorationState},
+                dialog::{XdgDialogHandler, XdgDialogState},
+                PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+                XdgToplevelSurfaceData,
+            },
         },
         shm::{ShmHandler, ShmState},
         single_pixel_buffer::SinglePixelBufferState,
@@ -115,7 +133,11 @@ use smithay::{
         xdg_toplevel_icon::{XdgToplevelIconHandler, XdgToplevelIconManager},
     },
 };
-use smithay::{delegate_input_method_manager, delegate_text_input_manager};
+use smithay::{
+    delegate_data_control, delegate_input_method_manager, delegate_keyboard_shortcuts_inhibit,
+    delegate_pointer_constraints, delegate_pointer_gestures, delegate_session_lock,
+    delegate_text_input_manager,
+};
 
 /// 描画要素のまとめ。ウィンドウ/カーソルの異種 texture を同一配列で扱う。
 /// `ScaledSurface` は光学ズーム用: 要素を窓原点基準で表示サイズへ縮小する。
@@ -549,6 +571,9 @@ struct NexusState {
     input_method_state: InputMethodManagerState,
     /// IME候補ウィンドウ (input-method popup surface) の追跡。
     input_popups: ime::InputPopups,
+    /// wlr-layer-shell (バー/パネル/壁紙) のグローバルと既知レイヤー面。
+    #[allow(dead_code)]
+    layer_shell_state: WlrLayerShellState,
     #[allow(dead_code)]
     fractional_scale_state: FractionalScaleManagerState,
     #[allow(dead_code)]
@@ -566,6 +591,33 @@ struct NexusState {
     presentation_seq: u64,
     #[allow(dead_code)]
     relative_pointer_state: RelativePointerManagerState,
+    /// zwp-pointer-gestures-v1 (swipe/pinch/hold) のグローバル。
+    #[allow(dead_code)]
+    pointer_gestures_state: PointerGesturesState,
+    /// wp-pointer-constraints-v1 (locked/confined pointer) のグローバル。
+    #[allow(dead_code)]
+    pointer_constraints_state: PointerConstraintsState,
+    /// wp-keyboard-shortcuts-inhibit-v1 のグローバル。
+    #[allow(dead_code)]
+    keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState,
+    /// zwlr-data-control-v1 (クリップボードマネージャ向け) のグローバル。
+    #[allow(dead_code)]
+    data_control_state: DataControlState,
+    /// wp-tearing-control-v1 (staging) のグローバル。
+    #[allow(dead_code)]
+    tearing_state: tearing::TearingControlState,
+    /// zwlr-screencopy-v1 のグローバル。
+    #[allow(dead_code)]
+    screencopy_state: screencopy::ScreencopyState,
+    /// コピー待ちの screencopy フレーム。
+    screencopy_frames: Vec<screencopy::PendingFrame>,
+    /// screencopy 用オフスクリーンテクスチャ (サイズ一致時に再利用)。
+    screencopy_tex: Option<GlesTexture>,
+    /// ext-session-lock-v1 のグローバル。
+    #[allow(dead_code)]
+    session_lock_state: SessionLockManagerState,
+    /// ロック画面の状態 (ロック中はロック面のみ描画する)。
+    session_lock: session_lock::LockState,
     #[allow(dead_code)]
     idle_inhibit_state: IdleInhibitManagerState,
     /// ext-idle-notify: idle-inhibit を反映してクライアントへ idle/resumed を通知
@@ -626,6 +678,20 @@ struct NexusState {
     commits: u64,
     /// 診断用: 前回の (windows, elements, commits)
     last_frame_stats: Option<(usize, usize, u64)>,
+    /// 描画フレーム総数 (成功したrender呼び出し)
+    frames_total: u64,
+    /// 視覚変化なしで描画スキップした回数
+    frames_skipped: u64,
+    /// 直近フレームの所要時間 (ms)
+    last_frame_ms: f64,
+    /// FPSの指数移動平均 (描画実行フレーム基準)
+    fps_ema: f64,
+    /// 直前フレームの変化領域が画面全体だったか (damage把握用)
+    damage_full: bool,
+    /// 直前フレームの変化矩形数
+    damage_rects: u32,
+    /// 直前フレームの変化面積 (px^2)
+    damage_area: u64,
     /// 内蔵HTMLオーバーレイのレンダラ
     webui: webui::WebUi,
     /// JS指定のオーバーレイHTML (None=内蔵既定)
@@ -762,15 +828,64 @@ impl NexusState {
                     .output_geometry(o)
                     .map(|g| (g.loc.x, g.loc.y))
                     .unwrap_or((0, 0));
+                let usable = layer_shell::usable_area(o);
                 js::OutputInfo {
                     name: o.name(),
                     x,
                     y,
                     w,
                     h,
+                    usable_x: usable.loc.x,
+                    usable_y: usable.loc.y,
+                    usable_w: usable.size.w,
+                    usable_h: usable.size.h,
                 }
             })
             .collect()
+    }
+
+    /// 1フレームの所要時間を記録し、FPSの指数移動平均を更新する。
+    fn record_frame(&mut self, dur: std::time::Duration) {
+        let ms = dur.as_secs_f64() * 1000.0;
+        self.last_frame_ms = ms;
+        if ms > 0.0 {
+            let inst = 1000.0 / ms;
+            self.fps_ema = if self.fps_ema <= 0.0 {
+                inst
+            } else {
+                self.fps_ema * 0.9 + inst * 0.1
+            };
+        }
+        self.frames_total += 1;
+        js::set_frame_stats(self.frame_stats_json());
+    }
+
+    /// 直前フレームの変化領域 (推定) を記録する。
+    fn note_damage(&mut self, full: bool, rects: u32, area: u64) {
+        self.damage_full = full;
+        self.damage_rects = rects;
+        self.damage_area = area;
+    }
+
+    /// `/api/stats/frame` 用のフレーム統計JSON。
+    fn frame_stats_json(&self) -> String {
+        let textures =
+            self.title_tex.len() + self.mark_tex.len() + usize::from(self.overlay_tex.is_some());
+        serde_json::json!({
+            "frames_total": self.frames_total,
+            "frames_skipped": self.frames_skipped,
+            "last_frame_ms": (self.last_frame_ms * 100.0).round() / 100.0,
+            "fps": (self.fps_ema * 10.0).round() / 10.0,
+            "textures": textures,
+            "windows": self.space.elements().count(),
+            "commits": self.commits,
+            "session_locked": self.session_lock.locked,
+            "layer_surfaces": layer_shell::count(self),
+            "damage_full": self.damage_full,
+            "damage_rects": self.damage_rects,
+            "damage_area": self.damage_area,
+        })
+        .to_string()
     }
 
     /// closing中 (破棄フェードアウト中) かを判定する。
@@ -816,6 +931,12 @@ impl NexusState {
         let pointer = seat.add_pointer();
 
         let idle_notifier_state = IdleNotifierState::new(&display_handle, loop_handle.clone());
+        let primary_selection_state = PrimarySelectionState::new::<Self>(&display_handle);
+        let data_control_state = DataControlState::new::<Self, _>(
+            &display_handle,
+            Some(&primary_selection_state),
+            |_| true,
+        );
 
         Self {
             display_handle: display_handle.clone(),
@@ -832,10 +953,18 @@ impl NexusState {
             text_input_state: TextInputManagerState::new::<Self>(&display_handle),
             input_method_state: InputMethodManagerState::new::<Self, _>(&display_handle, |_| true),
             input_popups: HashMap::new(),
+            layer_shell_state: WlrLayerShellState::new::<Self>(&display_handle),
             fractional_scale_state: FractionalScaleManagerState::new::<Self>(&display_handle),
             viewporter_state: ViewporterState::new::<Self>(&display_handle),
             activation_state: XdgActivationState::new::<Self>(&display_handle),
-            primary_selection_state: PrimarySelectionState::new::<Self>(&display_handle),
+            primary_selection_state,
+            data_control_state,
+            tearing_state: tearing::TearingControlState::new(&display_handle),
+            screencopy_state: screencopy::ScreencopyState::new(&display_handle),
+            screencopy_frames: Vec::new(),
+            screencopy_tex: None,
+            session_lock_state: SessionLockManagerState::new::<Self, _>(&display_handle, |_| true),
+            session_lock: session_lock::LockState::default(),
             single_pixel_state: SinglePixelBufferState::new::<Self>(&display_handle),
             toplevel_icon_manager: XdgToplevelIconManager::new::<Self>(&display_handle),
             system_bell_state: XdgSystemBellState::new::<Self>(&display_handle),
@@ -845,6 +974,11 @@ impl NexusState {
             ),
             presentation_seq: 0,
             relative_pointer_state: RelativePointerManagerState::new::<Self>(&display_handle),
+            pointer_gestures_state: PointerGesturesState::new::<Self>(&display_handle),
+            pointer_constraints_state: PointerConstraintsState::new::<Self>(&display_handle),
+            keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState::new::<Self>(
+                &display_handle,
+            ),
             idle_inhibit_state: IdleInhibitManagerState::new::<Self>(&display_handle),
             idle_notifier_state,
             inhibitors: std::collections::HashSet::new(),
@@ -878,6 +1012,13 @@ impl NexusState {
             cursor_theme: cursor::CursorThemeCache::new(),
             commits: 0,
             last_frame_stats: None,
+            frames_total: 0,
+            frames_skipped: 0,
+            last_frame_ms: 0.0,
+            fps_ema: 0.0,
+            damage_full: true,
+            damage_rects: 1,
+            damage_area: 0,
             webui: webui::WebUi::new(),
             overlay_custom: None,
             overlay_tex: None,
@@ -951,6 +1092,8 @@ impl CompositorHandler for NexusState {
         if !self.input_popups.is_empty() {
             self.input_popups.retain(|_, p| p.alive());
         }
+        // レイヤー面: クライアントのanchor/size/exclusive_zone反映後に再配置する。
+        layer_shell::on_commit(self, surface);
         self.commits += 1;
     }
 }
@@ -1279,6 +1422,47 @@ impl PrimarySelectionHandler for NexusState {
         &self.primary_selection_state
     }
 }
+impl DataControlHandler for NexusState {
+    fn data_control_state(&self) -> &DataControlState {
+        &self.data_control_state
+    }
+}
+impl KeyboardShortcutsInhibitHandler for NexusState {
+    fn keyboard_shortcuts_inhibit_state(&mut self) -> &mut KeyboardShortcutsInhibitState {
+        &mut self.keyboard_shortcuts_inhibit_state
+    }
+    fn new_inhibitor(&mut self, inhibitor: KeyboardShortcutsInhibitor) {
+        // ユーザー判断を挟まず即座に有効化する (ゲーム/VM/リモートデスクトップ向け)。
+        inhibitor.activate();
+        tracing::debug!("keyboard shortcuts inhibited");
+    }
+}
+impl PointerConstraintsHandler for NexusState {
+    fn new_constraint(
+        &mut self,
+        surface: &WlSurface,
+        pointer: &smithay::input::pointer::PointerHandle<Self>,
+    ) {
+        // 要求された時点で有効化する。ポインタが他の面にある場合は
+        // 移動時の `pointer_constraint_allows` が面の一致まで拘束を課さない。
+        with_pointer_constraint(surface, pointer, |constraint| {
+            if let Some(constraint) = constraint {
+                if !constraint.is_active() {
+                    constraint.activate();
+                    tracing::debug!("pointer constraint activated");
+                }
+            }
+        });
+    }
+
+    fn cursor_position_hint(
+        &mut self,
+        _surface: &WlSurface,
+        _pointer: &smithay::input::pointer::PointerHandle<Self>,
+        _location: Point<f64, Logical>,
+    ) {
+    }
+}
 impl FractionalScaleHandler for NexusState {}
 impl ForeignToplevelListHandler for NexusState {
     fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {
@@ -1382,15 +1566,17 @@ use smithay::{
     delegate_alpha_modifier, delegate_commit_timing, delegate_compositor, delegate_content_type,
     delegate_cursor_shape, delegate_data_device, delegate_dmabuf, delegate_fifo,
     delegate_foreign_toplevel_list, delegate_fractional_scale, delegate_idle_inhibit,
-    delegate_idle_notify, delegate_output, delegate_presentation, delegate_primary_selection,
-    delegate_relative_pointer, delegate_seat, delegate_shm, delegate_single_pixel_buffer,
-    delegate_viewporter, delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_dialog,
-    delegate_xdg_shell, delegate_xdg_system_bell, delegate_xdg_toplevel_icon,
+    delegate_idle_notify, delegate_layer_shell, delegate_output, delegate_presentation,
+    delegate_primary_selection, delegate_relative_pointer, delegate_seat, delegate_shm,
+    delegate_single_pixel_buffer, delegate_viewporter, delegate_xdg_activation,
+    delegate_xdg_decoration, delegate_xdg_dialog, delegate_xdg_shell, delegate_xdg_system_bell,
+    delegate_xdg_toplevel_icon,
 };
 delegate_compositor!(NexusState);
 delegate_shm!(NexusState);
 delegate_dmabuf!(NexusState);
 delegate_xdg_shell!(NexusState);
+delegate_layer_shell!(NexusState);
 delegate_seat!(NexusState);
 delegate_data_device!(NexusState);
 delegate_output!(NexusState);
@@ -1405,6 +1591,11 @@ delegate_xdg_decoration!(NexusState);
 delegate_xdg_dialog!(NexusState);
 delegate_presentation!(NexusState);
 delegate_relative_pointer!(NexusState);
+delegate_pointer_gestures!(NexusState);
+delegate_pointer_constraints!(NexusState);
+delegate_keyboard_shortcuts_inhibit!(NexusState);
+delegate_data_control!(NexusState);
+delegate_session_lock!(NexusState);
 delegate_idle_inhibit!(NexusState);
 delegate_idle_notify!(NexusState);
 delegate_content_type!(NexusState);
@@ -1418,9 +1609,15 @@ delegate_input_method_manager!(NexusState);
 
 // --- input ---
 
-/// カーソル下のtoplevelと、Smithayの `pointer.motion` に渡す座標情報。
+/// ポインタのフォーカス先。通常窓または wlr-layer-shell のレイヤー面。
+enum PointerFocus {
+    Window(Window),
+    Layer(smithay::desktop::LayerSurface),
+}
+
+/// カーソル下のsurfaceと、Smithayの `pointer.motion` に渡す座標情報。
 struct PointerTarget {
-    window: Window,
+    focus: PointerFocus,
     surface: WlSurface,
     /// focus原点 (surface座標系の原点。グローバル座標)
     origin: Point<f64, Logical>,
@@ -1429,11 +1626,49 @@ struct PointerTarget {
     location: Point<f64, Logical>,
 }
 
-/// カーソル位置にあるtoplevelを返す。光学ズーム中は「表示矩形」で判定し、
+impl PointerTarget {
+    fn window(&self) -> Option<&Window> {
+        match &self.focus {
+            PointerFocus::Window(window) => Some(window),
+            PointerFocus::Layer(_) => None,
+        }
+    }
+}
+
+/// カーソル位置の入力対象を返す。
+/// レイヤー面は Overlay → Top → 通常窓 → Bottom → Background の順に優先する。
+fn pointer_target(state: &NexusState, pos: Point<f64, Logical>) -> Option<PointerTarget> {
+    if let Some(output) = active_output(state) {
+        if let Some((surface, origin, layer)) =
+            layer_shell::target_under(&output, pos, &[WlrLayer::Overlay, WlrLayer::Top])
+        {
+            return Some(PointerTarget {
+                focus: PointerFocus::Layer(layer),
+                surface,
+                origin,
+                location: pos,
+            });
+        }
+    }
+    if let Some(target) = window_target(state, pos) {
+        return Some(target);
+    }
+    let output = active_output(state)?;
+    layer_shell::target_under(&output, pos, &[WlrLayer::Bottom, WlrLayer::Background]).map(
+        |(surface, origin, layer)| PointerTarget {
+            focus: PointerFocus::Layer(layer),
+            surface,
+            origin,
+            location: pos,
+        },
+    )
+}
+
+/// カーソル位置にある通常窓を返す。光学ズーム中は「表示矩形」で判定し、
 /// input region判定と座標はバッファ座標系へ逆スケールする。
 /// (Smithayは `event.location - origin` をsurfaceローカル座標にするため、
 ///  originにはグローバル原点、locationには逆スケール済みの点を渡す)
-fn pointer_target(state: &NexusState, pos: Point<f64, Logical>) -> Option<PointerTarget> {
+fn window_target(state: &NexusState, pos: Point<f64, Logical>) -> Option<PointerTarget> {
     for win in state.space.elements().rev() {
         let Some(surface) = win.toplevel().map(|t| t.wl_surface().clone()) else {
             continue;
@@ -1466,13 +1701,40 @@ fn pointer_target(state: &NexusState, pos: Point<f64, Logical>) -> Option<Pointe
             continue;
         }
         return Some(PointerTarget {
-            window: win.clone(),
+            focus: PointerFocus::Window(win.clone()),
             surface,
             origin,
             location: origin + scaled,
         });
     }
     None
+}
+
+/// ポインタ下の面にwp-pointer-constraintsが課されていれば、`pos`への移動を
+/// 許可するか返す。Lockedは領域内のみ (領域未指定なら不動)、Confinedは領域外を弾く。
+fn pointer_constraint_allows(
+    state: &NexusState,
+    target: &PointerTarget,
+    pos: Point<f64, Logical>,
+) -> bool {
+    let local = (pos - target.origin).to_i32_round();
+    let pointer = state.pointer.clone();
+    with_pointer_constraint(&target.surface, &pointer, |constraint| {
+        let Some(constraint) = constraint else {
+            return true;
+        };
+        if !constraint.is_active() {
+            return true;
+        }
+        match &*constraint {
+            PointerConstraint::Locked(locked) => {
+                locked.region().map(|r| r.contains(local)).unwrap_or(false)
+            }
+            PointerConstraint::Confined(confined) => {
+                confined.region().map(|r| r.contains(local)).unwrap_or(true)
+            }
+        }
+    })
 }
 
 /// 光学ズーム時の座標変換。表示上の原点相対座標 `rel` をバッファ座標系へ
@@ -1617,6 +1879,10 @@ fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
         return vec![];
     };
     let (ow, oh) = (mode.size.w, mode.size.h);
+    // パネル等の排他ゾーンを除いた利用可能領域を通常窓の基準にする。
+    let usable = layer_shell::usable_area(&output);
+    let (ux, uy) = (usable.loc.x, usable.loc.y);
+    let (uw, uh) = (usable.size.w, usable.size.h);
     let mut out = Vec::new();
     // フルスクリーン窓は出力全体を専有する
     let mut ids: Vec<u32> = {
@@ -1665,10 +1931,10 @@ fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
         if max {
             out.push(js::Placement {
                 id,
-                x: margin,
-                y: margin,
-                w: (ow - margin * 2).max(100),
-                h: (oh - margin * 2).max(100),
+                x: ux + margin,
+                y: uy + margin,
+                w: (uw - margin * 2).max(100),
+                h: (uh - margin * 2).max(100),
                 hidden: false,
                 z: None,
                 output: None,
@@ -1685,8 +1951,8 @@ fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
     }
     let cols = (n as f64).sqrt().ceil() as i32;
     let rows = ((n as i32 + cols - 1) / cols).max(1);
-    let aw = (ow - margin * 2).max(200);
-    let ah = (oh - margin * 2).max(200);
+    let aw = (uw - margin * 2).max(200);
+    let ah = (uh - margin * 2).max(200);
     let cell_w = ((aw - gap * (cols + 1)) / cols).max(100);
     let cell_h = ((ah - gap * (rows + 1)) / rows).max(100);
     out.extend(grid_ids.into_iter().enumerate().map(|(i, id)| {
@@ -1694,8 +1960,8 @@ fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
         let row = i as i32 / cols;
         js::Placement {
             id,
-            x: margin + gap + col * (cell_w + gap),
-            y: margin + gap + row * (cell_h + gap),
+            x: ux + margin + gap + col * (cell_w + gap),
+            y: uy + margin + gap + row * (cell_h + gap),
             w: cell_w,
             h: cell_h,
             hidden: false,
@@ -1821,6 +2087,10 @@ fn refresh_snapshot(state: &mut NexusState) {
         .unwrap_or((0, 0));
     js::set_snapshot(geoms, out_wh);
     js::set_outputs(state.output_infos());
+    if let Some(o) = active_output(state) {
+        let u = layer_shell::usable_area(&o);
+        js::set_usable_area((u.loc.x, u.loc.y, u.size.w, u.size.h));
+    }
     update_hit_scene(state);
 }
 
@@ -2240,6 +2510,35 @@ fn set_keyboard_focus(state: &mut NexusState, focus: Option<WlSurface>) {
     );
 }
 
+/// ポインタ押下時のフォーカス処理。通常窓は入力ポリシーに従い、
+/// レイヤー面 (バー等) はキーボード要求時のみフォーカスする。
+fn pointer_click_focus(state: &mut NexusState, pos: Point<f64, Logical>) {
+    let target = pointer_target(state, pos);
+    let policy = state.input_policy;
+    if let Some(window) = target.as_ref().and_then(|t| t.window().cloned()) {
+        if policy.click_to_focus {
+            activate_window(state, &window);
+            let surface = window.toplevel().map(|t| t.wl_surface().clone());
+            set_keyboard_focus(state, surface);
+        } else if policy.raise_on_click {
+            // フォーカスは移さず最前面化だけ行う
+            state.space.raise_element(&window, true);
+            state.redraw_dirty = true;
+        }
+        return;
+    }
+    if let Some(PointerFocus::Layer(layer)) = target.as_ref().map(|t| &t.focus) {
+        if layer.can_receive_keyboard_focus() {
+            set_keyboard_focus(state, Some(layer.wl_surface().clone()));
+        }
+        return;
+    }
+    if policy.blur_on_background_click {
+        // 背景クリック: 全窓を非アクティブ化しフォーカスを外す
+        deactivate_all(state);
+    }
+}
+
 /// JSブリッジ用: ID指定でフォーカスする。除去中は復帰させてから当てる。
 fn focus_window_by_id(state: &mut NexusState, id: u32) {
     if let Some((win, hx, hy)) = state.hidden_windows.remove(&id) {
@@ -2563,25 +2862,7 @@ fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJs, raw: &st
     }
     // 最小限のWM挙動 (フォーカス/最前面/背景blur)
     if ty == "pointer-button" && ev["pressed"].as_bool().unwrap_or(false) {
-        let pos = state.pointer_pos;
-        let clicked = pointer_target(state, pos).map(|t| t.window);
-        let policy = state.input_policy;
-        match clicked {
-            Some(window) => {
-                if policy.click_to_focus {
-                    activate_window(state, &window);
-                    let surface = window.toplevel().map(|t| t.wl_surface().clone());
-                    set_keyboard_focus(state, surface);
-                } else if policy.raise_on_click {
-                    state.space.raise_element(&window, true);
-                }
-            }
-            None => {
-                if policy.blur_on_background_click {
-                    deactivate_all(state);
-                }
-            }
-        }
+        pointer_click_focus(state, state.pointer_pos);
         update_hit_scene(state);
     }
 }
@@ -2675,6 +2956,12 @@ fn reset_applied_state(state: &mut NexusState) {
 
 /// ホットキー押下をアクションと repeat可否へ解決する。
 /// JS宣言表を優先し、無ければRust内蔵。
+/// クライアントがキーボードショートカットを阻害しているか
+/// (wp-keyboard-shortcuts-inhibit-v1)。阻害中はコンポジタのホットキーを抑止する。
+fn shortcuts_inhibited(state: &NexusState) -> bool {
+    state.seat.keyboard_shortcuts_inhibited()
+}
+
 fn resolve_hotkey(state: &NexusState, code: u32, held: &KeyMods) -> Option<(KeyAction, bool)> {
     if !state.keybinds.is_empty() {
         return state
@@ -2880,6 +3167,64 @@ fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, event: Wini
             state.overlay_dirty = true;
         }
         WinitEvent::Input(event) => {
+            // セッションロック中はロック面のみへ入力する (ホットキー抑止)。
+            if state.session_lock.locked {
+                use smithay::backend::input::{
+                    AbsolutePositionEvent, Event as _, KeyboardKeyEvent, PointerButtonEvent,
+                };
+                let focus = session_lock::target_surface(state)
+                    .map(|s| (s.wl_surface().clone(), (0.0f64, 0.0f64).into()));
+                match event {
+                    InputEvent::Keyboard { event, .. } => {
+                        let serial = SERIAL_COUNTER.next_serial();
+                        let time = event.time() as u32;
+                        if let Some(keyboard) = state.seat.get_keyboard() {
+                            let _ = keyboard.input::<(), _>(
+                                state,
+                                event.key_code(),
+                                event.state(),
+                                serial,
+                                time,
+                                |_, _, _| FilterResult::Forward,
+                            );
+                        }
+                    }
+                    InputEvent::PointerMotionAbsolute { event, .. } => {
+                        let serial = SERIAL_COUNTER.next_serial();
+                        let time = event.time() as u32;
+                        let location = Point::<f64, Logical>::from((event.x(), event.y()));
+                        state.pointer_pos = location;
+                        let pointer = state.pointer.clone();
+                        pointer.motion(
+                            state,
+                            focus,
+                            &smithay::input::pointer::MotionEvent {
+                                location,
+                                serial,
+                                time,
+                            },
+                        );
+                        pointer.frame(state);
+                    }
+                    InputEvent::PointerButton { event, .. } => {
+                        let serial = SERIAL_COUNTER.next_serial();
+                        let time = event.time() as u32;
+                        let pointer = state.pointer.clone();
+                        pointer.button(
+                            state,
+                            &smithay::input::pointer::ButtonEvent {
+                                serial,
+                                time,
+                                button: event.button_code(),
+                                state: event.state(),
+                            },
+                        );
+                        pointer.frame(state);
+                    }
+                    _ => {}
+                }
+                return;
+            }
             // あらゆる入力で idle タイマーをリセット (ext-idle-notify)
             let seat = state.seat.clone();
             state.idle_notifier_state.notify_activity(&seat);
@@ -2940,7 +3285,8 @@ fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, event: Wini
                         }
                     }
                     // Super+? / Ctrl+Alt+? はクライアントに転送せずコンポジタが横取りする
-                    if hotkey_mod && is_press {
+                    // (クライアントがショートカットを阻害中はクライアントへ流す)
+                    if hotkey_mod && is_press && !shortcuts_inhibited(state) {
                         // 長押し中の再イベント (winit repeat等) はタイマー側で処理済み
                         if state.held_hotkey.as_ref().map(|h| h.code) == Some(code) {
                             return;
@@ -2977,6 +3323,7 @@ fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, event: Wini
                     if event.state() == KeyState::Pressed
                         && event.key_code().raw() == KEY_ESC
                         && hotkey_mod
+                        && !shortcuts_inhibited(state)
                     {
                         tracing::info!("quit hotkey (Esc + modifier), shutting down");
                         state.running.store(false, Ordering::SeqCst);
@@ -2989,6 +3336,7 @@ fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, event: Wini
                     let location = Point::<f64, Logical>::from((event.x(), event.y()));
                     // relative-pointer用に移動量を算出 (更新前の位置との差)
                     let delta = location - state.pointer_pos;
+                    let prev_pos = state.pointer_pos;
                     state.pointer_pos = location;
                     let (capture, grab) = (
                         state.input_capture.pointer,
@@ -3024,6 +3372,13 @@ fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, event: Wini
                     // カーソル下のsurfaceにpointer enter/leaveを流す
                     // (closing中・光学ズーム時の逆スケールはpointer_targetが処理)
                     let target = pointer_target(state, location);
+                    // pointer-constraints: locked/confined面では移動を制限する。
+                    if let Some(t) = target.as_ref() {
+                        if !pointer_constraint_allows(state, t, location) {
+                            state.pointer_pos = prev_pos;
+                            return;
+                        }
+                    }
                     let focus = target.as_ref().map(|t| (t.surface.clone(), t.origin));
                     let motion_location = target.as_ref().map(|t| t.location).unwrap_or(location);
                     let pointer = state.pointer.clone();
@@ -3113,15 +3468,16 @@ fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, event: Wini
                     {
                         let pos = state.pointer_pos;
                         if let Some(t) = pointer_target(state, pos) {
-                            if let Some(wid) = state.window_ids.get(&t.surface).copied() {
+                            if let (Some(wid), Some(window)) = (
+                                state.window_ids.get(&t.surface).copied(),
+                                t.window().cloned(),
+                            ) {
                                 let origin = state
                                     .space
-                                    .element_location(&t.window)
+                                    .element_location(&window)
                                     .map(|l| (l.x, l.y))
                                     .unwrap_or((0, 0));
-                                let PointerTarget {
-                                    window, surface, ..
-                                } = t;
+                                let surface = t.surface;
                                 state.drag = Some(DragMove {
                                     wid,
                                     window,
@@ -3157,27 +3513,7 @@ fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, event: Wini
                             pointer.frame(state);
                             return;
                         }
-                        let clicked = pointer_target(state, pos).map(|t| t.window);
-                        let policy = state.input_policy;
-                        match clicked {
-                            Some(window) => {
-                                if policy.click_to_focus {
-                                    activate_window(state, &window);
-                                    let surface = window.toplevel().map(|t| t.wl_surface().clone());
-                                    set_keyboard_focus(state, surface);
-                                } else if policy.raise_on_click {
-                                    // フォーカスは移さず最前面化だけ行う
-                                    state.space.raise_element(&window, true);
-                                    state.redraw_dirty = true;
-                                }
-                            }
-                            None => {
-                                if policy.blur_on_background_click {
-                                    // 背景クリック: 全窓を非アクティブ化しフォーカスを外す
-                                    deactivate_all(state);
-                                }
-                            }
-                        }
+                        pointer_click_focus(state, pos);
                     }
                     let pointer = state.pointer.clone();
                     pointer.button(
@@ -3301,13 +3637,149 @@ impl std::fmt::Debug for RenderError {
     }
 }
 
-fn render(
+/// セッションロック中の描画。黒背景の上に各出力のロック面を描くだけ。
+fn render_locked(
     state: &mut NexusState,
     backend: &mut smithay::backend::winit::WinitGraphicsBackend<GlesRenderer>,
     output: &Output,
 ) -> Result<(), RenderError> {
     use smithay::backend::renderer::{Frame, Renderer};
     use smithay::utils::{Physical, Size};
+
+    let size: Size<i32, Physical> = backend.window_size();
+    let scale = Scale::from(output.current_scale().fractional_scale());
+    let transform = output.current_transform();
+
+    {
+        let (renderer, mut framebuffer) = backend
+            .bind()
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("bind: {e:?}")))?;
+        let elems: Vec<NexusRenderElement> = session_lock::render_surfaces(state, renderer, scale)
+            .into_iter()
+            .map(NexusRenderElement::Surface)
+            .collect();
+        let mut frame = renderer
+            .render(&mut framebuffer, size, transform)
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("render start: {e:?}")))?;
+        let full = Rectangle::from_size(size);
+        frame
+            .clear([0.0, 0.0, 0.0, 1.0].into(), &[full])
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("clear: {e:?}")))?;
+        for elem in elems.iter() {
+            elem.draw(&mut frame, full)
+                .map_err(|e| RenderError::Other(anyhow::anyhow!("locked draw: {e:?}")))?;
+        }
+        let _syncpoint = frame
+            .finish()
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("finish: {e:?}")))?;
+    }
+    let full_damage = [Rectangle::from_size(size)];
+    match backend.submit(Some(&full_damage)) {
+        Ok(()) => {}
+        Err(smithay::backend::SwapBuffersError::ContextLost(e)) => {
+            return Err(RenderError::ContextLost(anyhow::anyhow!("submit: {e}")));
+        }
+        Err(e) => return Err(RenderError::Other(anyhow::anyhow!("submit: {e:?}"))),
+    }
+    session_lock::send_frames(state, output, state.clock.now());
+    Ok(())
+}
+
+/// 通常フレームの描画内容を `frame` へ書き込む。
+///
+/// ウィンドウへの直接描画と screencopy 用オフスクリーン描画の両方から
+/// 呼ぶため、対象のフレームバッファには依存しない。
+#[allow(clippy::too_many_arguments)]
+fn draw_main_scene(
+    frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
+    full: Rectangle<i32, Physical>,
+    scale: Scale<f64>,
+    grid_draw: Option<&(GlesTexture, f32)>,
+    elements: &[NexusRenderElement],
+    overlay: Option<&GlesTexture>,
+    mark_draws: &[(GlesTexture, i32, i32)],
+    cursor_elements: &[NexusRenderElement],
+) -> Result<(), RenderError> {
+    use smithay::backend::renderer::Frame;
+
+    frame
+        .clear([0.05, 0.06, 0.12, 1.0].into(), &[full])
+        .map_err(|e| RenderError::Other(anyhow::anyhow!("clear: {e:?}")))?;
+
+    // 方眼グリッド (背景。Marks・窓より背面に敷く)
+    if let Some((tex, alpha)) = grid_draw {
+        frame
+            .render_texture_at(
+                tex,
+                (0, 0).into(),
+                1,
+                scale,
+                Transform::Normal,
+                &[full],
+                &[],
+                *alpha,
+            )
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("grid draw: {e:?}")))?;
+    }
+
+    for elem in elements.iter() {
+        elem.draw(frame, full)
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("draw: {e:?}")))?;
+    }
+
+    // 内蔵HTMLオーバーレイ (窓・方眼の上、Marks・カーソルの下)
+    if let Some(tex) = overlay {
+        frame
+            .render_texture_at(
+                tex,
+                (0, 0).into(),
+                1,
+                scale,
+                Transform::Normal,
+                &[full],
+                &[],
+                1.0,
+            )
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("overlay draw: {e:?}")))?;
+    }
+
+    // Marks縁 (注釈。オーバーレイの上・カーソルの下)
+    for (tex, x, y) in mark_draws {
+        frame
+            .render_texture_at(
+                tex,
+                (*x, *y).into(),
+                1,
+                scale,
+                Transform::Normal,
+                &[full],
+                &[],
+                1.0,
+            )
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("mark draw: {e:?}")))?;
+    }
+
+    // カーソル (全レイヤーの最前面。何にも隠れない)
+    for elem in cursor_elements.iter() {
+        elem.draw(frame, full)
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("cursor draw: {e:?}")))?;
+    }
+
+    Ok(())
+}
+
+fn render(
+    state: &mut NexusState,
+    backend: &mut smithay::backend::winit::WinitGraphicsBackend<GlesRenderer>,
+    output: &Output,
+) -> Result<(), RenderError> {
+    use smithay::backend::renderer::{Bind, Frame, Offscreen, Renderer, Texture};
+    use smithay::utils::{Physical, Size};
+
+    // セッションロック中はロック面のみを描画する。
+    if state.session_lock.locked {
+        return render_locked(state, backend, output);
+    }
 
     let size: Size<i32, Physical> = backend.window_size();
     let scale = Scale::from(output.current_scale().fractional_scale());
@@ -3395,6 +3867,7 @@ fn render(
         state.overlay_dirty = false;
     }
 
+    let _captured;
     {
         let (renderer, mut framebuffer) = backend
             .bind()
@@ -3488,6 +3961,17 @@ fn render(
                 ),
             ));
         }
+        // レイヤー面 (Background/Bottom) は通常窓より背面に描く。
+        elements.extend(
+            layer_shell::render_layers(
+                output,
+                renderer,
+                scale,
+                &[WlrLayer::Background, WlrLayer::Bottom],
+            )
+            .into_iter()
+            .map(NexusRenderElement::Surface),
+        );
         for window in state.space.elements().cloned().collect::<Vec<_>>() {
             let Some(loc) = state.space.element_location(&window) else {
                 continue;
@@ -3689,8 +4173,17 @@ fn render(
         // カーソルは別配列に集める。オーバーレイ・方眼・Marksより後 (最前面) に
         // 描画し、何にも隠れないようにする。
         // IME候補ウィンドウは窓・オーバーレイの上、カーソルの下に描く。
-        let mut cursor_elements: Vec<NexusRenderElement> =
-            ime::render_popups(state, renderer, scale);
+        // Top/Overlay レイヤーは窓・HTMLオーバーレイの前面、IME/カーソルの背面。
+        let mut cursor_elements: Vec<NexusRenderElement> = layer_shell::render_layers(
+            output,
+            renderer,
+            scale,
+            &[WlrLayer::Top, WlrLayer::Overlay],
+        )
+        .into_iter()
+        .map(NexusRenderElement::Surface)
+        .collect();
+        cursor_elements.extend(ime::render_popups(state, renderer, scale));
         match &cursor_draw {
             Some(CursorDraw::ClientSurface(surface, pos)) => {
                 cursor_elements.extend(
@@ -3863,17 +4356,54 @@ fn render(
             js::set_debug_snapshot(dbg.to_string());
         }
 
-        let mut frame = renderer
-            .render(&mut framebuffer, size, transform)
-            .map_err(|e| RenderError::Other(anyhow::anyhow!("render start: {e:?}")))?;
-
         let full = Rectangle::from_size(size);
-        frame
-            .clear([0.05, 0.06, 0.12, 1.0].into(), &[full])
-            .map_err(|e| RenderError::Other(anyhow::anyhow!("clear: {e:?}")))?;
+        // オーバーレイ無効化中は古いテクスチャを破棄する
+        if !state.render_flags.draw_overlay {
+            state.overlay_tex = None;
+        }
+        let overlay_tex = state.overlay_tex.clone();
+        let needs_capture = state.screencopy_frames.iter().any(|f| f.buffer.is_some());
 
-        // 方眼グリッド (背景。Marks・窓より背面に敷く)
-        if let Some((tex, alpha)) = grid_draw {
+        if needs_capture {
+            // winit のスワップチェーンは内容を保持しないため、ウィンドウ
+            // サーフェスから直接 ReadPixels するとサーフェスが壊れる。
+            // いったんオフスクリーンへ描画し、そこからコピーする。
+            let buf_size: Size<i32, smithay::utils::Buffer> = (size.w, size.h).into();
+            let mut tex = match state.screencopy_tex.take() {
+                Some(t) if t.size() == buf_size => t,
+                _ => renderer
+                    .create_buffer(Fourcc::Xrgb8888, buf_size)
+                    .map_err(|e| RenderError::Other(anyhow::anyhow!("offscreen create: {e:?}")))?,
+            };
+            {
+                let mut off_fb = renderer
+                    .bind(&mut tex)
+                    .map_err(|e| RenderError::Other(anyhow::anyhow!("offscreen bind: {e:?}")))?;
+                {
+                    let mut frame = renderer.render(&mut off_fb, size, transform).map_err(|e| {
+                        RenderError::Other(anyhow::anyhow!("offscreen render: {e:?}"))
+                    })?;
+                    draw_main_scene(
+                        &mut frame,
+                        full,
+                        scale,
+                        grid_draw.as_ref(),
+                        &elements,
+                        overlay_tex.as_ref(),
+                        &mark_draws,
+                        &cursor_elements,
+                    )?;
+                    let _ = frame.finish().map_err(|e| {
+                        RenderError::Other(anyhow::anyhow!("offscreen finish: {e:?}"))
+                    })?;
+                }
+                _captured = screencopy::capture_pending(state, renderer, &off_fb);
+            }
+
+            // オフスクリーン結果 (transform適用済み) をウィンドウへ等倍blitする。
+            let mut frame = renderer
+                .render(&mut framebuffer, size, Transform::Normal)
+                .map_err(|e| RenderError::Other(anyhow::anyhow!("render start: {e:?}")))?;
             frame
                 .render_texture_at(
                     &tex,
@@ -3883,67 +4413,34 @@ fn render(
                     Transform::Normal,
                     &[full],
                     &[],
-                    alpha,
-                )
-                .map_err(|e| RenderError::Other(anyhow::anyhow!("grid draw: {e:?}")))?;
-        }
-
-        for elem in elements.iter() {
-            elem.draw(&mut frame, full)
-                .map_err(|e| RenderError::Other(anyhow::anyhow!("draw: {e:?}")))?;
-        }
-
-        // 内蔵HTMLオーバーレイ (窓・方眼の上、Marks・カーソルの下)
-        if state.render_flags.draw_overlay {
-            if let Some(tex) = state.overlay_tex.as_ref() {
-                frame
-                    .render_texture_at(
-                        tex,
-                        (0, 0).into(),
-                        1,
-                        scale,
-                        Transform::Normal,
-                        &[full],
-                        &[],
-                        1.0,
-                    )
-                    .map_err(|e| RenderError::Other(anyhow::anyhow!("overlay draw: {e:?}")))?;
-            }
-        } else {
-            // 無効化中は古いテクスチャを破棄する
-            state.overlay_tex = None;
-        }
-
-        // 方眼グリッド (背景。Marks・窓より前面には出さない)
-        // 上のclear直後に描画するため、ここでは何もしない。
-
-        // Marks縁 (注釈。オーバーレイの上・カーソルの下)
-        for (tex, x, y) in &mark_draws {
-            frame
-                .render_texture_at(
-                    tex,
-                    (*x, *y).into(),
-                    1,
-                    scale,
-                    Transform::Normal,
-                    &[full],
-                    &[],
                     1.0,
                 )
-                .map_err(|e| RenderError::Other(anyhow::anyhow!("mark draw: {e:?}")))?;
+                .map_err(|e| RenderError::Other(anyhow::anyhow!("blit: {e:?}")))?;
+            let _syncpoint = frame
+                .finish()
+                .map_err(|e| RenderError::Other(anyhow::anyhow!("finish: {e:?}")))?;
+            state.screencopy_tex = Some(tex);
+        } else {
+            let mut frame = renderer
+                .render(&mut framebuffer, size, transform)
+                .map_err(|e| RenderError::Other(anyhow::anyhow!("render start: {e:?}")))?;
+            draw_main_scene(
+                &mut frame,
+                full,
+                scale,
+                grid_draw.as_ref(),
+                &elements,
+                overlay_tex.as_ref(),
+                &mark_draws,
+                &cursor_elements,
+            )?;
+            // finish()の返すSyncPointは単一バックエンドでは不要なので破棄する
+            // (swapが暗黙同期を提供する)
+            let _syncpoint = frame
+                .finish()
+                .map_err(|e| RenderError::Other(anyhow::anyhow!("finish: {e:?}")))?;
+            _captured = false;
         }
-
-        // カーソル (全レイヤーの最前面。何にも隠れない)
-        for elem in cursor_elements.iter() {
-            elem.draw(&mut frame, full)
-                .map_err(|e| RenderError::Other(anyhow::anyhow!("cursor draw: {e:?}")))?;
-        }
-
-        // finish()の返すSyncPointは単一バックエンドでは不要なので破棄する
-        // (swapが暗黙同期を提供する)
-        let _syncpoint = frame
-            .finish()
-            .map_err(|e| RenderError::Other(anyhow::anyhow!("finish: {e:?}")))?;
         // NOTE: renderer.wait()は呼ばない。単一GLESバックエンドではswapが
         // 暗黙同期を提供し、wait()内のmake_currentがサーフェス状態を壊して
         // 以降のswapをBAD_SURFACEにする (radeonsi+Mesaで確認)。
@@ -3966,6 +4463,7 @@ fn render(
     for window in state.space.elements().cloned().collect::<Vec<_>>() {
         window.send_frame(output, time, None, |_, _| Some(output.clone()));
     }
+    layer_shell::send_frames(output, time);
 
     // presentation-time: 描画した面に feedback を返す
     let time = state.clock.now();
@@ -4290,6 +4788,8 @@ fn main() -> anyhow::Result<()> {
 
         // IME状態を /api/ime 用に公開する (候補ウィンドウ/グラブ/フォーカス)
         js::set_ime_status(ime::status_json(&state).to_string());
+        // layer-shell面を /api/layers 用に公開する
+        js::set_layers_status(layer_shell::status_json(&state));
 
         let Some(output) = active_output(&state) else {
             // 出力未確定: 次回dispatchで50ms待つ (sleepしない)
@@ -4311,11 +4811,34 @@ fn main() -> anyhow::Result<()> {
             || windows_now != last_windows_seen
             || time_busy
             || was_busy;
+        // 変化領域の推定。winit のスワップチェーンは内容を保持しないため
+        // 実際の描画は常に全面 clear + 全面 draw + 全面 submit のまま
+        // (部分再描画はDRMバックエンド移行後)。ここでは観測用に記録する。
+        {
+            let structural = state.redraw_dirty
+                || state.commits != last_commits_seen
+                || windows_now != last_windows_seen
+                || time_busy
+                || was_busy;
+            let pointer_moved = state.pointer_pos != last_pointer_seen;
+            if structural {
+                let size = backend.window_size();
+                state.note_damage(true, 1, size.w as u64 * size.h as u64);
+            } else if pointer_moved {
+                // カーソル矩形 (32px) の移動前後を変化とみなす
+                let area = 32u64 * 32 * 2;
+                state.note_damage(false, 2, area);
+            } else {
+                state.note_damage(false, 0, 0);
+            }
+        }
         // 描画サスペンド中はプロトコル処理だけ回してスキップ
         if needs_redraw && std::time::Instant::now() >= render_suspended_until {
+            let frame_started = std::time::Instant::now();
             match render(&mut state, &mut backend, &output) {
                 Ok(()) => {
                     state.redraw_dirty = false;
+                    state.record_frame(frame_started.elapsed());
                     if consecutive_render_errors > 0 {
                         tracing::info!(
                             "render recovered after {} failures",
@@ -4357,6 +4880,8 @@ fn main() -> anyhow::Result<()> {
             idle_frames = 0;
         } else {
             idle_frames = idle_frames.saturating_add(1);
+            state.frames_skipped = state.frames_skipped.saturating_add(1);
+            js::set_frame_stats(state.frame_stats_json());
         }
         was_busy = time_busy;
         last_commits_seen = state.commits;

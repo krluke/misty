@@ -15,6 +15,7 @@
 //! - `POST /api/input` `{"type":"pointer-motion",...}` (疑似入力・テスト用)
 //! - `POST /api/hit-test` `{"x":n,"y":n}` → 最前面の窓/Mark
 //! - `GET /api/ime` → IME (text-input-v3 / input-method-v2) の状態
+//! - `GET /api/layers` → wlr-layer-shell 面の一覧 (namespace/レイヤー/矩形)
 //! - `GET /events` → Server-Sent Events (window-opened/closed等)
 //! - `GET /ui/<path>` → `./samples/` 以下の静的配信 (同一オリジン用)
 //!
@@ -629,10 +630,12 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
         ("GET", "/api/version") => respond_json(stream, cors, js::version_json()),
         ("GET", "/api/capabilities") => respond_json(stream, cors, js::capabilities_json()),
         ("GET", "/api/ime") => respond_json(stream, cors, js::ime_json()),
+        ("GET", "/api/layers") => respond_json(stream, cors, js::layers_json()),
         ("GET", "/api/apps") => respond_json(stream, cors, js::apps_json()),
         ("GET", "/api/theme") => respond_json(stream, cors, js::theme_json()),
         ("GET", "/api/stats/cpu") => respond_json(stream, cors, js::stats_cpu_json()),
         ("GET", "/api/stats/memory") => respond_json(stream, cors, js::stats_memory_json()),
+        ("GET", "/api/stats/frame") => respond_json(stream, cors, js::frame_stats_json()),
         ("GET", "/events") => serve_sse(stream, cors),
         ("GET", path) if path.starts_with("/ui/") => serve_ui(stream, path),
         ("POST", "/api/spawn") => match body_json(&req.body).get("cmd").and_then(|v| v.as_str()) {

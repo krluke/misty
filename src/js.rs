@@ -109,6 +109,15 @@ pub struct OutputInfo {
     pub y: i32,
     pub w: i32,
     pub h: i32,
+    /// 排他ゾーン (パネル等) を除いた利用可能領域。JSレイアウトの基準。
+    #[serde(rename = "usableX", default)]
+    pub usable_x: i32,
+    #[serde(rename = "usableY", default)]
+    pub usable_y: i32,
+    #[serde(rename = "usableW", default)]
+    pub usable_w: i32,
+    #[serde(rename = "usableH", default)]
+    pub usable_h: i32,
 }
 
 /// Rust→JSのイベントとJS→Rustのリクエストを運ぶ共有ブリッジ。
@@ -123,6 +132,8 @@ struct JsBridge {
     output_wh: (i32, i32),
     /// op_nexus_outputs() が返す出力一覧 (compositorが更新)
     output_infos: Vec<OutputInfo>,
+    /// アクティブ出力の利用可能領域 (x,y,w,h)
+    usable: (i32, i32, i32, i32),
     /// 最後に適用したMarks表のJSON (観測・デバッグ用)
     marks_json: String,
     /// op_nexus_keyboard() が返す修飾キー状態JSON (compositorが更新)
@@ -139,6 +150,10 @@ struct JsBridge {
     hit_scene_json: String,
     /// `/api/ime` が返すIME状態JSON (compositorが更新)
     ime_json: String,
+    /// `/api/layers` が返すlayer-shell面の一覧JSON (compositorが更新)
+    layers_json: String,
+    /// `/api/stats/frame` が返すフレーム統計JSON (compositorが更新)
+    frame_stats_json: String,
     /// SSE (/events) 配信先。切断済みは次回emit時に除去。
     sse: Vec<mpsc::Sender<String>>,
 }
@@ -186,8 +201,7 @@ fn op_nexus_keyboard() -> String {
 #[op2]
 #[string]
 fn op_nexus_output() -> String {
-    let (w, h) = bridge().output_wh;
-    serde_json::to_string(&json!({ "w": w, "h": h })).unwrap_or_else(|_| "{}".into())
+    snapshot_output_json()
 }
 
 #[op2]
@@ -257,6 +271,14 @@ pub(crate) fn capabilities_json() -> String {
         "input",
         "hit-test",
         "ime",
+        "layer-shell",
+        "screencopy",
+        "pointer-gestures",
+        "pointer-constraints",
+        "keyboard-shortcuts-inhibit",
+        "data-control",
+        "tearing-control",
+        "session-lock",
     ])
     .unwrap_or_else(|_| "[]".into())
 }
@@ -577,6 +599,21 @@ fn op_nexus_stats_cpu() -> String {
     stats_cpu_json()
 }
 
+/// `/api/stats/frame` 用のフレーム統計を更新する。
+pub fn set_frame_stats(json: String) {
+    bridge().frame_stats_json = json;
+}
+
+/// `/api/stats/frame` が返すフレーム統計 (未初期化時は `{}`)。
+pub(crate) fn frame_stats_json() -> String {
+    let s = bridge().frame_stats_json.clone();
+    if s.is_empty() {
+        "{}".into()
+    } else {
+        s
+    }
+}
+
 pub(crate) fn stats_memory_json() -> String {
     let mut total_kb = 0u64;
     let mut avail_kb = 0u64;
@@ -734,6 +771,11 @@ pub fn set_snapshot(geoms: Vec<WindowGeom>, output_wh: (i32, i32)) {
     b.output_wh = output_wh;
 }
 
+/// アクティブ出力の利用可能領域 (x,y,w,h) を保存する。
+pub fn set_usable_area(area: (i32, i32, i32, i32)) {
+    bridge().usable = area;
+}
+
 /// `Nexus.hitTest` / `/api/hit-test` 用のシーンを更新する。
 /// 形式: `{"windows":[{id,x,y,w,h}...], "marks":[{name,x,y,w,h}...]}`
 pub(crate) fn set_hit_scene(json: String) {
@@ -752,6 +794,21 @@ pub fn ime_json() -> String {
         "{}".to_string()
     } else {
         b.ime_json.clone()
+    }
+}
+
+/// 直近のlayer-shell面一覧を更新する。
+pub(crate) fn set_layers_status(json: String) {
+    bridge().layers_json = json;
+}
+
+/// 直近のlayer-shell面一覧 (未初期化時は空配列)。
+pub fn layers_json() -> String {
+    let b = bridge();
+    if b.layers_json.is_empty() {
+        "[]".to_string()
+    } else {
+        b.layers_json.clone()
     }
 }
 
@@ -848,7 +905,14 @@ pub(crate) fn snapshot_windows_json() -> String {
 
 pub(crate) fn snapshot_output_json() -> String {
     let (w, h) = bridge().output_wh;
-    serde_json::to_string(&json!({ "w": w, "h": h })).unwrap_or_else(|_| "{}".into())
+    let (ux, uy, uw, uh) = bridge().usable;
+    let (uw, uh) = if uw <= 0 { (w, h) } else { (uw, uh) };
+    serde_json::to_string(&json!({
+        "w": w,
+        "h": h,
+        "usable": { "x": ux, "y": uy, "w": uw, "h": uh },
+    }))
+    .unwrap_or_else(|_| "{}".into())
 }
 
 pub(crate) fn register_sse() -> mpsc::Receiver<String> {

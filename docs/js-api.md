@@ -23,8 +23,8 @@ Nexus.log(level, ...args);   // Rust側ログに流す (levelは将来用。現�
 
 ```js
 Nexus.windows();             // [{id,x,y,w,h,active,title,appId,pid,cmd,maximized,fullscreen,hidden,output}] (同期)
-Nexus.output();              // {w,h} (主出力。同期)
-Nexus.outputs();             // [{name,x,y,w,h}] (同期。マルチ出力足場)
+Nexus.output();              // {w,h,usable:{x,y,w,h}} (主出力。同期)
+Nexus.outputs();             // [{name,x,y,w,h,usableX,usableY,usableW,usableH}] (同期)
 Nexus.modifiers();           // {ctrl,alt,shift,logo,caps,num,altgr} (同期)
 await Nexus.focus(id);       // 除外中(hidden)の窓は復帰させて当てる
 await Nexus.closeActive();
@@ -86,13 +86,16 @@ await Nexus.spawn("foot");
 `maximized`/`fullscreen` はクライアント要求状態、`hidden` は除外中、
 `output` は所属出力名 (単一時は主出力名)。
 
-## Nexus.output() -> {w,h}
+## Nexus.output() -> {w,h,usable}
 
-主出力の論理サイズ。
+主出力の論理サイズ。`usable` は排他ゾーン (layer-shell のバー/パネル) を
+除いた利用可能領域 `{x,y,w,h}`。JSレイアウトは通常こちらを基準にする。
+バーが無ければ `usable` は `{0,0,w,h}` と一致する。
 
-## Nexus.outputs() -> [{name,x,y,w,h}]
+## Nexus.outputs() -> [{name,x,y,w,h,usableX,usableY,usableW,usableH}]
 
-出力一覧 (マルチ出力足場。現状は単一)。レイアウト第3引数と同内容。
+出力一覧 (現状は単一)。`usableX/Y/W/H` は各出力の利用可能領域。
+内蔵グリッド (`compute_rust_grid`) もこの領域を基準に配置する。
 
 ## Nexus.modifiers() -> {ctrl,alt,shift,logo,caps,num,altgr}
 
@@ -514,6 +517,35 @@ export GTK_IM_MODULE=wayland QT_IM_MODULE=wayland XMODIFIERS=@im=fcitx
 観測: `GET /api/ime` が `{available, protocols, keyboard_grabbed, popups,
 focused_window}` を返す。IMEが繋がると `keyboard_grabbed` や `popups` が変化する。
 
+## layer-shell (バー/パネル/壁紙)
+
+`zwlr_layer_shell_v1` に対応している。waybar / swaybg / mako など通常の
+layer-shell クライアントをそのまま起動できる。JS API は不要。
+
+- 描画順: Background → Bottom → 通常窓 → Top → Overlay → IME候補 → カーソル
+- 入力: Overlay/Top は通常窓より優先。クリックした面が
+  `keyboard_interactivity` を要求していればキーボードフォーカスを移す
+- `exclusive_zone` は Smithay の `LayerMap` が処理し、レイヤー面の
+  anchor/size/margin 変更はコミット時に再配置される
+- 排他ゾーンは内蔵グリッド (`compute_rust_grid`) の最大化/タイル配置にも反映される
+  (`Nexus.output().usable` と同値)
+- レイヤー面のポップアップ (メニュー等) も追従描画する
+- `capabilities()` に `layer-shell` が含まれる
+
+## その他の対応プロトコル
+
+いずれもクライアント側から使え、JS API は不要。`capabilities()` に列挙される。
+
+| プロトコル | 挙動 | capability |
+|---|---|---|
+| `wp_pointer_constraints_v1` | locked/confined pointer を移動時に適用 (領域外/不動を弾く) | `pointer-constraints` |
+| `wp_keyboard_shortcuts_inhibit_v1` | 有効化中はコンポジタのホットキーを抑止しキーを面へ流す | `keyboard-shortcuts-inhibit` |
+| `zwlr_data_control_v1` | クリップボードマネージャ (wl-clipboard等) 向け。primary選択も可 | `data-control` |
+| `wp_tearing_control_v1` | ヒントを受理 (winitのため描画には未反映) | `tearing-control` |
+| `ext_session_lock_v1` | ロック中はロック面のみ描画し入力をロック面へ集中 | `session-lock` |
+| `zwlr_screencopy_manager_v1` | 出力を wl_shm バッファへコピー (grim等)。`capture_output`/`capture_output_region`、`copy`/`copy_with_damage`、`flags`(y-invert)/`ready`/`failed`。dmabuf コピーとカーソル除外は未対応 | `screencopy` |
+| `zwp_pointer_gestures_v1` | swipe/pinch/hold のグローバルを広告 (winit は入力元を持たないためイベントは今後DRM/libinput移行で発火) | `pointer-gestures` |
+
 ## 汎用フック (`__nexus_hook`)
 
 内部では `__nexus_on_<name>(...args)` を汎用に呼ぶ仕組み (`__nexus_hook`) を
@@ -547,7 +579,9 @@ Nexus.configure({ layout: { gap: 12, margin: 16 } });
 | GET | `/api/theme` | `Nexus.theme.get()` と同内容 |
 | GET | `/api/stats/cpu` | `{usage,total,idle}` |
 | GET | `/api/stats/memory` | `{totalKb,availKb}` |
+| GET | `/api/stats/frame` | フレーム統計 `{frames_total,frames_skipped,last_frame_ms,fps,textures,windows,commits,session_locked,layer_surfaces,damage_full,damage_rects,damage_area}` |
 | GET | `/api/ime` | IME状態 `{available,protocols,keyboard_grabbed,popups,focused_window}` |
+| GET | `/api/layers` | layer-shell面 `[{namespace,layer,x,y,w,h,exclusive_zone,anchor,margin,keyboard}]` |
 | GET | `/events` | SSEで `window-opened/closed/updated` を生配信 |
 | GET | `/ui/<path>` | `./samples/` 以下の静的配信 |
 | POST | `/api/spawn` `{"cmd"}` | 起動 |
@@ -565,6 +599,18 @@ Nexus.configure({ layout: { gap: 12, margin: 16 } });
 | POST | `/api/overlay` `{"html"}` | `Nexus.setOverlay` 相当 |
 
 127.0.0.1のみ・認証なし (ローカル開発用)。
+
+### damage (変化領域) について
+
+`/api/stats/frame` の `damage_full`/`damage_rects`/`damage_area` は直前フレームの
+変化領域の推定値。ウィンドウ内容の commit・窓数変化・アニメーション中は
+`damage_full=true`、ポインタ移動のみなら `false` で概算矩形数を返す。
+
+winit バックエンドのスワップチェーンはフレームバッファ内容を保持しないため、
+コンポジタ自身の描画は常に全面 clear + 全面 draw + 全面 submit のままで、
+部分再描画は行わない (DRM バックエンド移行後に部分 damage submit を実装予定)。
+screencopy も同じ理由で、ウィンドウサーフェスから直接読み出さずオフスクリーン
+テクスチャへ一度描画してからコピーする。
 
 ## 制約事項
 

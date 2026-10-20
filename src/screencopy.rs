@@ -1,0 +1,321 @@
+//! zwlr-screencopy-v1 (wlr-protocols)。出力フレームをクライアントの
+//! wl_shm バッファへコピーする。描画直後のフレームバッファを読み出して
+//! 転送するため、シーンを二度描画しない。
+//!
+//! 制限:
+//! - wl_shm (Xrgb8888/Argb8888) のみ対応。dmabuf コピーは未対応。
+//! - カーソルは常に含まれる (`overlay_cursor` は v3 で非推奨)。
+//! - 出力は scale=1 を前提とする (winit バックエンド)。
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use smithay::{
+    backend::renderer::{
+        gles::{GlesRenderer, GlesTarget},
+        ExportMem,
+    },
+    output::Output,
+    reexports::{
+        wayland_protocols_wlr::screencopy::v1::server::{
+            zwlr_screencopy_frame_v1::{self, Flags, ZwlrScreencopyFrameV1},
+            zwlr_screencopy_manager_v1::{self, ZwlrScreencopyManagerV1},
+        },
+        wayland_server::{
+            backend::GlobalId,
+            protocol::{wl_buffer::WlBuffer, wl_shm},
+            Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
+        },
+    },
+    utils::{Buffer as BufferCoord, Rectangle},
+    wayland::shm::with_buffer_contents_mut,
+};
+
+use crate::NexusState;
+
+/// コピー待ちのフレーム。
+pub struct PendingFrame {
+    /// クライアント側のフレームオブジェクト。
+    pub frame: ZwlrScreencopyFrameV1,
+    /// `copy` で指定されたバッファ (未指定なら待機)。
+    pub buffer: Option<WlBuffer>,
+    /// コピー範囲 (バッファ座標)。
+    pub region: Rectangle<i32, BufferCoord>,
+}
+
+/// screencopy グローバル。
+#[derive(Debug, Clone)]
+pub struct ScreencopyState {
+    #[allow(dead_code)]
+    global: GlobalId,
+}
+
+impl ScreencopyState {
+    /// グローバルを登録する (version 3)。
+    pub fn new(display: &DisplayHandle) -> Self {
+        let global = display.create_global::<NexusState, ZwlrScreencopyManagerV1, _>(3, ());
+        Self { global }
+    }
+}
+
+fn output_size(output: &Output) -> Option<(u32, u32)> {
+    let mode = output.current_mode()?;
+    let scale = output.current_scale().integer_scale().max(1) as u32;
+    Some((
+        (mode.size.w.max(1) as u32).saturating_mul(scale),
+        (mode.size.h.max(1) as u32).saturating_mul(scale),
+    ))
+}
+
+fn send_buffer_info(frame: &ZwlrScreencopyFrameV1, width: u32, height: u32) {
+    let stride = width.saturating_mul(4);
+    frame.buffer(wl_shm::Format::Xrgb8888, width, height, stride);
+    if frame.version() >= 3 {
+        frame.buffer_done();
+    }
+}
+
+impl GlobalDispatch<ZwlrScreencopyManagerV1, ()> for NexusState {
+    fn bind(
+        _state: &mut Self,
+        _dh: &DisplayHandle,
+        _client: &Client,
+        resource: New<ZwlrScreencopyManagerV1>,
+        _global_data: &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        data_init.init(resource, ());
+    }
+}
+
+impl Dispatch<ZwlrScreencopyManagerV1, ()> for NexusState {
+    fn request(
+        state: &mut Self,
+        _client: &Client,
+        _manager: &ZwlrScreencopyManagerV1,
+        request: zwlr_screencopy_manager_v1::Request,
+        _data: &(),
+        _dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            zwlr_screencopy_manager_v1::Request::CaptureOutput {
+                frame,
+                overlay_cursor: _,
+                output,
+            } => {
+                let frame = data_init.init(frame, ());
+                let Some(output) = Output::from_resource(&output) else {
+                    frame.failed();
+                    return;
+                };
+                let Some((width, height)) = output_size(&output) else {
+                    frame.failed();
+                    return;
+                };
+                send_buffer_info(&frame, width, height);
+                state.screencopy_frames.push(PendingFrame {
+                    frame,
+                    buffer: None,
+                    region: Rectangle::from_size((width as i32, height as i32).into()),
+                });
+            }
+            zwlr_screencopy_manager_v1::Request::CaptureOutputRegion {
+                frame,
+                overlay_cursor: _,
+                output,
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let frame = data_init.init(frame, ());
+                let Some(output) = Output::from_resource(&output) else {
+                    frame.failed();
+                    return;
+                };
+                let Some((out_w, out_h)) = output_size(&output) else {
+                    frame.failed();
+                    return;
+                };
+                let region = clamp_region(x, y, width, height, out_w, out_h);
+                if region.size.w <= 0 || region.size.h <= 0 {
+                    frame.failed();
+                    return;
+                }
+                send_buffer_info(&frame, region.size.w as u32, region.size.h as u32);
+                state.screencopy_frames.push(PendingFrame {
+                    frame,
+                    buffer: None,
+                    region,
+                });
+            }
+            zwlr_screencopy_manager_v1::Request::Destroy => {}
+            _ => {}
+        }
+    }
+}
+
+fn clamp_region(
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    out_w: u32,
+    out_h: u32,
+) -> Rectangle<i32, BufferCoord> {
+    if width <= 0 || height <= 0 {
+        return Rectangle::from_size((0, 0).into());
+    }
+    let x0 = x.max(0).min(out_w as i32);
+    let y0 = y.max(0).min(out_h as i32);
+    let x1 = (x.saturating_add(width)).max(0).min(out_w as i32);
+    let y1 = (y.saturating_add(height)).max(0).min(out_h as i32);
+    Rectangle::new((x0, y0).into(), ((x1 - x0).max(0), (y1 - y0).max(0)).into())
+}
+
+impl Dispatch<ZwlrScreencopyFrameV1, ()> for NexusState {
+    fn request(
+        state: &mut Self,
+        _client: &Client,
+        frame: &ZwlrScreencopyFrameV1,
+        request: zwlr_screencopy_frame_v1::Request,
+        _data: &(),
+        _dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            zwlr_screencopy_frame_v1::Request::Copy { buffer }
+            | zwlr_screencopy_frame_v1::Request::CopyWithDamage { buffer } => {
+                let Some(pending) = state
+                    .screencopy_frames
+                    .iter_mut()
+                    .find(|p| p.frame.id() == frame.id())
+                else {
+                    return;
+                };
+                if pending.buffer.is_some() {
+                    frame.post_error(
+                        zwlr_screencopy_frame_v1::Error::AlreadyUsed,
+                        "frame already has a buffer",
+                    );
+                    return;
+                }
+                pending.buffer = Some(buffer);
+                // 次の描画でコピーする。
+                state.redraw_dirty = true;
+            }
+            zwlr_screencopy_frame_v1::Request::Destroy => {
+                state
+                    .screencopy_frames
+                    .retain(|p| p.frame.id() != frame.id());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 描画後に呼び、待機中の screencopy を処理する。
+///
+/// `framebuffer` は直前に描画したフレームバッファ。読み出しは描画内容を
+/// 変更しない。失敗したフレームには `failed` を送る。
+/// 戻り値は読み出し (copy_framebuffer) を実行したかどうか。
+pub fn capture_pending(
+    state: &mut NexusState,
+    renderer: &mut GlesRenderer,
+    framebuffer: &GlesTarget<'_>,
+) -> bool {
+    if state.screencopy_frames.is_empty() {
+        return false;
+    }
+    let mut captured = false;
+    let pending = std::mem::take(&mut state.screencopy_frames);
+    let mut keep = Vec::new();
+    for mut item in pending {
+        if !item.frame.is_alive() {
+            continue;
+        }
+        let Some(buffer) = item.buffer.take() else {
+            keep.push(item);
+            continue;
+        };
+        captured = true;
+        match copy_frame(renderer, framebuffer, &item.region, &buffer) {
+            Ok(()) => {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default();
+                item.frame.flags(Flags::YInvert);
+                item.frame.ready(
+                    (now.as_secs() >> 32) as u32,
+                    now.as_secs() as u32,
+                    now.subsec_nanos(),
+                );
+            }
+            Err(err) => {
+                tracing::warn!("screencopy failed: {err}");
+                item.frame.failed();
+            }
+        }
+    }
+    state.screencopy_frames = keep;
+    captured
+}
+
+fn copy_frame(
+    renderer: &mut GlesRenderer,
+    framebuffer: &GlesTarget<'_>,
+    region: &Rectangle<i32, BufferCoord>,
+    buffer: &WlBuffer,
+) -> Result<(), String> {
+    let mapping = renderer
+        .copy_framebuffer(
+            framebuffer,
+            *region,
+            smithay::backend::allocator::Fourcc::Xrgb8888,
+        )
+        .map_err(|e| format!("copy_framebuffer: {e}"))?;
+    let src = renderer
+        .map_texture(&mapping)
+        .map_err(|e| format!("map_texture: {e}"))?;
+    let width = region.size.w as usize;
+    let height = region.size.h as usize;
+    let src_stride = width * 4;
+
+    with_buffer_contents_mut(buffer, |ptr, len, data| {
+        if data.width < region.size.w || data.height < region.size.h {
+            return Err("buffer too small");
+        }
+        if !matches!(
+            data.format,
+            wl_shm::Format::Xrgb8888 | wl_shm::Format::Argb8888
+        ) {
+            return Err("unsupported buffer format");
+        }
+        let dst_stride = data.stride as usize;
+        if dst_stride < width * 4 {
+            return Err("invalid stride");
+        }
+        let start = data.offset as usize;
+        let needed = start + dst_stride * height;
+        if needed > len {
+            return Err("buffer overflow");
+        }
+        if src.len() < src_stride * height {
+            return Err("short source mapping");
+        }
+        let base = unsafe { ptr.add(start) };
+        for row in 0..height {
+            let from = &src[row * src_stride..(row + 1) * src_stride];
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    from.as_ptr(),
+                    base.add(row * dst_stride),
+                    src_stride,
+                );
+            }
+        }
+        Ok(())
+    })
+    .map_err(|e| format!("shm access: {e:?}"))?
+    .map_err(|e| e.to_string())
+}
