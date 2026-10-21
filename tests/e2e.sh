@@ -255,9 +255,11 @@ ver=$(curl -sf --max-time 5 "$BASE/api/version" 2>/dev/null)
 api=$(echo "$ver" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("api",""))' 2>/dev/null)
 if [ "$api" = "1" ]; then pass "version (api=1)"; else fail "version ($ver)"; fi
 caps=$(curl -sf --max-time 5 "$BASE/api/capabilities" 2>/dev/null)
+missing=""
 for c in windows spawn apps theme stats animations effects keybinds keyboard drag style input-policy input hit-test ime layer-shell screencopy pointer-gestures pointer-constraints keyboard-shortcuts-inhibit data-control tearing-control session-lock; do
-    if echo "$caps" | grep -q "\"$c\""; then pass "capability ($c)"; else fail "capability ($c)"; fi
+    echo "$caps" | grep -q "\"$c\"" || missing="$missing $c"
 done
+if [ -z "$missing" ]; then pass "capabilities (all present)"; else fail "capabilities (missing:$missing)"; fi
 fr=$(curl -sf --max-time 5 "$BASE/api/stats/frame" 2>/dev/null)
 if echo "$fr" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if all(k in d for k in ("frames_total","textures","damage_full","damage_rects","damage_area")) else 1)' 2>/dev/null; then
     pass "api/stats/frame"
@@ -270,7 +272,8 @@ ww=$(echo "$outs" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d
 if [ -n "$nw" ] && [ "$nw" -ge 1 ] 2>/dev/null && [ -n "$ww" ] && [ "$ww" -gt 0 ] 2>/dev/null; then pass "outputs ($nw output(s), w=$ww)"; else fail "outputs ($outs)"; fi
 apps=$(curl -sf --max-time 5 "$BASE/api/apps" 2>/dev/null)
 napps=$(echo "$apps" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
-if [ -n "$napps" ] && [ "$napps" -ge 1 ] 2>/dev/null; then pass "apps.list ($napps apps)"; else fail "apps.list ($napps)"; fi
+# headless CI には .desktop が無いこともあるため、空配列でも API 自体が正常なら通す
+if [ -n "$napps" ]; then pass "apps.list ($napps apps)"; else fail "apps.list ($napps)"; fi
 theme=$(curl -sf --max-time 5 "$BASE/api/theme" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("dark",""))' 2>/dev/null)
 if [ "$theme" = "True" ]; then pass "theme (dark)"; else fail "theme ($theme)"; fi
 cpu=$(curl -sf --max-time 5 "$BASE/api/stats/cpu" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print("usage" in d)' 2>/dev/null)
@@ -511,6 +514,7 @@ kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+log_start=$(wc -l < "$LOG" 2>/dev/null || echo 0)
 NEXUS_CONFIG="$ROOT/samples/configs/atlas.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
@@ -519,42 +523,81 @@ for _ in $(seq 1 50); do
     sleep 0.2
 done
 if [ "$booted" -eq 1 ]; then pass "tiles boot (bridge up)"; else fail "tiles boot (bridge up)"; fi
-# WS入室 → タイル無し
-post -d '{"name":"ws-1"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 1
+# 設定ロード完了をこの起動分のログで待つ
+for _ in $(seq 1 100); do
+    tail -n +$((log_start+1)) "$LOG" 2>/dev/null | grep -aq '\[atlas\] ready' && break
+    sleep 0.2
+done
 tcount() {
     curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(sum(1 for m in json.load(sys.stdin) if m.get("fill")))' 2>/dev/null
 }
-# 2x2 (グリッド数4) にズームアウト
+markw() {
+    curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(m[0].get("w",0) if m else 0)' 2>/dev/null
+}
+# 描画/emit処理が遅い環境でも安定するよう、期待値になるまでポーリングする
+wait_fills() {
+    want="$1"; n=""
+    for _ in $(seq 1 150); do
+        n=$(tcount)
+        [ "$n" = "$want" ] && break
+        sleep 0.2
+    done
+    echo "$n"
+}
+wait_markw() {
+    w=0
+    for _ in $(seq 1 150); do
+        w=$(markw)
+        [ -n "$w" ] && [ "$w" -gt 0 ] 2>/dev/null && break
+        sleep 0.2
+    done
+    echo "${w:-0}"
+}
+wait_markw_near() {
+    want="$1"; tol="$2"; w=0
+    for _ in $(seq 1 150); do
+        w=$(markw)
+        python3 -c "import sys; sys.exit(0 if abs(${w:-0}-($want)) <= $tol else 1)" 2>/dev/null && break
+        sleep 0.2
+    done
+    echo "${w:-0}"
+}
+maxh() {
+    curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(max((x.get("h",0) for x in m), default=0))' 2>/dev/null
+}
+wait_maxh_near() {
+    want="$1"; tol="$2"; h=0
+    for _ in $(seq 1 150); do
+        h=$(maxh)
+        python3 -c "import sys; sys.exit(0 if abs(${h:-0}-($want)) <= $tol else 1)" 2>/dev/null && break
+        sleep 0.2
+    done
+    echo "${h:-0}"
+}
+# 2x2 (グリッド数4) にズームアウトし、Ctrl+Alt+Enter x2 → 左右に縦長タイル (各1x2)
+post -d '{"name":"ws-1"}' "$BASE/api/emit" >/dev/null 2>&1
 post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.6
-# Ctrl+Alt+Enter x2 → 左右に縦長タイル (各1x2)
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.6
-n=$(tcount)
+n=$(wait_fills 2)
 if [ "$n" = "2" ]; then pass "tiles: 2 tall tiles side by side"; else fail "tiles: 2 tall tiles (got $n)"; fi
 # 2x2表示なので各タイルは出力の半幅・全高から窓余白ぶん内側 (窓と同じ形)
-tw=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(m[0].get("w",0) if m else 0)' 2>/dev/null)
+tw=$(wait_markw)
 ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("w",0))' 2>/dev/null)
 wm=$(curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("layers",{}).get("window_margin",0))' 2>/dev/null)
 ok=$(python3 -c "print(abs(${tw:-0}-(${ow:-0}/2-2*${wm:-0})) <= 8)" 2>/dev/null)
 if [ "$ok" = "True" ]; then pass "tiles: tall tile width = out/2 - margins ($tw/$ow)"; else fail "tiles: tall tile width ($tw/$ow)"; fi
 # フォーカス中 (右) を分割 → 3タイル
 post -d '{"name":"tile-split"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.6
-n=$(tcount)
+n=$(wait_fills 3)
 if [ "$n" = "3" ]; then pass "tiles: split makes 3"; else fail "tiles: split makes 3 (got $n)"; fi
 # 縦合成 → 2タイル
 post -d '{"name":"tile-merge-v"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.6
-n=$(tcount)
+n=$(wait_fills 2)
 if [ "$n" = "2" ]; then pass "tiles: merge-v makes 2"; else fail "tiles: merge-v makes 2 (got $n)"; fi
 # 横合成 → 1タイル
 post -d '{"name":"tile-merge-h"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.6
-n=$(tcount)
+n=$(wait_fills 1)
 if [ "$n" = "1" ]; then pass "tiles: merge-h makes 1"; else fail "tiles: merge-h makes 1 (got $n)"; fi
 # フォーカス移動 (矢印) でログにタイルキーが出る
 post -d '{"name":"tile-left"}' "$BASE/api/emit" >/dev/null 2>&1
@@ -577,68 +620,50 @@ if [ "$before" = "$after" ]; then pass "tiles: add disabled in overview ($before
 post -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
 # ズームでタイルが表示領域に追従: 2x2表示の縦長(1x2)→単一セル表示で1x1→縮小で1x2へ戻る
+want2x2=$(python3 -c "print(int(${ow:-0}/2-2*${wm:-0}))")
+want1x1=$(python3 -c "print(int(${ow:-0}-2*${wm:-0}))")
 post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.6
 post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.6
-markw() {
-    curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(m[0].get("w",0) if m else 0)' 2>/dev/null
-}
-zw=$(markw)
+zw=$(wait_markw_near "$want2x2" 8)
 ok=$(python3 -c "print(abs(${zw:-0}-(${ow:-0}/2-2*${wm:-0})) <= 8)" 2>/dev/null)
 if [ "$ok" = "True" ]; then pass "tiles: 1x2 at 2x2 view ($zw)"; else fail "tiles: 1x2 at 2x2 view ($zw/$ow)"; fi
 post -d '{"name":"zoom-in"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.6
-sw=$(markw)
+sw=$(wait_markw_near "$want1x1" 8)
 ok=$(python3 -c "print(abs(${sw:-0}-(${ow:-0}-2*${wm:-0})) <= 8)" 2>/dev/null)
 if [ "$ok" = "True" ]; then pass "tiles: shrinks to 1x1 at single cell ($sw)"; else fail "tiles: shrinks to 1x1 ($sw/$ow)"; fi
 post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.6
-rw=$(markw)
+rw=$(wait_markw_near "$want2x2" 8)
 ok=$(python3 -c "print(abs(${rw:-0}-(${ow:-0}/2-2*${wm:-0})) <= 8)" 2>/dev/null)
 if [ "$ok" = "True" ]; then pass "tiles: restored to 1x2 on zoom-out ($rw)"; else fail "tiles: restored to 1x2 ($rw/$ow)"; fi
 # Ctrl+Alt+Q: フォーカスタイルを削除
 post -d '{"name":"tile-del"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
-n=$(tcount)
+n=$(wait_fills 0)
 if [ "$n" = "0" ]; then pass "tiles: delete focused tile (Q)"; else fail "tiles: delete focused tile (got $n)"; fi
 
 # 合成の整合性: 縦合成したタイルへ横方向の不正合成が起きない (単一セル表示でも)
 post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.6
 post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.4
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.4
 post -d '{"name":"tile-split"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.4
 post -d '{"name":"tile-left"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.4
 post -d '{"name":"tile-split"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
-n=$(tcount)
+n=$(wait_fills 4)
 if [ "$n" = "4" ]; then pass "tiles: 4 cells before merge"; else fail "tiles: 4 cells before merge (got $n)"; fi
 post -d '{"name":"tile-merge-v"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
-n=$(tcount)
+n=$(wait_fills 3)
 if [ "$n" = "3" ]; then pass "tiles: vertical merge leaves 3"; else fail "tiles: vertical merge leaves 3 (got $n)"; fi
 post -d '{"name":"zoom-in"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
 post -d '{"name":"tile-right"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.4
 post -d '{"name":"tile-merge-h"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
 # 全グリッド表示にすれば全タイルが描画される (単一セル表示はcullingで1つだけ)
 post -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.7
-n=$(tcount)
+n=$(wait_fills 3)
 if [ "$n" = "3" ]; then pass "tiles: no invalid merge across a merged tile"; else fail "tiles: invalid merge happened (got $n)"; fi
 oh=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("h",0))' 2>/dev/null)
-mh=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(max((x.get("h",0) for x in m), default=0))' 2>/dev/null)
+want_mh=$(python3 -c "print(int(${oh:-0}/4-2*${wm:-0}))")
+mh=$(wait_maxh_near "$want_mh" 10)
 ok=$(python3 -c "print(abs(${mh:-0}-(${oh:-0}/4-2*${wm:-0})) <= 10)" 2>/dev/null)
 if [ "$ok" = "True" ]; then pass "tiles: merged tile stays 1x2 in overview (h=$mh)"; else fail "tiles: merged tile height ($mh/$oh)"; fi
 ovl=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c '
