@@ -1,0 +1,75 @@
+//! フレーム統計・damage 推定 (診断用)。
+//! NexusState からサブステートとして分離 (挙動は不変)。
+
+use super::*;
+
+/// 1フレームあたりの統計。`/api/stats/frame` とFPS表示に使う。
+#[derive(Debug, Default)]
+pub(crate) struct FrameStats {
+    /// 診断用: commit総数
+    pub(crate) commits: u64,
+    /// 診断用: 前回の (windows, elements, commits)
+    pub(crate) last_frame_stats: Option<(usize, usize, u64)>,
+    /// 描画フレーム総数 (成功したrender呼び出し)
+    pub(crate) frames_total: u64,
+    /// 視覚変化なしで描画スキップした回数
+    pub(crate) frames_skipped: u64,
+    /// 直近フレームの所要時間 (ms)
+    pub(crate) last_frame_ms: f64,
+    /// FPSの指数移動平均 (描画実行フレーム基準)
+    pub(crate) fps_ema: f64,
+    /// 直前フレームの変化領域が画面全体だったか (damage把握用)
+    pub(crate) damage_full: bool,
+    /// 直前フレームの変化矩形数
+    pub(crate) damage_rects: u32,
+    /// 直前フレームの変化面積 (px^2)
+    pub(crate) damage_area: u64,
+    /// プレゼンテーション順序 (wp-presentation用)
+    pub(crate) presentation_seq: u64,
+}
+
+impl NexusState {
+    /// 1フレームの所要時間を記録し、FPSの指数移動平均を更新する。
+    pub(crate) fn record_frame(&mut self, dur: std::time::Duration) {
+        let ms = dur.as_secs_f64() * 1000.0;
+        self.stats.last_frame_ms = ms;
+        if ms > 0.0 {
+            let inst = 1000.0 / ms;
+            self.stats.fps_ema = if self.stats.fps_ema <= 0.0 {
+                inst
+            } else {
+                self.stats.fps_ema * 0.9 + inst * 0.1
+            };
+        }
+        self.stats.frames_total += 1;
+        js::set_frame_stats(self.frame_stats_json());
+    }
+
+    /// 直前フレームの変化領域 (推定) を記録する。
+    pub(crate) fn note_damage(&mut self, full: bool, rects: u32, area: u64) {
+        self.stats.damage_full = full;
+        self.stats.damage_rects = rects;
+        self.stats.damage_area = area;
+    }
+
+    /// `/api/stats/frame` 用のフレーム統計JSON。
+    pub(crate) fn frame_stats_json(&self) -> String {
+        let textures =
+            self.title_tex.len() + self.mark_tex.len() + usize::from(self.overlay_tex.is_some());
+        serde_json::json!({
+            "frames_total": self.stats.frames_total,
+            "frames_skipped": self.stats.frames_skipped,
+            "last_frame_ms": (self.stats.last_frame_ms * 100.0).round() / 100.0,
+            "fps": (self.stats.fps_ema * 10.0).round() / 10.0,
+            "textures": textures,
+            "windows": self.space.elements().count(),
+            "commits": self.stats.commits,
+            "session_locked": self.session_lock.locked,
+            "layer_surfaces": layer_shell::count(self),
+            "damage_full": self.stats.damage_full,
+            "damage_rects": self.stats.damage_rects,
+            "damage_area": self.stats.damage_area,
+        })
+        .to_string()
+    }
+}

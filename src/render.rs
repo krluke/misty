@@ -604,10 +604,10 @@ pub(crate) fn render(
         let stats = (
             state.space.elements().count(),
             elements.len(),
-            state.commits,
+            state.stats.commits,
         );
-        if state.last_frame_stats != Some(stats) {
-            state.last_frame_stats = Some(stats);
+        if state.stats.last_frame_stats != Some(stats) {
+            state.stats.last_frame_stats = Some(stats);
             tracing::info!(
                 "render stats: {} window(s), {} element(s), {} commit(s)",
                 stats.0,
@@ -879,12 +879,12 @@ pub(crate) fn render(
                 output,
                 time,
                 refresh,
-                state.presentation_seq,
+                state.stats.presentation_seq,
                 wp_presentation_feedback::Kind::Vsync,
             );
         }
     }
-    state.presentation_seq += 1;
+    state.stats.presentation_seq += 1;
 
     // クライアントカーソル描画中は親カーソルを隠し、そうでなければ表示する
     backend.window().set_cursor_visible(cursor_draw.is_none());

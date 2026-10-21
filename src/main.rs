@@ -29,6 +29,7 @@ mod layout;
 mod render;
 mod screencopy;
 mod session_lock;
+mod stats;
 mod tearing;
 mod webui;
 
@@ -42,6 +43,7 @@ use layout::{
     window_by_id,
 };
 use render::{render, RenderError};
+use stats::FrameStats;
 
 use smithay::{
     backend::{
@@ -603,7 +605,6 @@ struct NexusState {
     system_bell_state: XdgSystemBellState,
     #[allow(dead_code)]
     presentation_state: PresentationState,
-    presentation_seq: u64,
     #[allow(dead_code)]
     relative_pointer_state: RelativePointerManagerState,
     /// zwp-pointer-gestures-v1 (swipe/pinch/hold) のグローバル。
@@ -689,24 +690,8 @@ struct NexusState {
     render_flags: RenderFlags,
     /// 名前付きカーソルのテーマ/テクスチャキャッシュ
     cursor_theme: cursor::CursorThemeCache,
-    /// 診断用: commit総数
-    commits: u64,
-    /// 診断用: 前回の (windows, elements, commits)
-    last_frame_stats: Option<(usize, usize, u64)>,
-    /// 描画フレーム総数 (成功したrender呼び出し)
-    frames_total: u64,
-    /// 視覚変化なしで描画スキップした回数
-    frames_skipped: u64,
-    /// 直近フレームの所要時間 (ms)
-    last_frame_ms: f64,
-    /// FPSの指数移動平均 (描画実行フレーム基準)
-    fps_ema: f64,
-    /// 直前フレームの変化領域が画面全体だったか (damage把握用)
-    damage_full: bool,
-    /// 直前フレームの変化矩形数
-    damage_rects: u32,
-    /// 直前フレームの変化面積 (px^2)
-    damage_area: u64,
+    /// フレーム統計・damage推定 (診断用)
+    stats: FrameStats,
     /// 内蔵HTMLオーバーレイのレンダラ
     webui: webui::WebUi,
     /// JS指定のオーバーレイHTML (None=内蔵既定)
@@ -859,50 +844,6 @@ impl NexusState {
             .collect()
     }
 
-    /// 1フレームの所要時間を記録し、FPSの指数移動平均を更新する。
-    fn record_frame(&mut self, dur: std::time::Duration) {
-        let ms = dur.as_secs_f64() * 1000.0;
-        self.last_frame_ms = ms;
-        if ms > 0.0 {
-            let inst = 1000.0 / ms;
-            self.fps_ema = if self.fps_ema <= 0.0 {
-                inst
-            } else {
-                self.fps_ema * 0.9 + inst * 0.1
-            };
-        }
-        self.frames_total += 1;
-        js::set_frame_stats(self.frame_stats_json());
-    }
-
-    /// 直前フレームの変化領域 (推定) を記録する。
-    fn note_damage(&mut self, full: bool, rects: u32, area: u64) {
-        self.damage_full = full;
-        self.damage_rects = rects;
-        self.damage_area = area;
-    }
-
-    /// `/api/stats/frame` 用のフレーム統計JSON。
-    fn frame_stats_json(&self) -> String {
-        let textures =
-            self.title_tex.len() + self.mark_tex.len() + usize::from(self.overlay_tex.is_some());
-        serde_json::json!({
-            "frames_total": self.frames_total,
-            "frames_skipped": self.frames_skipped,
-            "last_frame_ms": (self.last_frame_ms * 100.0).round() / 100.0,
-            "fps": (self.fps_ema * 10.0).round() / 10.0,
-            "textures": textures,
-            "windows": self.space.elements().count(),
-            "commits": self.commits,
-            "session_locked": self.session_lock.locked,
-            "layer_surfaces": layer_shell::count(self),
-            "damage_full": self.damage_full,
-            "damage_rects": self.damage_rects,
-            "damage_area": self.damage_area,
-        })
-        .to_string()
-    }
-
     /// closing中 (破棄フェードアウト中) かを判定する。
     fn is_closing(&self, surface: &WlSurface) -> bool {
         self.closing.iter().any(|c| &c.surface == surface)
@@ -987,7 +928,6 @@ impl NexusState {
                 &display_handle,
                 libc::CLOCK_MONOTONIC as u32,
             ),
-            presentation_seq: 0,
             relative_pointer_state: RelativePointerManagerState::new::<Self>(&display_handle),
             pointer_gestures_state: PointerGesturesState::new::<Self>(&display_handle),
             pointer_constraints_state: PointerConstraintsState::new::<Self>(&display_handle),
@@ -1025,15 +965,11 @@ impl NexusState {
             cursor_status: CursorImageStatus::default_named(),
             render_flags: RenderFlags::enabled(),
             cursor_theme: cursor::CursorThemeCache::new(),
-            commits: 0,
-            last_frame_stats: None,
-            frames_total: 0,
-            frames_skipped: 0,
-            last_frame_ms: 0.0,
-            fps_ema: 0.0,
-            damage_full: true,
-            damage_rects: 1,
-            damage_area: 0,
+            stats: FrameStats {
+                damage_full: true,
+                damage_rects: 1,
+                ..Default::default()
+            },
             webui: webui::WebUi::new(),
             overlay_custom: None,
             overlay_tex: None,
@@ -1109,7 +1045,7 @@ impl CompositorHandler for NexusState {
         }
         // レイヤー面: クライアントのanchor/size/exclusive_zone反映後に再配置する。
         layer_shell::on_commit(self, surface);
-        self.commits += 1;
+        self.stats.commits += 1;
     }
 }
 
@@ -2897,7 +2833,7 @@ fn main() -> anyhow::Result<()> {
             || !state.closing.is_empty()
             || state.held_hotkey.is_some();
         let needs_redraw = state.redraw_dirty
-            || state.commits != last_commits_seen
+            || state.stats.commits != last_commits_seen
             || state.pointer_pos != last_pointer_seen
             || windows_now != last_windows_seen
             || time_busy
@@ -2907,7 +2843,7 @@ fn main() -> anyhow::Result<()> {
         // (部分再描画はDRMバックエンド移行後)。ここでは観測用に記録する。
         {
             let structural = state.redraw_dirty
-                || state.commits != last_commits_seen
+                || state.stats.commits != last_commits_seen
                 || windows_now != last_windows_seen
                 || time_busy
                 || was_busy;
@@ -2971,11 +2907,11 @@ fn main() -> anyhow::Result<()> {
             idle_frames = 0;
         } else {
             idle_frames = idle_frames.saturating_add(1);
-            state.frames_skipped = state.frames_skipped.saturating_add(1);
+            state.stats.frames_skipped = state.stats.frames_skipped.saturating_add(1);
             js::set_frame_stats(state.frame_stats_json());
         }
         was_busy = time_busy;
-        last_commits_seen = state.commits;
+        last_commits_seen = state.stats.commits;
         last_pointer_seen = state.pointer_pos;
         last_windows_seen = windows_now;
         // 待機は次回ループ先頭のdispatchタイムアウトが担う (P0-5)
