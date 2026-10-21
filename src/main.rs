@@ -35,6 +35,7 @@ mod session_lock;
 mod stats;
 mod tearing;
 mod webui;
+mod windows;
 
 use caches::TexCaches;
 use config::{apply_input_capture, apply_input_policy, apply_render_config};
@@ -50,6 +51,7 @@ use overlay::OverlayState;
 use protocols::Protocols;
 use render::{render, RenderError};
 use stats::FrameStats;
+use windows::WindowRegistry;
 
 use smithay::{
     backend::{
@@ -593,15 +595,8 @@ struct NexusState {
     drag: Option<DragMove>,
     /// JS宣言的キーバインド表 (空ならRust内蔵既定を使う)
     keybinds: Vec<Keybind>,
-    /// JSブリッジ用ウィンドウID: 採番カウンタと surface→id 対応
-    next_window_id: u32,
-    window_ids: HashMap<WlSurface, u32>,
-    /// 最後にconfigureしたcanvasサイズ surface→(w,h)
-    window_sizes: HashMap<WlSurface, (i32, i32)>,
-    /// 最後に適用した表示サイズ surface→(w,h) (JSスナップショット・装飾用)
-    window_display: HashMap<WlSurface, (i32, i32)>,
-    /// surface→(pid,cmd)キャッシュ (new_toplevel時に取得。/proc再読み防止)
-    window_procs: HashMap<WlSurface, (i32, String)>,
+    /// ウィンドウ台帳 (surface→ID/サイズ/状態、隠蔽・破棄フェード)
+    windows: WindowRegistry,
     /// trueなら次回pump後にレイアウト再計算する
     layout_dirty: bool,
     /// 押しっぱなしのホットキー (自前repeat用)
@@ -634,8 +629,6 @@ struct NexusState {
     effects_config: effects::EffectsConfig,
     /// 配置ポリシー (gap・余白。`Nexus.configure({layout})`で変更可)
     layout_policy: LayoutPolicy,
-    /// 除外中 (hidden) の窓: id→(Window, 最終x, 最終y)
-    hidden_windows: HashMap<u32, (Window, i32, i32)>,
     /// 窓装飾設定 (`Nexus.configure({window})`)
     window_config: WindowConfig,
     /// 入力ポリシー (`Nexus.setInputPolicy`)
@@ -644,18 +637,12 @@ struct NexusState {
     input_capture: InputCapture,
     /// `/api/input` の疑似入力キュー (テスト・自動化用)
     pending_inputs: std::collections::VecDeque<String>,
-    /// per-windowスタイル (`__nexus_on_style`) の解決結果: id→スタイル
-    window_styles: HashMap<u32, WindowStyle>,
     /// per-windowスタイルを再解決すべきか (焦点/タイトル/レイアウト変化で立てる)
     style_dirty: bool,
     /// 画面注釈/ホットスポット (`Nexus.setMarks`)
     marks: Vec<Mark>,
     /// 方眼グリッド設定 (`Nexus.configure({grid})`)
     grid_config: GridConfig,
-    /// 破棄フェードアウト中 (描画後にunmapする)
-    closing: Vec<ClosingWindow>,
-    /// toplevel状態変化検出用キャッシュ surface→(maximized,fullscreen)
-    window_states: HashMap<WlSurface, (bool, bool)>,
     running: Arc<AtomicBool>,
     #[allow(dead_code)]
     socket_name: OsString,
@@ -715,7 +702,7 @@ impl NexusState {
     /// foreign-toplevel-listにtitle/app_idの最新値を反映する。
     fn sync_foreign_info(&mut self, surface: &ToplevelSurface) {
         let (title, app_id) = Self::surface_title_appid(surface.wl_surface());
-        let wid = self.window_ids.get(surface.wl_surface()).copied();
+        let wid = self.windows.window_ids.get(surface.wl_surface()).copied();
         if let Some(handle) = wid.and_then(|id| self.protocols.foreign_handles.get(&id)) {
             handle.send_title(&title);
             handle.send_app_id(&app_id);
@@ -759,7 +746,7 @@ impl NexusState {
 
     /// closing中 (破棄フェードアウト中) かを判定する。
     fn is_closing(&self, surface: &WlSurface) -> bool {
-        self.closing.iter().any(|c| &c.surface == surface)
+        self.windows.closing.iter().any(|c| &c.surface == surface)
     }
 
     /// 観測用にMarks表をJSON化する。
@@ -854,6 +841,17 @@ impl NexusState {
             seat_state,
             data_device_state: DataDeviceState::new::<Self>(&display_handle),
         };
+        let windows = WindowRegistry {
+            next_window_id: 1,
+            window_ids: HashMap::new(),
+            window_sizes: HashMap::new(),
+            window_display: HashMap::new(),
+            window_procs: HashMap::new(),
+            hidden_windows: HashMap::new(),
+            window_styles: HashMap::new(),
+            closing: Vec::new(),
+            window_states: HashMap::new(),
+        };
         Self {
             display_handle: display_handle.clone(),
             space: Space::default(),
@@ -869,11 +867,7 @@ impl NexusState {
             active_window: None,
             drag: None,
             keybinds: Vec::new(),
-            next_window_id: 1,
-            window_ids: HashMap::new(),
-            window_sizes: HashMap::new(),
-            window_display: HashMap::new(),
-            window_procs: HashMap::new(),
+            windows,
             layout_dirty: true,
             held_hotkey: None,
             zoom_scroll_accum: 0.0,
@@ -898,15 +892,11 @@ impl NexusState {
             effects: effects::EffectsCache::new(),
             effects_config: effects::EffectsConfig::default(),
             layout_policy: LayoutPolicy::default(),
-            hidden_windows: HashMap::new(),
             window_config: WindowConfig::default(),
             input_policy: InputPolicy::default(),
             input_capture: InputCapture::default(),
             pending_inputs: std::collections::VecDeque::new(),
-            window_styles: HashMap::new(),
             style_dirty: true,
-            closing: Vec::new(),
-            window_states: HashMap::new(),
             marks: Vec::new(),
             grid_config: GridConfig::default(),
             running: Arc::new(AtomicBool::new(true)),
@@ -1042,12 +1032,15 @@ impl XdgShellHandler for NexusState {
         self.layout_dirty = true;
         self.overlay.dirty = true;
         // JSブリッジに通知するためIDを採番
-        let wid = self.next_window_id;
-        self.next_window_id += 1;
-        self.window_ids.insert(surface.wl_surface().clone(), wid);
+        let wid = self.windows.next_window_id;
+        self.windows.next_window_id += 1;
+        self.windows
+            .window_ids
+            .insert(surface.wl_surface().clone(), wid);
         let (title, app_id) = Self::surface_title_appid(surface.wl_surface());
         let (pid, cmd) = self.surface_pid_cmd(surface.wl_surface());
-        self.window_procs
+        self.windows
+            .window_procs
             .insert(surface.wl_surface().clone(), (pid, cmd.clone()));
         js::emit_window_opened(wid, &title, &app_id, pid, &cmd);
         // タスクバー等のためのforeign-toplevel登録
@@ -1112,22 +1105,22 @@ impl XdgShellHandler for NexusState {
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let dead = surface.wl_surface().clone();
-        let wid = self.window_ids.remove(&dead);
+        let wid = self.windows.window_ids.remove(&dead);
         if let Some(wid) = wid {
             js::emit_window_closed(wid);
             self.anim.remove(wid);
-            self.hidden_windows.remove(&wid);
-            self.window_styles.remove(&wid);
+            self.windows.hidden_windows.remove(&wid);
+            self.windows.window_styles.remove(&wid);
             if let Some(handle) = self.protocols.foreign_handles.remove(&wid) {
                 self.protocols
                     .foreign_toplevel_state
                     .remove_toplevel(&handle);
             }
         }
-        self.window_sizes.remove(&dead);
-        self.window_display.remove(&dead);
-        self.window_procs.remove(&dead);
-        self.window_states.remove(&dead);
+        self.windows.window_sizes.remove(&dead);
+        self.windows.window_display.remove(&dead);
+        self.windows.window_procs.remove(&dead);
+        self.windows.window_states.remove(&dead);
         // ドラッグ中の窓が消えたらドラッグを中断する
         if self
             .drag
@@ -1157,7 +1150,7 @@ impl XdgShellHandler for NexusState {
         for w in gone {
             let was_active = self.active_window.as_ref() == Some(&w);
             if fade_ms > 0 {
-                self.closing.push(ClosingWindow {
+                self.windows.closing.push(ClosingWindow {
                     window: w.clone(),
                     surface: dead.clone(),
                     start: std::time::Instant::now(),
@@ -1553,10 +1546,11 @@ fn window_target(state: &NexusState, pos: Point<f64, Logical>) -> Option<Pointer
         let buf_size = win.geometry().size;
         let buf = (buf_size.w, buf_size.h);
         let disp = state
+            .windows
             .window_display
             .get(&surface)
             .copied()
-            .or_else(|| state.window_sizes.get(&surface).copied())
+            .or_else(|| state.windows.window_sizes.get(&surface).copied())
             .unwrap_or(buf);
         if disp.0 <= 0 || disp.1 <= 0 {
             continue;
@@ -1735,7 +1729,7 @@ fn set_keyboard_focus(state: &mut NexusState, focus: Option<WlSurface>) {
     // JS側へフォーカス通知 (Atlasの緑タイル追従等)
     if let Some(id) = focus
         .as_ref()
-        .and_then(|s| state.window_ids.get(s).copied())
+        .and_then(|s| state.windows.window_ids.get(s).copied())
     {
         js::emit_window_focused(id);
     }
@@ -1779,7 +1773,7 @@ fn pointer_click_focus(state: &mut NexusState, pos: Point<f64, Logical>) {
 
 /// JSブリッジ用: ID指定でフォーカスする。除去中は復帰させてから当てる。
 fn focus_window_by_id(state: &mut NexusState, id: u32) {
-    if let Some((win, hx, hy)) = state.hidden_windows.remove(&id) {
+    if let Some((win, hx, hy)) = state.windows.hidden_windows.remove(&id) {
         let surface = win.toplevel().map(|t| t.wl_surface().clone());
         match surface {
             Some(surface) => {
@@ -1814,7 +1808,7 @@ fn hit_json(state: &NexusState, x: f64, y: f64) -> serde_json::Value {
         })
         .and_then(|m| m.name.clone());
     let window = pointer_target(state, Point::<f64, Logical>::from((x, y)))
-        .and_then(|t| state.window_ids.get(&t.surface).copied());
+        .and_then(|t| state.windows.window_ids.get(&t.surface).copied());
     serde_json::json!({ "mark": mark, "window": window })
 }
 
@@ -1851,13 +1845,14 @@ fn update_hit_scene(state: &NexusState) {
         .elements()
         .filter_map(|w| {
             let surface = w.toplevel()?.wl_surface().clone();
-            let id = *state.window_ids.get(&surface)?;
+            let id = *state.windows.window_ids.get(&surface)?;
             let loc = state.space.element_location(w)?;
             let (gw, gh) = state
+                .windows
                 .window_display
                 .get(&surface)
                 .copied()
-                .or_else(|| state.window_sizes.get(&surface).copied())
+                .or_else(|| state.windows.window_sizes.get(&surface).copied())
                 .unwrap_or((0, 0));
             Some(serde_json::json!({"id":id,"x":loc.x,"y":loc.y,"w":gw,"h":gh}))
         })
@@ -2304,7 +2299,7 @@ fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, event: Wini
                         let pos = state.pointer_pos;
                         if let Some(t) = pointer_target(state, pos) {
                             if let (Some(wid), Some(window)) = (
-                                state.window_ids.get(&t.surface).copied(),
+                                state.windows.window_ids.get(&t.surface).copied(),
                                 t.window().cloned(),
                             ) {
                                 let origin = state
@@ -2749,7 +2744,7 @@ fn main() -> anyhow::Result<()> {
         state.mark_anim.tick(std::time::Instant::now());
         let time_busy = state.anim.has_active()
             || state.mark_anim.has_active()
-            || !state.closing.is_empty()
+            || !state.windows.closing.is_empty()
             || state.held_hotkey.is_some();
         let needs_redraw = state.redraw_dirty
             || state.stats.commits != last_commits_seen

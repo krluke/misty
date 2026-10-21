@@ -23,7 +23,7 @@ pub(crate) fn reset_applied_state(state: &mut NexusState) {
     state.input_capture = InputCapture::default();
     state.pending_inputs.clear();
     js::set_hit_scene(String::new());
-    state.window_styles.clear();
+    state.windows.window_styles.clear();
     state.style_dirty = true;
     state.anim_config = anim::AnimConfig::default();
     state.layout_dirty = true;

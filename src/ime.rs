@@ -124,7 +124,7 @@ pub fn status_json(state: &NexusState) -> serde_json::Value {
         .seat
         .get_keyboard()
         .and_then(|kb| kb.current_focus())
-        .and_then(|s| state.window_ids.get(&s).copied());
+        .and_then(|s| state.windows.window_ids.get(&s).copied());
     serde_json::json!({
         "available": true,
         "protocols": ["zwp_text_input_manager_v3", "zwp_input_method_manager_v2"],

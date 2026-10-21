@@ -208,14 +208,14 @@ pub(crate) fn render(
     {
         let now = std::time::Instant::now();
         let mut kept = Vec::new();
-        for c in state.closing.drain(..) {
+        for c in state.windows.closing.drain(..) {
             if now.duration_since(c.start).as_millis() as u64 >= c.duration_ms.max(1) {
                 state.space.unmap_elem(&c.window);
             } else {
                 kept.push(c);
             }
         }
-        state.closing = kept;
+        state.windows.closing = kept;
     }
 
     // 内蔵HTMLオーバーレイ: dirty時・初回・約1秒毎(時計更新)の候補でHTMLを組み立て、
@@ -229,7 +229,7 @@ pub(crate) fn render(
     {
         let html: String = match state.overlay.custom.clone() {
             Some(custom) if !custom.is_empty() => custom,
-            _ => overlay_html(state.window_ids.len(), size.w, size.h),
+            _ => overlay_html(state.windows.window_ids.len(), size.w, size.h),
         };
         let hash = {
             use std::hash::{Hash, Hasher};
@@ -363,11 +363,11 @@ pub(crate) fn render(
             let surface_opt = window.toplevel().map(|t| t.wl_surface().clone());
             let wid = surface_opt
                 .as_ref()
-                .and_then(|s| state.window_ids.get(s).copied());
+                .and_then(|s| state.windows.window_ids.get(s).copied());
             let is_active = surface_opt.as_ref() == active_surface.as_ref();
             // per-windowスタイル (未定義の窓は全体設定へフォールバック)
             let wcfg = wid
-                .and_then(|id| state.window_styles.get(&id).copied())
+                .and_then(|id| state.windows.window_styles.get(&id).copied())
                 .unwrap_or(WindowStyle {
                     effects: state.effects_config,
                     titlebar: state.window_config.titlebar,
@@ -387,10 +387,11 @@ pub(crate) fn render(
                         .as_ref()
                         .and_then(|s| {
                             state
+                                .windows
                                 .window_display
                                 .get(s)
                                 .copied()
-                                .or_else(|| state.window_sizes.get(s).copied())
+                                .or_else(|| state.windows.window_sizes.get(s).copied())
                         })
                         .unwrap_or((0, 0));
                     (loc, gw, gh, 1.0)
@@ -398,7 +399,7 @@ pub(crate) fn render(
             };
             let (bw, bh) = surface_opt
                 .as_ref()
-                .and_then(|s| state.window_sizes.get(s).copied())
+                .and_then(|s| state.windows.window_sizes.get(s).copied())
                 .unwrap_or((gw.max(1), gh.max(1)));
             let (fx, fy) = (gw as f64 / bw.max(1) as f64, gh as f64 / bh.max(1) as f64);
             let scaled = (fx - 1.0).abs() > 0.001 || (fy - 1.0).abs() > 0.001;
@@ -535,7 +536,7 @@ pub(crate) fn render(
         }
 
         // 破棄フェードアウト中: 減衰alphaで描画する (失敗時は黙って消える)
-        for c in state.closing.clone() {
+        for c in state.windows.closing.clone() {
             let elapsed = now.duration_since(c.start).as_millis() as f32;
             let total = c.duration_ms.max(1) as f32;
             let alpha = (1.0 - elapsed / total).clamp(0.0, 1.0);

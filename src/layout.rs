@@ -54,6 +54,7 @@ fn output_name_for(state: &NexusState, win: &Window) -> String {
 /// ID指定で (Window, WlSurface) を解決する。無ければNone。
 pub(crate) fn window_by_id(state: &NexusState, id: u32) -> Option<(Window, WlSurface)> {
     let surface = state
+        .windows
         .window_ids
         .iter()
         .find_map(|(s, i)| (*i == id).then(|| s.clone()))?;
@@ -94,10 +95,11 @@ fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
     // フルスクリーン窓は出力全体を専有する
     let mut ids: Vec<u32> = {
         let mut ids: Vec<u32> = state
+            .windows
             .window_ids
             .values()
             .copied()
-            .filter(|id| !state.hidden_windows.contains_key(id))
+            .filter(|id| !state.windows.hidden_windows.contains_key(id))
             .collect();
         ids.sort_unstable();
         ids
@@ -196,17 +198,19 @@ fn refresh_snapshot(state: &mut NexusState) {
         .filter_map(|w| {
             let tl = w.toplevel()?;
             let surface = tl.wl_surface().clone();
-            let id = *state.window_ids.get(&surface)?;
+            let id = *state.windows.window_ids.get(&surface)?;
             let loc = state.space.element_location(&w)?;
             // スナップショットは表示サイズ (canvasとは別。ズーム時は縮小表示値)
             let (gw, gh) = state
+                .windows
                 .window_display
                 .get(&surface)
                 .copied()
-                .or_else(|| state.window_sizes.get(&surface).copied())
+                .or_else(|| state.windows.window_sizes.get(&surface).copied())
                 .unwrap_or((0, 0));
             let (title, app_id) = NexusState::surface_title_appid(&surface);
             let (pid, cmd) = state
+                .windows
                 .window_procs
                 .get(&surface)
                 .cloned()
@@ -232,22 +236,24 @@ fn refresh_snapshot(state: &mut NexusState) {
         })
         .collect();
     // 除外中も一覧に含める (JSが復帰指定できるように)
-    let mut hidden_ids: Vec<u32> = state.hidden_windows.keys().copied().collect();
+    let mut hidden_ids: Vec<u32> = state.windows.hidden_windows.keys().copied().collect();
     hidden_ids.sort_unstable();
     for id in hidden_ids {
-        let Some((win, hx, hy)) = state.hidden_windows.get(&id).cloned() else {
+        let Some((win, hx, hy)) = state.windows.hidden_windows.get(&id).cloned() else {
             continue;
         };
         let Some(tl) = win.toplevel() else { continue };
         let surface = tl.wl_surface().clone();
         let (gw, gh) = state
+            .windows
             .window_display
             .get(&surface)
             .copied()
-            .or_else(|| state.window_sizes.get(&surface).copied())
+            .or_else(|| state.windows.window_sizes.get(&surface).copied())
             .unwrap_or((0, 0));
         let (title, app_id) = NexusState::surface_title_appid(&surface);
         let (pid, cmd) = state
+            .windows
             .window_procs
             .get(&surface)
             .cloned()
@@ -275,12 +281,13 @@ fn refresh_snapshot(state: &mut NexusState) {
     for g in &geoms {
         let key = (g.maximized, g.fullscreen);
         let surface_opt = state
+            .windows
             .window_ids
             .iter()
             .find_map(|(s, i)| (*i == g.id).then(|| s.clone()));
         if let Some(surface) = surface_opt {
-            if state.window_states.get(&surface).copied() != Some(key) {
-                state.window_states.insert(surface, key);
+            if state.windows.window_states.get(&surface).copied() != Some(key) {
+                state.windows.window_states.insert(surface, key);
                 js::emit_window_updated(g.id, &g.title, &g.app_id, key.0, key.1);
                 state.redraw_dirty = true;
                 // タイトル/状態が変わるとスタイル条件 (例: titleに含む文字) も変わる
@@ -319,6 +326,7 @@ fn apply_placements(
                 let was_active = state.active_window.as_ref() == Some(&win);
                 state.space.unmap_elem(&win);
                 state
+                    .windows
                     .hidden_windows
                     .insert(p.id, (win.clone(), loc.x, loc.y));
                 state.anim.remove(p.id);
@@ -333,7 +341,7 @@ fn apply_placements(
         // 復帰: 除外ストアにあれば戻す
         let (win, surface) = match window_by_id(state, p.id) {
             Some(found) => found,
-            None => match state.hidden_windows.remove(&p.id) {
+            None => match state.windows.hidden_windows.remove(&p.id) {
                 Some((w, hx, hy)) => {
                     let s = w.toplevel().map(|t| t.wl_surface().clone());
                     match s {
@@ -388,9 +396,9 @@ fn apply_placements(
             dh = (dh - m * 2).max(1);
         }
         let loc = Point::<i32, Logical>::from((x, y));
-        let is_new = !state.window_sizes.contains_key(&surface);
+        let is_new = !state.windows.window_sizes.contains_key(&surface);
         // 直前の表示サイズ (ズーム=サイズ変化の判定とトランジションの起点に使う)
-        let prev_disp = state.window_display.get(&surface).copied();
+        let prev_disp = state.windows.window_display.get(&surface).copied();
         let size_changed_display = prev_disp.map(|d| d != (dw, dh)).unwrap_or(false);
         let from = if is_new {
             // 新規窓は仮配置(100,100)ではなく画面中心から現れる
@@ -452,7 +460,7 @@ fn apply_placements(
             (Some(bw), Some(bh)) => (bw.max(1), bh.max(1)),
             _ => (dw, dh),
         };
-        let size_changed = state.window_sizes.get(&surface).copied() != Some(buf);
+        let size_changed = state.windows.window_sizes.get(&surface).copied() != Some(buf);
         if size_changed {
             if let Some(tl) = win.toplevel() {
                 tl.with_pending_state(|s| {
@@ -460,9 +468,12 @@ fn apply_placements(
                 });
                 tl.send_configure();
             }
-            state.window_sizes.insert(surface.clone(), buf);
+            state.windows.window_sizes.insert(surface.clone(), buf);
         }
-        state.window_display.insert(surface.clone(), (dw, dh));
+        state
+            .windows
+            .window_display
+            .insert(surface.clone(), (dw, dh));
         if buf != (dw, dh) {
             tracing::info!(
                 "layout: optical id={} buf={}x{} disp={}x{}",
@@ -503,7 +514,7 @@ pub(crate) fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
     state.layout_dirty = false;
     // 幾何が変わると active 判定や見た目の条件も変わり得る
     state.style_dirty = true;
-    if state.space.elements().count() == 0 && state.hidden_windows.is_empty() {
+    if state.space.elements().count() == 0 && state.windows.hidden_windows.is_empty() {
         // 窓が無くても出力サイズは追従させる (JSの初期配置・Marks計算用)
         let out_wh = active_output(state)
             .and_then(|o| o.current_mode())
@@ -527,13 +538,14 @@ pub(crate) fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
         .filter_map(|w| {
             let tl = w.toplevel()?;
             let surface = tl.wl_surface().clone();
-            let id = *state.window_ids.get(&surface)?;
+            let id = *state.windows.window_ids.get(&surface)?;
             let loc = state.space.element_location(&w)?;
             let (gw, gh) = state
+                .windows
                 .window_display
                 .get(&surface)
                 .copied()
-                .or_else(|| state.window_sizes.get(&surface).copied())
+                .or_else(|| state.windows.window_sizes.get(&surface).copied())
                 .unwrap_or((0, 0));
             let (title, app_id) = NexusState::surface_title_appid(&surface);
             let (maximized, fullscreen) = toplevel_states(tl);
@@ -591,7 +603,7 @@ pub(crate) fn style_step(state: &mut NexusState, js: &mut js::NexusJs) {
             continue;
         };
         let surface = tl.wl_surface().clone();
-        let Some(id) = state.window_ids.get(&surface).copied() else {
+        let Some(id) = state.windows.window_ids.get(&surface).copied() else {
             continue;
         };
         let (title, app_id) = NexusState::surface_title_appid(&surface);
@@ -630,6 +642,6 @@ pub(crate) fn style_step(state: &mut NexusState, js: &mut js::NexusJs) {
         }
         styles.insert(id, style);
     }
-    state.window_styles = styles;
+    state.windows.window_styles = styles;
     state.redraw_dirty = true;
 }
