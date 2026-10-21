@@ -50,20 +50,25 @@ fn popup_global_location(state: &NexusState, popup: &PopupSurface) -> Point<i32,
 
 impl InputMethodHandler for NexusState {
     fn new_popup(&mut self, surface: PopupSurface) {
-        tracing::debug!("ime: popup added ({} active)", self.input_popups.len() + 1);
-        self.input_popups
+        tracing::debug!(
+            "ime: popup added ({} active)",
+            self.protocols.input_popups.len() + 1
+        );
+        self.protocols
+            .input_popups
             .insert(surface.wl_surface().clone(), surface);
         self.redraw_dirty = true;
     }
 
     fn dismiss_popup(&mut self, surface: PopupSurface) {
-        self.input_popups.remove(surface.wl_surface());
+        self.protocols.input_popups.remove(surface.wl_surface());
         self.redraw_dirty = true;
     }
 
     fn popup_repositioned(&mut self, surface: PopupSurface) {
         // カーソル矩形が動いた。位置は描画時に再計算するため handle を更新。
-        self.input_popups
+        self.protocols
+            .input_popups
             .insert(surface.wl_surface().clone(), surface);
         self.redraw_dirty = true;
     }
@@ -90,7 +95,7 @@ pub fn render_popups(
     scale: Scale<f64>,
 ) -> Vec<crate::NexusRenderElement> {
     let mut out = Vec::new();
-    for popup in state.input_popups.values() {
+    for popup in state.protocols.input_popups.values() {
         if !popup.alive() {
             continue;
         }
@@ -109,7 +114,12 @@ pub fn render_popups(
 /// `/api/ime` 用の状態。IMEの有無・グラブ・候補ウィンドウ数・フォーカス窓。
 pub fn status_json(state: &NexusState) -> serde_json::Value {
     let keyboard_grabbed = state.seat.input_method().keyboard_grabbed();
-    let popups = state.input_popups.values().filter(|p| p.alive()).count();
+    let popups = state
+        .protocols
+        .input_popups
+        .values()
+        .filter(|p| p.alive())
+        .count();
     let focused = state
         .seat
         .get_keyboard()

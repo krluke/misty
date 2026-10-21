@@ -28,6 +28,7 @@ mod keybinds;
 mod layer_shell;
 mod layout;
 mod overlay;
+mod protocols;
 mod render;
 mod screencopy;
 mod session_lock;
@@ -46,6 +47,7 @@ use layout::{
     window_by_id,
 };
 use overlay::OverlayState;
+use protocols::Protocols;
 use render::{render, RenderError};
 use stats::FrameStats;
 
@@ -573,94 +575,14 @@ struct NexusState {
     #[allow(dead_code)]
     loop_handle: LoopHandle<'static, NexusState>,
     clock: Clock<Monotonic>,
-    compositor_state: CompositorState,
-    xdg_shell_state: XdgShellState,
-    /// xdg-decoration (サーバ側装飾)。無いとクライアントが自前タイトルバーを描く
-    #[allow(dead_code)]
-    xdg_decoration_state: XdgDecorationState,
-    shm_state: ShmState,
-    dmabuf_state: DmabufState,
-    /// Dropされるとzwp_linux_dmabuf_v1グローバルが消えるため保持する
-    #[allow(dead_code)]
-    dmabuf_global: Option<DmabufGlobal>,
-    popups: PopupManager,
-    /// wp_text_input_v3 (アプリ側) マネージャ。IMEと組み合わせて使う。
-    #[allow(dead_code)]
-    text_input_state: TextInputManagerState,
-    /// zwp_input_method_v2 (IME側) マネージャ。
-    #[allow(dead_code)]
-    input_method_state: InputMethodManagerState,
-    /// IME候補ウィンドウ (input-method popup surface) の追跡。
-    input_popups: ime::InputPopups,
-    /// wlr-layer-shell (バー/パネル/壁紙) のグローバルと既知レイヤー面。
-    #[allow(dead_code)]
-    layer_shell_state: WlrLayerShellState,
-    #[allow(dead_code)]
-    fractional_scale_state: FractionalScaleManagerState,
-    #[allow(dead_code)]
-    viewporter_state: ViewporterState,
-    activation_state: XdgActivationState,
-    primary_selection_state: PrimarySelectionState,
-    #[allow(dead_code)]
-    single_pixel_state: SinglePixelBufferState,
-    #[allow(dead_code)]
-    toplevel_icon_manager: XdgToplevelIconManager,
-    #[allow(dead_code)]
-    system_bell_state: XdgSystemBellState,
-    #[allow(dead_code)]
-    presentation_state: PresentationState,
-    #[allow(dead_code)]
-    relative_pointer_state: RelativePointerManagerState,
-    /// zwp-pointer-gestures-v1 (swipe/pinch/hold) のグローバル。
-    #[allow(dead_code)]
-    pointer_gestures_state: PointerGesturesState,
-    /// wp-pointer-constraints-v1 (locked/confined pointer) のグローバル。
-    #[allow(dead_code)]
-    pointer_constraints_state: PointerConstraintsState,
-    /// wp-keyboard-shortcuts-inhibit-v1 のグローバル。
-    #[allow(dead_code)]
-    keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState,
-    /// zwlr-data-control-v1 (クリップボードマネージャ向け) のグローバル。
-    #[allow(dead_code)]
-    data_control_state: DataControlState,
-    /// wp-tearing-control-v1 (staging) のグローバル。
-    #[allow(dead_code)]
-    tearing_state: tearing::TearingControlState,
-    /// zwlr-screencopy-v1 のグローバル。
-    #[allow(dead_code)]
-    screencopy_state: screencopy::ScreencopyState,
+    /// プロトコルグローバルと関連状態
+    protocols: Protocols,
     /// コピー待ちの screencopy フレーム。
     screencopy_frames: Vec<screencopy::PendingFrame>,
-    /// ext-session-lock-v1 のグローバル。
-    #[allow(dead_code)]
-    session_lock_state: SessionLockManagerState,
     /// ロック画面の状態 (ロック中はロック面のみ描画する)。
     session_lock: session_lock::LockState,
-    #[allow(dead_code)]
-    idle_inhibit_state: IdleInhibitManagerState,
-    /// ext-idle-notify: idle-inhibit を反映してクライアントへ idle/resumed を通知
-    idle_notifier_state: IdleNotifierState<Self>,
     /// idle-inhibit中のsurface
     inhibitors: std::collections::HashSet<WlSurface>,
-    #[allow(dead_code)]
-    content_type_state: ContentTypeState,
-    #[allow(dead_code)]
-    cursor_shape_state: CursorShapeManagerState,
-    #[allow(dead_code)]
-    alpha_modifier_state: AlphaModifierState,
-    #[allow(dead_code)]
-    commit_timing_state: CommitTimingManagerState,
-    #[allow(dead_code)]
-    fifo_state: FifoManagerState,
-    foreign_toplevel_state: ForeignToplevelListState,
-    /// wid→foreign handle (破棄時にremoveする)
-    foreign_handles: HashMap<u32, ForeignToplevelHandle>,
-    #[allow(dead_code)]
-    dialog_state: XdgDialogState,
-    #[allow(dead_code)]
-    output_manager_state: OutputManagerState,
-    seat_state: SeatState<NexusState>,
-    data_device_state: DataDeviceState,
     seat: Seat<NexusState>,
     pointer: PointerHandle<NexusState>,
     /// winitのボタンイベントは座標を持たないため、直近のmotion位置を保持
@@ -794,7 +716,7 @@ impl NexusState {
     fn sync_foreign_info(&mut self, surface: &ToplevelSurface) {
         let (title, app_id) = Self::surface_title_appid(surface.wl_surface());
         let wid = self.window_ids.get(surface.wl_surface()).copied();
-        if let Some(handle) = wid.and_then(|id| self.foreign_handles.get(&id)) {
+        if let Some(handle) = wid.and_then(|id| self.protocols.foreign_handles.get(&id)) {
             handle.send_title(&title);
             handle.send_app_id(&app_id);
         }
@@ -885,11 +807,7 @@ impl NexusState {
             |_| true,
         );
 
-        Self {
-            display_handle: display_handle.clone(),
-            space: Space::default(),
-            loop_handle,
-            clock: Clock::new(),
+        let protocols = Protocols {
             compositor_state: CompositorState::new::<Self>(&display_handle),
             xdg_shell_state: XdgShellState::new::<Self>(&display_handle),
             xdg_decoration_state: XdgDecorationState::new::<Self>(&display_handle),
@@ -908,9 +826,7 @@ impl NexusState {
             data_control_state,
             tearing_state: tearing::TearingControlState::new(&display_handle),
             screencopy_state: screencopy::ScreencopyState::new(&display_handle),
-            screencopy_frames: Vec::new(),
             session_lock_state: SessionLockManagerState::new::<Self, _>(&display_handle, |_| true),
-            session_lock: session_lock::LockState::default(),
             single_pixel_state: SinglePixelBufferState::new::<Self>(&display_handle),
             toplevel_icon_manager: XdgToplevelIconManager::new::<Self>(&display_handle),
             system_bell_state: XdgSystemBellState::new::<Self>(&display_handle),
@@ -926,7 +842,6 @@ impl NexusState {
             ),
             idle_inhibit_state: IdleInhibitManagerState::new::<Self>(&display_handle),
             idle_notifier_state,
-            inhibitors: std::collections::HashSet::new(),
             content_type_state: ContentTypeState::new::<Self>(&display_handle),
             cursor_shape_state: CursorShapeManagerState::new::<Self>(&display_handle),
             alpha_modifier_state: AlphaModifierState::new::<Self>(&display_handle),
@@ -938,6 +853,16 @@ impl NexusState {
             output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(&display_handle),
             seat_state,
             data_device_state: DataDeviceState::new::<Self>(&display_handle),
+        };
+        Self {
+            display_handle: display_handle.clone(),
+            space: Space::default(),
+            loop_handle,
+            clock: Clock::new(),
+            protocols,
+            screencopy_frames: Vec::new(),
+            session_lock: session_lock::LockState::default(),
+            inhibitors: std::collections::HashSet::new(),
             seat,
             pointer,
             pointer_pos: Point::from((0.0, 0.0)),
@@ -1002,7 +927,7 @@ impl ClientData for ClientState {
 
 impl CompositorHandler for NexusState {
     fn compositor_state(&mut self) -> &mut CompositorState {
-        &mut self.compositor_state
+        &mut self.protocols.compositor_state
     }
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
         // insert_client時に必ずClientStateを入れるため通常はSome。
@@ -1021,13 +946,13 @@ impl CompositorHandler for NexusState {
         // 必須: バッファをRendererSurfaceStateに取り込まないと
         // render_elementsが表面を黙ってスキップし続ける (真っ暗の原因)。
         smithay::backend::renderer::utils::on_commit_buffer_handler::<NexusState>(surface);
-        self.popups.commit(surface);
+        self.protocols.popups.commit(surface);
         // IME候補ウィンドウの再描画と、消えた候補の掃除。
-        if self.input_popups.contains_key(surface) {
+        if self.protocols.input_popups.contains_key(surface) {
             self.redraw_dirty = true;
         }
-        if !self.input_popups.is_empty() {
-            self.input_popups.retain(|_, p| p.alive());
+        if !self.protocols.input_popups.is_empty() {
+            self.protocols.input_popups.retain(|_, p| p.alive());
         }
         // レイヤー面: クライアントのanchor/size/exclusive_zone反映後に再配置する。
         layer_shell::on_commit(self, surface);
@@ -1041,7 +966,7 @@ impl BufferHandler for NexusState {
 
 impl DmabufHandler for NexusState {
     fn dmabuf_state(&mut self) -> &mut DmabufState {
-        &mut self.dmabuf_state
+        &mut self.protocols.dmabuf_state
     }
 
     fn dmabuf_imported(
@@ -1062,7 +987,7 @@ impl DmabufHandler for NexusState {
 
 impl ShmHandler for NexusState {
     fn shm_state(&self) -> &ShmState {
-        &self.shm_state
+        &self.protocols.shm_state
     }
 }
 
@@ -1096,7 +1021,7 @@ fn unconstrain_popup(state: &NexusState, popup: &PopupSurface) {
 
 impl XdgShellHandler for NexusState {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
-        &mut self.xdg_shell_state
+        &mut self.protocols.xdg_shell_state
     }
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         let window = Window::new_wayland_window(surface.clone());
@@ -1128,9 +1053,10 @@ impl XdgShellHandler for NexusState {
         // タスクバー等のためのforeign-toplevel登録
         // (title/app_idは設定後にapp_id_changed/title_changed経由で反映)
         let handle = self
+            .protocols
             .foreign_toplevel_state
             .new_toplevel::<NexusState>("", "");
-        self.foreign_handles.insert(wid, handle);
+        self.protocols.foreign_handles.insert(wid, handle);
         self.style_dirty = true;
         // 新規ウィンドウにフォーカスを移す (入力ポリシーで無効化できる)
         if focus_new {
@@ -1149,7 +1075,7 @@ impl XdgShellHandler for NexusState {
             tracing::warn!("popup initial configure failed: {e:?}");
             return;
         }
-        if let Err(e) = self.popups.track_popup(PopupKind::Xdg(surface)) {
+        if let Err(e) = self.protocols.popups.track_popup(PopupKind::Xdg(surface)) {
             tracing::warn!("popup track failed: {e:?}");
         }
     }
@@ -1163,7 +1089,7 @@ impl XdgShellHandler for NexusState {
             tracing::warn!("popup grab: unknown seat");
             return;
         };
-        if let Err(e) = self.popups.grab_popup(root, kind, &seat, serial) {
+        if let Err(e) = self.protocols.popups.grab_popup(root, kind, &seat, serial) {
             tracing::warn!("popup grab failed: {e:?}");
         }
     }
@@ -1192,8 +1118,10 @@ impl XdgShellHandler for NexusState {
             self.anim.remove(wid);
             self.hidden_windows.remove(&wid);
             self.window_styles.remove(&wid);
-            if let Some(handle) = self.foreign_handles.remove(&wid) {
-                self.foreign_toplevel_state.remove_toplevel(&handle);
+            if let Some(handle) = self.protocols.foreign_handles.remove(&wid) {
+                self.protocols
+                    .foreign_toplevel_state
+                    .remove_toplevel(&handle);
             }
         }
         self.window_sizes.remove(&dead);
@@ -1337,7 +1265,7 @@ impl SeatHandler for NexusState {
     type PointerFocus = WlSurface;
     type TouchFocus = WlSurface;
     fn seat_state(&mut self) -> &mut SeatState<NexusState> {
-        &mut self.seat_state
+        &mut self.protocols.seat_state
     }
     fn focus_changed(&mut self, _seat: &Seat<Self>, _focused: Option<&Self::KeyboardFocus>) {}
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
@@ -1348,7 +1276,7 @@ impl SeatHandler for NexusState {
 
 impl DataDeviceHandler for NexusState {
     fn data_device_state(&self) -> &DataDeviceState {
-        &self.data_device_state
+        &self.protocols.data_device_state
     }
 }
 impl SelectionHandler for NexusState {
@@ -1356,17 +1284,17 @@ impl SelectionHandler for NexusState {
 }
 impl PrimarySelectionHandler for NexusState {
     fn primary_selection_state(&self) -> &PrimarySelectionState {
-        &self.primary_selection_state
+        &self.protocols.primary_selection_state
     }
 }
 impl DataControlHandler for NexusState {
     fn data_control_state(&self) -> &DataControlState {
-        &self.data_control_state
+        &self.protocols.data_control_state
     }
 }
 impl KeyboardShortcutsInhibitHandler for NexusState {
     fn keyboard_shortcuts_inhibit_state(&mut self) -> &mut KeyboardShortcutsInhibitState {
-        &mut self.keyboard_shortcuts_inhibit_state
+        &mut self.protocols.keyboard_shortcuts_inhibit_state
     }
     fn new_inhibitor(&mut self, inhibitor: KeyboardShortcutsInhibitor) {
         // ユーザー判断を挟まず即座に有効化する (ゲーム/VM/リモートデスクトップ向け)。
@@ -1403,7 +1331,7 @@ impl PointerConstraintsHandler for NexusState {
 impl FractionalScaleHandler for NexusState {}
 impl ForeignToplevelListHandler for NexusState {
     fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {
-        &mut self.foreign_toplevel_state
+        &mut self.protocols.foreign_toplevel_state
     }
 }
 impl IdleInhibitHandler for NexusState {
@@ -1411,17 +1339,21 @@ impl IdleInhibitHandler for NexusState {
         tracing::info!("idle inhibited by a surface");
         self.inhibitors.insert(surface);
         let inhibited = !self.inhibitors.is_empty();
-        self.idle_notifier_state.set_is_inhibited(inhibited);
+        self.protocols
+            .idle_notifier_state
+            .set_is_inhibited(inhibited);
     }
     fn uninhibit(&mut self, surface: WlSurface) {
         self.inhibitors.remove(&surface);
         let inhibited = !self.inhibitors.is_empty();
-        self.idle_notifier_state.set_is_inhibited(inhibited);
+        self.protocols
+            .idle_notifier_state
+            .set_is_inhibited(inhibited);
     }
 }
 impl IdleNotifierHandler for NexusState {
     fn idle_notifier_state(&mut self) -> &mut IdleNotifierState<Self> {
-        &mut self.idle_notifier_state
+        &mut self.protocols.idle_notifier_state
     }
 }
 impl XdgToplevelIconHandler for NexusState {}
@@ -1438,7 +1370,7 @@ impl XdgSystemBellHandler for NexusState {
 }
 impl XdgActivationHandler for NexusState {
     fn activation_state(&mut self) -> &mut XdgActivationState {
-        &mut self.activation_state
+        &mut self.protocols.activation_state
     }
 
     fn request_activation(
@@ -2130,7 +2062,7 @@ fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, event: Wini
             }
             // あらゆる入力で idle タイマーをリセット (ext-idle-notify)
             let seat = state.seat.clone();
-            state.idle_notifier_state.notify_activity(&seat);
+            state.protocols.idle_notifier_state.notify_activity(&seat);
             // 修飾キー/ロック状態の変化をJSへ公開
             publish_keyboard_state(state);
             match event {
@@ -2590,10 +2522,11 @@ fn main() -> anyhow::Result<()> {
         Err(e) => tracing::warn!("bind_wl_display failed, GPU clients may not work: {e:?}"),
     }
     let dmabuf_global = state
+        .protocols
         .dmabuf_state
         .create_global::<NexusState>(&display_handle, backend.renderer().dmabuf_formats());
     tracing::info!("zwp_linux_dmabuf_v1 advertised");
-    state.dmabuf_global = Some(dmabuf_global);
+    state.protocols.dmabuf_global = Some(dmabuf_global);
 
     // UIテスト用: NEXUS_UI_TEST=1 で内蔵HTMLレンダラの出力をPNG保存する
     // (compositorはそのまま起動する)
@@ -2690,7 +2623,7 @@ fn main() -> anyhow::Result<()> {
         display.dispatch_clients(&mut state)?;
         display.flush_clients()?;
         state.space.refresh();
-        state.popups.cleanup();
+        state.protocols.popups.cleanup();
 
         // ホットキーの自前repeat: 長押し中なら間隔ごとに再実行する (P0-4)
         let repeat_due = state.held_hotkey.as_ref().and_then(|h| {

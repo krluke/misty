@@ -32,7 +32,7 @@ use crate::NexusState;
 
 impl WlrLayerShellHandler for NexusState {
     fn shell_state(&mut self) -> &mut WlrLayerShellState {
-        &mut self.layer_shell_state
+        &mut self.protocols.layer_shell_state
     }
 
     fn new_layer_surface(
@@ -92,7 +92,7 @@ impl WlrLayerShellHandler for NexusState {
             tracing::warn!("layer-shell popup configure failed: {e:?}");
             return;
         }
-        if let Err(e) = self.popups.track_popup(PopupKind::Xdg(popup)) {
+        if let Err(e) = self.protocols.popups.track_popup(PopupKind::Xdg(popup)) {
             tracing::warn!("layer-shell popup track failed: {e:?}");
         }
         self.redraw_dirty = true;

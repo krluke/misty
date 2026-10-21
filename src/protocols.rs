@@ -1,0 +1,49 @@
+//! Waylandプロトコルグローバルの保持用サブステート。
+//! NexusState から分離 (挙動は不変)。
+
+use super::*;
+
+/// 各プロトコルのマネージャ状態。Dropで対応グローバルが消えるため保持する。
+#[allow(dead_code)]
+pub(crate) struct Protocols {
+    pub(crate) compositor_state: CompositorState,
+    pub(crate) xdg_shell_state: XdgShellState,
+    pub(crate) xdg_decoration_state: XdgDecorationState,
+    pub(crate) shm_state: ShmState,
+    pub(crate) dmabuf_state: DmabufState,
+    pub(crate) dmabuf_global: Option<DmabufGlobal>,
+    pub(crate) popups: PopupManager,
+    pub(crate) text_input_state: TextInputManagerState,
+    pub(crate) input_method_state: InputMethodManagerState,
+    pub(crate) input_popups: ime::InputPopups,
+    pub(crate) layer_shell_state: WlrLayerShellState,
+    pub(crate) fractional_scale_state: FractionalScaleManagerState,
+    pub(crate) viewporter_state: ViewporterState,
+    pub(crate) activation_state: XdgActivationState,
+    pub(crate) primary_selection_state: PrimarySelectionState,
+    pub(crate) single_pixel_state: SinglePixelBufferState,
+    pub(crate) toplevel_icon_manager: XdgToplevelIconManager,
+    pub(crate) system_bell_state: XdgSystemBellState,
+    pub(crate) presentation_state: PresentationState,
+    pub(crate) relative_pointer_state: RelativePointerManagerState,
+    pub(crate) pointer_gestures_state: PointerGesturesState,
+    pub(crate) pointer_constraints_state: PointerConstraintsState,
+    pub(crate) keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState,
+    pub(crate) data_control_state: DataControlState,
+    pub(crate) tearing_state: tearing::TearingControlState,
+    pub(crate) screencopy_state: screencopy::ScreencopyState,
+    pub(crate) session_lock_state: SessionLockManagerState,
+    pub(crate) idle_inhibit_state: IdleInhibitManagerState,
+    pub(crate) idle_notifier_state: IdleNotifierState<NexusState>,
+    pub(crate) content_type_state: ContentTypeState,
+    pub(crate) cursor_shape_state: CursorShapeManagerState,
+    pub(crate) alpha_modifier_state: AlphaModifierState,
+    pub(crate) commit_timing_state: CommitTimingManagerState,
+    pub(crate) fifo_state: FifoManagerState,
+    pub(crate) foreign_toplevel_state: ForeignToplevelListState,
+    pub(crate) foreign_handles: HashMap<u32, ForeignToplevelHandle>,
+    pub(crate) dialog_state: XdgDialogState,
+    pub(crate) output_manager_state: OutputManagerState,
+    pub(crate) seat_state: SeatState<NexusState>,
+    pub(crate) data_device_state: DataDeviceState,
+}
