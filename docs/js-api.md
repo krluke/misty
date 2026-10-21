@@ -579,7 +579,7 @@ Nexus.configure({ layout: { gap: 12, margin: 16 } });
 | GET | `/api/theme` | `Nexus.theme.get()` と同内容 |
 | GET | `/api/stats/cpu` | `{usage,total,idle}` |
 | GET | `/api/stats/memory` | `{totalKb,availKb}` |
-| GET | `/api/stats/frame` | フレーム統計 `{frames_total,frames_skipped,last_frame_ms,fps,textures,windows,commits,session_locked,layer_surfaces,damage_full,damage_rects,damage_area}` |
+| GET | `/api/stats/frame` | フレーム統計 `{frames_total,frames_skipped,last_frame_ms,fps,textures,windows,commits,session_locked,layer_surfaces,damage_full,damage_rects,damage_area,scene_cache_hits,scene_cache_misses}` |
 | GET | `/api/ime` | IME状態 `{available,protocols,keyboard_grabbed,popups,focused_window}` |
 | GET | `/api/layers` | layer-shell面 `[{namespace,layer,x,y,w,h,exclusive_zone,anchor,margin,keyboard}]` |
 | GET | `/events` | SSEで `window-opened/closed/updated` を生配信 |
@@ -602,7 +602,8 @@ Nexus.configure({ layout: { gap: 12, margin: 16 } });
 
 ### damage (変化領域) について
 
-`/api/stats/frame` の `damage_full`/`damage_rects`/`damage_area` は直前フレームの
+`/api/stats/frame` の `scene_cache_hits`/`scene_cache_misses` はシーン要素キャッシュの
+再利用/再構築回数。`damage_full`/`damage_rects`/`damage_area` は直前フレームの
 変化領域の推定値。ウィンドウ内容の commit・窓数変化・アニメーション中は
 `damage_full=true`、ポインタ移動のみなら `false` で概算矩形数を返す。
 

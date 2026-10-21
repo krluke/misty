@@ -171,7 +171,8 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
 
 ```bash
 nix develop
-cargo test          # 単体テスト
+cargo test          # 単体テスト (golden画像回帰を含む)
+UPDATE_GOLDEN=1 cargo test golden_  # golden画像を意図的に更新
 ./tests/e2e.sh      # headless統合テスト (要: 親Wayland。weston --backend=headless)
 cargo run
 ```
@@ -180,7 +181,7 @@ e2e は compositor を起動し、HTTPブリッジ経由で起動・spawn・装�
 ブリッジ認証・idle-notify・IME・layer-shell (swaybg)・拡張プロトコルのグローバル
 広告 (pointer-constraints/ショートカット抑止/data-control/tearing-control/
 session-lock)・フレーム統計・生入力/ヒットテスト・UI PNG・Atlasタイル/航行/
-カメラアニメ・ログ衛生を検証する (現状 132 項目)。CIは
+カメラアニメ・ログ衛生・golden画像一致を検証する (現状 115 項目)。CIは
 `.github/workflows/ci.yml` (fmt/clippy/test/e2e)。
 
 ## トラブルシューティング
@@ -240,10 +241,10 @@ swapが暗黙同期を提供)。
 | プロトコル実装量 | ○ | 35+委譲。IME/layer-shell/pointer-constraints/ショートカット抑止/data-control/session-lock/tearing-control/screencopy 対応。xwayland が欠落 |
 | ウィンドウ管理 | △ | 配置はJS委託＋排他ゾーン反映。フロート/最小化/WS毎窓集合/常に前面が無い |
 | 入力 | ○ | 生入力フック・IME・layer-shell・光学ズーム・拘束/抑止/ロック対応。タッチ/ペン/ジェスチャー無し |
-| 描画性能 | △ | 無変化スキップ＋FPS観測済。要素damage・vsync・GPUテキスト未対応、pixmapはCPU生成 |
+| 描画性能 | △ | 無変化スキップ＋FPS観測＋ポインタ移動時のシーン要素再利用。要素damage・GPUテキスト未対応、pixmapはCPU生成 |
 | 安定性/防御 | ○ | 非テストコードの panic 無し。ブリッジは unix socket＋トークン+Origin検査 |
-| テスト | ○ | 単体＋e2e＋CI (fmt/clippy/test/e2e)。ピクセルは署名/寸法のみで回帰比較なし |
-| 構造 | △ | `NexusState` の巨大構造体、`main.rs` 5,100行超にWM/描画/設定が同居 |
+| テスト | ○ | 単体 (golden画像差分含む)＋e2e＋CI (fmt/clippy/test/e2e) |
+| 構造 | ○ | 描画/キーバインド/配置/設定/台帳/プロトコル/統計をモジュール分割 (~3,100行) |
 
 ## 残作業 (優先順)
 
@@ -261,8 +262,10 @@ swapが暗黙同期を提供)。
 | 10 | touch / pointer-gestures | 中 | 一部 (gesturesグローバルのみ。touchはDRM後) |
 | 11 | explicit-sync (linux-dmabuf feedback) | 高 | 未着手 |
 | 12 | `xwayland` | 高 (環境依存) | 未着手 |
-| 13 | `main.rs` 分割 / `NexusState` サブステート化 | 高 | 未着手 |
+| 13 | `main.rs` 分割 / `NexusState` サブステート化 | 高 | 完了 |
 | 14 | マルチ出力 / DRMバックエンド実機 | 高 (要crate) | ブロック |
+| 15 | 描画最適化 (シーン要素キャッシュ / 変化時のみ再構築) | 中 | 完了 |
+| 16 | ピクセル回帰テスト (golden image 差分) | 中 | 完了 |
 
 DRM/libinput/session バックエンドは `input`/`udev`/`libseat` が
 Cargoキャッシュ未取得＋`crates.io` 遮断のためビルド不可。ネットワーク開放後。
