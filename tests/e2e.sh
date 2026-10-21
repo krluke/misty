@@ -945,6 +945,137 @@ if [ "$a1" != "-1" ] && [ "$a2" != "-1" ] && [ "$a1" != "$a2" ]; then pass "tile
 na=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(sum(1 for w in json.load(sys.stdin) if w.get("active")))' 2>/dev/null)
 if [ "$na" = "1" ]; then pass "tile-window: exactly one focused window"; else fail "tile-window: focused window count ($na)"; fi
 
+echo "== window flags =="
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+sleep 1
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+NEXUS_CONFIG="$ROOT/samples/configs/grid.js" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
+booted=0
+for _ in $(seq 1 60); do
+    if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
+    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then break; fi
+    sleep 0.2
+done
+if [ "$booted" = "1" ]; then pass "wm: compositor boot"; else fail "wm: compositor boot"; fi
+caps=$(curl -sf --max-time 2 "$BASE/api/capabilities" 2>/dev/null)
+has=$(echo "$caps" | python3 -c 'import json,sys; c=json.load(sys.stdin); print(all(x in c for x in ("window-flags","workspaces")))' 2>/dev/null)
+if [ "$has" = "True" ]; then pass "wm: capabilities"; else fail "wm: capabilities ($caps)"; fi
+post -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
+count=""
+for _ in $(seq 1 75); do
+    count=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
+    [ "$count" = "1" ] && break
+    sleep 0.2
+done
+if [ "$count" = "1" ]; then pass "wm: spawn (1 window)"; else fail "wm: spawn (count=$count)"; fi
+id=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["id"])' 2>/dev/null)
+wmget() { curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | WID="$id" python3 -c "import json,os,sys; d=json.load(sys.stdin); w=[x for x in d if x['id']==int(os.environ['WID'])][0]; print($1)" 2>/dev/null; }
+# フロート: タイル配置より優先され、位置/サイズが一致する
+post -d "{\"id\":$id,\"floating\":{\"x\":120,\"y\":80,\"w\":640,\"h\":400}}" "$BASE/api/window/flags" >/dev/null 2>&1
+ok=""
+for _ in $(seq 1 50); do
+    ok=$(wmget 'w["x"]==120 and w["y"]==80 and w["w"]==640 and w["h"]==400 and (w.get("floating") or {}).get("w")==640')
+    [ "$ok" = "True" ] && break
+    sleep 0.2
+done
+if [ "$ok" = "True" ]; then pass "wm: floating geometry"; else fail "wm: floating geometry ($(wmget 'w'))"; fi
+# 再レイアウトしてもフロート位置は保持される
+post -d '{}' "$BASE/api/relayout" >/dev/null 2>&1
+sleep 0.4
+ok=$(wmget 'w["x"]==120 and w["w"]==640')
+if [ "$ok" = "True" ]; then pass "wm: floating survives relayout"; else fail "wm: floating survives relayout ($(wmget 'w'))"; fi
+# 常に前面: 2枚を重ね、フォーカスを移してもAOT側がヒットする
+post -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
+count=""
+for _ in $(seq 1 75); do
+    count=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
+    [ "$count" = "2" ] && break
+    sleep 0.2
+done
+id2=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | ID="$id" python3 -c 'import json,os,sys; print([x["id"] for x in json.load(sys.stdin) if x["id"]!=int(os.environ["ID"])][0])' 2>/dev/null)
+post -d "{\"id\":$id2,\"floating\":{\"x\":140,\"y\":100,\"w\":640,\"h\":400}}" "$BASE/api/window/flags" >/dev/null 2>&1
+post -d "{\"id\":$id,\"alwaysOnTop\":true}" "$BASE/api/window/flags" >/dev/null 2>&1
+post -d "{\"id\":$id2}" "$BASE/api/focus" >/dev/null 2>&1
+hit=""
+for _ in $(seq 1 20); do
+    hit=$(post -d '{"x":400,"y":300}' "$BASE/api/hit-test" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin).get("window") or {}; print(w.get("id",-1))' 2>/dev/null)
+    [ "$hit" = "$id" ] && break
+    sleep 0.1
+done
+if [ "$hit" = "$id" ]; then pass "wm: alwaysOnTop above focused"; else fail "wm: alwaysOnTop above focused (hit=$hit want=$id)"; fi
+post -d "{\"id\":$id,\"alwaysOnTop\":false}" "$BASE/api/window/flags" >/dev/null 2>&1
+post -d "{\"id\":$id2}" "$BASE/api/focus" >/dev/null 2>&1
+hit=""
+for _ in $(seq 1 20); do
+    hit=$(post -d '{"x":400,"y":300}' "$BASE/api/hit-test" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin).get("window") or {}; print(w.get("id",-1))' 2>/dev/null)
+    [ "$hit" = "$id2" ] && break
+    sleep 0.1
+done
+if [ "$hit" = "$id2" ]; then pass "wm: focus above after AOT cleared"; else fail "wm: focus above after AOT cleared (hit=$hit want=$id2)"; fi
+# 常に前面フラグが公開される
+post -d "{\"id\":$id,\"alwaysOnTop\":true}" "$BASE/api/window/flags" >/dev/null 2>&1
+ok=""
+for _ in $(seq 1 20); do
+    ok=$(wmget 'w.get("alwaysOnTop")==True')
+    [ "$ok" = "True" ] && break
+    sleep 0.1
+done
+if [ "$ok" = "True" ]; then pass "wm: alwaysOnTop"; else fail "wm: alwaysOnTop"; fi
+# 最小化 → 非表示、focusで復帰 (最小化解除)
+post -d "{\"id\":$id,\"minimized\":true}" "$BASE/api/window/flags" >/dev/null 2>&1
+ok=""
+for _ in $(seq 1 50); do
+    ok=$(wmget 'w.get("hidden") and w.get("minimized")')
+    [ "$ok" = "True" ] && break
+    sleep 0.2
+done
+if [ "$ok" = "True" ]; then pass "wm: minimized hides"; else fail "wm: minimized hides ($(wmget 'w'))"; fi
+post -d "{\"id\":$id}" "$BASE/api/focus" >/dev/null 2>&1
+ok=""
+for _ in $(seq 1 50); do
+    ok=$(wmget '(not w.get("hidden")) and (not w.get("minimized"))')
+    [ "$ok" = "True" ] && break
+    sleep 0.2
+done
+if [ "$ok" = "True" ]; then pass "wm: focus restores minimized"; else fail "wm: focus restores minimized ($(wmget 'w'))"; fi
+# ワークスペース: 別WSの間は非表示、切替で表示、戻すと再び非表示
+post -d "{\"id\":$id,\"workspace\":1}" "$BASE/api/window/flags" >/dev/null 2>&1
+ok=""
+for _ in $(seq 1 50); do
+    ok=$(wmget 'w.get("hidden") and w.get("workspace")==1')
+    [ "$ok" = "True" ] && break
+    sleep 0.2
+done
+if [ "$ok" = "True" ]; then pass "wm: workspace hides"; else fail "wm: workspace hides ($(wmget 'w'))"; fi
+post -d '{"index":1}' "$BASE/api/workspace" >/dev/null 2>&1
+ok=""
+for _ in $(seq 1 50); do
+    ok=$(wmget 'not w.get("hidden")')
+    [ "$ok" = "True" ] && break
+    sleep 0.2
+done
+if [ "$ok" = "True" ]; then pass "wm: workspace switch shows"; else fail "wm: workspace switch shows ($(wmget 'w'))"; fi
+post -d '{"index":0}' "$BASE/api/workspace" >/dev/null 2>&1
+ok=""
+for _ in $(seq 1 50); do
+    ok=$(wmget 'w.get("hidden")')
+    [ "$ok" = "True" ] && break
+    sleep 0.2
+done
+if [ "$ok" = "True" ]; then pass "wm: workspace switch hides"; else fail "wm: workspace switch hides ($(wmget 'w'))"; fi
+# 全WSへ戻す + フロート解除でタイル配置へ復帰
+post -d "{\"id\":$id,\"workspace\":null}" "$BASE/api/window/flags" >/dev/null 2>&1
+post -d "{\"id\":$id,\"floating\":null}" "$BASE/api/window/flags" >/dev/null 2>&1
+ok=""
+for _ in $(seq 1 50); do
+    ok=$(wmget '(not w.get("hidden")) and w.get("w")!=640')
+    [ "$ok" = "True" ] && break
+    sleep 0.2
+done
+if [ "$ok" = "True" ]; then pass "wm: clear floating returns to tile"; else fail "wm: clear floating returns to tile ($(wmget 'w'))"; fi
+
 echo "== ui pixel test =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true

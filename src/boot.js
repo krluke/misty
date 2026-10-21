@@ -68,6 +68,14 @@
     setInputCapture(obj) {
       return immediate(ops.op_nexus_input_capture(JSON.stringify(obj ?? {})));
     },
+    setWindowFlags(id, obj) {
+      return immediate(
+        ops.op_nexus_window_flags(JSON.stringify({ ...(obj ?? {}), id: Number(id) | 0 })),
+      );
+    },
+    setWorkspace(index) {
+      return immediate(ops.op_nexus_set_workspace(Number(index) | 0));
+    },
     hitTest(x, y) {
       return JSON.parse(ops.op_nexus_hit_test(Number(x) || 0, Number(y) || 0));
     },

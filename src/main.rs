@@ -38,6 +38,7 @@ mod stats;
 mod tearing;
 mod webui;
 mod windows;
+mod wm;
 
 use caches::{SceneCache, TexCaches};
 use config::{apply_input_capture, apply_input_policy, apply_render_config};
@@ -46,8 +47,8 @@ use keybinds::{
     shortcuts_inhibited,
 };
 use layout::{
-    activate_window, active_output, deactivate_all, layout_step, style_step, toplevel_states,
-    window_by_id,
+    activate_window, active_output, deactivate_all, layout_step, raise_always_on_top,
+    restore_wm_visible, style_step, toplevel_states, window_by_id,
 };
 use overlay::OverlayState;
 use protocols::Protocols;
@@ -637,6 +638,8 @@ struct NexusState {
     window_config: WindowConfig,
     /// 入力ポリシー (`Nexus.setInputPolicy`)
     input_policy: InputPolicy,
+    /// ネイティブ窓管理 (フロート/最小化/常に前面/WS)
+    wm: wm::WmState,
     /// 生入力の購読/グラブ (`Nexus.setInputCapture`)
     input_capture: InputCapture,
     /// `/api/input` の疑似入力キュー (テスト・自動化用)
@@ -852,6 +855,7 @@ impl NexusState {
             window_display: HashMap::new(),
             window_procs: HashMap::new(),
             hidden_windows: HashMap::new(),
+            hidden_by_wm: std::collections::HashSet::new(),
             window_styles: HashMap::new(),
             closing: Vec::new(),
             window_states: HashMap::new(),
@@ -899,6 +903,7 @@ impl NexusState {
             layout_policy: LayoutPolicy::default(),
             window_config: WindowConfig::default(),
             input_policy: InputPolicy::default(),
+            wm: wm::WmState::default(),
             input_capture: InputCapture::default(),
             pending_inputs: std::collections::VecDeque::new(),
             style_dirty: true,
@@ -1115,7 +1120,9 @@ impl XdgShellHandler for NexusState {
             js::emit_window_closed(wid);
             self.anim.remove(wid);
             self.windows.hidden_windows.remove(&wid);
+            self.windows.hidden_by_wm.remove(&wid);
             self.windows.window_styles.remove(&wid);
+            self.wm.forget(wid);
             if let Some(handle) = self.protocols.foreign_handles.remove(&wid) {
                 self.protocols
                     .foreign_toplevel_state
@@ -1760,6 +1767,7 @@ fn pointer_click_focus(state: &mut NexusState, pos: Point<f64, Logical>) {
         } else if policy.raise_on_click {
             // フォーカスは移さず最前面化だけ行う
             state.space.raise_element(&window, true);
+            raise_always_on_top(state);
             state.redraw_dirty = true;
         }
         return;
@@ -1778,6 +1786,14 @@ fn pointer_click_focus(state: &mut NexusState, pos: Point<f64, Logical>) {
 
 /// JSブリッジ用: ID指定でフォーカスする。除去中は復帰させてから当てる。
 fn focus_window_by_id(state: &mut NexusState, id: u32) {
+    // 最小化中なら復帰させる。別WSの窓ならそのWSへ切り替える。
+    let ws_before = state.wm.active_workspace;
+    state.wm.focus_workspace(id);
+    state.wm.clear_minimized(id);
+    if state.wm.active_workspace != ws_before {
+        state.layout_dirty = true;
+    }
+    state.windows.hidden_by_wm.remove(&id);
     if let Some((win, hx, hy)) = state.windows.hidden_windows.remove(&id) {
         let surface = win.toplevel().map(|t| t.wl_surface().clone());
         match surface {
@@ -2254,8 +2270,31 @@ fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, event: Wini
                     if !pressed {
                         if let Some(d) = state.drag.take() {
                             if d.moved {
-                                let pos = state.pointer_pos;
-                                js::emit_window_drag_drop(d.wid, pos.x, pos.y);
+                                // フロート窓は位置をネイティブに保持する
+                                // (タイル窓は従来どおりJSへドロップ位置を通知)
+                                let rect = state.space.element_location(&d.window).map(|loc| {
+                                    let (w, h) = state
+                                        .windows
+                                        .window_display
+                                        .get(&d.surface)
+                                        .copied()
+                                        .unwrap_or((100, 100));
+                                    wm::FloatRect {
+                                        x: loc.x,
+                                        y: loc.y,
+                                        w,
+                                        h,
+                                    }
+                                });
+                                let kept = rect
+                                    .map(|r| state.wm.set_floating_rect(d.wid, r))
+                                    .unwrap_or(false);
+                                if kept {
+                                    tracing::info!("wm: floating id={} moved", d.wid);
+                                } else {
+                                    let pos = state.pointer_pos;
+                                    js::emit_window_drag_drop(d.wid, pos.x, pos.y);
+                                }
                             }
                             state.redraw_dirty = true;
                             let pointer = state.pointer.clone();
@@ -2663,6 +2702,22 @@ fn main() -> anyhow::Result<()> {
                     }
                     js::JsRequest::InputPolicy(json) => apply_input_policy(&mut state, &json),
                     js::JsRequest::InputCapture(json) => apply_input_capture(&mut state, &json),
+                    js::JsRequest::WindowFlags(json) => match state.wm.patch(&json) {
+                        Ok(id) => {
+                            tracing::info!("wm: flags updated id={id}");
+                            restore_wm_visible(&mut state);
+                            state.layout_dirty = true;
+                            state.redraw_dirty = true;
+                        }
+                        Err(e) => tracing::warn!("wm: invalid window flags: {e}"),
+                    },
+                    js::JsRequest::Workspace(index) => {
+                        state.wm.set_workspace(index);
+                        tracing::info!("wm: workspace -> {index}");
+                        restore_wm_visible(&mut state);
+                        state.layout_dirty = true;
+                        state.redraw_dirty = true;
+                    }
                     js::JsRequest::SyntheticInput(json) => state.pending_inputs.push_back(json),
                     js::JsRequest::ResetAppliedState => reset_applied_state(&mut state),
                     js::JsRequest::Overlay(html) => {

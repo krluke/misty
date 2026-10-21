@@ -15,6 +15,30 @@ pub(crate) fn activate_window(state: &mut NexusState, window: &Window) {
     }
     state.space.raise_element(window, true);
     state.active_window = Some(window.clone());
+    raise_always_on_top(state);
+}
+
+/// 常に前面フラグの窓を現在の最前面へ寄せる (ID昇順で重ねる)。
+pub(crate) fn raise_always_on_top(state: &mut NexusState) {
+    let mut wins: Vec<(u32, Window)> = state
+        .space
+        .elements()
+        .cloned()
+        .filter_map(|w| {
+            let surface = w.toplevel()?.wl_surface().clone();
+            let id = *state.windows.window_ids.get(&surface)?;
+            state.wm.get(id).always_on_top.then_some((id, w))
+        })
+        .collect();
+    if !wins.is_empty() {
+        wins.sort_by_key(|(id, _)| *id);
+        for (_, w) in wins {
+            state.space.raise_element(&w, false);
+        }
+        state.redraw_dirty = true;
+    }
+    // 前面化後の並びをヒットテストにも反映する
+    update_hit_scene(state);
 }
 
 /// 全ウィンドウを非アクティブ化し、キーボードフォーカスを外す (背景クリック時)。
@@ -217,6 +241,7 @@ fn refresh_snapshot(state: &mut NexusState) {
                 .unwrap_or((0, String::new()));
             let (maximized, fullscreen) = toplevel_states(tl);
             let output = output_name_for(state, &w);
+            let flags = state.wm.get(id);
             Some(js::WindowGeom {
                 id,
                 x: loc.x,
@@ -232,6 +257,10 @@ fn refresh_snapshot(state: &mut NexusState) {
                 fullscreen,
                 hidden: false,
                 output,
+                minimized: flags.minimized,
+                always_on_top: flags.always_on_top,
+                workspace: flags.workspace,
+                floating: flags.floating,
             })
         })
         .collect();
@@ -259,6 +288,7 @@ fn refresh_snapshot(state: &mut NexusState) {
             .cloned()
             .unwrap_or((0, String::new()));
         let (maximized, fullscreen) = toplevel_states(tl);
+        let flags = state.wm.get(id);
         geoms.push(js::WindowGeom {
             id,
             x: hx,
@@ -274,6 +304,10 @@ fn refresh_snapshot(state: &mut NexusState) {
             fullscreen,
             hidden: true,
             output: String::new(),
+            minimized: flags.minimized,
+            always_on_top: flags.always_on_top,
+            workspace: flags.workspace,
+            floating: flags.floating,
         });
     }
     geoms.sort_by_key(|g| g.id);
@@ -308,6 +342,58 @@ fn refresh_snapshot(state: &mut NexusState) {
     update_hit_scene(state);
 }
 
+/// ネイティブ指定で隠した窓のうち、現在のWSで表示可能なものをspaceへ戻す。
+/// 実際の配置はこの後のレイアウトで決まる。
+pub(crate) fn restore_wm_visible(state: &mut NexusState) {
+    let ws = state.wm.active_workspace;
+    let ids: Vec<u32> = state
+        .windows
+        .hidden_by_wm
+        .iter()
+        .copied()
+        .filter(|id| state.wm.get(*id).visible_in(ws))
+        .collect();
+    for id in ids {
+        state.windows.hidden_by_wm.remove(&id);
+        let Some((win, x, y)) = state.windows.hidden_windows.remove(&id) else {
+            continue;
+        };
+        if win.toplevel().is_none() {
+            continue;
+        }
+        state
+            .space
+            .map_element(win, Point::<i32, Logical>::from((x, y)), false);
+        state.layout_dirty = true;
+        tracing::info!("wm: window id={id} restored");
+    }
+}
+
+/// 窓をspaceから外して復帰用に保持する (既に除外中なら何もしない)。
+fn hide_window(state: &mut NexusState, id: u32, by_wm: bool) {
+    if state.windows.hidden_windows.contains_key(&id) {
+        return;
+    }
+    if by_wm {
+        state.windows.hidden_by_wm.insert(id);
+    } else {
+        state.windows.hidden_by_wm.remove(&id);
+    }
+    let Some((win, _)) = window_by_id(state, id) else {
+        return;
+    };
+    let loc = state.space.element_location(&win).unwrap_or((0, 0).into());
+    let was_active = state.active_window.as_ref() == Some(&win);
+    state.space.unmap_elem(&win);
+    state.windows.hidden_windows.insert(id, (win, loc.x, loc.y));
+    state.anim.remove(id);
+    if was_active {
+        state.active_window = None;
+        set_keyboard_focus(state, None);
+    }
+    tracing::info!("wm: window id={id} hidden");
+}
+
 /// 配置を適用する: 移動 + サイズconfigure + 除外/重ね順 + スナップショット更新。
 /// 含まれないウィンドウには触らない。`hidden`で除外、`z`で重ね順指定ができる。
 fn apply_placements(
@@ -319,23 +405,15 @@ fn apply_placements(
     let mut applied = 0;
     let mut zorder: Vec<(f64, usize, Window)> = Vec::new();
     for (seq, p) in placements.into_iter().enumerate() {
+        let flags = state.wm.get(p.id);
+        // ネイティブ指定 (最小化/別WS) はレイアウトより優先する
+        if !flags.visible_in(state.wm.active_workspace) {
+            hide_window(state, p.id, true);
+            continue;
+        }
         // 除外指定: spaceから外して保持する (id対応は維持)
         if p.hidden {
-            if let Some((win, _)) = window_by_id(state, p.id) {
-                let loc = state.space.element_location(&win).unwrap_or((0, 0).into());
-                let was_active = state.active_window.as_ref() == Some(&win);
-                state.space.unmap_elem(&win);
-                state
-                    .windows
-                    .hidden_windows
-                    .insert(p.id, (win.clone(), loc.x, loc.y));
-                state.anim.remove(p.id);
-                if was_active {
-                    state.active_window = None;
-                    set_keyboard_focus(state, None);
-                }
-                tracing::info!("layout: window id={} hidden", p.id);
-            }
+            hide_window(state, p.id, false);
             continue;
         }
         // 復帰: 除外ストアにあれば戻す
@@ -394,6 +472,13 @@ fn apply_placements(
             y += m;
             dw = (dw - m * 2).max(1);
             dh = (dh - m * 2).max(1);
+        }
+        // フロート指定はタイル配置を上書きする (余白も適用しない)
+        if let Some(f) = flags.floating {
+            x = f.x.max(0);
+            y = f.y.max(0);
+            dw = f.w.max(1);
+            dh = f.h.max(1);
         }
         let loc = Point::<i32, Logical>::from((x, y));
         let is_new = !state.windows.window_sizes.contains_key(&surface);
@@ -456,9 +541,13 @@ fn apply_placements(
         // canvas追従: bufW/bufH指定時はそちらをconfigureし、表示はGPUスケール
         // (光学ズーム。省略時は表示サイズ=canvasで従来通り)。
         // 変化時のみ送る (毎レイアウト送信はクライアント負荷になる)。
-        let buf = match (p.buf_w, p.buf_h) {
-            (Some(bw), Some(bh)) => (bw.max(1), bh.max(1)),
-            _ => (dw, dh),
+        let buf = if flags.floating.is_some() {
+            (dw, dh)
+        } else {
+            match (p.buf_w, p.buf_h) {
+                (Some(bw), Some(bh)) => (bw.max(1), bh.max(1)),
+                _ => (dw, dh),
+            }
         };
         let size_changed = state.windows.window_sizes.get(&surface).copied() != Some(buf);
         if size_changed {
@@ -500,6 +589,8 @@ fn apply_placements(
             state.space.raise_element(&win, false);
         }
     }
+    // JSのz指定より常に前面を優先する
+    raise_always_on_top(state);
     refresh_snapshot(state);
     state.redraw_dirty = true;
     tracing::info!("layout applied ({source}): {applied} window(s)");
@@ -550,6 +641,7 @@ pub(crate) fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
             let (title, app_id) = NexusState::surface_title_appid(&surface);
             let (maximized, fullscreen) = toplevel_states(tl);
             let output = output_name_for(state, &w);
+            let flags = state.wm.get(id);
             Some((
                 id,
                 serde_json::json!({
@@ -559,6 +651,10 @@ pub(crate) fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
                     "title": title, "appId": app_id,
                     "maximized": maximized, "fullscreen": fullscreen,
                     "output": output,
+                    "minimized": flags.minimized,
+                    "alwaysOnTop": flags.always_on_top,
+                    "workspace": flags.workspace,
+                    "floating": flags.floating,
                 }),
             ))
         })

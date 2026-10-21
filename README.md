@@ -182,7 +182,7 @@ e2e は compositor を起動し、HTTPブリッジ経由で起動・spawn・装�
 ブリッジ認証・idle-notify・IME・layer-shell (swaybg)・拡張プロトコルのグローバル
 広告 (pointer-constraints/ショートカット抑止/data-control/tearing-control/
 session-lock)・フレーム統計・生入力/ヒットテスト・UI PNG・Atlasタイル/航行/
-カメラアニメ・ログ衛生・golden画像一致 (CPU描画と実フレーム) を検証する (現状 117 項目)。CIは
+カメラアニメ・ログ衛生・golden画像一致 (CPU描画と実フレーム) を検証する (現状 131 項目)。CIは
 `.github/workflows/ci.yml` (fmt/clippy/test/e2e)。
 
 ## トラブルシューティング
@@ -229,7 +229,9 @@ swapが暗黙同期を提供)。
   オーバーレイ。ウィンドウ内容は commit で更新。**部分再描画・explicit-sync・
   GPUテキストは無し** (winit はスワップチェーンを保持しないため全面描画のまま)。
 - **WM**: 配置はJS委託＋内蔵グリッド (排他ゾーン反映)。フォーカス巡回・click-to-focus・
-  ドラッグ移動・最大化/フルスクリーン。フロート/最小化/WS毎窓集合は無し。
+  ドラッグ移動・最大化/フルスクリーン。`Nexus.setWindowFlags` でフロート
+  (ドラッグ位置保持)/最小化/常に前面/所属ワークスペースを指定でき、
+  `Nexus.setWorkspace` で表示集合を切り替える。
 
 ## 現状評価 (2026-10)
 
@@ -240,7 +242,7 @@ swapが暗黙同期を提供)。
 |---|---|---|
 | アーキテクチャ | ◎ | JS駆動設定＋HTTPブリッジで挙動を1ファイルに記述できる |
 | プロトコル実装量 | ○ | 35+委譲。IME/layer-shell/pointer-constraints/ショートカット抑止/data-control/session-lock/tearing-control/screencopy 対応。xwayland が欠落 |
-| ウィンドウ管理 | △ | 配置はJS委託＋排他ゾーン反映。フロート/最小化/WS毎窓集合/常に前面が無い |
+| ウィンドウ管理 | ○ | 配置はJS委託＋排他ゾーン反映。フロート/最小化/常に前面/WS毎表示集合をネイティブ指定可 (対話リサイズは未対応) |
 | 入力 | ○ | 生入力フック・IME・layer-shell・光学ズーム・拘束/抑止/ロック対応。タッチ/ペン/ジェスチャー無し |
 | 描画性能 | △ | 無変化スキップ＋FPS観測＋ポインタ移動時のシーン要素再利用。要素damage・GPUテキスト未対応、pixmapはCPU生成 |
 | 安定性/防御 | ○ | 非テストコードの panic 無し。ブリッジは unix socket＋トークン+Origin検査 |
@@ -267,6 +269,7 @@ swapが暗黙同期を提供)。
 | 14 | マルチ出力 / DRMバックエンド実機 | 高 (要crate) | ブロック |
 | 15 | 描画最適化 (シーン要素キャッシュ / 変化時のみ再構築) | 中 | 完了 |
 | 16 | ピクセル回帰テスト (CPU描画＋実フレームのgolden差分) | 中 | 完了 |
+| 17 | ウィンドウ管理 (フロート/最小化/常に前面/WS毎窓集合) | 中 | 完了 |
 
 DRM/libinput/session バックエンドは `input`/`udev`/`libseat` が
 Cargoキャッシュ未取得＋`crates.io` 遮断のためビルド不可。ネットワーク開放後。

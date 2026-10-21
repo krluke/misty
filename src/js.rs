@@ -48,6 +48,10 @@ pub enum JsRequest {
     InputCapture(String),
     /// `/api/input` からの疑似入力イベント (テスト・自動化用)
     SyntheticInput(String),
+    /// `Nexus.setWindowFlags({...})` / `/api/window/flags` のJSON
+    WindowFlags(String),
+    /// `Nexus.setWorkspace(n)` / `/api/workspace`
+    Workspace(u32),
     /// 設定リロード時にRust側の設定由来状態を初期化する内部通知
     ResetAppliedState,
 }
@@ -74,6 +78,18 @@ pub struct WindowGeom {
     pub hidden: bool,
     #[serde(default)]
     pub output: String,
+    /// ネイティブ最小化 (`Nexus.setWindowFlags({minimized})`)
+    #[serde(default)]
+    pub minimized: bool,
+    /// 常に前面 (`Nexus.setWindowFlags({alwaysOnTop})`)
+    #[serde(rename = "alwaysOnTop", default)]
+    pub always_on_top: bool,
+    /// 所属ワークスペース (null=全WS)
+    #[serde(default)]
+    pub workspace: Option<u32>,
+    /// フロート矩形 (null=タイル配置)
+    #[serde(default)]
+    pub floating: Option<crate::wm::FloatRect>,
 }
 
 /// JSがレイアウト応答で返す配置1件。
@@ -268,6 +284,8 @@ pub(crate) fn capabilities_json() -> String {
         "drag",
         "style",
         "input-policy",
+        "window-flags",
+        "workspaces",
         "input",
         "hit-test",
         "ime",
@@ -670,6 +688,20 @@ fn op_nexus_input_capture(#[string] json: String) -> bool {
     true
 }
 
+/// `Nexus.setWindowFlags(id, {...})` を受け取り、そのままRust側へ渡す。
+#[op2(fast)]
+fn op_nexus_window_flags(#[string] json: String) -> bool {
+    bridge().requests.push(JsRequest::WindowFlags(json));
+    true
+}
+
+/// `Nexus.setWorkspace(n)` を受け取り、そのままRust側へ渡す。
+#[op2(fast)]
+fn op_nexus_set_workspace(index: u32) -> bool {
+    bridge().requests.push(JsRequest::Workspace(index));
+    true
+}
+
 /// `Nexus.hitTest(x, y)`。直近レイアウトのシーンから最前面の窓と
 /// 最前面の名前付きMarkを返す (同期)。座標は論理px。
 #[op2]
@@ -740,6 +772,8 @@ extension!(
         op_nexus_hook_result,
         op_nexus_input_policy,
         op_nexus_input_capture,
+        op_nexus_window_flags,
+        op_nexus_set_workspace,
         op_nexus_hit_test,
         op_nexus_configure,
         op_nexus_sleep,

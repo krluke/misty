@@ -12,6 +12,8 @@
 //! - `POST /api/close` `{}` / `/api/configure` `{...}`
 //! - `POST /api/launch` `{"id":"..."}` / `/api/keybinds` `[...]`
 //! - `POST /api/overlay` `{"html":"..."}`
+//! - `POST /api/window/flags` `{"id":n,"floating":{...}|null,"minimized":b,"alwaysOnTop":b,"workspace":n|null}`
+//! - `POST /api/workspace` `{"index":n}`
 //! - `POST /api/input` `{"type":"pointer-motion",...}` (疑似入力・テスト用)
 //! - `POST /api/hit-test` `{"x":n,"y":n}` → 最前面の窓/Mark
 //! - `GET /api/ime` → IME (text-input-v3 / input-method-v2) の状態
@@ -733,6 +735,24 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
                 ok_json(stream, cors);
             } else {
                 err_json(stream, cors);
+            }
+        }
+        ("POST", "/api/window/flags") => {
+            let raw = String::from_utf8_lossy(&req.body).into_owned();
+            if serde_json::from_str::<serde_json::Value>(&raw).is_ok() {
+                js::push_request(JsRequest::WindowFlags(raw));
+                ok_json(stream, cors);
+            } else {
+                err_json(stream, cors);
+            }
+        }
+        ("POST", "/api/workspace") => {
+            match body_json(&req.body).get("index").and_then(|v| v.as_u64()) {
+                Some(index) => {
+                    js::push_request(JsRequest::Workspace(index as u32));
+                    ok_json(stream, cors);
+                }
+                None => err_json(stream, cors),
             }
         }
         _ => respond_with_cors(stream, "404 Not Found", "text/plain", b"not found", cors),

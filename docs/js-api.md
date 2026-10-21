@@ -22,12 +22,14 @@ Nexus.log(level, ...args);   // Rust側ログに流す (levelは将来用。現�
 ## 1. ウィンドウ
 
 ```js
-Nexus.windows();             // [{id,x,y,w,h,active,title,appId,pid,cmd,maximized,fullscreen,hidden,output}] (同期)
+Nexus.windows();             // [{id,x,y,w,h,active,title,appId,pid,cmd,maximized,fullscreen,hidden,output,minimized,alwaysOnTop,workspace,floating}] (同期)
 Nexus.output();              // {w,h,usable:{x,y,w,h}} (主出力。同期)
 Nexus.outputs();             // [{name,x,y,w,h,usableX,usableY,usableW,usableH}] (同期)
 Nexus.modifiers();           // {ctrl,alt,shift,logo,caps,num,altgr} (同期)
 await Nexus.focus(id);       // 除外中(hidden)の窓は復帰させて当てる
 await Nexus.closeActive();
+await Nexus.setWindowFlags(id, { floating: {x,y,w,h} }); // ネイティブWM指定
+await Nexus.setWorkspace(0); // 表示するワークスペース
 Nexus.on("window-opened", e => {});   // {id,title,appId,pid,cmd}
 Nexus.on("window-updated", e => {});  // {id,title,appId,maximized,fullscreen}
 Nexus.on("window-closed", e => {});   // {id}
@@ -77,7 +79,7 @@ v1は静的既定値を返す。実検出 (gsettings等) は将来拡張。
 await Nexus.spawn("foot");
 ```
 
-## Nexus.windows() -> [{id,x,y,w,h,active,title,appId,pid,cmd,maximized,fullscreen,hidden,output}]
+## Nexus.windows() -> [{id,x,y,w,h,active,title,appId,pid,cmd,maximized,fullscreen,hidden,output,minimized,alwaysOnTop,workspace,floating}]
 
 直近スナップショットの配列。`x/y/w/h` は論理座標・サイズ。
 `title`/`appId` はxdg-shell由来 (未設定時は空文字)。
@@ -85,6 +87,8 @@ await Nexus.spawn("foot");
 `cmd` は `/proc/pid/exe` の basename (失敗時空文字)。
 `maximized`/`fullscreen` はクライアント要求状態、`hidden` は除外中、
 `output` は所属出力名 (単一時は主出力名)。
+`minimized`/`alwaysOnTop`/`workspace`/`floating` は
+`Nexus.setWindowFlags()` のネイティブ状態 (`workspace`/`floating` は未指定時null)。
 
 ## Nexus.output() -> {w,h,usable}
 
@@ -316,7 +320,7 @@ Nexus.setKeybinds([
 ## __nexus_on_layout(windows, output, outputs) -> [{id,x,y,w,h,hidden?,z?,output?}] | null
 
 設定がこの関数を定義するとレイアウト計算を担当する。
-引数は `[{id,x,y,w,h,active,title,appId,maximized,fullscreen,output}]` と
+引数は `[{id,x,y,w,h,active,title,appId,maximized,fullscreen,output,minimized,alwaysOnTop,workspace,floating}]` と
 `{w,h}` と `[{name,x,y,w,h}]` (付加は追加のみで旧設定と互換)。
 返値は配置配列。不正・例外・未定義時はRust内蔵グリッドにフォールバックする。
 
@@ -441,6 +445,33 @@ await Nexus.setInputCapture({
 返したイベントだけがクライアント・WM・キーバインドへ流れる。
 終了キー (`Ctrl+Alt+Esc` / `Super+Esc`) もフックの後に評価されるため、
 グラブ中でもフックが `pass` を返せば通常どおり終了できる。
+
+## Nexus.setWindowFlags(id, obj) -> Promise<bool>
+
+ネイティブの窓管理状態を宣言する。省略キーは現状維持。
+`floating` を指定すると `__nexus_on_layout` のタイル配置より優先され、
+Ctrl+Alt+ドラッグで移動した位置が保持される (リサイズはAPI指定のみ)。
+`minimized`/`workspace` はレイアウト結果より優先して非表示にする。
+`workspace: null` は全ワークスペース表示。`Nexus.focus(id)` は最小化を解除し、
+別ワークスペースの窓ならそのワークスペースへ切り替える。
+
+```js
+await Nexus.setWindowFlags(win.id, {
+  floating: { x: 120, y: 80, w: 640, h: 400 }, // null でタイルへ戻す
+  minimized: false,
+  alwaysOnTop: true,
+  workspace: 0,                                 // null で全WS
+});
+```
+
+## Nexus.setWorkspace(index) -> Promise<bool>
+
+アクティブワークスペースを切り替える (既定0)。`workspace` を指定した窓は
+一致する間だけ表示される。省略した窓は全ワークスペースで表示される。
+
+```js
+await Nexus.setWorkspace(1);
+```
 
 ## __nexus_on_input(ev) -> {handled?, pass?} | null
 
@@ -597,6 +628,8 @@ Nexus.configure({ layout: { gap: 12, margin: 16 } });
 | POST | `/api/input` `{"type":...}` | 疑似入力 (`__nexus_on_input` と最小WM挙動。テスト・自動化用) |
 | POST | `/api/hit-test` `{"x","y"}` | `Nexus.hitTest` 相当 |
 | POST | `/api/overlay` `{"html"}` | `Nexus.setOverlay` 相当 |
+| POST | `/api/window/flags` `{"id",...}` | `Nexus.setWindowFlags` 相当 |
+| POST | `/api/workspace` `{"index"}` | `Nexus.setWorkspace` 相当 |
 
 127.0.0.1のみ・認証なし (ローカル開発用)。
 
