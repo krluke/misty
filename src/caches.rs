@@ -15,3 +15,27 @@ pub(crate) struct TexCaches {
     /// screencopy 用オフスクリーンテクスチャ (サイズ一致時に再利用)
     pub(crate) screencopy_tex: Option<GlesTexture>,
 }
+
+/// シーン要素キャッシュの一致判定キー。
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct SceneKey {
+    pub(crate) w: i32,
+    pub(crate) h: i32,
+    pub(crate) commits: u64,
+    pub(crate) windows: usize,
+    pub(crate) scale: f64,
+    pub(crate) transform: Transform,
+}
+
+/// ポインタ移動だけのフレームで要素構築を省略するためのキャッシュ。
+#[derive(Default)]
+pub(crate) struct SceneCache {
+    /// 直近に安定状態で構築したシーンのキー (Noneなら再利用不可)
+    pub(crate) key: Option<SceneKey>,
+    /// 直近に安定状態で構築した描画要素
+    pub(crate) elements: Vec<NexusRenderElement>,
+    /// キャッシュ再利用回数 (診断用)
+    pub(crate) hits: u64,
+    /// 再構築回数 (診断用)
+    pub(crate) misses: u64,
+}

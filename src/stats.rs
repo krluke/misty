@@ -70,6 +70,8 @@ impl NexusState {
             "damage_full": self.stats.damage_full,
             "damage_rects": self.stats.damage_rects,
             "damage_area": self.stats.damage_area,
+            "scene_cache_hits": self.scene.hits,
+            "scene_cache_misses": self.scene.misses,
         })
         .to_string()
     }

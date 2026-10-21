@@ -37,7 +37,7 @@ mod tearing;
 mod webui;
 mod windows;
 
-use caches::TexCaches;
+use caches::{SceneCache, TexCaches};
 use config::{apply_input_capture, apply_input_policy, apply_render_config};
 use keybinds::{
     parse_keybinds, publish_keyboard_state, reset_applied_state, resolve_hotkey, run_key_action,
@@ -613,6 +613,8 @@ struct NexusState {
     stats: FrameStats,
     /// 描画テクスチャキャッシュ (タイトル/方眼/Marks縁/screencopy)
     tex: TexCaches,
+    /// ポインタ移動のみのフレームで使い回すシーン要素キャッシュ
+    scene: SceneCache,
     /// 内蔵HTMLオーバーレイのレンダラ
     webui: webui::WebUi,
     /// オーバーレイHTMLの状態・テクスチャ
@@ -880,6 +882,7 @@ impl NexusState {
                 ..Default::default()
             },
             tex: TexCaches::default(),
+            scene: SceneCache::default(),
             webui: webui::WebUi::new(),
             overlay: OverlayState {
                 dirty: true,
