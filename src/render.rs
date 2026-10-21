@@ -220,14 +220,14 @@ pub(crate) fn render(
 
     // 内蔵HTMLオーバーレイ: dirty時・初回・約1秒毎(時計更新)の候補でHTMLを組み立て、
     // 内容ハッシュが変わった時のみ再レンダリングする (カスタムHTMLの無駄な再生成を防止)。
-    state.overlay_frame += 1;
+    state.overlay.frame += 1;
     let mut new_overlay: Option<tiny_skia::Pixmap> = None;
     if state.render_flags.draw_overlay
-        && (state.overlay_dirty
-            || state.overlay_tex.is_none()
-            || state.overlay_frame.is_multiple_of(60))
+        && (state.overlay.dirty
+            || state.overlay.tex.is_none()
+            || state.overlay.frame.is_multiple_of(60))
     {
-        let html: String = match state.overlay_custom.clone() {
+        let html: String = match state.overlay.custom.clone() {
             Some(custom) if !custom.is_empty() => custom,
             _ => overlay_html(state.window_ids.len(), size.w, size.h),
         };
@@ -239,16 +239,16 @@ pub(crate) fn render(
             size.h.hash(&mut h);
             h.finish()
         };
-        if state.overlay_dirty || state.overlay_tex.is_none() || hash != state.overlay_html_hash {
+        if state.overlay.dirty || state.overlay.tex.is_none() || hash != state.overlay.html_hash {
             match state.webui.render(&html, size.w as u32, size.h as u32) {
                 Ok(pixmap) => {
                     new_overlay = Some(pixmap);
-                    state.overlay_html_hash = hash;
+                    state.overlay.html_hash = hash;
                 }
                 Err(e) => tracing::warn!("overlay render failed: {e:?}"),
             }
         }
-        state.overlay_dirty = false;
+        state.overlay.dirty = false;
     }
 
     let _captured;
@@ -621,8 +621,8 @@ pub(crate) fn render(
             let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
             match renderer.import_memory(pixmap.data(), Fourcc::Abgr8888, (pw, ph).into(), false) {
                 Ok(tex) => {
-                    state.overlay_tex = Some(tex);
-                    state.overlay_tex_size = (pw, ph);
+                    state.overlay.tex = Some(tex);
+                    state.overlay.tex_size = (pw, ph);
                 }
                 Err(e) => tracing::warn!("overlay texture import failed: {e:?}"),
             }
@@ -743,9 +743,9 @@ pub(crate) fn render(
         let full = Rectangle::from_size(size);
         // オーバーレイ無効化中は古いテクスチャを破棄する
         if !state.render_flags.draw_overlay {
-            state.overlay_tex = None;
+            state.overlay.tex = None;
         }
-        let overlay_tex = state.overlay_tex.clone();
+        let overlay_tex = state.overlay.tex.clone();
         let needs_capture = state.screencopy_frames.iter().any(|f| f.buffer.is_some());
 
         if needs_capture {

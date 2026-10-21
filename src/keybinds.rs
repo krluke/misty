@@ -8,9 +8,9 @@ use super::*;
 pub(crate) fn reset_applied_state(state: &mut NexusState) {
     state.marks.clear();
     state.keybinds.clear();
-    state.overlay_custom = None;
-    state.overlay_dirty = true;
-    state.overlay_tex = None;
+    state.overlay.custom = None;
+    state.overlay.dirty = true;
+    state.overlay.tex = None;
     state.grid_config = GridConfig::default();
     state.tex.grid_tex = None;
     state.tex.mark_tex.clear();

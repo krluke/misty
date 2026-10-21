@@ -15,7 +15,7 @@ pub(crate) fn apply_render_config(state: &mut NexusState, json: &str) {
             }
             if let Some(draw_overlay) = cfg.overlay {
                 state.render_flags.draw_overlay = draw_overlay;
-                state.overlay_dirty = true;
+                state.overlay.dirty = true;
             }
             if let Some(anim) = cfg.animations {
                 state.anim_config.apply_json(&anim);

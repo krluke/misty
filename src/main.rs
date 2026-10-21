@@ -27,6 +27,7 @@ mod js;
 mod keybinds;
 mod layer_shell;
 mod layout;
+mod overlay;
 mod render;
 mod screencopy;
 mod session_lock;
@@ -44,6 +45,7 @@ use layout::{
     activate_window, active_output, deactivate_all, layout_step, style_step, toplevel_states,
     window_by_id,
 };
+use overlay::OverlayState;
 use render::{render, RenderError};
 use stats::FrameStats;
 
@@ -696,17 +698,10 @@ struct NexusState {
     tex: TexCaches,
     /// 内蔵HTMLオーバーレイのレンダラ
     webui: webui::WebUi,
-    /// JS指定のオーバーレイHTML (None=内蔵既定)
-    overlay_custom: Option<String>,
-    /// オーバーレイのGPUテクスチャ (dirty時に再生成)
-    overlay_tex: Option<GlesTexture>,
-    overlay_tex_size: (i32, i32),
-    overlay_dirty: bool,
-    overlay_frame: u64,
+    /// オーバーレイHTMLの状態・テクスチャ
+    overlay: OverlayState,
     /// 何らかの視覚変化があり次フレームの描画が必要 (P2: 無変化時は描画スキップ)
     redraw_dirty: bool,
-    /// 前回描画したHTMLのハッシュ (内容不変の再生成スキップ用)
-    overlay_html_hash: u64,
     /// Phase 4: ウィンドウトランジション管理と設定
     anim: anim::AnimManager,
     anim_config: anim::AnimConfig,
@@ -967,13 +962,11 @@ impl NexusState {
             },
             tex: TexCaches::default(),
             webui: webui::WebUi::new(),
-            overlay_custom: None,
-            overlay_tex: None,
-            overlay_tex_size: (0, 0),
-            overlay_dirty: true,
+            overlay: OverlayState {
+                dirty: true,
+                ..Default::default()
+            },
             redraw_dirty: true,
-            overlay_frame: 0,
-            overlay_html_hash: 0,
             anim: anim::AnimManager::new(),
             anim_config: anim::AnimConfig::default(),
             mark_anim: anim::RectAnim::new(),
@@ -1122,7 +1115,7 @@ impl XdgShellHandler for NexusState {
         );
         tracing::info!("new toplevel mapped");
         self.layout_dirty = true;
-        self.overlay_dirty = true;
+        self.overlay.dirty = true;
         // JSブリッジに通知するためIDを採番
         let wid = self.next_window_id;
         self.next_window_id += 1;
@@ -1274,7 +1267,7 @@ impl XdgShellHandler for NexusState {
             }
         }
         self.layout_dirty = true;
-        self.overlay_dirty = true;
+        self.overlay.dirty = true;
     }
 
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
@@ -2074,7 +2067,7 @@ fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, event: Wini
             }
             // 出力サイズが変わったので次回レイアウトし直す
             state.layout_dirty = true;
-            state.overlay_dirty = true;
+            state.overlay.dirty = true;
         }
         WinitEvent::Input(event) => {
             // セッションロック中はロック面のみへ入力する (ホットキー抑止)。
@@ -2738,13 +2731,13 @@ fn main() -> anyhow::Result<()> {
                     js::JsRequest::ResetAppliedState => reset_applied_state(&mut state),
                     js::JsRequest::Overlay(html) => {
                         if html.is_empty() {
-                            state.overlay_custom = None;
+                            state.overlay.custom = None;
                             tracing::info!("overlay source: built-in default");
                         } else {
                             tracing::info!("overlay source: custom HTML ({} bytes)", html.len());
-                            state.overlay_custom = Some(html);
+                            state.overlay.custom = Some(html);
                         }
-                        state.overlay_dirty = true;
+                        state.overlay.dirty = true;
                         state.redraw_dirty = true;
                     }
                     js::JsRequest::ReloadConfig => {}
