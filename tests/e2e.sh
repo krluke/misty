@@ -281,6 +281,20 @@ if [ "$cpu" = "True" ]; then pass "stats.cpu"; else fail "stats.cpu"; fi
 mem=$(curl -sf --max-time 5 "$BASE/api/stats/memory" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("totalKb",0) > 0)' 2>/dev/null)
 if [ "$mem" = "True" ]; then pass "stats.memory"; else fail "stats.memory"; fi
 
+echo "== scene cache =="
+# ポインタ移動だけのフレームはシーン要素を再構築せず再利用する
+h0=$(curl -sf --max-time 2 "$BASE/api/stats/frame" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("scene_cache_hits",-1))' 2>/dev/null)
+post -d '{"type":"pointer-motion","x":120,"y":120}' "$BASE/api/input" >/dev/null 2>&1
+sleep 0.25
+post -d '{"type":"pointer-motion","x":180,"y":140}' "$BASE/api/input" >/dev/null 2>&1
+sleep 0.25
+h1=$(curl -sf --max-time 2 "$BASE/api/stats/frame" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("scene_cache_hits",-1))' 2>/dev/null)
+if [ "$h0" -ge 0 ] 2>/dev/null && [ "$h1" -gt "$h0" ] 2>/dev/null; then
+    pass "scene cache (pointer-only reuse: $h0 -> $h1)"
+else
+    fail "scene cache (hits $h0 -> $h1)"
+fi
+
 echo "== launch via app id =="
 if echo "$apps" | grep -q '"id": *"Alacritty"'; then
     post \
@@ -958,6 +972,104 @@ PY
 )
 if echo "$pix" | grep -qE '^[0-9]+x[0-9]+:[0-9]{4,}$'; then pass "ui pixel test (png $pix)"; else fail "ui pixel test (png $pix)"; fi
 if [ -s /tmp/nexus-ui-test-custom.png ]; then pass "ui pixel test (custom png)"; else fail "ui pixel test (custom png)"; fi
+
+echo "== frame pixel regression =="
+# 背景+方眼のみの決定的なシーンを grim で取得し golden と比較する。
+# golden 更新: UPDATE_GOLDEN=1 ./tests/e2e.sh
+for _ in $(seq 1 50); do
+    curl -sf --max-time 1 "$BASE/api/version" >/dev/null 2>&1 && break
+    sleep 0.2
+done
+cfg=$(post -d '{"overlay":false,"cursor":false,"grid":{"show":true,"stepX":64,"stepY":64,"color":"#e6e6e6","alpha":0.5}}' "$BASE/api/configure" 2>/dev/null)
+# グリッド線が実際に写るまでキャプチャを再試行する (反映タイミング揺れ対策)
+rm -f /tmp/nexus-frame.ppm
+for _ in $(seq 1 20); do
+    WAYLAND_DISPLAY="$SOCK" grim -g "128,128 192x128" -t ppm /tmp/nexus-frame.ppm >/dev/null 2>&1 || true
+    if [ -s /tmp/nexus-frame.ppm ]; then
+        line=$(python3 - <<'PYEOF' 2>/dev/null
+import sys
+d = open('/tmp/nexus-frame.ppm', 'rb').read()
+pos = 2
+vals = []
+while len(vals) < 3:
+    while d[pos:pos+1].isspace():
+        pos += 1
+    st = pos
+    while not d[pos:pos+1].isspace():
+        pos += 1
+    vals.append(int(d[st:pos]))
+pos += 1
+px = d[pos:pos+3]
+print(1 if px[0] > 80 else 0)
+PYEOF
+)
+        [ "$line" = "1" ] && break
+    fi
+    post -d '{"overlay":false,"cursor":false,"grid":{"show":true,"stepX":64,"stepY":64,"color":"#e6e6e6","alpha":0.5}}' "$BASE/api/configure" >/dev/null 2>&1
+    sleep 0.25
+done
+golden_frame="$ROOT/tests/golden/frame_grid_192x128.ppm"
+if [ -s /tmp/nexus-frame.ppm ]; then
+    if [ "${UPDATE_GOLDEN:-0}" = "1" ]; then
+        cp -f /tmp/nexus-frame.ppm "$golden_frame"
+        pass "frame pixel regression (golden updated)"
+    else
+        frame_res=$(GOT=/tmp/nexus-frame.ppm WANT="$golden_frame" python3 - <<'PYEOF' 2>/dev/null
+import os, sys
+
+def read_ppm(path):
+    data = open(path, 'rb').read()
+    if not data.startswith(b'P6'):
+        raise ValueError('not p6')
+    pos = 2
+    vals = []
+    while len(vals) < 3:
+        while pos < len(data) and data[pos:pos+1].isspace():
+            pos += 1
+        if data[pos:pos+1] == b'#':
+            while pos < len(data) and data[pos:pos+1] != b'\n':
+                pos += 1
+            continue
+        start = pos
+        while pos < len(data) and not data[pos:pos+1].isspace():
+            pos += 1
+        vals.append(int(data[start:pos]))
+    pos += 1
+    w, h, maxv = vals
+    if maxv != 255:
+        raise ValueError('maxv')
+    px = data[pos:pos + w*h*3]
+    if len(px) != w*h*3:
+        raise ValueError('short')
+    return w, h, px
+
+try:
+    gw, gh, got = read_ppm(os.environ['GOT'])
+    ww, wh, want = read_ppm(os.environ['WANT'])
+except Exception as e:
+    print(f'error:{e}')
+    sys.exit(0)
+if (gw, gh) != (ww, wh):
+    print(f'size:{gw}x{gh}!={ww}x{wh}')
+    sys.exit(0)
+n = len(got)
+tot = sum(abs(a-b) for a, b in zip(got, want))
+mean = tot / n
+bad = sum(1 for i in range(0, n, 3) if max(abs(got[i+j]-want[i+j]) for j in range(3)) > 32)
+ratio = bad / (gw*gh)
+ok = mean <= 2.0 and ratio <= 0.005
+print(f'{"ok" if ok else "ng"}:{gw}x{gh}:mean={mean:.2f}:bad={bad}({ratio*100:.2f}%)')
+PYEOF
+)
+        case "$frame_res" in
+            ok:*) pass "frame pixel regression ($frame_res)" ;;
+            *) fail "frame pixel regression (${frame_res:-no-result}, configure=$cfg)" ;;
+        esac
+    fi
+else
+    fail "frame pixel regression (ppm missing, configure=$cfg)"
+fi
+
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1

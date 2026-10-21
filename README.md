@@ -172,7 +172,8 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
 ```bash
 nix develop
 cargo test          # 単体テスト (golden画像回帰を含む)
-UPDATE_GOLDEN=1 cargo test golden_  # golden画像を意図的に更新
+UPDATE_GOLDEN=1 cargo test golden_  # CPU描画goldenを意図的に更新
+UPDATE_GOLDEN=1 ./tests/e2e.sh      # 実フレームgoldenを意図的に更新
 ./tests/e2e.sh      # headless統合テスト (要: 親Wayland。weston --backend=headless)
 cargo run
 ```
@@ -181,7 +182,7 @@ e2e は compositor を起動し、HTTPブリッジ経由で起動・spawn・装�
 ブリッジ認証・idle-notify・IME・layer-shell (swaybg)・拡張プロトコルのグローバル
 広告 (pointer-constraints/ショートカット抑止/data-control/tearing-control/
 session-lock)・フレーム統計・生入力/ヒットテスト・UI PNG・Atlasタイル/航行/
-カメラアニメ・ログ衛生・golden画像一致を検証する (現状 115 項目)。CIは
+カメラアニメ・ログ衛生・golden画像一致 (CPU描画と実フレーム) を検証する (現状 117 項目)。CIは
 `.github/workflows/ci.yml` (fmt/clippy/test/e2e)。
 
 ## トラブルシューティング
@@ -265,7 +266,7 @@ swapが暗黙同期を提供)。
 | 13 | `main.rs` 分割 / `NexusState` サブステート化 | 高 | 完了 |
 | 14 | マルチ出力 / DRMバックエンド実機 | 高 (要crate) | ブロック |
 | 15 | 描画最適化 (シーン要素キャッシュ / 変化時のみ再構築) | 中 | 完了 |
-| 16 | ピクセル回帰テスト (golden image 差分) | 中 | 完了 |
+| 16 | ピクセル回帰テスト (CPU描画＋実フレームのgolden差分) | 中 | 完了 |
 
 DRM/libinput/session バックエンドは `input`/`udev`/`libseat` が
 Cargoキャッシュ未取得＋`crates.io` 遮断のためビルド不可。ネットワーク開放後。

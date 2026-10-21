@@ -1901,7 +1901,10 @@ fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJs, raw: &st
             return;
         }
     };
-    state.redraw_dirty = true;
+    // pointer-motion は実入力と同じく座標変化で再描画される (dirty不要)。
+    if ty != "pointer-motion" {
+        state.redraw_dirty = true;
+    }
     if ty == "pointer-motion" {
         if let (Some(x), Some(y)) = (ev["x"].as_f64(), ev["y"].as_f64()) {
             state.pointer_pos = Point::from((x, y));
