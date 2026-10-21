@@ -28,6 +28,8 @@ mod keybinds;
 mod layer_shell;
 mod layout;
 mod overlay;
+#[cfg(test)]
+mod pixel_tests;
 mod protocols;
 mod render;
 mod screencopy;

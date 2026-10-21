@@ -507,7 +507,7 @@ pub(crate) fn import_border_gl(
         .ok()
 }
 
-fn border_pixmap(
+pub(crate) fn border_pixmap(
     w: i32,
     h: i32,
     radius: i32,
