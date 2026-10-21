@@ -473,9 +473,9 @@ pub(crate) fn render(
                     })
                     .unwrap_or_default();
                 let key = (gw, title.clone());
-                if !state.title_tex.contains_key(&key) {
-                    if state.title_tex.len() > 32 {
-                        state.title_tex.clear();
+                if !state.tex.title_tex.contains_key(&key) {
+                    if state.tex.title_tex.len() > 32 {
+                        state.tex.title_tex.clear();
                     }
                     if let Some(pm) = state.webui.render_titlebar(gw as u32, &title) {
                         let (pw, ph) = (pm.width() as i32, pm.height() as i32);
@@ -492,11 +492,11 @@ pub(crate) fn render(
                                 Transform::Normal,
                                 None,
                             );
-                            state.title_tex.insert(key.clone(), buf);
+                            state.tex.title_tex.insert(key.clone(), buf);
                         }
                     }
                 }
-                if let Some(buf) = state.title_tex.get(&key) {
+                if let Some(buf) = state.tex.title_tex.get(&key) {
                     let tpos: Point<i32, Physical> = (draw_loc.to_f64()
                         - Point::<i32, Logical>::from((0, TITLEBAR_H)).to_f64())
                     .to_physical_precise_round(scale);
@@ -646,17 +646,17 @@ pub(crate) fn render(
                         .max(1.0) as i32
                 };
                 let key = (mw, mh, radius, r, g, b, bw);
-                if !state.mark_tex.contains_key(&key) {
-                    if state.mark_tex.len() > 32 {
-                        state.mark_tex.clear();
+                if !state.tex.mark_tex.contains_key(&key) {
+                    if state.tex.mark_tex.len() > 32 {
+                        state.tex.mark_tex.clear();
                     }
                     if let Some(t) =
                         effects::import_border_gl(renderer, mw, mh, radius, bw, (r, g, b))
                     {
-                        state.mark_tex.insert(key, t);
+                        state.tex.mark_tex.insert(key, t);
                     }
                 }
-                if let Some(t) = state.mark_tex.get(&key) {
+                if let Some(t) = state.tex.mark_tex.get(&key) {
                     mark_draws.push((t.clone(), mx - bw, my - bw));
                 }
             }
@@ -684,8 +684,8 @@ pub(crate) fn render(
                 fb,
                 fa8,
             );
-            if state.grid_tex.as_ref().map(|(k, _)| k) != Some(&key) {
-                state.grid_tex = None;
+            if state.tex.grid_tex.as_ref().map(|(k, _)| k) != Some(&key) {
+                state.tex.grid_tex = None;
                 tracing::info!(
                     "grid shown: {}x{} step={}x{}",
                     size.w,
@@ -707,16 +707,16 @@ pub(crate) fn render(
                         (size.w, size.h).into(),
                         false,
                     ) {
-                        Ok(t) => state.grid_tex = Some((key, t)),
+                        Ok(t) => state.tex.grid_tex = Some((key, t)),
                         Err(e) => tracing::warn!("grid texture import failed: {e:?}"),
                     }
                 }
             }
-            if let Some((_, t)) = &state.grid_tex {
+            if let Some((_, t)) = &state.tex.grid_tex {
                 grid_draw = Some((t.clone(), state.grid_config.alpha));
             }
         } else {
-            state.grid_tex = None;
+            state.tex.grid_tex = None;
         }
 
         // 描画レイヤー状態を公開 (デバッグ・UI診断用)
@@ -753,7 +753,7 @@ pub(crate) fn render(
             // サーフェスから直接 ReadPixels するとサーフェスが壊れる。
             // いったんオフスクリーンへ描画し、そこからコピーする。
             let buf_size: Size<i32, smithay::utils::Buffer> = (size.w, size.h).into();
-            let mut tex = match state.screencopy_tex.take() {
+            let mut tex = match state.tex.screencopy_tex.take() {
                 Some(t) if t.size() == buf_size => t,
                 _ => renderer
                     .create_buffer(Fourcc::Xrgb8888, buf_size)
@@ -803,7 +803,7 @@ pub(crate) fn render(
             let _syncpoint = frame
                 .finish()
                 .map_err(|e| RenderError::Other(anyhow::anyhow!("finish: {e:?}")))?;
-            state.screencopy_tex = Some(tex);
+            state.tex.screencopy_tex = Some(tex);
         } else {
             let mut frame = renderer
                 .render(&mut framebuffer, size, transform)

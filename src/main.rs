@@ -18,6 +18,7 @@ use std::{
 
 mod anim;
 mod bridge;
+mod caches;
 mod config;
 mod cursor;
 mod effects;
@@ -33,6 +34,7 @@ mod stats;
 mod tearing;
 mod webui;
 
+use caches::TexCaches;
 use config::{apply_input_capture, apply_input_policy, apply_render_config};
 use keybinds::{
     parse_keybinds, publish_keyboard_state, reset_applied_state, resolve_hotkey, run_key_action,
@@ -627,8 +629,6 @@ struct NexusState {
     screencopy_state: screencopy::ScreencopyState,
     /// コピー待ちの screencopy フレーム。
     screencopy_frames: Vec<screencopy::PendingFrame>,
-    /// screencopy 用オフスクリーンテクスチャ (サイズ一致時に再利用)。
-    screencopy_tex: Option<GlesTexture>,
     /// ext-session-lock-v1 のグローバル。
     #[allow(dead_code)]
     session_lock_state: SessionLockManagerState,
@@ -692,6 +692,8 @@ struct NexusState {
     cursor_theme: cursor::CursorThemeCache,
     /// フレーム統計・damage推定 (診断用)
     stats: FrameStats,
+    /// 描画テクスチャキャッシュ (タイトル/方眼/Marks縁/screencopy)
+    tex: TexCaches,
     /// 内蔵HTMLオーバーレイのレンダラ
     webui: webui::WebUi,
     /// JS指定のオーバーレイHTML (None=内蔵既定)
@@ -729,16 +731,10 @@ struct NexusState {
     window_styles: HashMap<u32, WindowStyle>,
     /// per-windowスタイルを再解決すべきか (焦点/タイトル/レイアウト変化で立てる)
     style_dirty: bool,
-    /// タイトルバーテクスチャキャッシュ: (w,title)
-    title_tex: HashMap<(i32, String), TextureBuffer<GlesTexture>>,
     /// 画面注釈/ホットスポット (`Nexus.setMarks`)
     marks: Vec<Mark>,
     /// 方眼グリッド設定 (`Nexus.configure({grid})`)
     grid_config: GridConfig,
-    /// 方眼テクスチャキャッシュ
-    grid_tex: Option<(GridTexKey, GlesTexture)>,
-    /// Marks縁テクスチャキャッシュ
-    mark_tex: HashMap<MarkTexKey, GlesTexture>,
     /// 破棄フェードアウト中 (描画後にunmapする)
     closing: Vec<ClosingWindow>,
     /// toplevel状態変化検出用キャッシュ surface→(maximized,fullscreen)
@@ -918,7 +914,6 @@ impl NexusState {
             tearing_state: tearing::TearingControlState::new(&display_handle),
             screencopy_state: screencopy::ScreencopyState::new(&display_handle),
             screencopy_frames: Vec::new(),
-            screencopy_tex: None,
             session_lock_state: SessionLockManagerState::new::<Self, _>(&display_handle, |_| true),
             session_lock: session_lock::LockState::default(),
             single_pixel_state: SinglePixelBufferState::new::<Self>(&display_handle),
@@ -970,6 +965,7 @@ impl NexusState {
                 damage_rects: 1,
                 ..Default::default()
             },
+            tex: TexCaches::default(),
             webui: webui::WebUi::new(),
             overlay_custom: None,
             overlay_tex: None,
@@ -991,13 +987,10 @@ impl NexusState {
             pending_inputs: std::collections::VecDeque::new(),
             window_styles: HashMap::new(),
             style_dirty: true,
-            title_tex: HashMap::new(),
             closing: Vec::new(),
             window_states: HashMap::new(),
             marks: Vec::new(),
             grid_config: GridConfig::default(),
-            grid_tex: None,
-            mark_tex: HashMap::new(),
             running: Arc::new(AtomicBool::new(true)),
             socket_name: OsString::new(),
         }

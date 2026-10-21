@@ -12,9 +12,9 @@ pub(crate) fn reset_applied_state(state: &mut NexusState) {
     state.overlay_dirty = true;
     state.overlay_tex = None;
     state.grid_config = GridConfig::default();
-    state.grid_tex = None;
-    state.mark_tex.clear();
-    state.title_tex.clear();
+    state.tex.grid_tex = None;
+    state.tex.mark_tex.clear();
+    state.tex.title_tex.clear();
     state.render_flags = RenderFlags::enabled();
     state.layout_policy = LayoutPolicy::default();
     state.effects_config = effects::EffectsConfig::default();
