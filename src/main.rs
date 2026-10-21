@@ -308,6 +308,13 @@ struct InputPolicy {
     drag_alt: bool,
     drag_shift: bool,
     drag_logo: bool,
+    /// フロート窓のリサイズを開始するボタン (既定 BTN_RIGHT=0x111)。
+    resize_button: u32,
+    /// リサイズに必要な修飾キー。
+    resize_ctrl: bool,
+    resize_alt: bool,
+    resize_shift: bool,
+    resize_logo: bool,
 }
 
 impl Default for InputPolicy {
@@ -322,6 +329,11 @@ impl Default for InputPolicy {
             drag_alt: true,
             drag_shift: false,
             drag_logo: false,
+            resize_button: 0x111, // BTN_RIGHT
+            resize_ctrl: true,
+            resize_alt: true,
+            resize_shift: false,
+            resize_logo: false,
         }
     }
 }
@@ -334,6 +346,15 @@ impl InputPolicy {
             && (!self.drag_ctrl || mods.ctrl)
             && (!self.drag_alt || mods.alt)
             && (!self.drag_shift || mods.shift)
+    }
+
+    /// この押下がフロート窓のリサイズ開始条件か。
+    fn is_resize_start(&self, mods: &KeyMods, button: u32) -> bool {
+        button == self.resize_button
+            && (!self.resize_logo || mods.logo)
+            && (!self.resize_ctrl || mods.ctrl)
+            && (!self.resize_alt || mods.alt)
+            && (!self.resize_shift || mods.shift)
     }
 }
 
@@ -351,6 +372,10 @@ struct InputPolicyJson {
     drag_button: Option<serde_json::Value>,
     #[serde(rename = "dragMods")]
     drag_mods: Option<Vec<String>>,
+    #[serde(rename = "resizeButton")]
+    resize_button: Option<serde_json::Value>,
+    #[serde(rename = "resizeMods")]
+    resize_mods: Option<Vec<String>>,
 }
 
 /// 生入力の購読/グラブ設定 (`Nexus.setInputCapture`)。すべて既定OFF。
@@ -596,6 +621,8 @@ struct NexusState {
     active_window: Option<Window>,
     /// Ctrl+Alt+左ドラッグ中の窓移動 (タイルスナップ)
     drag: Option<DragMove>,
+    /// Ctrl+Alt+右ドラッグ中のフロート窓リサイズ
+    resize: Option<ResizeMove>,
     /// JS宣言的キーバインド表 (空ならRust内蔵既定を使う)
     keybinds: Vec<Keybind>,
     /// ウィンドウ台帳 (surface→ID/サイズ/状態、隠蔽・破棄フェード)
@@ -874,6 +901,7 @@ impl NexusState {
             pointer_pos: Point::from((0.0, 0.0)),
             active_window: None,
             drag: None,
+            resize: None,
             keybinds: Vec::new(),
             windows,
             layout_dirty: true,
@@ -1133,7 +1161,7 @@ impl XdgShellHandler for NexusState {
         self.windows.window_display.remove(&dead);
         self.windows.window_procs.remove(&dead);
         self.windows.window_states.remove(&dead);
-        // ドラッグ中の窓が消えたらドラッグを中断する
+        // ドラッグ/リサイズ中の窓が消えたら中断する
         if self
             .drag
             .as_ref()
@@ -1141,6 +1169,14 @@ impl XdgShellHandler for NexusState {
             .unwrap_or(false)
         {
             self.drag = None;
+        }
+        if self
+            .resize
+            .as_ref()
+            .map(|r| r.surface == dead)
+            .unwrap_or(false)
+        {
+            self.resize = None;
         }
         let gone: Vec<Window> = self
             .space
@@ -1669,6 +1705,19 @@ struct DragMove {
     grab: (f64, f64),
     /// 実際に移動したか (単なるクリックとの区別)
     moved: bool,
+}
+
+/// フロート窓の右下角リサイズ状態。開始時のポインタ位置とサイズからの差分で決める。
+struct ResizeMove {
+    wid: u32,
+    window: Window,
+    surface: WlSurface,
+    /// 開始時の窓原点 (リサイズ中も固定)
+    origin: (i32, i32),
+    /// 開始時のポインタ位置
+    start: (f64, f64),
+    /// 開始時のサイズ
+    start_size: (i32, i32),
 }
 
 /// 内蔵HTMLオーバーレイのHTMLを組み立てる (v1: タスクバー風バー)。
@@ -2209,6 +2258,39 @@ fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, event: Wini
                             return;
                         }
                     }
+                    // フロート窓リサイズ中: 右下角をポインタに追従させる
+                    if let Some(r) = state.resize.as_ref() {
+                        let nw =
+                            (r.start_size.0 + (location.x - r.start.0).round() as i32).max(100);
+                        let nh =
+                            (r.start_size.1 + (location.y - r.start.1).round() as i32).max(100);
+                        let wid = r.wid;
+                        let surface = r.surface.clone();
+                        let win = r.window.clone();
+                        let origin = r.origin;
+                        state.anim.remove(wid);
+                        if let Some(tl) = win.toplevel() {
+                            tl.with_pending_state(|s| {
+                                s.size = Some((nw, nh).into());
+                            });
+                            tl.send_configure();
+                        }
+                        state.windows.window_sizes.insert(surface.clone(), (nw, nh));
+                        state.windows.window_display.insert(surface, (nw, nh));
+                        state.wm.set_floating_rect(
+                            wid,
+                            wm::FloatRect {
+                                x: origin.0,
+                                y: origin.1,
+                                w: nw,
+                                h: nh,
+                            },
+                        );
+                        state.redraw_dirty = true;
+                        let pointer = state.pointer.clone();
+                        pointer.frame(state);
+                        return;
+                    }
                     // タイルスナップ移動中: 窓をポインタに追従させ、クライアントには流さない
                     if let Some(d) = state.drag.as_mut() {
                         let nx = (location.x - d.grab.0).round() as i32;
@@ -2268,6 +2350,12 @@ fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, event: Wini
                         .unwrap_or_default();
                     // ドラッグ終了: 落とした位置をJSへ通知しスナップさせる
                     if !pressed {
+                        if state.resize.take().is_some() {
+                            state.redraw_dirty = true;
+                            let pointer = state.pointer.clone();
+                            pointer.frame(state);
+                            return;
+                        }
                         if let Some(d) = state.drag.take() {
                             if d.moved {
                                 // フロート窓は位置をネイティブに保持する
@@ -2338,6 +2426,36 @@ fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, event: Wini
                         shift: mods.shift,
                         ..Default::default()
                     };
+                    // リサイズ開始: フロート窓のみ (タイル窓はレイアウトがサイズを決める)
+                    if pressed
+                        && state
+                            .input_policy
+                            .is_resize_start(&drag_mods, event.button_code())
+                    {
+                        let pos = state.pointer_pos;
+                        if let Some(t) = pointer_target(state, pos) {
+                            if let (Some(wid), Some(window)) = (
+                                state.windows.window_ids.get(&t.surface).copied(),
+                                t.window().cloned(),
+                            ) {
+                                if let Some(f) = state.wm.get(wid).floating {
+                                    let surface = t.surface.clone();
+                                    state.resize = Some(ResizeMove {
+                                        wid,
+                                        window,
+                                        surface,
+                                        origin: (f.x, f.y),
+                                        start: (pos.x, pos.y),
+                                        start_size: (f.w, f.h),
+                                    });
+                                    state.redraw_dirty = true;
+                                    let pointer = state.pointer.clone();
+                                    pointer.frame(state);
+                                    return;
+                                }
+                            }
+                        }
+                    }
                     if pressed
                         && state
                             .input_policy
@@ -2944,6 +3062,22 @@ mod keybind_tests {
         );
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].code, 28);
+    }
+
+    #[test]
+    fn resize_and_drag_start_use_separate_buttons() {
+        let p = crate::InputPolicy::default();
+        let mods = KeyMods {
+            ctrl: true,
+            alt: true,
+            ..KeyMods::default()
+        };
+        assert!(p.is_drag_start(&mods, 0x110));
+        assert!(!p.is_resize_start(&mods, 0x110));
+        assert!(p.is_resize_start(&mods, 0x111));
+        assert!(!p.is_drag_start(&mods, 0x111));
+        // 修飾キーが無ければリサイズ開始にならない
+        assert!(!p.is_resize_start(&KeyMods::default(), 0x111));
     }
 
     #[test]

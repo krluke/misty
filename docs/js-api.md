@@ -412,6 +412,8 @@ Nexus.setInputPolicy({
   focusNewWindows: true,       // 新規窓に自動フォーカス (既定 true)
   dragButton: "left",          // "left"|"middle"|"right" またはボタン番号 (既定 "left")
   dragMods: ["ctrl", "alt"],   // 移動ドラッグに必要な修飾キー (既定 ["ctrl","alt"])
+  resizeButton: "right",       // フロート窓リサイズのボタン (既定 "right")
+  resizeMods: ["ctrl", "alt"], // リサイズに必要な修飾キー (既定 ["ctrl","alt"])
 });
 ```
 
@@ -450,7 +452,8 @@ await Nexus.setInputCapture({
 
 ネイティブの窓管理状態を宣言する。省略キーは現状維持。
 `floating` を指定すると `__nexus_on_layout` のタイル配置より優先され、
-Ctrl+Alt+ドラッグで移動した位置が保持される (リサイズはAPI指定のみ)。
+Ctrl+Alt+左ドラッグで移動、Ctrl+Alt+右ドラッグで右下角をリサイズでき、
+結果の位置とサイズが保持される (ボタン/修飾キーは `setInputPolicy` で変更可)。
 `minimized`/`workspace` はレイアウト結果より優先して非表示にする。
 `workspace: null` は全ワークスペース表示。`Nexus.focus(id)` は最小化を解除し、
 別ワークスペースの窓ならそのワークスペースへ切り替える。

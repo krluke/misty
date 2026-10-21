@@ -145,10 +145,34 @@ pub(crate) fn apply_input_policy(state: &mut NexusState, json: &str) {
         p.drag_shift = has("shift");
         p.drag_logo = has("logo") || has("super") || has("mod");
     }
+    if let Some(b) = &j.resize_button {
+        match b {
+            serde_json::Value::String(s) => match s.as_str() {
+                "left" => p.resize_button = 0x110,
+                "middle" => p.resize_button = 0x112,
+                "right" => p.resize_button = 0x111,
+                other => tracing::warn!("input policy: unknown resizeButton '{other}'"),
+            },
+            serde_json::Value::Number(n) => {
+                if let Some(v) = n.as_u64() {
+                    p.resize_button = v as u32;
+                }
+            }
+            _ => tracing::warn!("input policy: resizeButton must be string or number"),
+        }
+    }
+    if let Some(mods) = &j.resize_mods {
+        let has = |m: &str| mods.iter().any(|x| x.eq_ignore_ascii_case(m));
+        p.resize_ctrl = has("ctrl") || has("control");
+        p.resize_alt = has("alt");
+        p.resize_shift = has("shift");
+        p.resize_logo = has("logo") || has("super") || has("mod");
+    }
     tracing::info!(
-        "input policy applied: clickToFocus={} raiseOnClick={} blurOnBgClick={} focusNew={} dragButton=0x{:x} dragMods(ctrl={} alt={} shift={} logo={})",
+        "input policy applied: clickToFocus={} raiseOnClick={} blurOnBgClick={} focusNew={} dragButton=0x{:x} dragMods(ctrl={} alt={} shift={} logo={}) resizeButton=0x{:x} resizeMods(ctrl={} alt={} shift={} logo={})",
         p.click_to_focus, p.raise_on_click, p.blur_on_background_click, p.focus_new_windows,
-        p.drag_button, p.drag_ctrl, p.drag_alt, p.drag_shift, p.drag_logo
+        p.drag_button, p.drag_ctrl, p.drag_alt, p.drag_shift, p.drag_logo,
+        p.resize_button, p.resize_ctrl, p.resize_alt, p.resize_shift, p.resize_logo
     );
 }
 
