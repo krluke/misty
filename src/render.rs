@@ -251,6 +251,9 @@ pub(crate) fn render(
         state.overlay.dirty = false;
     }
 
+    // このフレームで扱うウィンドウ一覧 (描画・frame callback・presentationで共用)
+    let frame_windows: Vec<Window> = state.space.elements().cloned().collect();
+
     // ポインタ移動だけのフレームではシーン要素を再利用する。
     // 見た目が変わり得る要因 (commit・dirty・アニメ・フェード・長押しrepeat) が
     // 無い時のみキャッシュを使い、それ以外は必ず再構築する。
@@ -258,7 +261,7 @@ pub(crate) fn render(
         w: size.w,
         h: size.h,
         commits: state.stats.commits,
-        windows: state.space.elements().count(),
+        windows: frame_windows.len(),
         scale: output.current_scale().fractional_scale(),
         transform,
     };
@@ -381,8 +384,8 @@ pub(crate) fn render(
                 .into_iter()
                 .map(NexusRenderElement::Surface),
             );
-            for window in state.space.elements().cloned().collect::<Vec<_>>() {
-                let Some(loc) = state.space.element_location(&window) else {
+            for window in &frame_windows {
+                let Some(loc) = state.space.element_location(window) else {
                     continue;
                 };
                 let surface_opt = window.toplevel().map(|t| t.wl_surface().clone());
@@ -756,8 +759,37 @@ pub(crate) fn render(
             state.tex.grid_tex = None;
         }
 
-        // 描画レイヤー状態を公開 (デバッグ・UI診断用)
-        {
+        // 描画レイヤー状態を公開 (デバッグ・UI診断用)。
+        // 内容が変わるまでJSON生成を省略する (毎フレームのformat!/serializeを回避)。
+        let debug_sig = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            size.w.hash(&mut h);
+            size.h.hash(&mut h);
+            state.render_flags.draw_overlay.hash(&mut h);
+            state.grid_config.show.hash(&mut h);
+            state.render_flags.draw_cursor.hash(&mut h);
+            state.window_config.titlebar.hash(&mut h);
+            state.window_config.margin.hash(&mut h);
+            state.marks.len().hash(&mut h);
+            state.effects_config.shadows.hash(&mut h);
+            state.effects_config.border_active().hash(&mut h);
+            state.mark_anim.total().hash(&mut h);
+            state.anim_config.marks.as_str().hash(&mut h);
+            for m in &state.marks {
+                m.x.hash(&mut h);
+                m.y.hash(&mut h);
+                m.w.hash(&mut h);
+                m.h.hash(&mut h);
+                m.name.hash(&mut h);
+                m.radius.hash(&mut h);
+                m.border.hash(&mut h);
+                m.fill.map(|(rgb, a)| (rgb, a.to_bits())).hash(&mut h);
+            }
+            h.finish()
+        };
+        if state.stats.debug_sig != Some(debug_sig) {
+            state.stats.debug_sig = Some(debug_sig);
             let dbg = serde_json::json!({
                 "output": { "w": size.w, "h": size.h },
                 "layers": {
@@ -881,7 +913,7 @@ pub(crate) fn render(
 
     // frameコールバック
     let time = state.clock.now();
-    for window in state.space.elements().cloned().collect::<Vec<_>>() {
+    for window in &frame_windows {
         window.send_frame(output, time, None, |_, _| Some(output.clone()));
     }
     layer_shell::send_frames(output, time);
@@ -892,7 +924,7 @@ pub(crate) fn render(
         .current_mode()
         .map(|mode| Refresh::Fixed(Duration::from_secs_f64(1_000f64 / mode.refresh as f64)))
         .unwrap_or(Refresh::Unknown);
-    for window in state.space.elements().cloned().collect::<Vec<_>>() {
+    for window in &frame_windows {
         let mut feeds = Vec::new();
         if let Some(surface) = window.wl_surface() {
             let mut collect = |surface: &WlSurface| {

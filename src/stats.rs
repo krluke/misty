@@ -26,6 +26,8 @@ pub(crate) struct FrameStats {
     pub(crate) damage_area: u64,
     /// プレゼンテーション順序 (wp-presentation用)
     pub(crate) presentation_seq: u64,
+    /// `/api/debug` スナップショットの更新判定用シグネチャ
+    pub(crate) debug_sig: Option<u64>,
 }
 
 impl NexusState {
