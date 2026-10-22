@@ -44,6 +44,12 @@
     closeActive() {
       return immediate(ops.op_nexus_close_active());
     },
+    close(id) {
+      if (id === undefined || id === null) {
+        return immediate(ops.op_nexus_close_active());
+      }
+      return immediate(ops.op_nexus_close(Number(id) | 0));
+    },
     focus(id) {
       return immediate(ops.op_nexus_focus(Number(id) | 0));
     },

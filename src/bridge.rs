@@ -181,7 +181,10 @@ pub fn start() {
 fn unix_socket_path() -> Option<std::path::PathBuf> {
     if let Ok(p) = std::env::var("NEXUS_BRIDGE_SOCK") {
         if !p.is_empty() {
-            return Some(std::path::PathBuf::from(p));
+            let path = std::path::PathBuf::from(p);
+            // 明示指定でも前回の残骸を除去してからbindする
+            let _ = std::fs::remove_file(&path);
+            return Some(path);
         }
     }
     let dir = std::env::var("XDG_RUNTIME_DIR").ok()?;
@@ -435,6 +438,14 @@ fn too_many<W: Write>(stream: &mut W, cors: Option<&str>) {
     );
 }
 
+/// `/api/eval` の可否。デバッグビルドか、明示的にNEXUS_ALLOW_EVAL=1のときのみ。
+fn eval_allowed() -> bool {
+    cfg!(debug_assertions)
+        || std::env::var("NEXUS_ALLOW_EVAL")
+            .map(|v| v == "1")
+            .unwrap_or(false)
+}
+
 fn body_json(body: &[u8]) -> serde_json::Value {
     serde_json::from_slice(body).unwrap_or(serde_json::Value::Null)
 }
@@ -655,7 +666,10 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
             _ => err_json(stream, cors),
         },
         ("POST", "/api/close") => {
-            js::push_request(JsRequest::CloseActive);
+            match body_json(&req.body).get("id").and_then(|v| v.as_u64()) {
+                Some(id) => js::push_request(JsRequest::Close(id as u32)),
+                None => js::push_request(JsRequest::CloseActive),
+            }
             ok_json(stream, cors);
         }
         ("POST", "/api/relayout") => {
@@ -664,6 +678,75 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
         }
         ("GET", "/api/marks") => respond_json(stream, cors, js::snapshot_marks_json()),
         ("GET", "/api/debug") => respond_json(stream, cors, js::snapshot_debug_json()),
+        ("GET", "/api/state") => respond_json(stream, cors, js::snapshot_state_json()),
+        ("GET", "/api/config") => respond_json(stream, cors, js::snapshot_config_json()),
+        ("GET", "/api/errors") => respond_json(stream, cors, js::errors_json()),
+        ("POST", "/api/errors/clear") => {
+            js::clear_errors();
+            ok_json(stream, cors);
+        }
+        ("POST", "/api/eval") => {
+            if !eval_allowed() {
+                respond_with_cors(
+                    stream,
+                    "403 Forbidden",
+                    "application/json",
+                    br#"{"ok":false,"error":"eval disabled (set NEXUS_ALLOW_EVAL=1)"}"#,
+                    cors,
+                );
+            } else if !js::js_runtime_ok() {
+                respond_with_cors(
+                    stream,
+                    "503 Service Unavailable",
+                    "application/json",
+                    br#"{"ok":false,"error":"JS runtime disabled"}"#,
+                    cors,
+                );
+            } else {
+                match body_json(&req.body).get("code").and_then(|v| v.as_str()) {
+                    Some(code) if !code.is_empty() => {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        js::push_request(JsRequest::Eval(code.to_string(), tx));
+                        match rx.recv_timeout(Duration::from_secs(3)) {
+                            Ok(Ok(result)) => {
+                                let value = serde_json::from_str::<serde_json::Value>(&result)
+                                    .unwrap_or(serde_json::Value::String(result));
+                                respond_json(
+                                    stream,
+                                    cors,
+                                    serde_json::json!({"ok": true, "result": value}).to_string(),
+                                );
+                            }
+                            Ok(Err(e)) => respond_with_cors(
+                                stream,
+                                "400 Bad Request",
+                                "application/json",
+                                &serde_json::json!({"ok": false, "error": e})
+                                    .to_string()
+                                    .into_bytes(),
+                                cors,
+                            ),
+                            Err(_) => respond_with_cors(
+                                stream,
+                                "504 Gateway Timeout",
+                                "application/json",
+                                br#"{"ok":false,"error":"eval timed out"}"#,
+                                cors,
+                            ),
+                        }
+                    }
+                    _ => err_json(stream, cors),
+                }
+            }
+        }
+        ("POST", "/api/config/validate") => {
+            respond_json(
+                stream,
+                cors,
+                crate::config::validate_config_json(&String::from_utf8_lossy(&req.body))
+                    .to_string(),
+            );
+        }
         ("POST", "/api/emit") => {
             // リモートからのキー疑似発火 (e2e・デバッグ用。emit:<name>と同等)
             match body_json(&req.body).get("name").and_then(|v| v.as_str()) {

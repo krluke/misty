@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use smithay::{
     backend::renderer::{
         gles::{GlesRenderer, GlesTarget},
-        ExportMem,
+        ExportMem, Texture,
     },
     output::Output,
     reexports::{
@@ -261,16 +261,44 @@ pub fn capture_pending(
     captured
 }
 
+/// wlr-screencopyのregionは左上原点、glReadPixelsは左下原点。
+/// framebuffer高さを使ってyを変換する。
+fn gl_read_region(
+    region: Rectangle<i32, BufferCoord>,
+    framebuffer_height: i32,
+) -> Rectangle<i32, BufferCoord> {
+    Rectangle::new(
+        (
+            region.loc.x,
+            framebuffer_height - (region.loc.y + region.size.h),
+        )
+            .into(),
+        region.size,
+    )
+}
+
+/// glReadPixelsが返す行は下から上 (row 0が下端) だが、wlr-screencopyの
+/// バッファは左上原点 (row 0が上端) なので、行順を反転して詰め直す。
+fn copy_rows_top_down(src: &[u8], width_bytes: usize, height: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(width_bytes * height);
+    for row in (0..height).rev() {
+        out.extend_from_slice(&src[row * width_bytes..(row + 1) * width_bytes]);
+    }
+    out
+}
+
 fn copy_frame(
     renderer: &mut GlesRenderer,
     framebuffer: &GlesTarget<'_>,
     region: &Rectangle<i32, BufferCoord>,
     buffer: &WlBuffer,
 ) -> Result<(), String> {
+    let fb_height = framebuffer.size().h;
+    let read_region = gl_read_region(*region, fb_height);
     let mapping = renderer
         .copy_framebuffer(
             framebuffer,
-            *region,
+            read_region,
             smithay::backend::allocator::Fourcc::Xrgb8888,
         )
         .map_err(|e| format!("copy_framebuffer: {e}"))?;
@@ -280,6 +308,7 @@ fn copy_frame(
     let width = region.size.w as usize;
     let height = region.size.h as usize;
     let src_stride = width * 4;
+    let rows = copy_rows_top_down(src, src_stride, height);
 
     with_buffer_contents_mut(buffer, |ptr, len, data| {
         if data.width < region.size.w || data.height < region.size.h {
@@ -300,12 +329,9 @@ fn copy_frame(
         if needed > len {
             return Err("buffer overflow");
         }
-        if src.len() < src_stride * height {
-            return Err("short source mapping");
-        }
         let base = unsafe { ptr.add(start) };
         for row in 0..height {
-            let from = &src[row * src_stride..(row + 1) * src_stride];
+            let from = &rows[row * src_stride..(row + 1) * src_stride];
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     from.as_ptr(),
@@ -318,4 +344,36 @@ fn copy_frame(
     })
     .map_err(|e| format!("shm access: {e:?}"))?
     .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gl_read_region;
+    use smithay::utils::{Buffer as BufferCoord, Rectangle};
+
+    #[test]
+    fn gl_region_converts_top_left_to_bottom_left() {
+        // 800px高のoutputで上から128..256を読む → GLでは544..672
+        let r: Rectangle<i32, BufferCoord> = Rectangle::new((10, 128).into(), (192, 128).into());
+        let g = gl_read_region(r, 800);
+        assert_eq!(g.loc.x, 10);
+        assert_eq!(g.loc.y, 544);
+        assert_eq!(g.size.w, 192);
+        assert_eq!(g.size.h, 128);
+    }
+
+    #[test]
+    fn gl_region_full_frame_is_unchanged() {
+        let r: Rectangle<i32, BufferCoord> = Rectangle::new((0, 0).into(), (1280, 800).into());
+        let g = gl_read_region(r, 800);
+        assert_eq!(g.loc.y, 0);
+    }
+
+    #[test]
+    fn rows_are_reversed_to_top_down() {
+        // 1px/行、4バイト/px x 高さ2。GLは下からなので入力先頭行が下端。
+        let src: [u8; 8] = [3, 3, 3, 3, 1, 1, 1, 1];
+        let out = super::copy_rows_top_down(&src, 4, 2);
+        assert_eq!(out, vec![1, 1, 1, 1, 3, 3, 3, 3]);
+    }
 }

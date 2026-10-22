@@ -22,12 +22,13 @@ Nexus.log(level, ...args);   // Rust側ログに流す (levelは将来用。現�
 ## 1. ウィンドウ
 
 ```js
-Nexus.windows();             // [{id,x,y,w,h,active,title,appId,pid,cmd,maximized,fullscreen,hidden,output,minimized,alwaysOnTop,workspace,floating}] (同期)
+Nexus.windows();             // [{id,x,y,w,h,active,title,appId,pid,cmd,maximized,fullscreen,hidden,hiddenBy?,output,minimized,alwaysOnTop,workspace,floating}] (同期)
 Nexus.output();              // {w,h,usable:{x,y,w,h}} (主出力。同期)
 Nexus.outputs();             // [{name,x,y,w,h,usableX,usableY,usableW,usableH}] (同期)
 Nexus.modifiers();           // {ctrl,alt,shift,logo,caps,num,altgr} (同期)
 await Nexus.focus(id);       // 除外中(hidden)の窓は復帰させて当てる
 await Nexus.closeActive();
+await Nexus.close(id);       // 指定IDの窓へcloseを要求 (クライアント拒否可)
 await Nexus.setWindowFlags(id, { floating: {x,y,w,h} }); // ネイティブWM指定
 await Nexus.setWorkspace(0); // 表示するワークスペース
 Nexus.on("window-opened", e => {});   // {id,title,appId,pid,cmd}
@@ -79,14 +80,15 @@ v1は静的既定値を返す。実検出 (gsettings等) は将来拡張。
 await Nexus.spawn("foot");
 ```
 
-## Nexus.windows() -> [{id,x,y,w,h,active,title,appId,pid,cmd,maximized,fullscreen,hidden,output,minimized,alwaysOnTop,workspace,floating}]
+## Nexus.windows() -> [{id,x,y,w,h,active,title,appId,pid,cmd,maximized,fullscreen,hidden,hiddenBy?,output,minimized,alwaysOnTop,workspace,floating}]
 
 直近スナップショットの配列。`x/y/w/h` は論理座標・サイズ。
 `title`/`appId` はxdg-shell由来 (未設定時は空文字)。
 `pid` はWaylandクライアントのプロセスID (取得失敗時0)、
 `cmd` は `/proc/pid/exe` の basename (失敗時空文字)。
 `maximized`/`fullscreen` はクライアント要求状態、`hidden` は除外中、
-`output` は所属出力名 (単一時は主出力名)。
+`hiddenBy` は除外理由 (`js`=レイアウトのhidden指定 / `wm`=最小化・別ワークスペース。
+表示中は省略)、`output` は所属出力名 (単一時は主出力名)。
 `minimized`/`alwaysOnTop`/`workspace`/`floating` は
 `Nexus.setWindowFlags()` のネイティブ状態 (`workspace`/`floating` は未指定時null)。
 
@@ -106,10 +108,13 @@ await Nexus.spawn("foot");
 現在の修飾キー/ロック状態 (同期スナップショット)。`caps`/`num` はトグル状態、
 `altgr` は ISO level3 shift。入力のたびに更新される。ステータス表示用。
 
-## Nexus.closeActive() / Nexus.focus(id) -> Promise<bool>
+## Nexus.close(id?) / Nexus.closeActive() / Nexus.focus(id) -> Promise<bool>
 
-操作対象ウィンドウを閉じる / ID指定でフォーカス (activate+raise+キーボードフォーカス)。
-受付のみ返し、対象不在時は無視される。
+`close(id)` は指定IDの窓へcloseを要求する。id省略時は `closeActive()` と同じ。
+`closeActive()` は操作対象ウィンドウを閉じる。xdg-shellの仕様上、クライアントが
+拒否した場合は閉じない。`focus(id)` は ID指定でフォーカス
+(activate+raise+キーボードフォーカス)。いずれも受付のみ返し、対象不在時は無視される。
+適用完了は `/api/state` の `appliedSeq` が増えたことで判定できる。
 
 ## Nexus.blur() -> Promise<bool>
 
@@ -608,6 +613,9 @@ Nexus.configure({ layout: { gap: 12, margin: 16 } });
 | GET | `/api/output` | `Nexus.output()` と同内容 |
 | GET | `/api/outputs` | `Nexus.outputs()` と同内容 |
 | GET | `/api/version` | `{api, compositor}` |
+| GET | `/api/state` | `{appliedSeq,js,configPath,configWatch,workspace,windows,hiddenWindows,keybinds,activeWindow}` |
+| GET | `/api/config` | 現在の設定スナップショット (`render/grid/layout/window/input/wm/keybinds`) |
+| GET | `/api/errors` | JS例外リングバッファ (`{errors:[{ts,message}],count}`) |
 | GET | `/api/capabilities` | 機能一覧 |
 | GET | `/api/apps` | `Nexus.apps.list()` と同内容 |
 | GET | `/api/theme` | `Nexus.theme.get()` と同内容 |
@@ -620,7 +628,7 @@ Nexus.configure({ layout: { gap: 12, margin: 16 } });
 | GET | `/ui/<path>` | `./samples/` 以下の静的配信 |
 | POST | `/api/spawn` `{"cmd"}` | 起動 |
 | POST | `/api/focus` `{"id"}` | フォーカス |
-| POST | `/api/close` `{}` | 操作対象を閉じる |
+| POST | `/api/close` `{}` / `{"id"}` | 操作対象 / 指定IDを閉じる |
 | POST | `/api/relayout` `{}` | 再レイアウト要求 |
 | POST | `/api/marks` `[...]` | `Nexus.setMarks` 相当 |
 | GET | `/api/marks` | 最後に適用したMarks表 (デバッグ用) |
@@ -633,8 +641,20 @@ Nexus.configure({ layout: { gap: 12, margin: 16 } });
 | POST | `/api/overlay` `{"html"}` | `Nexus.setOverlay` 相当 |
 | POST | `/api/window/flags` `{"id",...}` | `Nexus.setWindowFlags` 相当 |
 | POST | `/api/workspace` `{"index"}` | `Nexus.setWorkspace` 相当 |
+| POST | `/api/errors/clear` `{}` | 例外リングを空にする |
+| POST | `/api/eval` `{"code"}` | JS式を評価して `{ok,result}` を返す (デバッグ用。下記参照) |
+| POST | `/api/config/validate` `{configure?,inputPolicy?,inputCapture?,keybinds?,windowFlags?,workspace?}` | 状態を変更せず設定の形を検査。`{ok,errors[]}` |
 
-127.0.0.1のみ・認証なし (ローカル開発用)。
+127.0.0.1のみ。GETはトークン不要、状態変更系POSTはトークン必須
+(`X-Nexus-Token` / `Authorization: Bearer`。unix socketはファイル権限で認証)。
+`NEXUS_BRIDGE_INSECURE=1` は開発専用の認証無効化。
+
+`/api/eval` はデバッグビルドでは既定で有効、リリースビルドでは
+`NEXUS_ALLOW_EVAL=1` のときのみ有効。`Nexus.*` と同じ権限で動くため、
+本番では有効化しないこと。
+
+設定ファイルは既定でmtime監視され、変更から約0.4〜0.8秒後に自動リロードされる。
+無効化は `NEXUS_CONFIG_WATCH=0`。
 
 ### damage (変化領域) について
 

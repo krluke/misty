@@ -629,6 +629,8 @@ struct NexusState {
     windows: WindowRegistry,
     /// trueなら次回pump後にレイアウト再計算する
     layout_dirty: bool,
+    /// JS/HTTPからの変更要求を適用した回数 (単調増加。適用完了待ちに使う)
+    applied_seq: u64,
     /// 押しっぱなしのホットキー (自前repeat用)
     held_hotkey: Option<HeldHotkey>,
     /// Ctrl+Alt+スクロールによるズームのタッチパッド向け累積量
@@ -905,6 +907,7 @@ impl NexusState {
             keybinds: Vec::new(),
             windows,
             layout_dirty: true,
+            applied_seq: 0,
             held_hotkey: None,
             zoom_scroll_accum: 0.0,
             cursor_status: CursorImageStatus::default_named(),
@@ -1780,6 +1783,94 @@ fn close_active(state: &mut NexusState) {
     }
 }
 
+/// 指定IDの窓へcloseを要求する (`Nexus.close(id)` / `/api/close` のid指定)。
+/// クライアントが拒否した場合はcloseされない (xdg-shellの仕様)。
+fn close_window_by_id(state: &mut NexusState, id: u32) {
+    let win = state
+        .windows
+        .hidden_windows
+        .get(&id)
+        .map(|(w, _, _)| w.clone())
+        .or_else(|| window_by_id(state, id).map(|(w, _)| w));
+    match win {
+        Some(win) => {
+            if let Some(tl) = win.toplevel() {
+                tl.send_close();
+                tracing::info!("close requested id={id}");
+            }
+        }
+        None => tracing::warn!("close: unknown window id={id}"),
+    }
+}
+
+fn rgb_hex(c: effects::Rgb) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.0, c.1, c.2)
+}
+
+/// `/api/state` 用のスナップショット。
+fn state_status_json(
+    state: &NexusState,
+    config_watch: bool,
+    config_path: Option<String>,
+) -> String {
+    serde_json::json!({
+        "appliedSeq": state.applied_seq,
+        "js": js::js_runtime_ok(),
+        "configPath": config_path,
+        "configWatch": config_watch,
+        "workspace": state.wm.active_workspace,
+        "windows": state.space.elements().count(),
+        "hiddenWindows": state.windows.hidden_windows.len(),
+        "keybinds": state.keybinds.len(),
+        "activeWindow": state.windows.window_ids.iter().find_map(|(s, id)| {
+            (state.active_window.as_ref().and_then(|w| w.toplevel().map(|t| t.wl_surface())) == Some(s)).then_some(*id)
+        }),
+    })
+    .to_string()
+}
+
+/// `/api/config` 用の現在設定スナップショット。
+fn config_snapshot_json(state: &NexusState, config_path: Option<String>) -> String {
+    let grid = &state.grid_config;
+    let fill = grid
+        .fill
+        .map(|(c, a)| serde_json::json!({ "color": rgb_hex(c), "alpha": a }));
+    serde_json::json!({
+        "configPath": config_path,
+        "render": {
+            "cursor": state.render_flags.draw_cursor,
+            "overlay": state.render_flags.draw_overlay,
+        },
+        "grid": {
+            "show": grid.show,
+            "stepX": grid.step_x,
+            "stepY": grid.step_y,
+            "color": rgb_hex(grid.color),
+            "alpha": grid.alpha,
+            "fill": fill,
+        },
+        "layout": {
+            "gap": state.layout_policy.gap,
+            "margin": state.layout_policy.margin,
+        },
+        "window": {
+            "margin": state.window_config.margin,
+            "titlebar": state.window_config.titlebar,
+        },
+        "input": {
+            "clickToFocus": state.input_policy.click_to_focus,
+            "raiseOnClick": state.input_policy.raise_on_click,
+            "blurOnBackgroundClick": state.input_policy.blur_on_background_click,
+            "focusNewWindows": state.input_policy.focus_new_windows,
+            "dragButton": state.input_policy.drag_button,
+            "resizeButton": state.input_policy.resize_button,
+        },
+        "wm": state.wm.snapshot_json(),
+        "keybinds": state.keybinds.len(),
+    })
+    .to_string()
+}
+
 /// キーボードフォーカスを変更し、data-device / primary-selection のフォーカスも追従させる。
 fn set_keyboard_focus(state: &mut NexusState, focus: Option<WlSurface>) {
     state.style_dirty = true;
@@ -2629,7 +2720,9 @@ fn main() -> anyhow::Result<()> {
         Display::new().map_err(|e| anyhow::anyhow!("display: {e:?}"))?;
     let display_handle = display.handle();
 
-    let socket = ListeningSocketSource::with_name("wayland-nexus-0")
+    let socket_name_env =
+        std::env::var("NEXUS_SOCKET").unwrap_or_else(|_| "wayland-nexus-0".to_string());
+    let socket = ListeningSocketSource::with_name(&socket_name_env)
         .map_err(|e| anyhow::anyhow!("socket: {e:?}"))?;
     let socket_name = socket.socket_name().to_os_string();
 
@@ -2763,6 +2856,14 @@ fn main() -> anyhow::Result<()> {
     let mut idle_frames: u32 = 0;
     // 前フレームにアニメ等の時間依存描画が動いていたか (終了時の最終フレーム用)
     let mut was_busy = true;
+    // 設定ファイルの監視。atomic rename中の空読みを避けるため、
+    // 同じシグネチャを2回連続で観測してからリロードする (約400msデバウンス)。
+    let config_watch = std::env::var("NEXUS_CONFIG_WATCH")
+        .map(|v| v != "0")
+        .unwrap_or(true);
+    let mut cfg_sig = js::config_signature();
+    let mut cfg_pending = cfg_sig.clone();
+    let mut last_cfg_check = std::time::Instant::now() - Duration::from_secs(1);
 
     while state.running.load(Ordering::SeqCst) {
         winit_events.dispatch_new_events(|event| match event {
@@ -2800,9 +2901,27 @@ fn main() -> anyhow::Result<()> {
             }
         }
 
+        if config_watch && last_cfg_check.elapsed() >= Duration::from_millis(400) {
+            last_cfg_check = std::time::Instant::now();
+            let sig = js::config_signature();
+            if sig == cfg_sig {
+                cfg_pending = cfg_sig.clone();
+            } else if sig == cfg_pending {
+                tracing::info!("config changed on disk, reloading");
+                cfg_sig = sig;
+                js::request_reload();
+            } else {
+                cfg_pending = sig;
+            }
+        }
+
         // Phase 2: JSブリッジの駆動 (JS→Rust要求の適用 + Rust→JSイベント配送)
         // ReloadConfigはpump内部で処理されるためここには来ない
+        let mut applied_this_iter = false;
         js.pump(|requests| {
+            if !requests.is_empty() {
+                applied_this_iter = true;
+            }
             for req in requests {
                 match req {
                     js::JsRequest::Spawn(cmd) => spawn_client(&state, &cmd),
@@ -2811,6 +2930,9 @@ fn main() -> anyhow::Result<()> {
                         None => tracing::warn!("launch: unknown app id={id}"),
                     },
                     js::JsRequest::CloseActive => close_active(&mut state),
+                    js::JsRequest::Close(id) => close_window_by_id(&mut state, id),
+                    // Evalはpumpが直接処理する (ここには来ない)
+                    js::JsRequest::Eval(..) => {}
                     js::JsRequest::Focus(id) => focus_window_by_id(&mut state, id),
                     js::JsRequest::Blur => deactivate_all(&mut state),
                     js::JsRequest::Configure(json) => apply_render_config(&mut state, &json),
@@ -2907,6 +3029,14 @@ fn main() -> anyhow::Result<()> {
 
         // Phase 2.3: per-windowスタイル (見た目) を変化時のみJSで解決する
         style_step(&mut state, &mut js);
+
+        // 変更要求の適用が完了したのでシーケンスを進め、/api/state に公開する。
+        if applied_this_iter {
+            state.applied_seq = state.applied_seq.wrapping_add(1);
+        }
+        let cfg_path = cfg_sig.as_ref().map(|(p, _, _)| p.display().to_string());
+        js::set_state_status(state_status_json(&state, config_watch, cfg_path.clone()));
+        js::set_config_status(config_snapshot_json(&state, cfg_path));
 
         // IME状態を /api/ime 用に公開する (候補ウィンドウ/グラブ/フォーカス)
         js::set_ime_status(ime::status_json(&state).to_string());

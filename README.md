@@ -160,10 +160,11 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
 
 - `GET`: `/api/windows /api/output /api/outputs /api/version /api/capabilities
   /api/apps /api/theme /api/stats/cpu /api/stats/memory /api/stats/frame
-  /api/debug /api/ime /api/layers /api/marks /events(SSE) /ui/<path>`
+  /api/state /api/config /api/errors /api/debug /api/ime /api/layers
+  /api/marks /events(SSE) /ui/<path>`
 - `POST` (既定トークン必須): `/api/spawn /api/focus /api/close /api/relayout
   /api/launch /api/keybinds /api/overlay /api/configure /api/marks /api/input
-  /api/hit-test /api/emit`
+  /api/hit-test /api/emit /api/eval /api/config/validate /api/errors/clear`
 - 127.0.0.1のみバインド。外部Originは403。CORSはローカルOriginのみエコー。
   同時64接続上限＋レート制限。`$XDG_RUNTIME_DIR/nexus-bridge.sock` (unix) も提供
 
@@ -171,10 +172,12 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
 
 ```bash
 nix develop
+./scripts/check.sh  # fmt/clippy/test/e2e を一括実行 (CHECK_E2E=0でe2e省略)
 cargo test          # 単体テスト (golden画像回帰を含む)
 UPDATE_GOLDEN=1 cargo test golden_  # CPU描画goldenを意図的に更新
 UPDATE_GOLDEN=1 ./tests/e2e.sh      # 実フレームgoldenを意図的に更新
 ./tests/e2e.sh      # headless統合テスト (要: 親Wayland。weston --backend=headless)
+                    # ソケット/ポートは自動で分離される (並列実行可)
 cargo run
 ```
 
@@ -247,7 +250,7 @@ swapが暗黙同期を提供)。
 | 描画性能 | △ | 無変化スキップ＋FPS観測＋ポインタ移動時のシーン要素再利用。要素damage・GPUテキスト未対応、pixmapはCPU生成 |
 | 安定性/防御 | ○ | 非テストコードの panic 無し。ブリッジは unix socket＋トークン+Origin検査 |
 | テスト | ○ | 単体 (golden画像差分含む)＋e2e＋CI (fmt/clippy/test/e2e) |
-| 構造 | ○ | 描画/キーバインド/配置/設定/台帳/プロトコル/統計をモジュール分割 (~3,100行) |
+| 構造 | ○ | 描画/キーバインド/配置/設定/台帳/プロトコル/統計/WMをモジュール分割 (~3,400行) |
 
 ## 残作業 (優先順)
 
@@ -270,9 +273,52 @@ swapが暗黙同期を提供)。
 | 15 | 描画最適化 (シーン要素キャッシュ / 変化時のみ再構築) | 中 | 完了 |
 | 16 | ピクセル回帰テスト (CPU描画＋実フレームのgolden差分) | 中 | 完了 |
 | 17 | ウィンドウ管理 (フロート/最小化/常に前面/WS毎窓集合) | 中 | 完了 |
+| 18 | 設定ホットリロード / 適用シーケンス / 構造化エラー | 中 | 実装中 |
+| 19 | 開発用 `/api/eval` / `/api/config` / `/api/config/validate` | 中 | 実装中 |
+| 20 | `close(id)` / spawnオプション / `hiddenBy` / `window-moved` | 低 | 一部 |
+| 21 | ウィンドウルール + モーダルダイアログ自動フロート + セッション復元 | 中 | 未着手 |
+| 22 | レイアウト契約v2 (差分パッチ / 制約 / ネイティブプリセット) | 高 | 未着手 |
+| 23 | 入力バインド拡張 (任意JSアクション / 条件 / ジェスチャ) | 中 | 未着手 |
+| 24 | 出力ごとの状態へ分割 (マルチ出力/DRMの前提) | 高 | 未着手 |
+| 25 | frame pacing / GPUテキスト / 部分再描画 | 高 | 未着手 |
+| 26 | テスト分離 (動的ポート/ソケット、分割、並列) | 中 | 実装中 |
+| 27 | アクセシビリティ / フラクショナルスケール | 高 | 未着手 |
+
+### 実行時の環境変数 (抜粋)
+
+| 変数 | 既定 | 用途 |
+|---|---|---|
+| `NEXUS_SOCKET` | `wayland-nexus-0` | コンポジタのWaylandソケット名 (e2eの並列実行用) |
+| `NEXUS_BRIDGE_PORT` | `3939` | HTTPブリッジのポート |
+| `NEXUS_BRIDGE_SOCK` | `$XDG_RUNTIME_DIR/nexus-bridge.sock` | HTTPブリッジのunix socket |
+| `NEXUS_CONFIG` | 自動探索 | 設定JSのパス |
+| `NEXUS_CONFIG_WATCH` | `1` | 設定ファイルの自動リロード (`0`で無効) |
+| `NEXUS_ALLOW_EVAL` | デバッグビルドのみ有効 | `/api/eval` をリリースでも許可 |
 
 DRM/libinput/session バックエンドは `input`/`udev`/`libseat` が
 Cargoキャッシュ未取得＋`crates.io` 遮断のためビルド不可。ネットワーク開放後。
+`cargo vendor` か Nix 固定ソースで依存を取得できれば、#24/#25 の前提が揃う。
+
+## 開発ロードマップ (自由度・開発體驗)
+
+「設定を書く → 試す → 直す」を短くすることを最優先に、以下の順で進める。
+各フェーズは単体でリリース可能な状態を保つ。
+
+| フェーズ | 内容 | 状態 |
+|---|---|---|
+| P1 開発基盤 | 設定ホットリロード (mtime監視)、適用シーケンス (`appliedSeq`)、`/api/state`・`/api/errors`・`/api/eval`・`/api/config`・`/api/config/validate`、`close(id)`、e2eの動的ポート/ソケット | 実装中 |
+| P2 WM/レイアウト | 宣言的ウィンドウルール、モーダルダイアログの自動フロート、セッション復元、レイアウト契約v2 (差分・制約・プリセット) | 未着手 |
+| P3 出力/表現 | 出力ごとの `layout/overlay/scene` 分割、複数オーバーレイ、パネルAPI、Cargo featureでバックエンド分離 | 未着手 |
+| P4 性能/入力 | refreshベースのframe pacing、GPUテキスト、damage、キーバインドの任意JSアクション/条件/ジェスチャ | 未着手 |
+| P5 バックエンド/品質 | DRM/マルチ出力/xwayland/touch/フラクショナルスケール、`main.rs` 追加分割、architecture/CONTRIBUTING、アクセシビリティ | 未着手/ブロック |
+
+### 開発用APIの位置づけ
+
+- `POST /api/eval` はトークン必須。リリースビルドでは `NEXUS_ALLOW_EVAL=1`
+  が無い限り無効 (デバッグビルドでは既定で有効)。
+- 設定ファイルは既定で監視する。無効化は `NEXUS_CONFIG_WATCH=0`。
+- 変更系APIは受付後に `appliedSeq` が増える。自動化は `/api/state` の
+  `appliedSeq` を待つことで、固定sleepなしに適用完了を判定できる。
 
 ## 現時点では不要
 

@@ -9,8 +9,13 @@
 //! スレッド: JsRuntimeは!Sendのため、生成・実行ともメインスレッドのみ。
 
 use std::{
+    collections::VecDeque,
     path::PathBuf,
-    sync::{mpsc, LazyLock, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, LazyLock, Mutex,
+    },
+    time::SystemTime,
 };
 
 use deno_core::{extension, op2};
@@ -54,6 +59,10 @@ pub enum JsRequest {
     Workspace(u32),
     /// 設定リロード時にRust側の設定由来状態を初期化する内部通知
     ResetAppliedState,
+    /// デバッグ用式評価 (`/api/eval`)。結果はreplyへ返す。
+    Eval(String, mpsc::Sender<Result<String, String>>),
+    /// 指定IDの窓を閉じる (`Nexus.close(id)`)
+    Close(u32),
 }
 
 /// JSに公開するウィンドウの幾何情報スナップショット1件。
@@ -90,6 +99,9 @@ pub struct WindowGeom {
     /// フロート矩形 (null=タイル配置)
     #[serde(default)]
     pub floating: Option<crate::wm::FloatRect>,
+    /// 非表示理由 (`js`=Nexus.hide / `wm`=最小化・別WS)。表示中は省略。
+    #[serde(rename = "hiddenBy", default, skip_serializing_if = "Option::is_none")]
+    pub hidden_by: Option<String>,
 }
 
 /// JSがレイアウト応答で返す配置1件。
@@ -172,6 +184,19 @@ struct JsBridge {
     frame_stats_json: String,
     /// SSE (/events) 配信先。切断済みは次回emit時に除去。
     sse: Vec<mpsc::Sender<String>>,
+    /// JS例外のリングバッファ (新しいものが末尾、最大32件)
+    errors: VecDeque<Value>,
+    /// `/api/state` が返す適用状態スナップショット
+    state_json: String,
+    /// `/api/config` が返す現在設定スナップショット
+    config_json: String,
+}
+
+/// JSランタイムが起動済みか (HTTPブリッジからeval可否を判断するため)。
+static JS_RUNTIME_OK: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn js_runtime_ok() -> bool {
+    JS_RUNTIME_OK.load(Ordering::Relaxed)
 }
 
 static BRIDGE: LazyLock<Mutex<JsBridge>> = LazyLock::new(|| Mutex::new(JsBridge::default()));
@@ -179,6 +204,56 @@ static BRIDGE: LazyLock<Mutex<JsBridge>> = LazyLock::new(|| Mutex::new(JsBridge:
 fn bridge() -> std::sync::MutexGuard<'static, JsBridge> {
     // パニック時のpoisonでも致命化させない (状態は次回更新で上書きされる)
     BRIDGE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// JS例外をリングバッファへ記録する (最大32件)。
+pub(crate) fn record_error(message: impl Into<String>) {
+    let mut b = bridge();
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    b.errors
+        .push_back(json!({ "ts": ts, "message": message.into() }));
+    while b.errors.len() > 32 {
+        b.errors.pop_front();
+    }
+}
+
+/// `/api/errors` の本文。
+pub(crate) fn errors_json() -> String {
+    let b = bridge();
+    json!({ "errors": b.errors, "count": b.errors.len() }).to_string()
+}
+
+pub(crate) fn clear_errors() {
+    bridge().errors.clear();
+}
+
+pub(crate) fn set_state_status(json: String) {
+    bridge().state_json = json;
+}
+
+pub(crate) fn snapshot_state_json() -> String {
+    let s = bridge().state_json.clone();
+    if s.is_empty() {
+        "{}".into()
+    } else {
+        s
+    }
+}
+
+pub(crate) fn set_config_status(json: String) {
+    bridge().config_json = json;
+}
+
+pub(crate) fn snapshot_config_json() -> String {
+    let s = bridge().config_json.clone();
+    if s.is_empty() {
+        "{}".into()
+    } else {
+        s
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -238,6 +313,12 @@ fn op_nexus_close_active() -> bool {
 }
 
 #[op2(fast)]
+fn op_nexus_close(id: u32) -> bool {
+    bridge().requests.push(JsRequest::Close(id));
+    true
+}
+
+#[op2(fast)]
 fn op_nexus_focus(id: u32) -> bool {
     bridge().requests.push(JsRequest::Focus(id));
     true
@@ -266,7 +347,7 @@ fn op_nexus_version() -> String {
 
 /// 使える機能一覧 (機能検出用。機能追加時はここも更新する)。
 pub(crate) fn capabilities_json() -> String {
-    serde_json::to_string(&[
+    json!([
         "windows",
         "spawn",
         "layout",
@@ -286,6 +367,11 @@ pub(crate) fn capabilities_json() -> String {
         "input-policy",
         "window-flags",
         "workspaces",
+        "window-close",
+        "state",
+        "errors",
+        "eval",
+        "config",
         "input",
         "hit-test",
         "ime",
@@ -298,7 +384,7 @@ pub(crate) fn capabilities_json() -> String {
         "tearing-control",
         "session-lock",
     ])
-    .unwrap_or_else(|_| "[]".into())
+    .to_string()
 }
 
 #[op2]
@@ -765,6 +851,7 @@ extension!(
         op_nexus_output,
         op_nexus_outputs,
         op_nexus_close_active,
+        op_nexus_close,
         op_nexus_focus,
         op_nexus_blur,
         op_nexus_layout_result,
@@ -1032,6 +1119,14 @@ pub fn config_path() -> Option<PathBuf> {
     None
 }
 
+/// 設定ファイルの変更検出用シグネチャ (path, mtime, size)。
+/// 存在しない/読めない場合はNone。
+pub fn config_signature() -> Option<(PathBuf, Option<SystemTime>, u64)> {
+    let path = config_path()?;
+    let meta = std::fs::metadata(&path).ok()?;
+    Some((path, meta.modified().ok(), meta.len()))
+}
+
 fn run_config_code(js: &mut NexusJs, name: &'static str, code: String) {
     // 購読の重複登録を避けるため、設定実行前にリセットする
     if js
@@ -1072,6 +1167,7 @@ impl NexusJs {
             Ok(rt) => rt,
             Err(e) => {
                 tracing::warn!("tokio runtime unavailable, JS async disabled: {e}");
+                JS_RUNTIME_OK.store(false, Ordering::Relaxed);
                 return disabled;
             }
         };
@@ -1090,7 +1186,7 @@ impl NexusJs {
         };
 
         let boot = include_str!("boot.js").to_string();
-        match this.exec("nexus:boot", boot) {
+        let js = match this.exec("nexus:boot", boot) {
             Ok(()) => {
                 tracing::info!("JS runtime booted (deno_core, async enabled)");
                 this.load_config_file();
@@ -1114,7 +1210,9 @@ impl NexusJs {
                 tracing::warn!("JS boot failed, continuing without JS: {e:?}");
                 disabled
             }
-        }
+        };
+        JS_RUNTIME_OK.store(js.runtime.is_some(), Ordering::Relaxed);
+        js
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -1131,11 +1229,15 @@ impl NexusJs {
                 .map(|_| ())
                 .map_err(|e| anyhow::anyhow!("{e:?}"))
         };
-        match (self.runtime.as_mut(), self.tokio_rt.as_ref()) {
+        let result = match (self.runtime.as_mut(), self.tokio_rt.as_ref()) {
             (Some(runtime), Some(rt)) => rt.block_on(async { run(runtime) }),
             (Some(runtime), None) => run(runtime),
             (None, _) => Err(anyhow::anyhow!("JS runtime disabled")),
+        };
+        if let Err(e) = &result {
+            record_error(format!("{name}: {e:?}"));
         }
+        result
     }
 
     /// 設定ファイルを(再)読み込みする。
@@ -1146,7 +1248,10 @@ impl NexusJs {
         match config_path() {
             Some(path) => match std::fs::read_to_string(&path) {
                 Ok(code) => run_config_code(self, "nexus:config", code),
-                Err(e) => tracing::warn!("JS config read failed ({path:?}): {e}"),
+                Err(e) => {
+                    tracing::warn!("JS config read failed ({path:?}): {e}");
+                    record_error(format!("config read failed ({path:?}): {e}"));
+                }
             },
             None => {
                 tracing::info!("no JS config file, using built-in default");
@@ -1158,6 +1263,25 @@ impl NexusJs {
     pub fn reload_config(&mut self) {
         tracing::info!("reloading JS config");
         self.load_config_file();
+    }
+
+    /// デバッグ用に任意のJS式を評価し、JSON文字列を返す (`/api/eval`)。
+    /// 例外はErrとして返し、リングバッファにも記録する。
+    pub fn eval_expr(&mut self, code: &str) -> Result<String, String> {
+        if self.runtime.is_none() {
+            return Err("JS runtime disabled".into());
+        }
+        bridge().hook_results.remove("__eval");
+        let code = serde_json::to_string(code).map_err(|e| e.to_string())?;
+        let script = format!(
+            "Deno.core.ops.op_nexus_hook_result(\"__eval\", JSON.stringify((() => {{ return eval({code}); }})() ?? null));"
+        );
+        self.exec("nexus:eval", script)
+            .map_err(|e| format!("{e:?}"))?;
+        Ok(bridge()
+            .hook_results
+            .remove("__eval")
+            .unwrap_or_else(|| "null".into()))
     }
 
     /// JSのレイアウト関数に配置計算を依頼する。
@@ -1232,23 +1356,29 @@ impl NexusJs {
     /// - Rust→JSイベントを配送
     /// - 非同期op (タイマ等) を最大2msの予算で駆動する
     pub fn pump(&mut self, apply: impl FnOnce(Vec<JsRequest>)) {
-        if self.runtime.is_none() {
-            return;
-        }
-        // 1. JS→Rust (リロードはランタイム所有者が直接処理する)
+        // 1. JS→Rust。リロードとevalはランタイム所有者が直接処理する。
         let requests = std::mem::take(&mut bridge().requests);
         let mut reload = false;
-        let mut rest: Vec<JsRequest> = requests
-            .into_iter()
-            .filter(|r| {
-                if matches!(r, JsRequest::ReloadConfig) {
-                    reload = true;
-                    false
-                } else {
-                    true
-                }
-            })
-            .collect();
+        let mut evals: Vec<(String, mpsc::Sender<Result<String, String>>)> = Vec::new();
+        let mut rest: Vec<JsRequest> = Vec::new();
+        for r in requests {
+            match r {
+                JsRequest::ReloadConfig => reload = true,
+                JsRequest::Eval(code, reply) => evals.push((code, reply)),
+                other => rest.push(other),
+            }
+        }
+        if self.runtime.is_none() {
+            // JS無効でもHTTP/キーバインド由来の要求は適用する
+            bridge().events.clear();
+            if !rest.is_empty() {
+                apply(rest);
+            }
+            for (_, reply) in evals {
+                let _ = reply.send(Err("JS runtime disabled".into()));
+            }
+            return;
+        }
         if reload {
             self.reload_config();
             // 新設定が要求する状態を再適用する前に、旧設定由来の状態を消す
@@ -1256,6 +1386,9 @@ impl NexusJs {
         }
         if !rest.is_empty() {
             apply(rest);
+        }
+        for (code, reply) in evals {
+            let _ = reply.send(self.eval_expr(&code));
         }
         // 2. Rust→JS
         let events = std::mem::take(&mut bridge().events);

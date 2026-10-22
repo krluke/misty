@@ -21,6 +21,9 @@ pub(crate) fn reset_applied_state(state: &mut NexusState) {
     state.window_config = WindowConfig::default();
     state.input_policy = InputPolicy::default();
     state.input_capture = InputCapture::default();
+    // 旧設定がJSから設定したフロート/最小化/常前面/WSも破棄する
+    state.wm.reset();
+    restore_wm_visible(state);
     state.pending_inputs.clear();
     js::set_hit_scene(String::new());
     state.windows.window_styles.clear();
@@ -72,7 +75,7 @@ pub(crate) fn resolve_hotkey(
 }
 
 #[derive(Debug, serde::Deserialize)]
-struct KeybindJson {
+pub(crate) struct KeybindJson {
     #[serde(default)]
     mods: Vec<String>,
     code: u32,

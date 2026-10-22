@@ -35,6 +35,12 @@ need() {
 }
 
 cleanup() {
+    if [ -n "${HOT_CONFIG:-}" ]; then
+        rm -f "$HOT_CONFIG"
+    fi
+    if [ -n "${NEXUS_BRIDGE_SOCK:-}" ]; then
+        rm -f "$NEXUS_BRIDGE_SOCK"
+    fi
     if [ -n "${SWAYBG_PID:-}" ]; then
         kill "$SWAYBG_PID" 2>/dev/null || true
         wait "$SWAYBG_PID" 2>/dev/null || true
@@ -58,6 +64,20 @@ need cargo
 need curl
 need foot
 need python3
+
+# 並列実行できるよう、Waylandソケット/HTTPポート/bridge unix socketを分離する。
+# 明示指定 (NEXUS_E2E_*) があればそれを使う。
+if [ -n "${NEXUS_E2E_PORT:-}" ]; then
+    E2E_PORT="$NEXUS_E2E_PORT"
+else
+    E2E_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+fi
+SOCK="${NEXUS_E2E_SOCKET:-wayland-nexus-$$-$RANDOM}"
+BASE="http://127.0.0.1:$E2E_PORT"
+export NEXUS_SOCKET="$SOCK"
+export NEXUS_BRIDGE_PORT="$E2E_PORT"
+export NEXUS_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-$$-e2e.sock"
+echo "e2e: socket=$SOCK port=$E2E_PORT"
 
 echo "== build =="
 cargo build --bin nexus-compositor --quiet || exit 2
@@ -96,13 +116,46 @@ if [ "$code" = "403" ]; then pass "mutation without token rejected (403)"; else 
 # 読み取り系(GET)はトークン不要
 if curl -sf --max-time 2 "$BASE/api/version" >/dev/null 2>&1; then pass "read without token allowed"; else fail "read without token allowed"; fi
 # unix socketは0600で作られる (既定のローカル経路)
-SOCKPATH="$RUNTIME_DIR/nexus-bridge.sock"
+SOCKPATH="$NEXUS_BRIDGE_SOCK"
 if [ -S "$SOCKPATH" ]; then
     perm=$(stat -c '%a' "$SOCKPATH" 2>/dev/null)
     if [ "$perm" = "600" ]; then pass "unix bridge socket 0600"; else fail "unix bridge socket 0600 (perm=$perm)"; fi
 else
     fail "unix bridge socket exists"
 fi
+
+echo "== state / config / errors / eval =="
+seq0=$(curl -sf --max-time 2 "$BASE/api/state" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("appliedSeq",-1))' 2>/dev/null)
+if [ "$seq0" -ge 0 ] 2>/dev/null; then pass "api/state appliedSeq ($seq0)"; else fail "api/state appliedSeq ($seq0)"; fi
+cfg=$(curl -sf --max-time 2 "$BASE/api/config" 2>/dev/null)
+if echo "$cfg" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if isinstance(d.get("layout",{}).get("gap"),int) and "grid" in d and "input" in d else 1)' 2>/dev/null; then
+    pass "api/config snapshot"
+else
+    fail "api/config snapshot ($cfg)"
+fi
+before=$(curl -sf --max-time 2 "$BASE/api/state" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("appliedSeq",-1))' 2>/dev/null)
+post -d '{"index":1}' "$BASE/api/workspace" >/dev/null 2>&1
+after=-1
+for _ in $(seq 1 40); do
+    after=$(curl -sf --max-time 2 "$BASE/api/state" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("appliedSeq",-1))' 2>/dev/null)
+    [ "$after" -gt "$before" ] 2>/dev/null && break
+    sleep 0.1
+done
+if [ "$after" -gt "$before" ] 2>/dev/null; then pass "appliedSeq advances after mutation ($before -> $after)"; else fail "appliedSeq advances ($before -> $after)"; fi
+post -d '{"index":0}' "$BASE/api/workspace" >/dev/null 2>&1
+v=$(post -d '{"configure":{"layout":{"gap":11}}}' "$BASE/api/config/validate" 2>/dev/null)
+if echo "$v" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("ok") is True else 1)' 2>/dev/null; then pass "api/config/validate valid"; else fail "api/config/validate valid ($v)"; fi
+v=$(post -d '{"configure":{"grid":{"show":"yes"}},"typo":1}' "$BASE/api/config/validate" 2>/dev/null)
+if echo "$v" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("ok") is False and len(d.get("errors",[])) >= 2 else 1)' 2>/dev/null; then pass "api/config/validate reports errors"; else fail "api/config/validate errors ($v)"; fi
+e=$(post -d '{"code":"({sum: 1+2, ok: true})"}' "$BASE/api/eval" 2>/dev/null)
+if echo "$e" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("ok") is True and d.get("result",{}).get("sum") == 3 else 1)' 2>/dev/null; then pass "api/eval result"; else fail "api/eval result ($e)"; fi
+code=$(post -o /dev/null -w '%{http_code}' -d '{"code":"throw new Error(\"boom\")"}' "$BASE/api/eval" 2>/dev/null)
+if [ "$code" = "400" ]; then pass "api/eval exception (400)"; else fail "api/eval exception (got $code)"; fi
+errs=$(curl -sf --max-time 2 "$BASE/api/errors" 2>/dev/null)
+if echo "$errs" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("count",0) >= 1 and "boom" in str(d.get("errors")) else 1)' 2>/dev/null; then pass "api/errors captured"; else fail "api/errors captured ($errs)"; fi
+post -d '{}' "$BASE/api/errors/clear" >/dev/null 2>&1
+errs=$(curl -sf --max-time 2 "$BASE/api/errors" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("count",-1))' 2>/dev/null)
+if [ "$errs" = "0" ]; then pass "api/errors clear"; else fail "api/errors clear (count=$errs)"; fi
 
 echo "== globals =="
 if command -v wayland-info >/dev/null 2>&1; then
@@ -241,7 +294,8 @@ if [ "$cmd" = "foot" ]; then pass "cmd ($cmd)"; else fail "cmd ($cmd)"; fi
 
 echo "== close round-trip =="
 sleep 0.5
-post -d '{}' "$BASE/api/close" >/dev/null 2>&1
+wid=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0].get("id",-1) if d else -1)' 2>/dev/null)
+post -d "{\"id\":$wid}" "$BASE/api/close" >/dev/null 2>&1
 count="?"
 for _ in $(seq 1 50); do
     count=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
@@ -256,7 +310,7 @@ api=$(echo "$ver" | python3 -c 'import json,sys; print(json.load(sys.stdin).get(
 if [ "$api" = "1" ]; then pass "version (api=1)"; else fail "version ($ver)"; fi
 caps=$(curl -sf --max-time 5 "$BASE/api/capabilities" 2>/dev/null)
 missing=""
-for c in windows spawn apps theme stats animations effects keybinds keyboard drag style input-policy input hit-test ime layer-shell screencopy pointer-gestures pointer-constraints keyboard-shortcuts-inhibit data-control tearing-control session-lock; do
+for c in windows spawn apps theme stats animations effects keybinds keyboard drag style input-policy window-flags workspaces window-close state errors eval config input hit-test ime layer-shell screencopy pointer-gestures pointer-constraints keyboard-shortcuts-inhibit data-control tearing-control session-lock; do
     echo "$caps" | grep -q "\"$c\"" || missing="$missing $c"
 done
 if [ -z "$missing" ]; then pass "capabilities (all present)"; else fail "capabilities (missing:$missing)"; fi
@@ -1032,6 +1086,7 @@ for _ in $(seq 1 50); do
     sleep 0.2
 done
 if [ "$ok" = "True" ]; then pass "wm: minimized hides"; else fail "wm: minimized hides ($(wmget 'w'))"; fi
+if [ "$(wmget 'w.get("hiddenBy")')" = "wm" ]; then pass "wm: hiddenBy=wm"; else fail "wm: hiddenBy ($(wmget 'w.get("hiddenBy")'))"; fi
 post -d "{\"id\":$id}" "$BASE/api/focus" >/dev/null 2>&1
 ok=""
 for _ in $(seq 1 50); do
@@ -1040,6 +1095,7 @@ for _ in $(seq 1 50); do
     sleep 0.2
 done
 if [ "$ok" = "True" ]; then pass "wm: focus restores minimized"; else fail "wm: focus restores minimized ($(wmget 'w'))"; fi
+if [ "$(wmget 'w.get("hiddenBy")')" = "None" ]; then pass "wm: hiddenBy cleared"; else fail "wm: hiddenBy cleared ($(wmget 'w.get("hiddenBy")'))"; fi
 # ワークスペース: 別WSの間は非表示、切替で表示、戻すと再び非表示
 post -d "{\"id\":$id,\"workspace\":1}" "$BASE/api/window/flags" >/dev/null 2>&1
 ok=""
@@ -1204,6 +1260,42 @@ fi
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
+
+echo "== config hot reload =="
+HOT_CONFIG="$(mktemp /tmp/nexus-hot.XXXXXX.js)"
+printf 'Nexus.configure({grid:{show:true,stepX:32,stepY:32}});\nconsole.log("[hotreload] v1");\n' > "$HOT_CONFIG"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+NEXUS_CONFIG="$HOT_CONFIG" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
+booted=0
+for _ in $(seq 1 60); do
+    if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
+    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then break; fi
+    sleep 0.2
+done
+if [ "$booted" = "1" ]; then pass "hotreload: boot"; else fail "hotreload: boot"; fi
+for _ in $(seq 1 40); do
+    grep -aq '\[hotreload\] v1' "$LOG" && break
+    sleep 0.1
+done
+if grep -aq '\[hotreload\] v1' "$LOG"; then pass "hotreload: initial config"; else fail "hotreload: initial config"; fi
+sleep 0.6
+printf 'Nexus.configure({grid:{show:true,stepX:48,stepY:48}});\nconsole.log("[hotreload] v2");\n' > "$HOT_CONFIG"
+reloaded=0
+for _ in $(seq 1 60); do
+    if grep -aq '\[hotreload\] v2' "$LOG"; then reloaded=1; break; fi
+    sleep 0.2
+done
+if [ "$reloaded" = "1" ]; then pass "hotreload: config re-executed"; else fail "hotreload: config re-executed"; fi
+step=""
+for _ in $(seq 1 40); do
+    step=$(curl -sf --max-time 2 "$BASE/api/config" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("grid",{}).get("stepX",-1))' 2>/dev/null)
+    [ "$step" = "48" ] && break
+    sleep 0.1
+done
+if [ "$step" = "48" ]; then pass "hotreload: applied (stepX=48)"; else fail "hotreload: applied (stepX=$step)"; fi
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
 
 echo "== log hygiene =="
 if grep -aE 'panicked|BAD_ALLOC|BAD_SURFACE' "$LOG" >/dev/null 2>&1; then

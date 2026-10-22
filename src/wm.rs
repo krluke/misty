@@ -5,7 +5,7 @@
 //! フロートの位置はグローバル論理座標。ドラッグ終了時にネイティブ側が更新する。
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 
 /// フロート窓の矩形 (グローバル論理px)。
@@ -39,6 +39,35 @@ impl WindowFlags {
 pub(crate) struct WmState {
     flags: HashMap<u32, WindowFlags>,
     pub active_workspace: u32,
+}
+
+/// `/api/config` 用のフラグ1件 (idを含む)。
+#[derive(Serialize)]
+struct FlagEntry {
+    id: u32,
+    #[serde(flatten)]
+    flags: WindowFlags,
+}
+
+impl WmState {
+    /// 設定リロード時にJS由来のWM状態を破棄する。
+    pub(crate) fn reset(&mut self) {
+        self.flags.clear();
+        self.active_workspace = 0;
+    }
+
+    /// 現在のWM状態をJSONで返す (デバッグ/設定スナップショット用)。
+    pub(crate) fn snapshot_json(&self) -> Value {
+        let flags: Vec<FlagEntry> = self
+            .flags
+            .iter()
+            .map(|(id, f)| FlagEntry { id: *id, flags: *f })
+            .collect();
+        json!({
+            "activeWorkspace": self.active_workspace,
+            "flags": flags,
+        })
+    }
 }
 
 impl WmState {

@@ -261,6 +261,7 @@ fn refresh_snapshot(state: &mut NexusState) {
                 always_on_top: flags.always_on_top,
                 workspace: flags.workspace,
                 floating: flags.floating,
+                hidden_by: None,
             })
         })
         .collect();
@@ -308,6 +309,14 @@ fn refresh_snapshot(state: &mut NexusState) {
             always_on_top: flags.always_on_top,
             workspace: flags.workspace,
             floating: flags.floating,
+            hidden_by: Some(
+                if state.windows.hidden_by_wm.contains(&id) {
+                    "wm"
+                } else {
+                    "js"
+                }
+                .to_string(),
+            ),
         });
     }
     geoms.sort_by_key(|g| g.id);

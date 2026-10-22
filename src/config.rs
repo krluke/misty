@@ -210,3 +210,117 @@ pub(crate) fn apply_input_capture(state: &mut NexusState, json: &str) {
         c.grab_keyboard
     );
 }
+
+/// `/api/config/validate` の実装。状態は変更せず、入力の形だけを検査する。
+/// 受け付けるキー: `configure`, `inputPolicy`, `inputCapture`, `keybinds`,
+/// `windowFlags`, `workspace`。未知キーはタイポ検出のためエラーにする。
+pub(crate) fn validate_config_json(raw: &str) -> serde_json::Value {
+    use serde_json::Value;
+    let mut errors: Vec<String> = Vec::new();
+    let value: Value = match serde_json::from_str(raw) {
+        Ok(v) => v,
+        Err(e) => {
+            return serde_json::json!({"ok": false, "errors": [format!("invalid JSON: {e}")]});
+        }
+    };
+    let Some(obj) = value.as_object() else {
+        return serde_json::json!({"ok": false, "errors": ["body must be a JSON object"]});
+    };
+    if obj.is_empty() {
+        errors.push("body is empty".into());
+    }
+    for key in obj.keys() {
+        if !matches!(
+            key.as_str(),
+            "configure" | "inputPolicy" | "inputCapture" | "keybinds" | "windowFlags" | "workspace"
+        ) {
+            errors.push(format!("unknown key '{key}'"));
+        }
+    }
+    if let Some(v) = obj.get("configure") {
+        if let Err(e) = serde_json::from_value::<RenderConfigJson>(v.clone()) {
+            errors.push(format!("configure: {e}"));
+        }
+    }
+    if let Some(v) = obj.get("inputPolicy") {
+        if let Err(e) = serde_json::from_value::<InputPolicyJson>(v.clone()) {
+            errors.push(format!("inputPolicy: {e}"));
+        }
+    }
+    if let Some(v) = obj.get("inputCapture") {
+        if let Err(e) = serde_json::from_value::<InputCaptureJson>(v.clone()) {
+            errors.push(format!("inputCapture: {e}"));
+        }
+    }
+    if let Some(v) = obj.get("keybinds") {
+        match v.as_array() {
+            Some(arr) => {
+                for (i, entry) in arr.iter().enumerate() {
+                    if let Err(e) =
+                        serde_json::from_value::<crate::keybinds::KeybindJson>(entry.clone())
+                    {
+                        errors.push(format!("keybinds[{i}]: {e}"));
+                    }
+                }
+                let parsed = crate::keybinds::parse_keybinds(&v.to_string());
+                if parsed.len() != arr.len() {
+                    errors.push(format!(
+                        "keybinds: {}/{} entries are valid (unknown mod/action or empty spawn/emit)",
+                        parsed.len(),
+                        arr.len()
+                    ));
+                }
+            }
+            None => errors.push("keybinds: must be an array".into()),
+        }
+    }
+    if let Some(v) = obj.get("windowFlags") {
+        let mut wm = crate::wm::WmState::default();
+        if let Err(e) = wm.patch(&v.to_string()) {
+            errors.push(format!("windowFlags: {e}"));
+        }
+    }
+    if let Some(v) = obj.get("workspace") {
+        if v.as_u64().is_none() {
+            errors.push("workspace: must be a non-negative integer".into());
+        }
+    }
+    serde_json::json!({ "ok": errors.is_empty(), "errors": errors })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_config_json;
+
+    #[test]
+    fn validate_accepts_known_keys() {
+        let v = validate_config_json(
+            r#"{"configure":{"layout":{"gap":12}},"inputPolicy":{"clickToFocus":false},"keybinds":[{"code":1,"action":"close"}],"workspace":2}"#,
+        );
+        assert_eq!(v["ok"], true, "{v}");
+    }
+
+    #[test]
+    fn validate_reports_typos_and_bad_values() {
+        let v = validate_config_json(
+            r#"{"configure":{"grid":{"show":"yes"}},"keybind":[],"workspace":-1}"#,
+        );
+        assert_eq!(v["ok"], false);
+        let errs = v["errors"].as_array().unwrap();
+        assert!(errs
+            .iter()
+            .any(|e| e.as_str().unwrap().contains("unknown key")));
+        assert!(errs
+            .iter()
+            .any(|e| e.as_str().unwrap().contains("configure")));
+        assert!(errs
+            .iter()
+            .any(|e| e.as_str().unwrap().contains("workspace")));
+    }
+
+    #[test]
+    fn validate_rejects_unknown_keybind_action() {
+        let v = validate_config_json(r#"{"keybinds":[{"code":1,"action":"nope"}]}"#);
+        assert_eq!(v["ok"], false);
+    }
+}
