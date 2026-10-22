@@ -335,7 +335,7 @@ api=$(echo "$ver" | python3 -c 'import json,sys; print(json.load(sys.stdin).get(
 if [ "$api" = "1" ]; then pass "version (api=1)"; else fail "version ($ver)"; fi
 caps=$(curl -sf --max-time 5 "$BASE/api/capabilities" 2>/dev/null)
 missing=""
-for c in windows spawn apps theme stats animations effects keybinds keyboard drag style input-policy window-flags workspaces window-close state errors eval config input hit-test ime layer-shell screencopy pointer-gestures pointer-constraints keyboard-shortcuts-inhibit data-control tearing-control session-lock; do
+for c in windows spawn apps theme stats animations effects keybinds keyboard drag style input-policy window-flags workspaces window-close state errors eval config input hit-test ime layer-shell screencopy pointer-gestures pointer-constraints keyboard-shortcuts-inhibit data-control tearing-control session-lock touch multi-output output-focus keybind-conditions; do
     echo "$caps" | grep -q "\"$c\"" || missing="$missing $c"
 done
 if [ -z "$missing" ]; then pass "capabilities (all present)"; else fail "capabilities (missing:$missing)"; fi
@@ -349,6 +349,14 @@ outs=$(curl -sf --max-time 5 "$BASE/api/outputs" 2>/dev/null)
 nw=$(echo "$outs" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d))' 2>/dev/null)
 ww=$(echo "$outs" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0].get("w",0) if d else 0)' 2>/dev/null)
 if [ -n "$nw" ] && [ "$nw" -ge 1 ] 2>/dev/null && [ -n "$ww" ] && [ "$ww" -gt 0 ] 2>/dev/null; then pass "outputs ($nw output(s), w=$ww)"; else fail "outputs ($outs)"; fi
+# マルチ出力足場: active フラグと scale を公開している
+oa=$(echo "$outs" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0].get("active") if d else None)' 2>/dev/null)
+osc=$(echo "$outs" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0].get("scale") if d else 0)' 2>/dev/null)
+if [ "$oa" = "True" ] && [ -n "$osc" ] && python3 -c "import sys; sys.exit(0 if $osc > 0 else 1)" 2>/dev/null; then
+    pass "outputs active/scale ($oa/$osc)"
+else
+    fail "outputs active/scale ($outs)"
+fi
 apps=$(curl -sf --max-time 5 "$BASE/api/apps" 2>/dev/null)
 napps=$(echo "$apps" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
 # headless CI には .desktop が無いこともあるため、空配列でも API 自体が正常なら通す
@@ -1221,12 +1229,60 @@ for _ in $(seq 1 50); do
 done
 if [ "$ok" = "True" ]; then pass "layout v2: remove hides window"; else fail "layout v2: remove hides window ($(rget 'w'))"; fi
 
+echo "== xwayland =="
+if command -v Xwayland >/dev/null 2>&1 && command -v xeyes >/dev/null 2>&1; then
+    kill "$NEXUS_PID" 2>/dev/null || true
+    wait "$NEXUS_PID" 2>/dev/null || true
+    sleep 1
+    rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+    NEXUS_NO_FULLSCREEN=1 NEXUS_CONFIG="$ROOT/samples/configs/grid.js" "$BIN" >>"$LOG" 2>&1 &
+    NEXUS_PID=$!
+    booted=0
+    for _ in $(seq 1 60); do
+        if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
+        if ! kill -0 "$NEXUS_PID" 2>/dev/null; then break; fi
+        sleep 0.2
+    done
+    if [ "$booted" = "1" ]; then pass "xwayland: compositor boot"; else fail "xwayland: compositor boot"; fi
+    if curl -sf --max-time 5 "$BASE/api/capabilities" 2>/dev/null | grep -q '"xwayland"'; then
+        pass "xwayland: capability"
+    else
+        fail "xwayland: capability"
+    fi
+    # XWaylandのReadyを待ってからX11クライアントを起動する。
+    sleep 2
+    post -d '{"cmd":"xeyes"}' "$BASE/api/spawn" >/dev/null 2>&1
+    xcount() { curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(sum(1 for x in json.load(sys.stdin) if "eye" in (x.get("appId") or "").lower() or "eye" in (x.get("title") or "").lower()))' 2>/dev/null; }
+    n=0
+    for _ in $(seq 1 75); do
+        n=$(xcount)
+        [ "$n" = "1" ] && break
+        sleep 0.2
+    done
+    if [ "$n" = "1" ]; then pass "xwayland: x11 window maps"; else fail "xwayland: x11 window maps (n=$n)"; fi
+    xid=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); w=[x for x in d if "eye" in (x.get("appId") or "").lower()]; print(w[0]["id"] if w else "")' 2>/dev/null)
+    if [ -n "$xid" ]; then
+        post -d '{"id":'"$xid"'}' "$BASE/api/close" >/dev/null 2>&1
+        n=1
+        for _ in $(seq 1 50); do
+            n=$(xcount)
+            [ "$n" = "0" ] && break
+            sleep 0.2
+        done
+        if [ "$n" = "0" ]; then pass "xwayland: close removes x11 window"; else fail "xwayland: close removes x11 window (n=$n)"; fi
+    else
+        fail "xwayland: close removes x11 window (no id)"
+    fi
+else
+    echo "SKIP: Xwayland/xeyes not installed"
+fi
+
 echo "== session restore =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
 SESSION_FILE="/tmp/nexus-e2e-session-$$.json"
-printf '%s\n' '{"activeWorkspace":2,"windows":[{"appId":"foot","title":"restored","cmd":"foot","floating":{"x":210,"y":130,"w":460,"h":300},"minimized":false,"alwaysOnTop":false,"workspace":2}]}' > "$SESSION_FILE"
+printf '%s\n' '{"activeWorkspace":2,"windows":[{"appId":"foot","title":"restored","cmd":"foot","argv":["foot","--title=nexus-argv-restored"],"floating":{"x":210,"y":130,"w":460,"h":300},"minimized":false,"alwaysOnTop":false,"workspace":2}]}' > "$SESSION_FILE"
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
 NEXUS_SESSION_RESTORE=1 NEXUS_SESSION_FILE="$SESSION_FILE" \
     NEXUS_CONFIG="$ROOT/samples/configs/grid.js" "$BIN" >>"$LOG" 2>&1 &
@@ -1252,6 +1308,20 @@ for _ in $(seq 1 50); do
     sleep 0.2
 done
 if [ "$ok" = "True" ]; then pass "session: restores floating/workspace"; else fail "session: restores floating/workspace ($(sget 'w'))"; fi
+# 起動argv (cmdだけでなく引数) が復元されていること。
+# タイトルはシェルが上書きするため、復元窓のpidのcmdlineで確認する。
+wpid=""
+for _ in $(seq 1 50); do
+    wpid=$(sget 'w.get("pid",0)')
+    [ "$wpid" -gt 0 ] 2>/dev/null && break
+    sleep 0.2
+done
+wcmdline=""
+[ -r "/proc/$wpid/cmdline" ] && wcmdline=$(tr '\0' ' ' < "/proc/$wpid/cmdline")
+case "$wcmdline" in
+    *nexus-argv-restored*) pass "session: restores argv" ;;
+    *) fail "session: restores argv (pid=$wpid cmdline=$wcmdline)" ;;
+esac
 ws=$(curl -sf --max-time 2 "$BASE/api/state" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("workspace",-1))' 2>/dev/null)
 if [ "$ws" = "2" ]; then pass "session: restores active workspace"; else fail "session: restores active workspace (ws=$ws)"; fi
 rm -f "$SESSION_FILE"

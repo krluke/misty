@@ -25,7 +25,7 @@ Nexus.log(level, ...args);   // Rust側ログに流す (levelは将来用。現�
 ```js
 Nexus.windows();             // [{id,x,y,w,h,active,title,appId,pid,cmd,maximized,fullscreen,hidden,hiddenBy?,output,minimized,alwaysOnTop,workspace,floating}] (同期)
 Nexus.output();              // {w,h,usable:{x,y,w,h}} (主出力。同期)
-Nexus.outputs();             // [{name,x,y,w,h,usableX,usableY,usableW,usableH}] (同期)
+Nexus.outputs();             // [{name,x,y,w,h,active,scale,usableX,usableY,usableW,usableH}] (同期)
 Nexus.modifiers();           // {ctrl,alt,shift,logo,caps,num,altgr} (同期)
 await Nexus.focus(id);       // 除外中(hidden)の窓は復帰させて当てる
 await Nexus.closeActive();
@@ -96,14 +96,17 @@ await Nexus.spawn("foot");
 
 ## Nexus.output() -> {w,h,usable}
 
-主出力の論理サイズ。`usable` は排他ゾーン (layer-shell のバー/パネル) を
-除いた利用可能領域 `{x,y,w,h}`。JSレイアウトは通常こちらを基準にする。
+フォーカス出力 (ポインタ直下 > アクティブ窓 > 先頭) の論理サイズ。
+`usable` は排他ゾーン (layer-shell のバー/パネル) を除いた利用可能領域
+`{x,y,w,h}`。JSレイアウトは通常こちらを基準にする。
 バーが無ければ `usable` は `{0,0,w,h}` と一致する。
 
-## Nexus.outputs() -> [{name,x,y,w,h,usableX,usableY,usableW,usableH}]
+## Nexus.outputs() -> [{name,x,y,w,h,active,scale,usableX,usableY,usableW,usableH}]
 
-出力一覧 (現状は単一)。`usableX/Y/W/H` は各出力の利用可能領域。
-内蔵グリッド (`compute_rust_grid`) もこの領域を基準に配置する。
+出力一覧。`active` は現在フォーカスされている出力 (ポインタ直下 >
+アクティブ窓 > 先頭)。`scale` は fractional scale (通常1.0)。
+`usableX/Y/W/H` は各出力の利用可能領域。内蔵グリッド (`compute_rust_grid`) は
+出力ごとに独立してこの領域を基準に配置する。
 
 ## Nexus.modifiers() -> {ctrl,alt,shift,logo,caps,num,altgr}
 
@@ -308,6 +311,9 @@ Nexus.setKeybinds([
   { mods: ["logo"], code: 24, action: "close" },
   // 長押しrepeatを無効化 (Enterで1回だけ実行したい場合など)
   { mods: ["ctrl", "alt"], code: 36, action: "emit:tile-add", repeat: false },
+  // アクティブ窓が条件を満たすときだけ発火する
+  { mods: ["logo"], code: 28, action: "emit:term-split",
+    when: { appId: "foot", title: "shell" } },
 ]);
 ```
 
@@ -319,6 +325,11 @@ Nexus.setKeybinds([
   `reload` / `quit` / `emit:<name>`
 - `repeat`: 省略時 `true`。`false` で長押し自動繰り返しを無効化する。
   (`emit` を矢印キー等で連続実行したい場合は既定のままでよい)
+- `when`: 省略時は無条件。指定した項目だけをアクティブ窓に対して評価する。
+  - `appId`: 完全一致 / `title`: 部分一致 / `cmd`: 完全一致
+  - `workspace`: 表示ワークスペース (窓にWS指定が無ければ現在WS)
+  - `floating` / `minimized` / `fullscreen` / `maximized`: 真偽値
+  - アクティブ窓が無い、またはtoplevelでない場合は発火しない
 - `emit:<name>` はJSへ `key` イベント (`{type:"key", name}`) を配送する
   (Atlas等のJS駆動操作用。`Nexus.on("key", e => ...)` で受ける)
 - 不正エントリは警告して捨てる。表が空でない間はRust内蔵表は使われない
@@ -328,7 +339,8 @@ Nexus.setKeybinds([
 
 設定がこの関数を定義するとレイアウト計算を担当する。
 引数は `[{id,x,y,w,h,active,title,appId,maximized,fullscreen,output,minimized,alwaysOnTop,workspace,floating}]` と
-`{w,h}` と `[{name,x,y,w,h}]` (付加は追加のみで旧設定と互換)。
+`{w,h}` (フォーカス出力) と `[{name,x,y,w,h,active,scale,usableX,usableY,usableW,usableH}]`
+(付加は追加のみで旧設定と互換)。
 
 返値は次のいずれか:
 
@@ -630,6 +642,24 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
 | `ext_session_lock_v1` | ロック中はロック面のみ描画し入力をロック面へ集中 | `session-lock` |
 | `zwlr_screencopy_manager_v1` | 出力を wl_shm バッファへコピー (grim等)。`capture_output`/`capture_output_region`、`copy`/`copy_with_damage` (ready前に全画面 `damage`)、`flags`(y-invert)/`ready`/`failed`。dmabuf コピーとカーソル除外は未対応 | `screencopy` |
 | `zwp_pointer_gestures_v1` | swipe/pinch/hold のグローバルを広告 (winit は入力元を持たないためイベントは今後DRM/libinput移行で発火) | `pointer-gestures` |
+
+## マルチ出力・タッチ・セッション・XWayland
+
+- `capabilities()` の `touch`: winitからのタッチイベントを座標下の面へ
+  `wl_touch` として転送する (`down`/`motion`/`up`/`cancel`)。
+- `multi-output` / `output-focus`: `Nexus.outputs()` に全出力と
+  `active` (ポインタ直下 > アクティブ窓 > 先頭) を公開する。内蔵グリッドも
+  出力ごとに独立して配置する。`active_output` はポインタ位置で切り替わる。
+- `session-restore`: `NEXUS_SESSION_RESTORE=1` で有効。窓の起動argv
+  (`/proc/pid/cmdline`)・appId・フラグを保存し、次回起動時に再実行する。
+  窓の増減/フラグ変更は約1秒デバウンスで自動保存し、終了時にも保存する。
+  `capabilities()` に `session-restore` が現れる。
+- `xwayland`: `Xwayland` がPATHにあれば自動起動 (`NEXUS_NO_XWAYLAND=1` で無効)。
+  X11クライアントは通常の窓として `Nexus.windows()` に現れ、タイル/フォーカス/
+  最小化/ワークスペース/`Nexus.close(id)` がそのまま使える。`title` はX11の
+  `_NET_WM_NAME`、`appId` はWM_CLASS。`Nexus.spawn`/`apps.launch` で起動した子
+  プロセスには `DISPLAY`/`XAUTHORITY` が渡される。X11⇔Waylandのクリップボード
+  連携は未対応。
 
 ## 汎用フック (`__nexus_hook`)
 

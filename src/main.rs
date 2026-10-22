@@ -27,6 +27,7 @@ mod js;
 mod keybinds;
 mod layer_shell;
 mod layout;
+mod outputs;
 mod overlay;
 #[cfg(test)]
 mod pixel_tests;
@@ -41,6 +42,7 @@ mod tearing;
 mod webui;
 mod windows;
 mod wm;
+mod xwayland;
 
 use caches::{SceneCache, TexCaches};
 use config::{apply_input_capture, apply_input_policy, apply_render_config};
@@ -56,8 +58,9 @@ use overlay::OverlayState;
 use protocols::Protocols;
 use render::{render, RenderError};
 use stats::FrameStats;
-use windows::WindowRegistry;
+use windows::{window_send_close, window_title_appid, window_wl_surface, WindowRegistry};
 
+use smithay::xwayland::X11Surface;
 use smithay::{
     backend::{
         allocator::{dmabuf::Dmabuf, format::FormatSet, Buffer as AllocBuffer, Fourcc},
@@ -161,12 +164,13 @@ use smithay::{
         },
         xdg_system_bell::{XdgSystemBellHandler, XdgSystemBellState},
         xdg_toplevel_icon::{XdgToplevelIconHandler, XdgToplevelIconManager},
+        xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
     },
 };
 use smithay::{
     delegate_data_control, delegate_input_method_manager, delegate_keyboard_shortcuts_inhibit,
     delegate_pointer_constraints, delegate_pointer_gestures, delegate_session_lock,
-    delegate_text_input_manager,
+    delegate_text_input_manager, delegate_xwayland_shell,
 };
 
 /// 描画要素のまとめ。ウィンドウ/カーソルの異種 texture を同一配列で扱う。
@@ -714,6 +718,8 @@ struct NexusState {
     window_rules: Vec<rules::WindowRule>,
     /// セッション復元ルール (ユーザー設定ルールより先に適用)
     session_rules: Vec<rules::WindowRule>,
+    /// セッション保存が必要か (窓の増減・メタデータ変化で立てる)
+    session_dirty: bool,
     /// 生入力の購読/グラブ (`Nexus.setInputCapture`)
     input_capture: InputCapture,
     /// `/api/input` の疑似入力キュー (テスト・自動化用)
@@ -727,6 +733,8 @@ struct NexusState {
     running: Arc<AtomicBool>,
     #[allow(dead_code)]
     socket_name: OsString,
+    /// 実行中XWaylandの情報 (DISPLAY/XAUTHORITY を子プロセスへ渡す)。
+    xwayland: Option<xwayland::XWaylandInfo>,
 }
 
 /// ルール/モーダル用の既定フロート矩形。現在サイズが分かれば尊重し、
@@ -774,16 +782,156 @@ impl NexusState {
         })
     }
 
-    /// surfaceの所有クライアントのpidと実行コマンド名を返す。
-    /// 取得失敗時 (既に死んだ等) は (0, "")。同一マシン前提 (/proc読み)。
-    fn surface_pid_cmd(&self, surface: &WlSurface) -> (i32, String) {
-        let pid = self
-            .display_handle
+    /// surfaceを所有するWaylandクライアントのpid (取得失敗時0)。
+    fn surface_pid(&self, surface: &WlSurface) -> i32 {
+        self.display_handle
             .get_client(surface.id())
             .ok()
             .and_then(|c| c.get_credentials(&self.display_handle).ok())
             .map(|cred| cred.pid)
+            .unwrap_or(0)
+    }
+
+    /// `/proc/{pid}/cmdline` をNUL分割したargv。取得できなければ `cmd` を単一要素。
+    fn argv_for_pid(pid: i32, cmd: &str) -> Vec<String> {
+        if pid > 0 {
+            if let Ok(bytes) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+                let argv: Vec<String> = bytes
+                    .split(|b| *b == 0)
+                    .filter(|s| !s.is_empty())
+                    .filter_map(|s| std::str::from_utf8(s).ok().map(str::to_string))
+                    .collect();
+                if !argv.is_empty() {
+                    return argv;
+                }
+            }
+        }
+        if cmd.is_empty() {
+            Vec::new()
+        } else {
+            vec![cmd.to_string()]
+        }
+    }
+
+    /// セッション復元用の起動argv (Waylandクライアント)。
+    fn surface_argv(&self, surface: &WlSurface, cmd: &str) -> Vec<String> {
+        Self::argv_for_pid(self.surface_pid(surface), cmd)
+    }
+
+    /// pidから実行ファイル名を得る (X11クライアントのcmd用)。
+    fn cmd_for_pid(pid: i32) -> String {
+        if pid <= 0 {
+            return String::new();
+        }
+        if let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe")) {
+            if let Some(name) = exe.file_name().and_then(|n| n.to_str()) {
+                return name.to_string();
+            }
+        }
+        String::new()
+    }
+
+    /// X11ウィンドウIDから (Window, wl_surface) を解決する。
+    pub(crate) fn x11_find_window(&self, x11_id: u32) -> Option<(Window, WlSurface)> {
+        self.space
+            .elements()
+            .find(|w| {
+                w.x11_surface()
+                    .map(|x| x.window_id() == x11_id)
+                    .unwrap_or(false)
+            })
+            .and_then(|w| window_wl_surface(w).map(|s| (w.clone(), s)))
+    }
+
+    /// X11ウィンドウを台帳へ登録し、IDを返す (既登録なら既存ID)。
+    /// wl_surfaceがまだ関連付いていない場合はNone (surface_associatedで再試行)。
+    pub(crate) fn register_x11_window(&mut self, win: &Window, x11: &X11Surface) -> Option<u32> {
+        let surface = window_wl_surface(win)?;
+        if let Some(&id) = self.windows.window_ids.get(&surface) {
+            return Some(id);
+        }
+        let id = self.windows.next_window_id;
+        self.windows.next_window_id += 1;
+        self.windows.window_ids.insert(surface.clone(), id);
+        let (title, app_id) = window_title_appid(win);
+        // _NET_WM_PID が未設定でもXRes経由で取得を試みる。
+        let pid = x11
+            .pid()
+            .map(|p| p as i32)
+            .or_else(|| x11.get_client_pid().ok().map(|p| p as i32))
             .unwrap_or(0);
+        let cmd = Self::cmd_for_pid(pid);
+        self.windows
+            .window_procs
+            .insert(surface.clone(), (pid, cmd.clone()));
+        self.windows
+            .window_argv
+            .insert(surface.clone(), Self::argv_for_pid(pid, &cmd));
+        let handle = self
+            .protocols
+            .foreign_toplevel_state
+            .new_toplevel::<NexusState>(&title, &app_id);
+        self.protocols.foreign_handles.insert(id, handle);
+        js::emit_window_opened(id, &title, &app_id, pid, &cmd);
+        self.session_dirty = true;
+        self.layout_dirty = true;
+        self.redraw_dirty = true;
+        tracing::info!("xwayland: window id={id} registered ({app_id})");
+        Some(id)
+    }
+
+    /// X11ウィンドウを台帳から外し、spaceから取り除く。
+    pub(crate) fn unregister_x11_window(&mut self, x11_id: u32) {
+        let Some((win, surface)) = self.x11_find_window(x11_id) else {
+            // 未登録の override-redirect 等は space からのみ外す
+            let orphan = self
+                .space
+                .elements()
+                .find(|w| {
+                    w.x11_surface()
+                        .map(|x| x.window_id() == x11_id)
+                        .unwrap_or(false)
+                })
+                .cloned();
+            if let Some(w) = orphan {
+                self.space.unmap_elem(&w);
+                self.redraw_dirty = true;
+            }
+            return;
+        };
+        if let Some(id) = self.windows.window_ids.remove(&surface) {
+            self.windows.hidden_windows.remove(&id);
+            self.windows.hidden_by_wm.remove(&id);
+            self.windows.window_styles.remove(&id);
+            self.anim.remove(id);
+            self.wm.forget(id);
+            if let Some(handle) = self.protocols.foreign_handles.remove(&id) {
+                self.protocols
+                    .foreign_toplevel_state
+                    .remove_toplevel(&handle);
+            }
+            js::emit_window_closed(id);
+            self.session_dirty = true;
+        }
+        self.windows.window_sizes.remove(&surface);
+        self.windows.window_display.remove(&surface);
+        self.windows.window_procs.remove(&surface);
+        self.windows.window_argv.remove(&surface);
+        self.windows.window_states.remove(&surface);
+        if self.active_window.as_ref() == Some(&win) {
+            self.active_window = None;
+            set_keyboard_focus(self, None);
+        }
+        self.space.unmap_elem(&win);
+        self.layout_dirty = true;
+        self.redraw_dirty = true;
+        tracing::info!("xwayland: window xid={x11_id} removed");
+    }
+
+    /// surfaceの所有クライアントのpidと実行コマンド名を返す。
+    /// 取得失敗時 (既に死んだ等) は (0, "")。同一マシン前提 (/proc読み)。
+    fn surface_pid_cmd(&self, surface: &WlSurface) -> (i32, String) {
+        let pid = self.surface_pid(surface);
         if pid <= 0 {
             return (0, String::new());
         }
@@ -843,6 +991,7 @@ impl NexusState {
             restore_wm_visible(self);
             self.layout_dirty = true;
             self.redraw_dirty = true;
+            self.session_dirty = true;
         }
     }
 
@@ -877,6 +1026,7 @@ impl NexusState {
         restore_wm_visible(self);
         self.layout_dirty = true;
         self.redraw_dirty = true;
+        self.session_dirty = true;
         tracing::info!("dialog: auto-float id={id}");
     }
 
@@ -893,37 +1043,13 @@ impl NexusState {
             self.apply_window_rules(surface.wl_surface());
             let (max, full) = toplevel_states(surface);
             js::emit_window_updated(wid, &title, &app_id, max, full);
+            self.session_dirty = true;
         }
     }
 
     /// 出力一覧をJS/HTTPブリッジ用に収集する (マルチ出力足場)。
     fn output_infos(&self) -> Vec<js::OutputInfo> {
-        self.space
-            .outputs()
-            .map(|o| {
-                let (w, h) = o
-                    .current_mode()
-                    .map(|m| (m.size.w, m.size.h))
-                    .unwrap_or((0, 0));
-                let (x, y) = self
-                    .space
-                    .output_geometry(o)
-                    .map(|g| (g.loc.x, g.loc.y))
-                    .unwrap_or((0, 0));
-                let usable = layer_shell::usable_area(o);
-                js::OutputInfo {
-                    name: o.name(),
-                    x,
-                    y,
-                    w,
-                    h,
-                    usable_x: usable.loc.x,
-                    usable_y: usable.loc.y,
-                    usable_w: usable.size.w,
-                    usable_h: usable.size.h,
-                }
-            })
-            .collect()
+        crate::outputs::infos(self)
     }
 
     /// closing中 (破棄フェードアウト中) かを判定する。
@@ -967,6 +1093,8 @@ impl NexusState {
             }
         };
         let pointer = seat.add_pointer();
+        // タッチ対応 (winitからのtouchイベントをクライアントへ転送する)。
+        let _touch = seat.add_touch();
 
         let idle_notifier_state = IdleNotifierState::new(&display_handle, loop_handle.clone());
         let primary_selection_state = PrimarySelectionState::new::<Self>(&display_handle);
@@ -1022,6 +1150,8 @@ impl NexusState {
             output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(&display_handle),
             seat_state,
             data_device_state: DataDeviceState::new::<Self>(&display_handle),
+            xwayland_shell_state: XWaylandShellState::new::<Self>(&display_handle),
+            xwm: None,
         };
         let windows = WindowRegistry {
             next_window_id: 1,
@@ -1029,6 +1159,7 @@ impl NexusState {
             window_sizes: HashMap::new(),
             window_display: HashMap::new(),
             window_procs: HashMap::new(),
+            window_argv: HashMap::new(),
             hidden_windows: HashMap::new(),
             hidden_by_wm: std::collections::HashSet::new(),
             window_styles: HashMap::new(),
@@ -1084,6 +1215,7 @@ impl NexusState {
             wm: wm::WmState::default(),
             window_rules: Vec::new(),
             session_rules: Vec::new(),
+            session_dirty: false,
             input_capture: InputCapture::default(),
             pending_inputs: std::collections::VecDeque::new(),
             style_dirty: true,
@@ -1091,6 +1223,7 @@ impl NexusState {
             grid_config: GridConfig::default(),
             running: Arc::new(AtomicBool::new(true)),
             socket_name: OsString::new(),
+            xwayland: None,
         }
     }
 }
@@ -1236,6 +1369,11 @@ impl XdgShellHandler for NexusState {
         self.windows
             .window_procs
             .insert(surface.wl_surface().clone(), (pid, cmd.clone()));
+        self.windows.window_argv.insert(
+            surface.wl_surface().clone(),
+            self.surface_argv(surface.wl_surface(), &cmd),
+        );
+        self.session_dirty = true;
         self.apply_window_rules(surface.wl_surface());
         js::emit_window_opened(wid, &title, &app_id, pid, &cmd);
         // タスクバー等のためのforeign-toplevel登録
@@ -1317,7 +1455,9 @@ impl XdgShellHandler for NexusState {
         self.windows.window_sizes.remove(&dead);
         self.windows.window_display.remove(&dead);
         self.windows.window_procs.remove(&dead);
+        self.windows.window_argv.remove(&dead);
         self.windows.window_states.remove(&dead);
+        self.session_dirty = true;
         // ドラッグ/リサイズ中の窓が消えたら中断する
         if self
             .drag
@@ -1338,11 +1478,7 @@ impl XdgShellHandler for NexusState {
         let gone: Vec<Window> = self
             .space
             .elements()
-            .filter(|w| {
-                w.toplevel()
-                    .map(|t| t.wl_surface() == &dead)
-                    .unwrap_or(false)
-            })
+            .filter(|w| window_wl_surface(w).as_ref() == Some(&dead))
             .cloned()
             .collect();
         // 破棄フェードアウト: アニメ有効時はunmapを遅延し、render側で減衰描画する
@@ -1378,14 +1514,14 @@ impl XdgShellHandler for NexusState {
                 .elements()
                 .rev()
                 .find(|&cand| {
-                    cand.toplevel()
-                        .map(|t| !self.is_closing(t.wl_surface()))
+                    window_wl_surface(cand)
+                        .map(|s| !self.is_closing(&s))
                         .unwrap_or(false)
                 })
                 .cloned();
             match next {
                 Some(next) => {
-                    let surf = next.toplevel().map(|t| t.wl_surface().clone());
+                    let surf = window_wl_surface(&next);
                     activate_window(self, &next);
                     set_keyboard_focus(self, surf);
                 }
@@ -1584,11 +1720,7 @@ impl XdgActivationHandler for NexusState {
         let win = self
             .space
             .elements()
-            .find(|w| {
-                w.toplevel()
-                    .map(|t| t.wl_surface() == &surface)
-                    .unwrap_or(false)
-            })
+            .find(|w| window_wl_surface(w).as_ref() == Some(&surface))
             .cloned();
         match win {
             Some(win) => {
@@ -1708,9 +1840,11 @@ impl PointerTarget {
 /// カーソル位置の入力対象を返す。
 /// レイヤー面は Overlay → Top → 通常窓 → Bottom → Background の順に優先する。
 fn pointer_target(state: &NexusState, pos: Point<f64, Logical>) -> Option<PointerTarget> {
-    if let Some(output) = active_output(state) {
+    // ポインタ直下の出力を優先することで、マルチモニタでも正しいバー/背景を拾う。
+    let output = crate::outputs::at(state, pos).or_else(|| active_output(state));
+    if let Some(output) = output.as_ref() {
         if let Some((surface, origin, layer)) =
-            layer_shell::target_under(&output, pos, &[WlrLayer::Overlay, WlrLayer::Top])
+            layer_shell::target_under(output, pos, &[WlrLayer::Overlay, WlrLayer::Top])
         {
             return Some(PointerTarget {
                 focus: PointerFocus::Layer(layer),
@@ -1723,7 +1857,7 @@ fn pointer_target(state: &NexusState, pos: Point<f64, Logical>) -> Option<Pointe
     if let Some(target) = window_target(state, pos) {
         return Some(target);
     }
-    let output = active_output(state)?;
+    let output = output?;
     layer_shell::target_under(&output, pos, &[WlrLayer::Bottom, WlrLayer::Background]).map(
         |(surface, origin, layer)| PointerTarget {
             focus: PointerFocus::Layer(layer),
@@ -1740,7 +1874,7 @@ fn pointer_target(state: &NexusState, pos: Point<f64, Logical>) -> Option<Pointe
 ///  originにはグローバル原点、locationには逆スケール済みの点を渡す)
 fn window_target(state: &NexusState, pos: Point<f64, Logical>) -> Option<PointerTarget> {
     for win in state.space.elements().rev() {
-        let Some(surface) = win.toplevel().map(|t| t.wl_surface().clone()) else {
+        let Some(surface) = window_wl_surface(win) else {
             continue;
         };
         if state.is_closing(&surface) {
@@ -1917,14 +2051,21 @@ fn spawn_argv(state: &NexusState, argv: &[String]) {
         tracing::warn!("launch: empty argv");
         return;
     };
-    match std::process::Command::new(prog)
+    let mut command = std::process::Command::new(prog);
+    command
         .args(args)
         .env("WAYLAND_DISPLAY", &state.socket_name)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    {
+        .stderr(std::process::Stdio::null());
+    // XWayland稼働中はX11クライアントが繋げるよう DISPLAY/XAUTHORITY を渡す。
+    if let Some(x11) = state.xwayland.as_ref() {
+        command.env("DISPLAY", x11.display_string());
+        if let Some(auth) = x11.xauthority.as_ref() {
+            command.env("XAUTHORITY", auth);
+        }
+    }
+    match command.spawn() {
         Ok(_) => tracing::info!("launched {prog}"),
         Err(e) => tracing::warn!("launch {prog} failed: {e}"),
     }
@@ -1933,10 +2074,8 @@ fn spawn_argv(state: &NexusState, argv: &[String]) {
 /// 操作対象ウィンドウを閉じる (Super+Q用)。
 fn close_active(state: &mut NexusState) {
     if let Some(win) = state.active_window.clone() {
-        if let Some(tl) = win.toplevel() {
-            tl.send_close();
-            tracing::info!("close requested");
-        }
+        window_send_close(&win);
+        tracing::info!("close requested");
     }
 }
 
@@ -1951,10 +2090,8 @@ fn close_window_by_id(state: &mut NexusState, id: u32) {
         .or_else(|| window_by_id(state, id).map(|(w, _)| w));
     match win {
         Some(win) => {
-            if let Some(tl) = win.toplevel() {
-                tl.send_close();
-                tracing::info!("close requested id={id}");
-            }
+            window_send_close(&win);
+            tracing::info!("close requested id={id}");
         }
         None => tracing::warn!("close: unknown window id={id}"),
     }
@@ -1980,7 +2117,7 @@ fn state_status_json(
         "hiddenWindows": state.windows.hidden_windows.len(),
         "keybinds": state.keybinds.len(),
         "activeWindow": state.windows.window_ids.iter().find_map(|(s, id)| {
-            (state.active_window.as_ref().and_then(|w| w.toplevel().map(|t| t.wl_surface())) == Some(s)).then_some(*id)
+            (state.active_window.as_ref().and_then(window_wl_surface).as_ref() == Some(s)).then_some(*id)
         }),
     })
     .to_string()
@@ -2061,7 +2198,7 @@ fn pointer_click_focus(state: &mut NexusState, pos: Point<f64, Logical>) {
     if let Some(window) = target.as_ref().and_then(|t| t.window().cloned()) {
         if policy.click_to_focus {
             activate_window(state, &window);
-            let surface = window.toplevel().map(|t| t.wl_surface().clone());
+            let surface = window_wl_surface(&window);
             set_keyboard_focus(state, surface);
         } else if policy.raise_on_click {
             // フォーカスは移さず最前面化だけ行う
@@ -2094,7 +2231,7 @@ fn focus_window_by_id(state: &mut NexusState, id: u32) {
     }
     state.windows.hidden_by_wm.remove(&id);
     if let Some((win, hx, hy)) = state.windows.hidden_windows.remove(&id) {
-        let surface = win.toplevel().map(|t| t.wl_surface().clone());
+        let surface = window_wl_surface(&win);
         match surface {
             Some(surface) => {
                 state
@@ -2164,7 +2301,7 @@ fn update_hit_scene(state: &NexusState) {
         .space
         .elements()
         .filter_map(|w| {
-            let surface = w.toplevel()?.wl_surface().clone();
+            let surface = window_wl_surface(w)?;
             let id = *state.windows.window_ids.get(&surface)?;
             let loc = state.space.element_location(w)?;
             let (gw, gh) = state
@@ -2273,6 +2410,8 @@ struct Keybind {
     action: KeyAction,
     /// 長押しで連続実行するか (既定true。Enter/分割等はfalse推奨)
     repeat: bool,
+    /// 発火条件 (アクティブ窓の appId/title等)。None なら無条件。
+    when: Option<crate::keybinds::KeybindWhen>,
 }
 
 impl KeyAction {
@@ -2302,7 +2441,7 @@ fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, event: Wini
     state.redraw_dirty = true;
     use smithay::backend::input::{
         AbsolutePositionEvent, Axis, ButtonState, Event, InputEvent, KeyState, KeyboardKeyEvent,
-        PointerAxisEvent, PointerButtonEvent,
+        PointerAxisEvent, PointerButtonEvent, TouchEvent,
     };
 
     match event {
@@ -2324,8 +2463,9 @@ fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, event: Wini
             if state.session_lock.locked {
                 use smithay::backend::input::{
                     AbsolutePositionEvent, Event as _, KeyboardKeyEvent, PointerButtonEvent,
+                    TouchEvent,
                 };
-                let focus = session_lock::target_surface(state)
+                let lock_focus = session_lock::target_surface(state)
                     .map(|s| (s.wl_surface().clone(), (0.0f64, 0.0f64).into()));
                 match event {
                     InputEvent::Keyboard { event, .. } => {
@@ -2350,7 +2490,7 @@ fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, event: Wini
                         let pointer = state.pointer.clone();
                         pointer.motion(
                             state,
-                            focus,
+                            lock_focus,
                             &smithay::input::pointer::MotionEvent {
                                 location,
                                 serial,
@@ -2373,6 +2513,58 @@ fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, event: Wini
                             },
                         );
                         pointer.frame(state);
+                    }
+                    InputEvent::TouchDown { event, .. } => {
+                        let time = event.time() as u32;
+                        let pos = Point::<f64, Logical>::from((event.x(), event.y()));
+                        if let Some(touch) = state.seat.get_touch() {
+                            touch.down(
+                                state,
+                                lock_focus.clone(),
+                                &smithay::input::touch::DownEvent {
+                                    slot: event.slot(),
+                                    location: pos,
+                                    serial: SERIAL_COUNTER.next_serial(),
+                                    time,
+                                },
+                            );
+                            touch.frame(state);
+                        }
+                    }
+                    InputEvent::TouchMotion { event, .. } => {
+                        let time = event.time() as u32;
+                        let pos = Point::<f64, Logical>::from((event.x(), event.y()));
+                        if let Some(touch) = state.seat.get_touch() {
+                            touch.motion(
+                                state,
+                                lock_focus.clone(),
+                                &smithay::input::touch::MotionEvent {
+                                    slot: event.slot(),
+                                    location: pos,
+                                    time,
+                                },
+                            );
+                            touch.frame(state);
+                        }
+                    }
+                    InputEvent::TouchUp { event, .. } => {
+                        let time = event.time() as u32;
+                        if let Some(touch) = state.seat.get_touch() {
+                            touch.up(
+                                state,
+                                &smithay::input::touch::UpEvent {
+                                    slot: event.slot(),
+                                    serial: SERIAL_COUNTER.next_serial(),
+                                    time,
+                                },
+                            );
+                            touch.frame(state);
+                        }
+                    }
+                    InputEvent::TouchCancel { .. } => {
+                        if let Some(touch) = state.seat.get_touch() {
+                            touch.cancel(state);
+                        }
                     }
                     _ => {}
                 }
@@ -2524,6 +2716,13 @@ fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, event: Wini
                                 s.size = Some((nw, nh).into());
                             });
                             tl.send_configure();
+                        } else if let Some(x11) = win.x11_surface() {
+                            if let Err(e) = x11.configure(Rectangle::new(
+                                Point::from((origin.0, origin.1)),
+                                Size::from((nw, nh)),
+                            )) {
+                                tracing::warn!("resize: x11 configure failed: {e:?}");
+                            }
                         }
                         state.windows.window_sizes.insert(surface.clone(), (nw, nh));
                         state.windows.window_display.insert(surface, (nw, nh));
@@ -2856,6 +3055,61 @@ fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, event: Wini
                     pointer.axis(state, frame);
                     pointer.frame(state);
                 }
+                InputEvent::TouchDown { event, .. } => {
+                    let serial = SERIAL_COUNTER.next_serial();
+                    let time = Event::time(&event) as u32;
+                    let pos = Point::<f64, Logical>::from((event.x(), event.y()));
+                    let focus = pointer_target(state, pos).map(|t| (t.surface, t.origin));
+                    if let Some(touch) = state.seat.get_touch() {
+                        touch.down(
+                            state,
+                            focus,
+                            &smithay::input::touch::DownEvent {
+                                slot: event.slot(),
+                                location: pos,
+                                serial,
+                                time,
+                            },
+                        );
+                        touch.frame(state);
+                    }
+                }
+                InputEvent::TouchMotion { event, .. } => {
+                    let time = Event::time(&event) as u32;
+                    let pos = Point::<f64, Logical>::from((event.x(), event.y()));
+                    let focus = pointer_target(state, pos).map(|t| (t.surface, t.origin));
+                    if let Some(touch) = state.seat.get_touch() {
+                        touch.motion(
+                            state,
+                            focus,
+                            &smithay::input::touch::MotionEvent {
+                                slot: event.slot(),
+                                location: pos,
+                                time,
+                            },
+                        );
+                        touch.frame(state);
+                    }
+                }
+                InputEvent::TouchUp { event, .. } => {
+                    let time = Event::time(&event) as u32;
+                    if let Some(touch) = state.seat.get_touch() {
+                        touch.up(
+                            state,
+                            &smithay::input::touch::UpEvent {
+                                slot: event.slot(),
+                                serial: SERIAL_COUNTER.next_serial(),
+                                time,
+                            },
+                        );
+                        touch.frame(state);
+                    }
+                }
+                InputEvent::TouchCancel { .. } => {
+                    if let Some(touch) = state.seat.get_touch() {
+                        touch.cancel(state);
+                    }
+                }
                 _ => {}
             }
         }
@@ -3007,19 +3261,22 @@ fn main() -> anyhow::Result<()> {
     // Phase 3基盤: ローカルHTTPブリッジ (Web UI実画面表示用。失敗時は無効)
     bridge::start();
 
+    // XWayland起動 (X11クライアント対応)。バイナリが無ければ自動的に無効。
+    xwayland::init(&mut state);
+
     // セッション復元 (オプトイン)。保存済みフラグをルールとして先に適用し、
     // アプリを保存順に再起動する。JS設定のルールは後段で上書きできる。
     if let Some(session) = session::load() {
         state.wm.set_workspace(session.active_workspace);
         state.session_rules = session.rules();
-        let commands = session.commands();
+        let launches = session.launches();
         tracing::info!(
-            "session: restoring workspace {} with {} command(s)",
+            "session: restoring workspace {} with {} launch(es)",
             session.active_workspace,
-            commands.len()
+            launches.len()
         );
-        for cmd in commands {
-            spawn_client(&state, &cmd);
+        for argv in launches {
+            spawn_argv(&state, &argv);
         }
         state.layout_dirty = true;
     }
@@ -3046,6 +3303,8 @@ fn main() -> anyhow::Result<()> {
     // /api/state・/api/config 用スナップショットの生成は変更時+最大250ms間隔に間引く。
     let mut last_snapshot_at = std::time::Instant::now() - Duration::from_secs(1);
     let mut last_snapshot_seq = state.applied_seq;
+    // セッションのクラッシュ耐性のためのデバウンス自動保存。
+    let mut last_session_save = std::time::Instant::now();
 
     while state.running.load(Ordering::SeqCst) {
         winit_events.dispatch_new_events(|event| match event {
@@ -3138,6 +3397,7 @@ fn main() -> anyhow::Result<()> {
                             restore_wm_visible(&mut state);
                             state.layout_dirty = true;
                             state.redraw_dirty = true;
+                            state.session_dirty = true;
                         }
                         Err(e) => tracing::warn!("wm: invalid window flags: {e}"),
                     },
@@ -3147,6 +3407,7 @@ fn main() -> anyhow::Result<()> {
                         restore_wm_visible(&mut state);
                         state.layout_dirty = true;
                         state.redraw_dirty = true;
+                        state.session_dirty = true;
                     }
                     js::JsRequest::SyntheticInput(json) => state.pending_inputs.push_back(json),
                     js::JsRequest::ResetAppliedState => reset_applied_state(&mut state),
@@ -3336,6 +3597,12 @@ fn main() -> anyhow::Result<()> {
         last_commits_seen = state.stats.commits;
         last_pointer_seen = state.pointer_pos;
         last_windows_seen = windows_now;
+        // 窓の増減・フラグ変更をデバウンスして保存する (クラッシュ耐性)。
+        if state.session_dirty && last_session_save.elapsed() >= Duration::from_secs(1) {
+            session::save(&state);
+            state.session_dirty = false;
+            last_session_save = std::time::Instant::now();
+        }
         // 待機は次回ループ先頭のdispatchタイムアウトが担う (P0-5)
     }
 

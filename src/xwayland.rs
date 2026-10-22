@@ -1,0 +1,386 @@
+//! XWayland統合 (X11クライアント対応)。
+//!
+//! `Xwayland` を起動し、Smithay の `X11Wm` をX11ウィンドウマネージャとして
+//! 接続する。X11窓は `Window::new_x11_window` として Wayland 窓と同じ
+//! `Space` に載せ、ID・フォーカス・レイアウトを共通化する。
+//!
+//! `NEXUS_NO_XWAYLAND=1` または `Xwayland` がPATHに無い場合は無効化される。
+
+use std::{io::Read, path::PathBuf, process::Stdio};
+
+use smithay::{
+    utils::{Logical, Rectangle},
+    wayland::selection::SelectionTarget,
+    xwayland::{
+        xwm::{Reorder, ResizeEdge, X11Surface, XwmId},
+        X11Wm, XWayland, XWaylandEvent, XwmHandler,
+    },
+};
+use tracing::{error, info, warn};
+
+use super::*;
+
+/// 実行中XWaylandの情報。子プロセスへ DISPLAY/XAUTHORITY を渡すために保持する。
+pub(crate) struct XWaylandInfo {
+    pub(crate) display: u32,
+    pub(crate) xauthority: Option<PathBuf>,
+}
+
+impl XWaylandInfo {
+    pub(crate) fn display_string(&self) -> String {
+        format!(":{}", self.display)
+    }
+}
+
+/// XWaylandを起動するか (バイナリ有無と環境変数で判定)。
+pub(crate) fn enabled() -> bool {
+    if std::env::var("NEXUS_NO_XWAYLAND")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    binary_on_path("Xwayland")
+}
+
+fn binary_on_path(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths).any(|p| {
+                let cand = p.join(name);
+                cand.is_file()
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// 未使用のX11ディスプレイ番号を探す。
+fn pick_display() -> u32 {
+    for n in 1..64u32 {
+        let lock = PathBuf::from(format!("/tmp/.X{n}-lock"));
+        let sock = PathBuf::from(format!("/tmp/.X11-unix/X{n}"));
+        if !lock.exists() && !sock.exists() {
+            return n;
+        }
+    }
+    0
+}
+
+/// MIT-MAGIC-COOKIE-1 の16バイトを /dev/urandom から生成してhexで返す。
+fn random_cookie_hex() -> std::io::Result<String> {
+    let mut buf = [0u8; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut buf)?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// `xauth` で XAUTHORITY ファイルを作る。xauthが無ければNone。
+fn write_xauth(display: u32, cookie: &str) -> Option<PathBuf> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let path = dir.join(format!("nexus-xauth-{}", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let status = std::process::Command::new("xauth")
+        .arg("-f")
+        .arg(&path)
+        .arg("add")
+        .arg(format!(":{}", display))
+        .arg("MIT-MAGIC-COOKIE-1")
+        .arg(cookie)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    match status {
+        Ok(s) if s.success() => Some(path),
+        _ => {
+            warn!("xwayland: xauth unavailable; X11 clients may fail to authenticate");
+            let _ = std::fs::remove_file(&path);
+            None
+        }
+    }
+}
+
+/// XWaylandを起動し、calloopへ登録する。失敗しても合成は継続する。
+pub(crate) fn init(state: &mut NexusState) {
+    if !enabled() {
+        info!("xwayland: disabled (set NEXUS_NO_XWAYLAND=1 to silence)");
+        return;
+    }
+    let display_num = pick_display();
+    if display_num == 0 {
+        warn!("xwayland: no free display number found");
+        return;
+    }
+    let cookie = match random_cookie_hex() {
+        Ok(c) => c,
+        Err(e) => {
+            warn!("xwayland: cookie generation failed: {e}");
+            return;
+        }
+    };
+    let xauthority = write_xauth(display_num, &cookie);
+    let mut envs: Vec<(String, String)> = Vec::new();
+    if let Some(auth) = xauthority.as_ref() {
+        envs.push(("XAUTHORITY".into(), auth.display().to_string()));
+    }
+    let dh = state.display_handle.clone();
+    let handle = state.loop_handle.clone();
+    let (xwayland, client) = match XWayland::spawn(
+        &dh,
+        Some(display_num),
+        envs,
+        true,
+        Stdio::null(),
+        Stdio::null(),
+        |_| {},
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            warn!("xwayland: spawn failed: {e}");
+            return;
+        }
+    };
+    info!("xwayland: spawned on DISPLAY=:{}", display_num);
+    state.xwayland = Some(XWaylandInfo {
+        display: display_num,
+        xauthority,
+    });
+    let ret = handle.insert_source(
+        xwayland,
+        move |event, _, data: &mut NexusState| match event {
+            XWaylandEvent::Ready {
+                x11_socket,
+                display_number,
+            } => match X11Wm::start_wm(data.loop_handle.clone(), x11_socket, client.clone()) {
+                Ok(wm) => {
+                    data.protocols.xwm = Some(wm);
+                    info!("xwayland: X11 window manager ready (display :{display_number})");
+                }
+                Err(e) => error!("xwayland: failed to start X11 WM: {e}"),
+            },
+            XWaylandEvent::Error => error!("xwayland: server exited during startup"),
+        },
+    );
+    if let Err(e) = ret {
+        error!("xwayland: failed to register event source: {e}");
+    }
+}
+
+/// X11 surface を Space に載せる。既に載っていれば登録だけ再試行する。
+impl NexusState {
+    pub(crate) fn x11_map(&mut self, x11: &X11Surface) {
+        if let Some((win, _)) = self.x11_find_window(x11.window_id()) {
+            self.register_x11_window(&win, x11);
+            return;
+        }
+        let win = Window::new_x11_window(x11.clone());
+        let loc = x11.geometry().loc;
+        self.space.map_element(win.clone(), loc, false);
+        self.register_x11_window(&win, x11);
+        self.layout_dirty = true;
+        self.redraw_dirty = true;
+        info!("xwayland: mapped xid={}", x11.window_id());
+    }
+
+    /// wl_surface が関連付いた X11 窓を台帳へ登録する。
+    pub(crate) fn x11_associate(&mut self, x11: &X11Surface) {
+        let win = self
+            .space
+            .elements()
+            .find(|w| {
+                w.x11_surface()
+                    .map(|x| x.window_id() == x11.window_id())
+                    .unwrap_or(false)
+            })
+            .cloned();
+        if let Some(win) = win {
+            self.register_x11_window(&win, x11);
+        }
+    }
+
+    /// override-redirect 窓を Space に載せる (管理はしない)。
+    pub(crate) fn x11_map_unmanaged(&mut self, x11: &X11Surface) {
+        if self.space.elements().any(|w| {
+            w.x11_surface()
+                .map(|x| x.window_id() == x11.window_id())
+                .unwrap_or(false)
+        }) {
+            return;
+        }
+        let win = Window::new_x11_window(x11.clone());
+        let loc = x11.geometry().loc;
+        self.space.map_element(win, loc, false);
+        self.redraw_dirty = true;
+    }
+
+    fn x11_set_minimized(&mut self, x11_id: u32, minimized: bool) {
+        let Some((_, surface)) = self.x11_find_window(x11_id) else {
+            return;
+        };
+        let Some(id) = self.windows.window_ids.get(&surface).copied() else {
+            return;
+        };
+        let json = format!(r#"{{"id":{id},"minimized":{minimized}}}"#);
+        if let Err(e) = self.wm.patch(&json) {
+            warn!("xwayland: minimize patch failed: {e}");
+            return;
+        }
+        restore_wm_visible(self);
+        self.layout_dirty = true;
+        self.redraw_dirty = true;
+        self.session_dirty = true;
+    }
+}
+
+impl XwmHandler for NexusState {
+    fn xwm_state(&mut self, _xwm: XwmId) -> &mut X11Wm {
+        self.protocols
+            .xwm
+            .as_mut()
+            .expect("XwmHandler called without X11Wm")
+    }
+
+    fn new_window(&mut self, _xwm: XwmId, _window: X11Surface) {}
+
+    fn new_override_redirect_window(&mut self, _xwm: XwmId, _window: X11Surface) {}
+
+    fn map_window_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        if window.is_override_redirect() {
+            let _ = window.set_mapped(true);
+            self.x11_map_unmanaged(&window);
+            return;
+        }
+        if let Err(e) = window.set_mapped(true) {
+            warn!("xwayland: set_mapped failed: {e:?}");
+            return;
+        }
+        self.x11_map(&window);
+    }
+
+    fn mapped_override_redirect_window(&mut self, _xwm: XwmId, window: X11Surface) {
+        self.x11_map_unmanaged(&window);
+    }
+
+    fn unmapped_window(&mut self, _xwm: XwmId, window: X11Surface) {
+        self.unregister_x11_window(window.window_id());
+    }
+
+    fn destroyed_window(&mut self, _xwm: XwmId, window: X11Surface) {
+        self.unregister_x11_window(window.window_id());
+    }
+
+    fn configure_request(
+        &mut self,
+        _xwm: XwmId,
+        window: X11Surface,
+        x: Option<i32>,
+        y: Option<i32>,
+        w: Option<u32>,
+        h: Option<u32>,
+        _reorder: Option<Reorder>,
+    ) {
+        let geom = window.geometry();
+        let rect = Rectangle::new(
+            Point::from((x.unwrap_or(geom.loc.x), y.unwrap_or(geom.loc.y))),
+            Size::from((
+                w.map(|v| v as i32).unwrap_or(geom.size.w),
+                h.map(|v| v as i32).unwrap_or(geom.size.h),
+            )),
+        );
+        if let Err(e) = window.configure(Some(rect)) {
+            warn!("xwayland: configure_request failed: {e:?}");
+        }
+    }
+
+    fn configure_notify(
+        &mut self,
+        _xwm: XwmId,
+        window: X11Surface,
+        geometry: Rectangle<i32, Logical>,
+        _above: Option<u32>,
+    ) {
+        // override-redirect は自分で位置を決めるため追従する。
+        if window.is_override_redirect() {
+            let found = self
+                .space
+                .elements()
+                .find(|w| {
+                    w.x11_surface()
+                        .map(|x| x.window_id() == window.window_id())
+                        .unwrap_or(false)
+                })
+                .cloned();
+            if let Some(w) = found {
+                self.space.map_element(w, geometry.loc, false);
+                self.redraw_dirty = true;
+            }
+        }
+    }
+
+    fn resize_request(
+        &mut self,
+        _xwm: XwmId,
+        _window: X11Surface,
+        _button: u32,
+        _resize_edge: ResizeEdge,
+    ) {
+    }
+
+    fn move_request(&mut self, _xwm: XwmId, _window: X11Surface, _button: u32) {}
+
+    fn maximize_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        let _ = window.set_maximized(true);
+        self.layout_dirty = true;
+        self.redraw_dirty = true;
+    }
+
+    fn unmaximize_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        let _ = window.set_maximized(false);
+        self.layout_dirty = true;
+        self.redraw_dirty = true;
+    }
+
+    fn fullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        let _ = window.set_fullscreen(true);
+        self.layout_dirty = true;
+        self.redraw_dirty = true;
+    }
+
+    fn unfullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        let _ = window.set_fullscreen(false);
+        self.layout_dirty = true;
+        self.redraw_dirty = true;
+    }
+
+    fn minimize_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        self.x11_set_minimized(window.window_id(), true);
+    }
+
+    fn unminimize_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        self.x11_set_minimized(window.window_id(), false);
+    }
+
+    fn allow_selection_access(&mut self, _xwm: XwmId, _selection: SelectionTarget) -> bool {
+        // Wayland側クリップボードとのブリッジは未実装 (X11内で完結させる)。
+        false
+    }
+
+    fn disconnected(&mut self, _xwm: XwmId) {
+        warn!("xwayland: WM disconnected");
+        self.protocols.xwm = None;
+    }
+}
+
+impl XWaylandShellHandler for NexusState {
+    fn xwayland_shell_state(
+        &mut self,
+    ) -> &mut smithay::wayland::xwayland_shell::XWaylandShellState {
+        &mut self.protocols.xwayland_shell_state
+    }
+
+    fn surface_associated(&mut self, _xwm: XwmId, _wl_surface: WlSurface, surface: X11Surface) {
+        self.x11_associate(&surface);
+    }
+}
+
+delegate_xwayland_shell!(NexusState);

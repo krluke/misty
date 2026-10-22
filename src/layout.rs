@@ -2,6 +2,7 @@
 //! main.rs から分離した純粋な移動 (挙動は不変)。
 
 use super::*;
+use crate::windows::{window_title_appid, window_toplevel_states, window_wl_surface};
 
 /// 指定ウィンドウだけをActivatedにし、他をDeactivatedにして最前面化する。
 /// 変化があったウィンドウにはconfigureを送り直す。
@@ -25,7 +26,7 @@ pub(crate) fn raise_always_on_top(state: &mut NexusState) {
         .elements()
         .cloned()
         .filter_map(|w| {
-            let surface = w.toplevel()?.wl_surface().clone();
+            let surface = window_wl_surface(&w)?;
             let id = *state.windows.window_ids.get(&surface)?;
             state.wm.get(id).always_on_top.then_some((id, w))
         })
@@ -64,7 +65,7 @@ pub(crate) fn toplevel_states(tl: &ToplevelSurface) -> (bool, bool) {
     )
 }
 
-/// 窓の所属出力名。関連付けが無い場合は主出力名 (単一出力想定)。
+/// 窓の所属出力名。関連付けが無い場合はフォーカス出力名へフォールバックする。
 fn output_name_for(state: &NexusState, win: &Window) -> String {
     state
         .space
@@ -85,18 +86,14 @@ pub(crate) fn window_by_id(state: &NexusState, id: u32) -> Option<(Window, WlSur
     let win = state
         .space
         .elements()
-        .find(|w| {
-            w.toplevel()
-                .map(|t| t.wl_surface() == &surface)
-                .unwrap_or(false)
-        })
+        .find(|w| window_wl_surface(w).as_ref() == Some(&surface))
         .cloned()?;
     Some((win, surface))
 }
 
-/// 単一出力前提のアクティブ出力取得。マルチモニタ対応時はここを拡張する。
+/// 操作対象 (フォーカス) の出力取得。ポインタ直下 > アクティブ窓 > 先頭。
 pub(crate) fn active_output(state: &NexusState) -> Option<Output> {
-    state.space.outputs().next().cloned()
+    crate::outputs::focused(state)
 }
 
 /// 利用可能領域をプリセットに従って分割する (x,y,w,h の順)。
@@ -171,126 +168,138 @@ fn preset_rects(
     out
 }
 
+/// ウィンドウを配置する出力を決める。
+/// 所属出力 (複数ならフォーカス出力優先) > フォーカス出力 > 先頭出力。
+fn window_output<'a>(
+    state: &NexusState,
+    win: &Window,
+    outputs: &'a [Output],
+) -> Option<&'a Output> {
+    let owners = state.space.outputs_for_element(win);
+    let focus = active_output(state);
+    if let Some(focus) = focus.as_ref() {
+        if owners.iter().any(|o| o == focus) {
+            return outputs.iter().find(|o| *o == focus);
+        }
+    }
+    owners
+        .iter()
+        .find_map(|o| outputs.iter().find(|candidate| *candidate == o))
+        .or_else(|| {
+            focus
+                .as_ref()
+                .and_then(|f| outputs.iter().find(|o| *o == f))
+        })
+        .or_else(|| outputs.first())
+}
+
+fn placement(id: u32, output: &str, x: i32, y: i32, w: i32, h: i32) -> js::Placement {
+    js::Placement {
+        id,
+        x,
+        y,
+        w,
+        h,
+        hidden: false,
+        z: None,
+        output: Some(output.to_string()),
+        buf_w: None,
+        buf_h: None,
+        min_w: None,
+        min_h: None,
+        max_w: None,
+        max_h: None,
+    }
+}
+
 /// 内蔵グリッド配置を計算する (JS未定義時のフォールバック)。
-/// 位置・サイズの決定のみ行い、適用は apply_placements が行う。
+/// 出力ごとに独立して配置する (マルチモニタ対応)。
 fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
     let gap = state.layout_policy.gap.max(0);
     let margin = state.layout_policy.margin.max(0);
-    let Some(output) = active_output(state) else {
+    let outputs: Vec<Output> = state.space.outputs().cloned().collect();
+    if outputs.is_empty() {
         return vec![];
-    };
-    let Some(mode) = output.current_mode() else {
-        return vec![];
-    };
-    let (ow, oh) = (mode.size.w, mode.size.h);
-    // パネル等の排他ゾーンを除いた利用可能領域を通常窓の基準にする。
-    let usable = layer_shell::usable_area(&output);
-    let (ux, uy) = (usable.loc.x, usable.loc.y);
-    let (uw, uh) = (usable.size.w, usable.size.h);
+    }
+    // 可視窓をID昇順で出力へ割り当てる。
+    let mut ids: Vec<u32> = state
+        .windows
+        .window_ids
+        .values()
+        .copied()
+        .filter(|id| !state.windows.hidden_windows.contains_key(id))
+        .collect();
+    ids.sort_unstable();
+    let mut per_output: HashMap<String, Vec<u32>> = HashMap::new();
+    for id in ids {
+        let Some((win, _)) = window_by_id(state, id) else {
+            continue;
+        };
+        let Some(output) = window_output(state, &win, &outputs) else {
+            continue;
+        };
+        per_output.entry(output.name()).or_default().push(id);
+    }
     let mut out = Vec::new();
-    // フルスクリーン窓は出力全体を専有する
-    let mut ids: Vec<u32> = {
-        let mut ids: Vec<u32> = state
-            .windows
-            .window_ids
-            .values()
-            .copied()
-            .filter(|id| !state.windows.hidden_windows.contains_key(id))
-            .collect();
-        ids.sort_unstable();
-        ids
-    };
-    // フルスクリーン窓を先に確定し、残りをグリッド配置する
-    let mut tiled = Vec::new();
-    for id in ids.drain(..) {
-        let full = window_by_id(state, id)
-            .map(|(w, _)| w.toplevel().map(|t| toplevel_states(t).1).unwrap_or(false))
-            .unwrap_or(false);
-        if full {
-            out.push(js::Placement {
-                id,
-                x: 0,
-                y: 0,
-                w: ow,
-                h: oh,
-                hidden: false,
-                z: None,
-                output: None,
-                buf_w: None,
-                buf_h: None,
-                min_w: None,
-                min_h: None,
-                max_w: None,
-                max_h: None,
-            });
-        } else {
-            tiled.push(id);
+    for output in &outputs {
+        let Some(mode) = output.current_mode() else {
+            continue;
+        };
+        let (ow, oh) = (mode.size.w, mode.size.h);
+        // パネル等の排他ゾーンを除いた利用可能領域を通常窓の基準にする。
+        let usable = layer_shell::usable_area(output);
+        let (ux, uy) = (usable.loc.x, usable.loc.y);
+        let (uw, uh) = (usable.size.w, usable.size.h);
+        let name = output.name();
+        let Some(ids) = per_output.remove(&name) else {
+            continue;
+        };
+        // フルスクリーン窓は出力全体を専有する
+        let mut tiled = Vec::new();
+        for id in ids {
+            let full = window_by_id(state, id)
+                .map(|(w, _)| window_toplevel_states(&w).1)
+                .unwrap_or(false);
+            if full {
+                out.push(placement(id, &name, 0, 0, ow, oh));
+            } else {
+                tiled.push(id);
+            }
         }
-    }
-    let n = tiled.len();
-    if n == 0 {
-        return out;
-    }
-    // 最大化窓は余白のみ残して出力大に、残りはグリッドに
-    let mut grid_ids = Vec::new();
-    for id in tiled {
-        let (max, _) = window_by_id(state, id)
-            .map(|(w, _)| w.toplevel().map(toplevel_states).unwrap_or((false, false)))
-            .unwrap_or((false, false));
-        if max {
-            out.push(js::Placement {
-                id,
-                x: ux + margin,
-                y: uy + margin,
-                w: (uw - margin * 2).max(100),
-                h: (uh - margin * 2).max(100),
-                hidden: false,
-                z: None,
-                output: None,
-                buf_w: None,
-                buf_h: None,
-                min_w: None,
-                min_h: None,
-                max_w: None,
-                max_h: None,
-            });
-        } else {
-            grid_ids.push(id);
+        // 最大化窓は余白のみ残して出力大に、残りはグリッドに
+        let mut grid_ids = Vec::new();
+        for id in tiled {
+            let (max, _) = window_by_id(state, id)
+                .map(|(w, _)| window_toplevel_states(&w))
+                .unwrap_or((false, false));
+            if max {
+                out.push(placement(
+                    id,
+                    &name,
+                    ux + margin,
+                    uy + margin,
+                    (uw - margin * 2).max(100),
+                    (uh - margin * 2).max(100),
+                ));
+            } else {
+                grid_ids.push(id);
+            }
         }
+        let rects = preset_rects(
+            grid_ids.len(),
+            state.layout_policy.preset,
+            (ux, uy),
+            (uw, uh),
+            gap,
+            margin,
+        );
+        out.extend(
+            grid_ids
+                .into_iter()
+                .zip(rects)
+                .map(|(id, (x, y, w, h))| placement(id, &name, x, y, w, h)),
+        );
     }
-    let n = grid_ids.len();
-    if n == 0 {
-        return out;
-    }
-    let rects = preset_rects(
-        n,
-        state.layout_policy.preset,
-        (ux, uy),
-        (uw, uh),
-        gap,
-        margin,
-    );
-    out.extend(
-        grid_ids
-            .into_iter()
-            .zip(rects)
-            .map(|(id, (x, y, w, h))| js::Placement {
-                id,
-                x,
-                y,
-                w,
-                h,
-                hidden: false,
-                z: None,
-                output: None,
-                buf_w: None,
-                buf_h: None,
-                min_w: None,
-                min_h: None,
-                max_w: None,
-                max_h: None,
-            }),
-    );
     out
 }
 
@@ -298,17 +307,13 @@ fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
 /// 可視窓 + 除外中(hidden)窓を含み、closing中は含まない。
 /// toplevel状態の変化があれば`window-updated`も配送する。
 fn refresh_snapshot(state: &mut NexusState) {
-    let active_surface = state
-        .active_window
-        .as_ref()
-        .and_then(|w| w.toplevel().map(|t| t.wl_surface().clone()));
+    let active_surface = state.active_window.as_ref().and_then(window_wl_surface);
     let mut geoms: Vec<js::WindowGeom> = state
         .space
         .elements()
         .cloned()
         .filter_map(|w| {
-            let tl = w.toplevel()?;
-            let surface = tl.wl_surface().clone();
+            let surface = window_wl_surface(&w)?;
             let id = *state.windows.window_ids.get(&surface)?;
             let loc = state.space.element_location(&w)?;
             // スナップショットは表示サイズ (canvasとは別。ズーム時は縮小表示値)
@@ -319,14 +324,14 @@ fn refresh_snapshot(state: &mut NexusState) {
                 .copied()
                 .or_else(|| state.windows.window_sizes.get(&surface).copied())
                 .unwrap_or((0, 0));
-            let (title, app_id) = NexusState::surface_title_appid(&surface);
+            let (title, app_id) = window_title_appid(&w);
             let (pid, cmd) = state
                 .windows
                 .window_procs
                 .get(&surface)
                 .cloned()
                 .unwrap_or((0, String::new()));
-            let (maximized, fullscreen) = toplevel_states(tl);
+            let (maximized, fullscreen) = window_toplevel_states(&w);
             let output = output_name_for(state, &w);
             let flags = state.wm.get(id);
             Some(js::WindowGeom {
@@ -359,8 +364,9 @@ fn refresh_snapshot(state: &mut NexusState) {
         let Some((win, hx, hy)) = state.windows.hidden_windows.get(&id).cloned() else {
             continue;
         };
-        let Some(tl) = win.toplevel() else { continue };
-        let surface = tl.wl_surface().clone();
+        let Some(surface) = window_wl_surface(&win) else {
+            continue;
+        };
         let (gw, gh) = state
             .windows
             .window_display
@@ -368,14 +374,14 @@ fn refresh_snapshot(state: &mut NexusState) {
             .copied()
             .or_else(|| state.windows.window_sizes.get(&surface).copied())
             .unwrap_or((0, 0));
-        let (title, app_id) = NexusState::surface_title_appid(&surface);
+        let (title, app_id) = window_title_appid(&win);
         let (pid, cmd) = state
             .windows
             .window_procs
             .get(&surface)
             .cloned()
             .unwrap_or((0, String::new()));
-        let (maximized, fullscreen) = toplevel_states(tl);
+        let (maximized, fullscreen) = window_toplevel_states(&win);
         let flags = state.wm.get(id);
         geoms.push(js::WindowGeom {
             id,
@@ -454,7 +460,7 @@ pub(crate) fn restore_wm_visible(state: &mut NexusState) {
         let Some((win, x, y)) = state.windows.hidden_windows.remove(&id) else {
             continue;
         };
-        if win.toplevel().is_none() {
+        if window_wl_surface(&win).is_none() {
             continue;
         }
         state
@@ -518,7 +524,7 @@ fn apply_placements(
             Some(found) => found,
             None => match state.windows.hidden_windows.remove(&p.id) {
                 Some((w, hx, hy)) => {
-                    let s = w.toplevel().map(|t| t.wl_surface().clone());
+                    let s = window_wl_surface(&w);
                     match s {
                         Some(s) => {
                             state.space.map_element(
@@ -618,7 +624,7 @@ fn apply_placements(
         } else {
             "move"
         };
-        let (title, app_id) = NexusState::surface_title_appid(&surface);
+        let (title, app_id) = window_title_appid(&win);
         let win_json = serde_json::json!({
             "id": p.id, "x": x, "y": y, "w": dw, "h": dh,
             "title": title, "appId": app_id,
@@ -661,6 +667,11 @@ fn apply_placements(
                     s.size = Some(buf.into());
                 });
                 tl.send_configure();
+            } else if let Some(x11) = win.x11_surface() {
+                let rect = Rectangle::new(Point::from((x, y)), Size::from((buf.0, buf.1)));
+                if let Err(e) = x11.configure(rect) {
+                    tracing::warn!("layout: x11 configure id={} failed: {e:?}", p.id);
+                }
             }
             state.windows.window_sizes.insert(surface.clone(), buf);
         }
@@ -752,17 +763,13 @@ pub(crate) fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
     }
     // JSへの入力: [{id,x,y,w,h,active,title,appId,maximized,fullscreen,output}] と
     // {w,h} と [{name,x,y,w,h}]。旧設定と互換のため付加は追加のみとする。
-    let active_surface = state
-        .active_window
-        .as_ref()
-        .and_then(|w| w.toplevel().map(|t| t.wl_surface().clone()));
+    let active_surface = state.active_window.as_ref().and_then(window_wl_surface);
     let mut entries: Vec<(u32, serde_json::Value)> = state
         .space
         .elements()
         .cloned()
         .filter_map(|w| {
-            let tl = w.toplevel()?;
-            let surface = tl.wl_surface().clone();
+            let surface = window_wl_surface(&w)?;
             let id = *state.windows.window_ids.get(&surface)?;
             let loc = state.space.element_location(&w)?;
             let (gw, gh) = state
@@ -772,8 +779,8 @@ pub(crate) fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
                 .copied()
                 .or_else(|| state.windows.window_sizes.get(&surface).copied())
                 .unwrap_or((0, 0));
-            let (title, app_id) = NexusState::surface_title_appid(&surface);
-            let (maximized, fullscreen) = toplevel_states(tl);
+            let (title, app_id) = window_title_appid(&w);
+            let (maximized, fullscreen) = window_toplevel_states(&w);
             let output = output_name_for(state, &w);
             let flags = state.wm.get(id);
             Some((
@@ -822,21 +829,17 @@ pub(crate) fn style_step(state: &mut NexusState, js: &mut js::NexusJs) {
         return;
     }
     state.style_dirty = false;
-    let active_surface = state
-        .active_window
-        .as_ref()
-        .and_then(|w| w.toplevel().map(|t| t.wl_surface().clone()));
+    let active_surface = state.active_window.as_ref().and_then(window_wl_surface);
     let mut styles: HashMap<u32, WindowStyle> = HashMap::new();
     for window in state.space.elements().cloned().collect::<Vec<_>>() {
-        let Some(tl) = window.toplevel() else {
+        let Some(surface) = window_wl_surface(&window) else {
             continue;
         };
-        let surface = tl.wl_surface().clone();
         let Some(id) = state.windows.window_ids.get(&surface).copied() else {
             continue;
         };
-        let (title, app_id) = NexusState::surface_title_appid(&surface);
-        let (maximized, fullscreen) = toplevel_states(tl);
+        let (title, app_id) = window_title_appid(&window);
+        let (maximized, fullscreen) = window_toplevel_states(&window);
         let active = active_surface.as_ref() == Some(&surface);
         let win_json = serde_json::json!({
             "id": id,

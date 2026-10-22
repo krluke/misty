@@ -52,7 +52,11 @@ pub(crate) fn resolve_hotkey(
         return state
             .keybinds
             .iter()
-            .find(|kb| kb.code == code && mods_match(&kb.mods, held))
+            .find(|kb| {
+                kb.code == code
+                    && mods_match(&kb.mods, held)
+                    && kb.when.as_ref().map(|w| w.matches(state)).unwrap_or(true)
+            })
             .map(|kb| (kb.action.clone(), kb.repeat));
     }
     // 内蔵既定 (XKBコード = evdev + 8)
@@ -84,10 +88,102 @@ pub(crate) struct KeybindJson {
     /// 長押しrepeat可否 (省略時true)
     #[serde(default = "default_true")]
     repeat: bool,
+    /// 発火条件 (省略時は無条件)
+    #[serde(default)]
+    when: Option<KeybindWhen>,
 }
 
 fn default_true() -> bool {
     true
+}
+
+/// JSキーバインドの発火条件。指定した項目だけをアクティブ窓に対して評価する。
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub(crate) struct KeybindWhen {
+    /// appIdの完全一致
+    #[serde(rename = "appId", default)]
+    app_id: Option<String>,
+    /// titleの部分一致
+    #[serde(default)]
+    title: Option<String>,
+    /// cmd (実行ファイル名) の完全一致
+    #[serde(default)]
+    cmd: Option<String>,
+    /// 表示ワークスペース (窓にWS指定が無ければ現在WS)
+    #[serde(default)]
+    workspace: Option<u32>,
+    #[serde(default)]
+    floating: Option<bool>,
+    #[serde(default)]
+    minimized: Option<bool>,
+    #[serde(default)]
+    fullscreen: Option<bool>,
+    #[serde(default)]
+    maximized: Option<bool>,
+}
+
+impl KeybindWhen {
+    /// アクティブ窓が条件を満たすか。窓が無ければ false。
+    pub(crate) fn matches(&self, state: &NexusState) -> bool {
+        let Some(win) = state.active_window.as_ref() else {
+            return false;
+        };
+        let Some(surface) = crate::windows::window_wl_surface(win) else {
+            return false;
+        };
+        let (title, app_id) = crate::windows::window_title_appid(win);
+        let cmd = state
+            .windows
+            .window_procs
+            .get(&surface)
+            .map(|(_, c)| c.clone())
+            .unwrap_or_default();
+        let id = state.windows.window_ids.get(&surface).copied().unwrap_or(0);
+        let flags = state.wm.get(id);
+        if let Some(app) = &self.app_id {
+            if app != &app_id {
+                return false;
+            }
+        }
+        if let Some(needle) = &self.title {
+            if !title.contains(needle.as_str()) {
+                return false;
+            }
+        }
+        if let Some(c) = &self.cmd {
+            if c != &cmd {
+                return false;
+            }
+        }
+        if let Some(ws) = self.workspace {
+            let actual = flags.workspace.unwrap_or(state.wm.active_workspace);
+            if ws != actual {
+                return false;
+            }
+        }
+        if let Some(f) = self.floating {
+            if f != flags.floating.is_some() {
+                return false;
+            }
+        }
+        if let Some(m) = self.minimized {
+            if m != flags.minimized {
+                return false;
+            }
+        }
+        let (maximized, fullscreen) = crate::windows::window_toplevel_states(win);
+        if let Some(m) = self.maximized {
+            if m != maximized {
+                return false;
+            }
+        }
+        if let Some(f) = self.fullscreen {
+            if f != fullscreen {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 /// JSのキーバインド表をパースする。不正エントリは警告して捨てる。
@@ -152,6 +248,7 @@ pub(crate) fn parse_keybinds(json: &str) -> Vec<Keybind> {
             code: entry.code,
             action,
             repeat: entry.repeat,
+            when: entry.when,
         });
     }
     out
@@ -189,8 +286,8 @@ pub(crate) fn cycle_focus(state: &mut NexusState, dir: i32) {
         .space
         .elements()
         .filter(|&w| {
-            w.toplevel()
-                .map(|t| !state.is_closing(t.wl_surface()))
+            crate::windows::window_wl_surface(w)
+                .map(|s| !state.is_closing(&s))
                 .unwrap_or(false)
         })
         .cloned()
@@ -206,7 +303,7 @@ pub(crate) fn cycle_focus(state: &mut NexusState, dir: i32) {
     let next = ((cur as i32 + dir).rem_euclid(wins.len() as i32)) as usize;
     let win = wins[next].clone();
     activate_window(state, &win);
-    let surf = win.toplevel().map(|t| t.wl_surface().clone());
+    let surf = crate::windows::window_wl_surface(&win);
     set_keyboard_focus(state, surf);
 }
 
@@ -228,4 +325,31 @@ pub(crate) fn publish_keyboard_state(state: &NexusState) {
     })
     .to_string();
     js::set_keyboard_snapshot(json);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_when_conditions() {
+        let v = parse_keybinds(
+            r#"[{"mods":["logo"],"code":28,"action":"emit:t",
+                "when":{"appId":"foot","title":"shell","floating":true,"workspace":2}}]"#,
+        );
+        assert_eq!(v.len(), 1);
+        let w = v[0].when.as_ref().expect("when present");
+        assert_eq!(w.app_id.as_deref(), Some("foot"));
+        assert_eq!(w.title.as_deref(), Some("shell"));
+        assert_eq!(w.floating, Some(true));
+        assert_eq!(w.workspace, Some(2));
+        assert_eq!(w.minimized, None);
+    }
+
+    #[test]
+    fn keybind_without_when_is_absent() {
+        let v = parse_keybinds(r#"[{"mods":["logo"],"code":28,"action":"focus-next"}]"#);
+        assert_eq!(v.len(), 1);
+        assert!(v[0].when.is_none());
+    }
 }

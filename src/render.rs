@@ -323,7 +323,7 @@ pub(crate) fn render(
             let active_surface = state
                 .active_window
                 .as_ref()
-                .and_then(|w| w.toplevel().map(|t| t.wl_surface().clone()));
+                .and_then(crate::windows::window_wl_surface);
             let mut elements: Vec<NexusRenderElement> = Vec::new();
             // Marks塗りテクスチャを用意 (要素化より前に必要。初回フレーム取りこぼし防止)
             for (i, m) in state.marks.iter().enumerate() {
@@ -388,7 +388,7 @@ pub(crate) fn render(
                 let Some(loc) = state.space.element_location(window) else {
                     continue;
                 };
-                let surface_opt = window.toplevel().map(|t| t.wl_surface().clone());
+                let surface_opt = crate::windows::window_wl_surface(window);
                 let wid = surface_opt
                     .as_ref()
                     .and_then(|s| state.windows.window_ids.get(s).copied());
@@ -492,17 +492,8 @@ pub(crate) fn render(
                 }
                 // タイトルバー (窓上部の名前欄。既定OFF。領域確保はしない)
                 if wcfg.titlebar && gw > 0 {
-                    let title = surface_opt
-                        .as_ref()
-                        .map(|s| {
-                            let (t, a) = NexusState::surface_title_appid(s);
-                            if t.is_empty() {
-                                a
-                            } else {
-                                t
-                            }
-                        })
-                        .unwrap_or_default();
+                    let (t, a) = crate::windows::window_title_appid(window);
+                    let title = if t.is_empty() { a } else { t };
                     let key = (gw, title.clone());
                     if !state.tex.title_tex.contains_key(&key) {
                         if state.tex.title_tex.len() > 32 {

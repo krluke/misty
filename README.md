@@ -36,8 +36,9 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | `NEXUS_BRIDGE_TOKEN` | 設定時は状態変更系APIに `X-Nexus-Token` / `Authorization: Bearer` 必須 |
 | `NEXUS_BRIDGE_INSECURE` | `1` で認証を無効化 (テスト専用) |
 | `NEXUS_NO_FULLSCREEN` | `1` で起動時フルスクリーン要求を無効化 |
+| `NEXUS_NO_XWAYLAND` | `1` でXWayland起動を無効化 (既定は `Xwayland` がPATHにあれば有効) |
 | `NEXUS_JS_TEST` | `1` でJS→foot起動の非同期往復テスト |
-| `NEXUS_SESSION_RESTORE` | `1` でセッション復元を有効化 (終了時に保存、次回起動時に再起動) |
+| `NEXUS_SESSION_RESTORE` | `1` でセッション復元を有効化 (起動argv/フラグを自動保存、次回起動時に再実行) |
 | `NEXUS_SESSION_FILE` | セッションJSONの保存先 (既定 `$XDG_STATE_HOME/nexus/session.json`) |
 | `NEXUS_UI_TEST` / `NEXUS_UI_TEST_HTML` | 内蔵HTMLレンダラのPNG出力テスト |
 | `RUST_LOG` | ログレベル (例: `RUST_LOG=warn cargo run`) |
@@ -228,7 +229,7 @@ swapが暗黙同期を提供)。
 |---|---|
 | コア | `wl_compositor` `wl_subcompositor` `wl_shm` `wl_seat` `wl_output` `wl_data_device` `primary-selection` |
 | shell | `xdg_wm_base` (装飾=server-side固定) `xdg_popup` `xdg-activation` `xdg-decoration` `xdg-dialog` `xdg-toplevel-icon` `xdg-system-bell` `xdg-foreign`(無) |
-| 入力 | `wl_pointer/keyboard` `relative-pointer` `pointer-constraints` (locked/confined) `keyboard-shortcuts-inhibit` `pointer-gestures` (グローバル僅か) `tablet`(無) `touch`(無) |
+| 入力 | `wl_pointer/keyboard` `wl_touch` `relative-pointer` `pointer-constraints` (locked/confined) `keyboard-shortcuts-inhibit` `pointer-gestures` (グローバル僅か) `tablet`(無) |
 | IME | `zwp_text_input_manager_v3` `zwp_input_method_manager_v2` (候補ウィンドウ追従) |
 | 表示 | `wlr-layer-shell` `wp-tearing-control-v1` `fractional-scale` `viewporter` `presentation-time` `content-type` `alpha-modifier` `commit-timing` `fifo` `single-pixel-buffer` `cursor-shape` |
 | dmabuf | `zwp_linux_dmabuf_v1` (explicit-sync/feedback は無) |
@@ -236,7 +237,8 @@ swapが暗黙同期を提供)。
 | セッション | `idle-inhibit` `ext-idle-notify-v1` `ext-session-lock-v1` |
 | キャプチャ | `zwlr-screencopy-v1` (wl_shmのみ。grim等) |
 | トップレベル | `ext-foreign-toplevel-list-v1` |
-| 未実装 | `image-copy-capture` `ext-data-control` `xwayland` `drm-lease` `security-context` `color-management` `ext-input-capture` |
+| X11 | `Xwayland` + `xwayland-shell-v1` (X11クライアントを通常窓として統合) |
+| 未実装 | `image-copy-capture` `ext-data-control` `drm-lease` `security-context` `color-management` `ext-input-capture` |
 
 ### 入力・描画・WM
 
@@ -246,7 +248,8 @@ swapが暗黙同期を提供)。
   へのポインタ/キーボードフォーカス。pointer-constraints (locked/confined)、
   キーボードショートカット抑止、セッションロック中の入力隔離。pointer-gestures は
   グローバルのみ (winit は入力元を持たず、DRM/libinput 移行後に発火)。
-  **タッチ/ペンは無し**。
+  **タッチは winit のイベントを座標下の面へ `wl_touch` として転送** (`touch`
+  capability)。ペン/タブレットは無し。
 - **描画**: 変化検出で無変化時は描画スキップ (`/api/stats/frame` で FPS/所要ms/
   キャッシュ数/変化領域推定を観測可)。シャドウ/ディム/角丸/縁/方眼/タイトル/HTML
   オーバーレイ。ウィンドウ内容は commit で更新。**部分再描画・explicit-sync・
@@ -264,7 +267,7 @@ swapが暗黙同期を提供)。
 | 観点 | 評価 | 根拠 |
 |---|---|---|
 | アーキテクチャ | ◎ | JS駆動設定＋HTTPブリッジで挙動を1ファイルに記述できる |
-| プロトコル実装量 | ○ | 35+委譲。IME/layer-shell/pointer-constraints/ショートカット抑止/data-control/session-lock/tearing-control/screencopy 対応。xwayland が欠落 |
+| プロトコル実装量 | ○ | 35+委譲。IME/layer-shell/pointer-constraints/ショートカット抑止/data-control/session-lock/tearing-control/screencopy/XWayland 対応。 |
 | ウィンドウ管理 | ○ | 配置はJS委託＋排他ゾーン反映。フロート (移動/リサイズ)/最小化/常に前面/WS毎表示集合をネイティブ指定可 |
 | 入力 | ○ | 生入力フック・IME・layer-shell・光学ズーム・拘束/抑止/ロック対応。タッチ/ペン/ジェスチャー無し |
 | 描画性能 | △ | 無変化スキップ＋FPS観測＋ポインタ移動時のシーン要素再利用。要素damage・GPUテキスト未対応、pixmapはCPU生成 |
@@ -285,9 +288,9 @@ swapが暗黙同期を提供)。
 | 7 | `wp-tearing-control-v1` | 中 | 完了 |
 | 8 | damage tracking (変化領域推定。部分再描画はDRM後) | 中〜高 | 完了 |
 | 9 | `wlr-screencopy` (画面キャプチャ) | 高 | 完了 |
-| 10 | touch / pointer-gestures | 中 | 一部 (gesturesグローバルのみ。touchはDRM後) |
+| 10 | touch / pointer-gestures | 中 | 一部 (winit touch転送は完了。gesturesはDRM後) |
 | 11 | explicit-sync (linux-dmabuf feedback) | 高 | 未着手 |
-| 12 | `xwayland` | 高 (環境依存) | 未着手 |
+| 12 | `xwayland` | 高 (環境依存) | 完了 (X11窓を通常窓として統合。クリップボード連携は未対応) |
 | 13 | `main.rs` 分割 / `NexusState` サブステート化 | 高 | 完了 |
 | 14 | マルチ出力 / DRMバックエンド実機 | 高 (要crate) | ブロック |
 | 15 | 描画最適化 (シーン要素キャッシュ / 変化時のみ再構築) | 中 | 完了 |
@@ -298,8 +301,8 @@ swapが暗黙同期を提供)。
 | 20 | `close(id)` / spawnオプション / `hiddenBy` / `window-moved` | 低 | 一部 |
 | 21 | ウィンドウルール + モーダルダイアログ自動フロート + セッション復元 | 中 | 完了 |
 | 22 | レイアウト契約v2 (差分パッチ / 制約 / ネイティブプリセット) | 高 | 完了 |
-| 23 | 入力バインド拡張 (任意JSアクション / 条件 / ジェスチャ) | 中 | 未着手 |
-| 24 | 出力ごとの状態へ分割 (マルチ出力/DRMの前提) | 高 | 未着手 |
+| 23 | 入力バインド拡張 (任意JSアクション / 条件 / ジェスチャ) | 中 | 一部 (`when` 条件は完了。ジェスチャはDRM後) |
+| 24 | 出力ごとの状態へ分割 (マルチ出力/DRMの前提) | 高 | 一部 (フォーカス出力・出力別グリッドは完了。DRM実機はブロック) |
 | 25 | frame pacing / GPUテキスト / 部分再描画 | 高 | 未着手 |
 | 26 | テスト分離 (動的ポート/ソケット、分割、並列) | 中 | 完了 |
 | 27 | アクセシビリティ / フラクショナルスケール | 高 | 未着手 |
@@ -330,9 +333,9 @@ Cargoキャッシュ未取得＋`crates.io` 遮断のためビルド不可。ネ
 |---|---|---|
 | P1 開発基盤 | 設定ホットリロード (内容ハッシュ監視)、適用シーケンス (`appliedSeq`)、`/api/state`・`/api/errors`・`/api/eval`・`/api/config`・`/api/config/validate`、`close(id)`、e2eの動的ポート/ソケット | 完了 |
 | P2 WM/レイアウト | 宣言的ウィンドウルール、モーダルダイアログの自動フロート、セッション復元、レイアウト契約v2 (差分・制約・プリセット) | 完了 |
-| P3 出力/表現 | 出力ごとの `layout/overlay/scene` 分割、複数オーバーレイ、パネルAPI、Cargo featureでバックエンド分離 | 未着手 |
-| P4 性能/入力 | refreshベースのframe pacing、GPUテキスト、damage、キーバインドの任意JSアクション/条件/ジェスチャ | 未着手 |
-| P5 バックエンド/品質 | DRM/マルチ出力/xwayland/touch/フラクショナルスケール、`main.rs` 追加分割、architecture/CONTRIBUTING、アクセシビリティ | 未着手/ブロック |
+| P3 出力/表現 | 出力ごとの `layout/overlay/scene` 分割、複数オーバーレイ、パネルAPI、Cargo featureでバックエンド分離 | 一部 (フォーカス出力抽象・出力別グリッド。DRM分離はブロック) |
+| P4 性能/入力 | refreshベースのframe pacing、GPUテキスト、damage、キーバインドの任意JSアクション/条件/ジェスチャ | 一部 (キーバインド `when` 条件。ジェスチャ/frame pacingは未着手) |
+| P5 バックエンド/品質 | DRM/マルチ出力/フラクショナルスケール、`main.rs` 追加分割、architecture/CONTRIBUTING、アクセシビリティ | 一部 (touch転送・argvセッション復元・XWayland統合は完了。DRM/scaleはブロック) |
 
 ### 開発用APIの位置づけ
 
@@ -401,6 +404,11 @@ Cargoキャッシュ未取得＋`crates.io` 遮断のためビルド不可。ネ
 - レイアウト契約v2として `{placements,remove}`、`minW/minH/maxW/maxH`、
   内蔵プリセット (`grid`/`columns`/`rows`/`master`) を追加
   (`src/layout.rs`, `src/config.rs`)。
+- 日常用の強化: フォーカス出力の抽象化と出力別グリッド (`src/outputs.rs`,
+  `src/layout.rs`)、winit touch転送 (`src/main.rs`)、セッションの起動argv保存＋
+  デバウンス自動保存 (`src/session.rs`)、キーバインドの `when` 条件
+  (`src/keybinds.rs`)、capabilities に `touch`/`multi-output`/`output-focus`/
+  `keybind-conditions`/`session-restore` を追加。
 
 **未対応の改善候補**
 
@@ -408,8 +416,11 @@ Cargoキャッシュ未取得＋`crates.io` 遮断のためビルド不可。ネ
   damage tracking を実際の部分再描画に活かす余地。
 - e2e の close テストが先頭ウィンドウ依存、hotreload に固定 sleep が残る
   (`tests/e2e.sh`)。
-- 既知のバックエンドギャップ: dmabuf screencopy / XWayland / マルチ出力 (DRM) /
-  touch / フラクショナルスケール (ロードマップ参照)。
+- XWayland統合: `Xwayland` を起動して `xwayland-shell-v1` でX11 surfaceを対応付け、
+  X11窓を通常窓 (ID/フォーカス/タイル/最小化/ワークスペース/close) として扱う
+  (`src/xwayland.rs`, `src/main.rs`)。X11⇔Waylandのクリップボードブリッジは未対応。
+- 既知のバックエンドギャップ: dmabuf screencopy / DRM実機・実マルチ出力 /
+  フラクショナルスケール (ロードマップ参照)。touch/XWaylandは対応済み。
 
 ## 現時点では不要
 

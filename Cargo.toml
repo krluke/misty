@@ -17,6 +17,8 @@ smithay = { version = "0.7", default-features = false, features = [
   "backend_winit",
   "desktop",
   "wayland_frontend",
+  # XWayland統合 (X11クライアント対応)
+  "xwayland",
   # dmabuf (GPUクライアント対応) のためシステムlibwaylandにリンクする
   "use_system_lib",
 ] }

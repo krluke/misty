@@ -141,7 +141,7 @@ pub struct Placement {
     pub max_h: Option<i32>,
 }
 
-/// JSに公開する出力情報1件 (マルチ出力足場。現状は単一)。
+/// JSに公開する出力情報1件。
 #[derive(Debug, Clone, Serialize)]
 pub struct OutputInfo {
     pub name: String,
@@ -149,6 +149,12 @@ pub struct OutputInfo {
     pub y: i32,
     pub w: i32,
     pub h: i32,
+    /// 現在フォーカスされている出力か (ポインタ直下 > アクティブ窓 > 先頭)。
+    #[serde(default)]
+    pub active: bool,
+    /// 出力のfractional scale (通常1.0)。
+    #[serde(default = "default_scale")]
+    pub scale: f64,
     /// 排他ゾーン (パネル等) を除いた利用可能領域。JSレイアウトの基準。
     #[serde(rename = "usableX", default)]
     pub usable_x: i32,
@@ -158,6 +164,11 @@ pub struct OutputInfo {
     pub usable_w: i32,
     #[serde(rename = "usableH", default)]
     pub usable_h: i32,
+}
+
+#[allow(dead_code)]
+fn default_scale() -> f64 {
+    1.0
 }
 
 /// Rust→JSのイベントとJS→Rustのリクエストを運ぶ共有ブリッジ。
@@ -404,9 +415,20 @@ pub(crate) fn capabilities_json() -> String {
         "data-control",
         "tearing-control",
         "session-lock",
+        // 日常用: タッチ入力・マルチ出力・条件付きキーバインド
+        "touch",
+        "multi-output",
+        "output-focus",
+        "keybind-conditions",
     ];
     if crate::bridge::eval_allowed() {
         caps.push("eval");
+    }
+    if crate::session::enabled() {
+        caps.push("session-restore");
+    }
+    if crate::xwayland::enabled() {
+        caps.push("xwayland");
     }
     json!(caps).to_string()
 }

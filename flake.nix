@@ -50,6 +50,11 @@
             grim          # wlr-screencopy クライアント。e2eのscreencopy検証用
             wayland-utils # wayland-info, wayland-scanner等
 
+            # XWayland (X11クライアント対応) + テスト用X11クライアント
+            xwayland
+            xauth
+            xeyes
+
             # GitHub / CI
             gh
             curl

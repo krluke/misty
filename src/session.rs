@@ -1,11 +1,11 @@
 //! セッション復元 (オプトイン)。
 //!
-//! `NEXUS_SESSION_RESTORE=1` のとき、終了時に窓の appId/フラグを保存し、
+//! `NEXUS_SESSION_RESTORE=1` のとき、窓の appId/フラグ/起動argvを保存し、
 //! 次回起動時にアプリを再起動してルールとしてフラグを再適用する。
 //! 保存先は `NEXUS_SESSION_FILE`、無ければ
 //! `$XDG_STATE_HOME/nexus/session.json` (既定 `~/.local/state/nexus/session.json`)。
 //!
-//! 注意: 再起動は実行ファイル名 (cmd) のみで引数は保存しない。
+//! 窓の増減・メタデータ変化時はデバウンスして自動保存する (`save` 呼び出し)。
 //! 起動順は保存順で、アプリ側の自己保存機構と併用する想定。
 
 use std::path::PathBuf;
@@ -32,6 +32,9 @@ struct SavedWindow {
     title: String,
     #[serde(default)]
     cmd: String,
+    /// 起動argv (`/proc/pid/cmdline`)。空なら `cmd` を分割して使う。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    argv: Vec<String>,
     #[serde(flatten)]
     flags: WindowFlags,
 }
@@ -49,12 +52,23 @@ impl Session {
         out
     }
 
-    /// 再起動するコマンド列 (重複も保存順のまま維持)。
-    pub(crate) fn commands(&self) -> Vec<String> {
+    /// 再起動するargv列 (重複も保存順のまま維持)。
+    /// 旧形式 (`argv` 無し) は `cmd` をシェル風に分割して後方互換する。
+    pub(crate) fn launches(&self) -> Vec<Vec<String>> {
         self.windows
             .iter()
-            .map(|w| w.cmd.trim().to_string())
-            .filter(|c| !c.is_empty())
+            .filter_map(|w| {
+                if !w.argv.is_empty() {
+                    return Some(w.argv.clone());
+                }
+                let cmd = w.cmd.trim();
+                if cmd.is_empty() {
+                    None
+                } else {
+                    Some(crate::js::split_argv(cmd))
+                }
+            })
+            .filter(|argv| !argv.is_empty())
             .collect()
     }
 }
@@ -114,7 +128,9 @@ pub(crate) fn save(state: &NexusState) {
     };
     let mut windows = Vec::new();
     for (surface, id) in &state.windows.window_ids {
-        let (title, app_id) = NexusState::surface_title_appid(surface);
+        let (title, app_id) = crate::layout::window_by_id(state, *id)
+            .map(|(w, _)| crate::windows::window_title_appid(&w))
+            .unwrap_or_else(|| NexusState::surface_title_appid(surface));
         let cmd = state
             .windows
             .window_procs
@@ -124,10 +140,17 @@ pub(crate) fn save(state: &NexusState) {
         if app_id.trim().is_empty() && cmd.trim().is_empty() {
             continue;
         }
+        let argv = state
+            .windows
+            .window_argv
+            .get(surface)
+            .cloned()
+            .unwrap_or_default();
         windows.push(SavedWindow {
             app_id,
             title,
             cmd,
+            argv,
             flags: state.wm.get(*id),
         });
     }
@@ -178,7 +201,8 @@ mod tests {
         }"#;
         let s: Session = serde_json::from_str(json).unwrap();
         assert_eq!(s.active_workspace, 3);
-        assert_eq!(s.commands(), vec!["foot"]);
+        // 旧形式 (argv無し) は cmd をシェル風に分割して後方互換する。
+        assert_eq!(s.launches(), vec![vec!["foot".to_string()]]);
         let rules = s.rules();
         assert_eq!(rules.len(), 1);
 
@@ -205,5 +229,33 @@ mod tests {
         // appId完全一致 (部分一致では当たらない)
         assert!(rules[0].matches("foot", "", ""));
         assert!(!rules[0].matches("footclient", "", ""));
+    }
+
+    #[test]
+    fn argv_roundtrip_and_fallback() {
+        let json = r#"{
+            "windows": [
+                {"appId":"a","cmd":"wezterm","argv":["wezterm","start","--cwd","/tmp"],
+                 "minimized":false,"alwaysOnTop":false,"workspace":null},
+                {"appId":"b","cmd":"foot -e sh",
+                 "minimized":false,"alwaysOnTop":false,"workspace":null}
+            ]
+        }"#;
+        let s: Session = serde_json::from_str(json).unwrap();
+        let launches = s.launches();
+        assert_eq!(
+            launches[0],
+            vec!["wezterm", "start", "--cwd", "/tmp"]
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            launches[1],
+            vec!["foot", "-e", "sh"]
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        );
     }
 }

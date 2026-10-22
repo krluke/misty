@@ -2,6 +2,7 @@
 //! NexusState から分離 (挙動は不変)。
 
 use super::*;
+use smithay::xwayland::X11Wm;
 
 /// 各プロトコルのマネージャ状態。Dropで対応グローバルが消えるため保持する。
 #[allow(dead_code)]
@@ -46,4 +47,8 @@ pub(crate) struct Protocols {
     pub(crate) output_manager_state: OutputManagerState,
     pub(crate) seat_state: SeatState<NexusState>,
     pub(crate) data_device_state: DataDeviceState,
+    /// XWayland shell protocol global (X11 surface と wl_surface の関連付け)。
+    pub(crate) xwayland_shell_state: XWaylandShellState,
+    /// 実行中XWaylandのX11ウィンドウマネージャ (未起動時None)。
+    pub(crate) xwm: Option<X11Wm>,
 }
