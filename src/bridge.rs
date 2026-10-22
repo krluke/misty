@@ -116,7 +116,7 @@ pub fn start() {
 
     // unix socket (同一ユーザのみ。ファイル権限で認証)
     if let Some(path) = unix_socket_path() {
-        match UnixListener::bind(&path) {
+        match bind_unix_listener(&path) {
             Ok(listener) => {
                 {
                     use std::os::unix::fs::PermissionsExt;
@@ -181,20 +181,36 @@ pub fn start() {
 fn unix_socket_path() -> Option<std::path::PathBuf> {
     if let Ok(p) = std::env::var("NEXUS_BRIDGE_SOCK") {
         if !p.is_empty() {
-            let path = std::path::PathBuf::from(p);
-            // 明示指定でも前回の残骸を除去してからbindする
-            let _ = std::fs::remove_file(&path);
-            return Some(path);
+            return Some(std::path::PathBuf::from(p));
         }
     }
     let dir = std::env::var("XDG_RUNTIME_DIR").ok()?;
     if dir.is_empty() {
         return None;
     }
-    let path = std::path::Path::new(&dir).join("nexus-bridge.sock");
-    // 古いソケットを除去
-    let _ = std::fs::remove_file(&path);
-    Some(path)
+    Some(std::path::Path::new(&dir).join("nexus-bridge.sock"))
+}
+
+/// staleなunix socketのみ除去してbindする。稼働中インスタンスのsocketや
+/// 通常ファイルは壊さない (通常ファイルはbind失敗として報告する)。
+fn bind_unix_listener(path: &std::path::Path) -> std::io::Result<UnixListener> {
+    match UnixListener::bind(path) {
+        Ok(listener) => Ok(listener),
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            use std::os::unix::fs::FileTypeExt;
+            let stale = std::fs::symlink_metadata(path)
+                .map(|m| m.file_type().is_socket())
+                .unwrap_or(false)
+                && UnixStream::connect(path).is_err();
+            if stale {
+                std::fs::remove_file(path)?;
+                UnixListener::bind(path)
+            } else {
+                Err(e)
+            }
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// トークンを解決する。優先順:

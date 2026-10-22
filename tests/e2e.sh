@@ -145,8 +145,8 @@ if [ "$after" -gt "$before" ] 2>/dev/null; then pass "appliedSeq advances after 
 post -d '{"index":0}' "$BASE/api/workspace" >/dev/null 2>&1
 v=$(post -d '{"configure":{"layout":{"gap":11}}}' "$BASE/api/config/validate" 2>/dev/null)
 if echo "$v" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("ok") is True else 1)' 2>/dev/null; then pass "api/config/validate valid"; else fail "api/config/validate valid ($v)"; fi
-v=$(post -d '{"configure":{"grid":{"show":"yes"}},"typo":1}' "$BASE/api/config/validate" 2>/dev/null)
-if echo "$v" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("ok") is False and len(d.get("errors",[])) >= 2 else 1)' 2>/dev/null; then pass "api/config/validate reports errors"; else fail "api/config/validate errors ($v)"; fi
+v=$(post -d '{"configure":{"grid":{"show":"yes","shw":1}},"typo":1}' "$BASE/api/config/validate" 2>/dev/null)
+if echo "$v" | python3 -c 'import json,sys; d=json.load(sys.stdin); errs=d.get("errors",[]); sys.exit(0 if d.get("ok") is False and len(errs) >= 3 and any("configure.grid.shw" in e for e in errs) else 1)' 2>/dev/null; then pass "api/config/validate reports errors (incl. nested)"; else fail "api/config/validate errors ($v)"; fi
 e=$(post -d '{"code":"({sum: 1+2, ok: true})"}' "$BASE/api/eval" 2>/dev/null)
 if echo "$e" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("ok") is True and d.get("result",{}).get("sum") == 3 else 1)' 2>/dev/null; then pass "api/eval result"; else fail "api/eval result ($e)"; fi
 code=$(post -o /dev/null -w '%{http_code}' -d '{"code":"throw new Error(\"boom\")"}' "$BASE/api/eval" 2>/dev/null)
@@ -1279,6 +1279,7 @@ for _ in $(seq 1 40); do
     sleep 0.1
 done
 if grep -aq '\[hotreload\] v1' "$LOG"; then pass "hotreload: initial config"; else fail "hotreload: initial config"; fi
+seq_before=$(curl -sf --max-time 2 "$BASE/api/state" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("appliedSeq",-1))' 2>/dev/null)
 sleep 0.6
 printf 'Nexus.configure({grid:{show:true,stepX:48,stepY:48}});\nconsole.log("[hotreload] v2");\n' > "$HOT_CONFIG"
 reloaded=0
@@ -1294,6 +1295,13 @@ for _ in $(seq 1 40); do
     sleep 0.1
 done
 if [ "$step" = "48" ]; then pass "hotreload: applied (stepX=48)"; else fail "hotreload: applied (stepX=$step)"; fi
+seq_after="$seq_before"
+for _ in $(seq 1 40); do
+    seq_after=$(curl -sf --max-time 2 "$BASE/api/state" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("appliedSeq",-1))' 2>/dev/null)
+    [ "$seq_after" -gt "$seq_before" ] 2>/dev/null && break
+    sleep 0.1
+done
+if [ "$seq_after" -gt "$seq_before" ] 2>/dev/null; then pass "hotreload: appliedSeq advances ($seq_before -> $seq_after)"; else fail "hotreload: appliedSeq advances ($seq_before -> $seq_after)"; fi
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 

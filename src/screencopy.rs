@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use smithay::{
     backend::renderer::{
         gles::{GlesRenderer, GlesTarget},
-        ExportMem, Texture,
+        ExportMem, Texture, TextureMapping,
     },
     output::Output,
     reexports::{
@@ -277,14 +277,23 @@ fn gl_read_region(
     )
 }
 
-/// glReadPixelsが返す行は下から上 (row 0が下端) だが、wlr-screencopyの
-/// バッファは左上原点 (row 0が上端) なので、行順を反転して詰め直す。
-fn copy_rows_top_down(src: &[u8], width_bytes: usize, height: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(width_bytes * height);
-    for row in (0..height).rev() {
-        out.extend_from_slice(&src[row * width_bytes..(row + 1) * width_bytes]);
+/// マッピングの行を宛先のwl_shmバッファへコピーする。
+/// `reverse` のとき行順を反転する (マッピングが上端起点のとき、
+/// `Flags::YInvert` を付けて送る下端起点バッファへ詰め直すため)。
+/// 行ごとの `copy_from_slice` なので、余分な領域全体コピーを作らない。
+fn copy_rows(
+    src: &[u8],
+    dst: &mut [u8],
+    src_stride: usize,
+    dst_stride: usize,
+    height: usize,
+    reverse: bool,
+) {
+    for row in 0..height {
+        let src_row = if reverse { height - 1 - row } else { row };
+        dst[row * dst_stride..row * dst_stride + src_stride]
+            .copy_from_slice(&src[src_row * src_stride..(src_row + 1) * src_stride]);
     }
-    out
 }
 
 fn copy_frame(
@@ -302,13 +311,15 @@ fn copy_frame(
             smithay::backend::allocator::Fourcc::Xrgb8888,
         )
         .map_err(|e| format!("copy_framebuffer: {e}"))?;
+    // マッピングが上端起点 (`flipped()==true`) なら行を反転し、
+    // 下端起点バッファ + YInvertとして送る (wlrootsと同じ流儀)。
+    let reverse = mapping.flipped();
     let src = renderer
         .map_texture(&mapping)
         .map_err(|e| format!("map_texture: {e}"))?;
     let width = region.size.w as usize;
     let height = region.size.h as usize;
     let src_stride = width * 4;
-    let rows = copy_rows_top_down(src, src_stride, height);
 
     with_buffer_contents_mut(buffer, |ptr, len, data| {
         if data.width < region.size.w || data.height < region.size.h {
@@ -329,17 +340,13 @@ fn copy_frame(
         if needed > len {
             return Err("buffer overflow");
         }
-        let base = unsafe { ptr.add(start) };
-        for row in 0..height {
-            let from = &rows[row * src_stride..(row + 1) * src_stride];
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    from.as_ptr(),
-                    base.add(row * dst_stride),
-                    src_stride,
-                );
-            }
+        if src.len() < src_stride * height {
+            return Err("short source mapping");
         }
+        let base = unsafe { ptr.add(start) };
+        // 安全性: 上の `needed > len` 検査で `dst_stride * height` 分は有効。
+        let dst = unsafe { std::slice::from_raw_parts_mut(base, dst_stride * height) };
+        copy_rows(src, dst, src_stride, dst_stride, height, reverse);
         Ok(())
     })
     .map_err(|e| format!("shm access: {e:?}"))?
@@ -370,10 +377,24 @@ mod tests {
     }
 
     #[test]
-    fn rows_are_reversed_to_top_down() {
-        // 1px/行、4バイト/px x 高さ2。GLは下からなので入力先頭行が下端。
+    fn copy_rows_reverses_when_flipped() {
+        use super::copy_rows;
+        // 1px/行、4バイト/px x 高さ2。reverse で行順が入れ替わる。
         let src: [u8; 8] = [3, 3, 3, 3, 1, 1, 1, 1];
-        let out = super::copy_rows_top_down(&src, 4, 2);
-        assert_eq!(out, vec![1, 1, 1, 1, 3, 3, 3, 3]);
+        let mut out = [0u8; 8];
+        copy_rows(&src, &mut out, 4, 4, 2, true);
+        assert_eq!(out, [1, 1, 1, 1, 3, 3, 3, 3]);
+    }
+
+    #[test]
+    fn copy_rows_keeps_order_and_pads_stride() {
+        use super::copy_rows;
+        // 1px/行, 宛先stride=8 (4バイトのパディング) で先頭4バイトのみ書く。
+        let src: [u8; 8] = [1, 1, 1, 1, 2, 2, 2, 2];
+        let mut out = [0u8; 16];
+        copy_rows(&src, &mut out, 4, 8, 2, false);
+        assert_eq!(&out[0..4], &[1, 1, 1, 1]);
+        assert_eq!(&out[8..12], &[2, 2, 2, 2]);
+        assert_eq!(&out[4..8], &[0, 0, 0, 0]);
     }
 }

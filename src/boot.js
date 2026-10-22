@@ -48,10 +48,10 @@
       if (id === undefined || id === null) {
         return immediate(ops.op_nexus_close_active());
       }
-      return immediate(ops.op_nexus_close(Number(id) | 0));
+      return immediate(ops.op_nexus_close(Number(id) >>> 0));
     },
     focus(id) {
-      return immediate(ops.op_nexus_focus(Number(id) | 0));
+      return immediate(ops.op_nexus_focus(Number(id) >>> 0));
     },
     blur() {
       return immediate(ops.op_nexus_blur());
@@ -76,7 +76,7 @@
     },
     setWindowFlags(id, obj) {
       return immediate(
-        ops.op_nexus_window_flags(JSON.stringify({ ...(obj ?? {}), id: Number(id) | 0 })),
+        ops.op_nexus_window_flags(JSON.stringify({ ...(obj ?? {}), id: Number(id) >>> 0 })),
       );
     },
     setWorkspace(index) {

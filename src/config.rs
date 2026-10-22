@@ -211,6 +211,23 @@ pub(crate) fn apply_input_capture(state: &mut NexusState, json: &str) {
     );
 }
 
+/// オブジェクトの未知キーを `ctx.key` 形式で報告する。
+/// 実行時パースは将来互換のため未知キーを無視するが、validateではタイポ検出を優先する。
+fn check_unknown_keys(
+    value: &serde_json::Value,
+    allowed: &[&str],
+    ctx: &str,
+    errors: &mut Vec<String>,
+) {
+    if let Some(obj) = value.as_object() {
+        for key in obj.keys() {
+            if !allowed.contains(&key.as_str()) {
+                errors.push(format!("{ctx}.{key}: unknown key"));
+            }
+        }
+    }
+}
+
 /// `/api/config/validate` の実装。状態は変更せず、入力の形だけを検査する。
 /// 受け付けるキー: `configure`, `inputPolicy`, `inputCapture`, `keybinds`,
 /// `windowFlags`, `workspace`。未知キーはタイポ検出のためエラーにする。
@@ -285,6 +302,144 @@ pub(crate) fn validate_config_json(raw: &str) -> serde_json::Value {
             errors.push("workspace: must be a non-negative integer".into());
         }
     }
+    // ネストした未知キーも検出する (実行時は無視されるがvalidateでは弾く)
+    if let Some(cfg) = obj.get("configure").and_then(Value::as_object) {
+        for key in cfg.keys() {
+            if !matches!(
+                key.as_str(),
+                "cursor" | "overlay" | "animations" | "effects" | "layout" | "grid" | "window"
+            ) {
+                errors.push(format!("configure.{key}: unknown key"));
+            }
+        }
+        if let Some(v) = cfg.get("layout") {
+            check_unknown_keys(v, &["gap", "margin"], "configure.layout", &mut errors);
+        }
+        if let Some(v) = cfg.get("window") {
+            check_unknown_keys(v, &["margin", "titlebar"], "configure.window", &mut errors);
+        }
+        if let Some(v) = cfg.get("grid") {
+            check_unknown_keys(
+                v,
+                &[
+                    "show",
+                    "step",
+                    "stepX",
+                    "stepY",
+                    "color",
+                    "alpha",
+                    "fill",
+                    "fillAlpha",
+                ],
+                "configure.grid",
+                &mut errors,
+            );
+        }
+        if let Some(v) = cfg.get("effects") {
+            check_unknown_keys(
+                v,
+                &[
+                    "enabled",
+                    "shadows",
+                    "dim",
+                    "dimStrength",
+                    "radius",
+                    "shadowColor",
+                    "shadowOpacity",
+                    "shadowBlur",
+                    "shadowOffsetX",
+                    "shadowOffsetY",
+                    "borderWidth",
+                    "borderColor",
+                ],
+                "configure.effects",
+                &mut errors,
+            );
+        }
+        if let Some(v) = cfg.get("animations") {
+            check_unknown_keys(
+                v,
+                &[
+                    "enabled",
+                    "duration",
+                    "easing",
+                    "fade",
+                    "slide",
+                    "reduceMotion",
+                    "zoom",
+                    "marks",
+                ],
+                "configure.animations",
+                &mut errors,
+            );
+            if let Some(z) = v.get("zoom") {
+                check_unknown_keys(
+                    z,
+                    &["enabled", "duration", "easing"],
+                    "configure.animations.zoom",
+                    &mut errors,
+                );
+            }
+        }
+    }
+    if let Some(v) = obj.get("inputPolicy") {
+        check_unknown_keys(
+            v,
+            &[
+                "clickToFocus",
+                "raiseOnClick",
+                "blurOnBackgroundClick",
+                "focusNewWindows",
+                "dragButton",
+                "dragMods",
+                "resizeButton",
+                "resizeMods",
+            ],
+            "inputPolicy",
+            &mut errors,
+        );
+    }
+    if let Some(v) = obj.get("inputCapture") {
+        check_unknown_keys(
+            v,
+            &["pointer", "keyboard", "axis", "grabPointer", "grabKeyboard"],
+            "inputCapture",
+            &mut errors,
+        );
+    }
+    if let Some(v) = obj.get("windowFlags") {
+        check_unknown_keys(
+            v,
+            &[
+                "id",
+                "floating",
+                "minimized",
+                "alwaysOnTop",
+                "always_on_top",
+                "workspace",
+            ],
+            "windowFlags",
+            &mut errors,
+        );
+        if let Some(f) = v.get("floating") {
+            check_unknown_keys(
+                f,
+                &["x", "y", "w", "h"],
+                "windowFlags.floating",
+                &mut errors,
+            );
+        }
+    }
+    if let Some(arr) = obj.get("keybinds").and_then(Value::as_array) {
+        for (i, entry) in arr.iter().enumerate() {
+            check_unknown_keys(
+                entry,
+                &["mods", "code", "action", "repeat"],
+                &format!("keybinds[{i}]"),
+                &mut errors,
+            );
+        }
+    }
     serde_json::json!({ "ok": errors.is_empty(), "errors": errors })
 }
 
@@ -322,5 +477,17 @@ mod tests {
     fn validate_rejects_unknown_keybind_action() {
         let v = validate_config_json(r#"{"keybinds":[{"code":1,"action":"nope"}]}"#);
         assert_eq!(v["ok"], false);
+    }
+
+    #[test]
+    fn validate_reports_nested_typos() {
+        let v = validate_config_json(r#"{"configure":{"grid":{"show":true,"shw":1}}}"#);
+        assert_eq!(v["ok"], false, "{v}");
+        let errs = v["errors"].as_array().unwrap();
+        assert!(
+            errs.iter()
+                .any(|e| e.as_str().unwrap().contains("configure.grid.shw")),
+            "{v}"
+        );
     }
 }

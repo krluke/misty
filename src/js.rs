@@ -1355,7 +1355,10 @@ impl NexusJs {
     /// - JS→Rustリクエストを適用 (呼び出し側がcompositor操作を行う)
     /// - Rust→JSイベントを配送
     /// - 非同期op (タイマ等) を最大2msの予算で駆動する
-    pub fn pump(&mut self, apply: impl FnOnce(Vec<JsRequest>)) {
+    ///
+    /// 戻り値は「JS/HTTP由来の状態変更を適用したか」。呼び出し側が
+    /// `appliedSeq` を進める判断に使う (リロードも変更として数える)。
+    pub fn pump(&mut self, apply: impl FnOnce(Vec<JsRequest>)) -> bool {
         // 1. JS→Rust。リロードとevalはランタイム所有者が直接処理する。
         let requests = std::mem::take(&mut bridge().requests);
         let mut reload = false;
@@ -1371,20 +1374,22 @@ impl NexusJs {
         if self.runtime.is_none() {
             // JS無効でもHTTP/キーバインド由来の要求は適用する
             bridge().events.clear();
-            if !rest.is_empty() {
+            let applied = !rest.is_empty();
+            if applied {
                 apply(rest);
             }
             for (_, reply) in evals {
                 let _ = reply.send(Err("JS runtime disabled".into()));
             }
-            return;
+            return applied;
         }
         if reload {
             self.reload_config();
             // 新設定が要求する状態を再適用する前に、旧設定由来の状態を消す
             rest.insert(0, JsRequest::ResetAppliedState);
         }
-        if !rest.is_empty() {
+        let applied = !rest.is_empty();
+        if applied {
             apply(rest);
         }
         for (code, reply) in evals {
@@ -1410,6 +1415,7 @@ impl NexusJs {
                 .await;
             });
         }
+        applied
     }
 }
 

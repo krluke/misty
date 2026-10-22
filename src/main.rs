@@ -2916,12 +2916,8 @@ fn main() -> anyhow::Result<()> {
         }
 
         // Phase 2: JSブリッジの駆動 (JS→Rust要求の適用 + Rust→JSイベント配送)
-        // ReloadConfigはpump内部で処理されるためここには来ない
-        let mut applied_this_iter = false;
-        js.pump(|requests| {
-            if !requests.is_empty() {
-                applied_this_iter = true;
-            }
+        // ReloadConfigはpump内部で処理されるが、戻り値で適用有無を受け取る
+        let applied_this_iter = js.pump(|requests| {
             for req in requests {
                 match req {
                     js::JsRequest::Spawn(cmd) => spawn_client(&state, &cmd),

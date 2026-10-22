@@ -185,7 +185,7 @@ e2e は compositor を起動し、HTTPブリッジ経由で起動・spawn・装�
 ブリッジ認証・idle-notify・IME・layer-shell (swaybg)・拡張プロトコルのグローバル
 広告 (pointer-constraints/ショートカット抑止/data-control/tearing-control/
 session-lock)・フレーム統計・生入力/ヒットテスト・UI PNG・Atlasタイル/航行/
-カメラアニメ・ログ衛生・golden画像一致 (CPU描画と実フレーム) を検証する (現状 131 項目)。CIは
+カメラアニメ・ログ衛生・golden画像一致 (CPU描画と実フレーム) を検証する (現状 147 項目)。CIは
 `.github/workflows/ci.yml` (fmt/clippy/test/e2e)。
 
 ## トラブルシューティング
@@ -273,15 +273,15 @@ swapが暗黙同期を提供)。
 | 15 | 描画最適化 (シーン要素キャッシュ / 変化時のみ再構築) | 中 | 完了 |
 | 16 | ピクセル回帰テスト (CPU描画＋実フレームのgolden差分) | 中 | 完了 |
 | 17 | ウィンドウ管理 (フロート/最小化/常に前面/WS毎窓集合) | 中 | 完了 |
-| 18 | 設定ホットリロード / 適用シーケンス / 構造化エラー | 中 | 実装中 |
-| 19 | 開発用 `/api/eval` / `/api/config` / `/api/config/validate` | 中 | 実装中 |
+| 18 | 設定ホットリロード / 適用シーケンス / 構造化エラー | 中 | 完了 |
+| 19 | 開発用 `/api/eval` / `/api/config` / `/api/config/validate` | 中 | 完了 |
 | 20 | `close(id)` / spawnオプション / `hiddenBy` / `window-moved` | 低 | 一部 |
 | 21 | ウィンドウルール + モーダルダイアログ自動フロート + セッション復元 | 中 | 未着手 |
 | 22 | レイアウト契約v2 (差分パッチ / 制約 / ネイティブプリセット) | 高 | 未着手 |
 | 23 | 入力バインド拡張 (任意JSアクション / 条件 / ジェスチャ) | 中 | 未着手 |
 | 24 | 出力ごとの状態へ分割 (マルチ出力/DRMの前提) | 高 | 未着手 |
 | 25 | frame pacing / GPUテキスト / 部分再描画 | 高 | 未着手 |
-| 26 | テスト分離 (動的ポート/ソケット、分割、並列) | 中 | 実装中 |
+| 26 | テスト分離 (動的ポート/ソケット、分割、並列) | 中 | 完了 |
 | 27 | アクセシビリティ / フラクショナルスケール | 高 | 未着手 |
 
 ### 実行時の環境変数 (抜粋)
@@ -306,7 +306,7 @@ Cargoキャッシュ未取得＋`crates.io` 遮断のためビルド不可。ネ
 
 | フェーズ | 内容 | 状態 |
 |---|---|---|
-| P1 開発基盤 | 設定ホットリロード (mtime監視)、適用シーケンス (`appliedSeq`)、`/api/state`・`/api/errors`・`/api/eval`・`/api/config`・`/api/config/validate`、`close(id)`、e2eの動的ポート/ソケット | 実装中 |
+| P1 開発基盤 | 設定ホットリロード (mtime監視)、適用シーケンス (`appliedSeq`)、`/api/state`・`/api/errors`・`/api/eval`・`/api/config`・`/api/config/validate`、`close(id)`、e2eの動的ポート/ソケット | 完了 |
 | P2 WM/レイアウト | 宣言的ウィンドウルール、モーダルダイアログの自動フロート、セッション復元、レイアウト契約v2 (差分・制約・プリセット) | 未着手 |
 | P3 出力/表現 | 出力ごとの `layout/overlay/scene` 分割、複数オーバーレイ、パネルAPI、Cargo featureでバックエンド分離 | 未着手 |
 | P4 性能/入力 | refreshベースのframe pacing、GPUテキスト、damage、キーバインドの任意JSアクション/条件/ジェスチャ | 未着手 |
@@ -318,7 +318,49 @@ Cargoキャッシュ未取得＋`crates.io` 遮断のためビルド不可。ネ
   が無い限り無効 (デバッグビルドでは既定で有効)。
 - 設定ファイルは既定で監視する。無効化は `NEXUS_CONFIG_WATCH=0`。
 - 変更系APIは受付後に `appliedSeq` が増える。自動化は `/api/state` の
-  `appliedSeq` を待つことで、固定sleepなしに適用完了を判定できる。
+  `appliedSeq` を待つことで、固定sleepなしに適用完了を判定できる
+  (設定ホットリロード完了時も増える)。
+
+### 改善候補と対応状況
+
+コードレビューで挙げた点の記録。修正済みは取り込み済み、未対応は今後の課題。
+
+**修正済み**
+
+- 設定リロード時に `appliedSeq` が増えず「適用完了」を待てなかった。
+  `NexusJs::pump` が「適用したか」を返すようにし、リロードも変更として
+  数える (`src/js.rs`, `src/main.rs`)。
+- wlr-screencopy が `TextureMapping::flipped()` を無視し、常に領域全体を
+  `Vec` にコピーしていた。マッピングの向きで行順を決め、宛先 `wl_shm` へ
+  直接行コピーするよう変更 (`src/screencopy.rs`)。規約は「上端起点マッピング
+  → 反転して下端起点バッファ + `Flags::YInvert`」(wlrootsと同じ)。
+- `/api/config/validate` がネストした未知キー (例 `configure.grid.shw`) を
+  検出できなかった。`configure`/`inputPolicy`/`inputCapture`/`windowFlags`/
+  `keybinds` の許可キーを検証するようにした (`src/config.rs`)。
+  実行時パースは将来互換のため未知キーを無視する挙動のまま。
+- bridge の unix socket を無条件に削除していた。接続できない stale な
+  socket のみ除去し、稼働中インスタンスの socket や通常ファイルは壊さない
+  (`src/bridge.rs`)。
+- `Nexus.close/focus/setWindowFlags` の id 変換を `>>> 0` に統一
+  (実害は無かったが意図を明確化) (`src/boot.js`)。
+
+**未対応の改善候補**
+
+- `/api/state`・`/api/config` のスナップショットを毎ループ JSON 化している
+  (`src/main.rs`)。signature 変化時のみ再生成、または HTTP ハンドラで遅延
+  生成にすると良い。
+- 設定監視が mtime+size のみ (`src/js.rs`)。同サイズの高速編集を取りこぼす
+  ため、内容ハッシュか inotify への移行が望ましい。
+- `/api/eval` は無効時も capabilities に載る (`src/js.rs`)。
+- リクエストボディを 1MB で黙って切り捨てる (`src/bridge.rs`)。413 を返すべき。
+- トークンを `?token=` でも受ける (`src/bridge.rs`)。ヘッダ限定が安全。
+- `record_error` は件数のみ上限で、合計バイト上限が無い (`src/js.rs`)。
+- `render()` は毎フレーム全画面 damage で submit する (`src/render.rs`)。
+  damage tracking を実際の部分再描画に活かす余地。
+- e2e の close テストが先頭ウィンドウ依存、hotreload に固定 sleep が残る
+  (`tests/e2e.sh`)。
+- 既知のバックエンドギャップ: dmabuf screencopy / XWayland / マルチ出力 (DRM) /
+  touch / フラクショナルスケール (ロードマップ参照)。
 
 ## 現時点では不要
 
