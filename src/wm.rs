@@ -82,7 +82,8 @@ impl WmState {
         let id = v
             .get("id")
             .and_then(Value::as_u64)
-            .ok_or("id is required")? as u32;
+            .ok_or("id is required")?;
+        let id = u32::try_from(id).map_err(|_| "id out of range")?;
         let mut f = self.get(id);
         if let Some(val) = v.get("floating") {
             if val.is_null() {
@@ -106,7 +107,8 @@ impl WmState {
             f.workspace = if val.is_null() {
                 None
             } else {
-                Some(val.as_u64().ok_or("workspace must be number|null")? as u32)
+                let n = val.as_u64().ok_or("workspace must be number|null")?;
+                Some(u32::try_from(n).map_err(|_| "workspace out of range")?)
             };
         }
         self.flags.insert(id, f);
@@ -191,6 +193,9 @@ mod tests {
             .patch(r#"{"id":1,"floating":{"x":0,"y":0,"w":0,"h":10}}"#)
             .is_err());
         assert!(wm.patch(r#"{"id":1,"minimized":1}"#).is_err());
+        // u32範囲外は切り詰めず拒否する
+        assert!(wm.patch(r#"{"id":4294967296,"minimized":true}"#).is_err());
+        assert!(wm.patch(r#"{"id":1,"workspace":4294967296}"#).is_err());
     }
 
     #[test]

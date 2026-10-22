@@ -13,9 +13,9 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, LazyLock, Mutex,
+        mpsc, Arc, LazyLock, Mutex,
     },
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 use deno_core::{extension, op2};
@@ -206,15 +206,24 @@ fn bridge() -> std::sync::MutexGuard<'static, JsBridge> {
     BRIDGE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// JS例外をリングバッファへ記録する (最大32件)。
+/// JS例外をリングバッファへ記録する (最大32件、1件あたり8KiB)。
 pub(crate) fn record_error(message: impl Into<String>) {
+    const MAX_MESSAGE: usize = 8 * 1024;
+    let mut message = message.into();
+    if message.len() > MAX_MESSAGE {
+        let mut end = MAX_MESSAGE;
+        while !message.is_char_boundary(end) {
+            end -= 1;
+        }
+        message.truncate(end);
+        message.push_str("...[truncated]");
+    }
     let mut b = bridge();
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    b.errors
-        .push_back(json!({ "ts": ts, "message": message.into() }));
+    b.errors.push_back(json!({ "ts": ts, "message": message }));
     while b.errors.len() > 32 {
         b.errors.pop_front();
     }
@@ -1092,13 +1101,19 @@ Nexus.on("window-updated", (e) => console.log(`[nexus:js] window updated: id=${e
 "#;
 
 /// 設定ファイルの解決順: $NEXUS_CONFIG > ./nexus.js > ~/.config/nexus/compositor.js
+/// `NEXUS_CONFIG` が明示されていて存在しない場合はフォールバックせずNoneを返す
+/// (別設定を勝手に読む/一時的な消失で既定へ戻るのを防ぐ)。
 pub fn config_path() -> Option<PathBuf> {
+    static MISSING_CONFIG_WARN: std::sync::Once = std::sync::Once::new();
     if let Some(p) = std::env::var_os("NEXUS_CONFIG") {
         let p = PathBuf::from(p);
         if p.is_file() {
             return Some(p);
         }
-        tracing::warn!("NEXUS_CONFIG={p:?} not found, ignoring");
+        MISSING_CONFIG_WARN.call_once(|| {
+            tracing::warn!("NEXUS_CONFIG={p:?} not found; config unavailable");
+        });
+        return None;
     }
     let cwd = PathBuf::from("./nexus.js");
     if cwd.is_file() {
@@ -1276,12 +1291,57 @@ impl NexusJs {
         let script = format!(
             "Deno.core.ops.op_nexus_hook_result(\"__eval\", JSON.stringify((() => {{ return eval({code}); }})() ?? null));"
         );
-        self.exec("nexus:eval", script)
-            .map_err(|e| format!("{e:?}"))?;
-        Ok(bridge()
+
+        // evalだけは無限ループでメインループを止めないようwatchdogで打ち切る。
+        const EVAL_TIMEOUT: Duration = Duration::from_secs(2);
+        const EVAL_MAX_OUTPUT: usize = 1 << 20;
+        let handle = self
+            .runtime
+            .as_mut()
+            .expect("runtime checked above")
+            .v8_isolate()
+            .thread_safe_handle();
+        let done = Arc::new(AtomicBool::new(false));
+        let timed_out = Arc::new(AtomicBool::new(false));
+        let watchdog = {
+            let handle = handle.clone();
+            let done = done.clone();
+            let timed_out = timed_out.clone();
+            std::thread::spawn(move || {
+                let deadline = Instant::now() + EVAL_TIMEOUT;
+                while !done.load(Ordering::Relaxed) {
+                    if Instant::now() >= deadline {
+                        timed_out.store(true, Ordering::Relaxed);
+                        handle.terminate_execution();
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            })
+        };
+        let result = self.exec("nexus:eval", script);
+        done.store(true, Ordering::Relaxed);
+        let _ = watchdog.join();
+        // 打ち切った場合は次回実行のために解除する。
+        handle.cancel_terminate_execution();
+        result.map_err(|e| {
+            if timed_out.load(Ordering::Relaxed) {
+                format!("eval timed out after {EVAL_TIMEOUT:?}")
+            } else {
+                format!("{e:?}")
+            }
+        })?;
+        let out = bridge()
             .hook_results
             .remove("__eval")
-            .unwrap_or_else(|| "null".into()))
+            .unwrap_or_else(|| "null".into());
+        if out.len() > EVAL_MAX_OUTPUT {
+            return Err(format!(
+                "eval result too large ({} bytes, max {EVAL_MAX_OUTPUT})",
+                out.len()
+            ));
+        }
+        Ok(out)
     }
 
     /// JSのレイアウト関数に配置計算を依頼する。

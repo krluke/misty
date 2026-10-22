@@ -58,7 +58,7 @@ use windows::WindowRegistry;
 
 use smithay::{
     backend::{
-        allocator::{dmabuf::Dmabuf, Fourcc},
+        allocator::{dmabuf::Dmabuf, format::FormatSet, Buffer as AllocBuffer, Fourcc},
         renderer::{
             element::{
                 surface::WaylandSurfaceRenderElement,
@@ -607,6 +607,8 @@ struct NexusState {
     clock: Clock<Monotonic>,
     /// プロトコルグローバルと関連状態
     protocols: Protocols,
+    /// rendererがimport可能なdmabufフォーマット (起動時に設定)。
+    dmabuf_formats: FormatSet,
     /// コピー待ちの screencopy フレーム。
     screencopy_frames: Vec<screencopy::PendingFrame>,
     /// ロック画面の状態 (ロック中はロック面のみ描画する)。
@@ -895,6 +897,7 @@ impl NexusState {
             loop_handle,
             clock: Clock::new(),
             protocols,
+            dmabuf_formats: FormatSet::default(),
             screencopy_frames: Vec::new(),
             session_lock: session_lock::LockState::default(),
             inhibitors: std::collections::HashSet::new(),
@@ -1003,13 +1006,17 @@ impl DmabufHandler for NexusState {
     fn dmabuf_imported(
         &mut self,
         _global: &DmabufGlobal,
-        _dmabuf: Dmabuf,
+        dmabuf: Dmabuf,
         notifier: ImportNotifier,
     ) {
-        // Phase 1.3時点では事前importせず成功扱いにし、
-        // 実際のimportは描画時 (render_elements) に行う。
-        // TODO: backendのrendererで事前importして可否を正しく通知する
-        // (要: backendをstate保持に再設計)。
+        // 実際のimportは描画時に遅延するが、広告していないフォーマットは
+        // ここで拒否する (成功扱いにすると描画時に不可解な失敗になる)。
+        let format = dmabuf.format();
+        if !self.dmabuf_formats.contains(&format) {
+            tracing::warn!("dmabuf import rejected: unsupported format {format:?}");
+            notifier.failed();
+            return;
+        }
         if notifier.successful::<NexusState>().is_err() {
             tracing::warn!("dmabuf import notify failed (client gone?)");
         }
@@ -2774,10 +2781,13 @@ fn main() -> anyhow::Result<()> {
         Ok(_) => tracing::info!("EGL hardware-acceleration enabled (bind_wl_display)"),
         Err(e) => tracing::warn!("bind_wl_display failed, GPU clients may not work: {e:?}"),
     }
+    // import可否の事前判定用に、広告するフォーマット集合を保持する。
+    let dmabuf_formats = backend.renderer().dmabuf_formats();
     let dmabuf_global = state
         .protocols
         .dmabuf_state
-        .create_global::<NexusState>(&display_handle, backend.renderer().dmabuf_formats());
+        .create_global::<NexusState>(&display_handle, dmabuf_formats.iter().copied());
+    state.dmabuf_formats = dmabuf_formats;
     tracing::info!("zwp_linux_dmabuf_v1 advertised");
     state.protocols.dmabuf_global = Some(dmabuf_global);
 
@@ -2864,6 +2874,9 @@ fn main() -> anyhow::Result<()> {
     let mut cfg_sig = js::config_signature();
     let mut cfg_pending = cfg_sig.clone();
     let mut last_cfg_check = std::time::Instant::now() - Duration::from_secs(1);
+    // /api/state・/api/config 用スナップショットの生成は変更時+最大250ms間隔に間引く。
+    let mut last_snapshot_at = std::time::Instant::now() - Duration::from_secs(1);
+    let mut last_snapshot_seq = state.applied_seq;
 
     while state.running.load(Ordering::SeqCst) {
         winit_events.dispatch_new_events(|event| match event {
@@ -2903,15 +2916,17 @@ fn main() -> anyhow::Result<()> {
 
         if config_watch && last_cfg_check.elapsed() >= Duration::from_millis(400) {
             last_cfg_check = std::time::Instant::now();
-            let sig = js::config_signature();
-            if sig == cfg_sig {
-                cfg_pending = cfg_sig.clone();
-            } else if sig == cfg_pending {
-                tracing::info!("config changed on disk, reloading");
-                cfg_sig = sig;
-                js::request_reload();
-            } else {
-                cfg_pending = sig;
+            // 一時的な消失 (None) ではリロードしない。前回の設定を維持する。
+            if let Some(sig) = js::config_signature() {
+                if Some(sig.clone()) == cfg_sig {
+                    cfg_pending = cfg_sig.clone();
+                } else if Some(sig.clone()) == cfg_pending {
+                    tracing::info!("config changed on disk, reloading");
+                    cfg_sig = Some(sig);
+                    js::request_reload();
+                } else {
+                    cfg_pending = Some(sig);
+                }
             }
         }
 
@@ -3030,9 +3045,16 @@ fn main() -> anyhow::Result<()> {
         if applied_this_iter {
             state.applied_seq = state.applied_seq.wrapping_add(1);
         }
-        let cfg_path = cfg_sig.as_ref().map(|(p, _, _)| p.display().to_string());
-        js::set_state_status(state_status_json(&state, config_watch, cfg_path.clone()));
-        js::set_config_status(config_snapshot_json(&state, cfg_path));
+        let snapshot_due = applied_this_iter
+            || state.applied_seq != last_snapshot_seq
+            || last_snapshot_at.elapsed() >= Duration::from_millis(250);
+        if snapshot_due {
+            last_snapshot_at = std::time::Instant::now();
+            last_snapshot_seq = state.applied_seq;
+            let cfg_path = cfg_sig.as_ref().map(|(p, _, _)| p.display().to_string());
+            js::set_state_status(state_status_json(&state, config_watch, cfg_path.clone()));
+            js::set_config_status(config_snapshot_json(&state, cfg_path));
+        }
 
         // IME状態を /api/ime 用に公開する (候補ウィンドウ/グラブ/フォーカス)
         js::set_ime_status(ime::status_json(&state).to_string());

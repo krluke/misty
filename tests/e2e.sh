@@ -115,6 +115,10 @@ code=$(post_anon -d '{}' "$BASE/api/close")
 if [ "$code" = "403" ]; then pass "mutation without token rejected (403)"; else fail "mutation without token rejected (got $code)"; fi
 # 読み取り系(GET)はトークン不要
 if curl -sf --max-time 2 "$BASE/api/version" >/dev/null 2>&1; then pass "read without token allowed"; else fail "read without token allowed"; fi
+# トークンはヘッダのみ。クエリ (?token=) は受け付けない (ログ漏えい対策)
+code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST \
+    "$BASE/api/close?token=$TOKEN" 2>/dev/null)
+if [ "$code" = "403" ]; then pass "query token rejected (403)"; else fail "query token rejected (got $code)"; fi
 # unix socketは0600で作られる (既定のローカル経路)
 SOCKPATH="$NEXUS_BRIDGE_SOCK"
 if [ -S "$SOCKPATH" ]; then
@@ -147,6 +151,17 @@ v=$(post -d '{"configure":{"layout":{"gap":11}}}' "$BASE/api/config/validate" 2>
 if echo "$v" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("ok") is True else 1)' 2>/dev/null; then pass "api/config/validate valid"; else fail "api/config/validate valid ($v)"; fi
 v=$(post -d '{"configure":{"grid":{"show":"yes","shw":1}},"typo":1}' "$BASE/api/config/validate" 2>/dev/null)
 if echo "$v" | python3 -c 'import json,sys; d=json.load(sys.stdin); errs=d.get("errors",[]); sys.exit(0 if d.get("ok") is False and len(errs) >= 3 and any("configure.grid.shw" in e for e in errs) else 1)' 2>/dev/null; then pass "api/config/validate reports errors (incl. nested)"; else fail "api/config/validate errors ($v)"; fi
+# 不正なidはCloseActiveへフォールバックせず400
+code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST \
+    -H "X-Nexus-Token: $TOKEN" -d '{"id":"not-a-number"}' "$BASE/api/close" 2>/dev/null)
+if [ "$code" = "400" ]; then pass "api/close invalid id (400)"; else fail "api/close invalid id (got $code)"; fi
+# apply系APIも保存前に入力を検証して400を返す
+code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST \
+    -H "X-Nexus-Token: $TOKEN" -d '{"grid":{"stepX":"bad"}}' "$BASE/api/configure" 2>/dev/null)
+if [ "$code" = "400" ]; then pass "api/configure invalid payload (400)"; else fail "api/configure invalid payload (got $code)"; fi
+code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST \
+    -H "X-Nexus-Token: $TOKEN" -d '{"id":4294967296}' "$BASE/api/window/flags" 2>/dev/null)
+if [ "$code" = "400" ]; then pass "api/window/flags out-of-range id (400)"; else fail "api/window/flags out-of-range id (got $code)"; fi
 e=$(post -d '{"code":"({sum: 1+2, ok: true})"}' "$BASE/api/eval" 2>/dev/null)
 if echo "$e" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("ok") is True and d.get("result",{}).get("sum") == 3 else 1)' 2>/dev/null; then pass "api/eval result"; else fail "api/eval result ($e)"; fi
 code=$(post -o /dev/null -w '%{http_code}' -d '{"code":"throw new Error(\"boom\")"}' "$BASE/api/eval" 2>/dev/null)

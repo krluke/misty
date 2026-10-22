@@ -1,6 +1,7 @@
 # Nexus JS API Reference
 
-compositor設定ファイル (`$NEXUS_CONFIG` > `./nexus.js` > `~/.config/nexus/compositor.js`)
+compositor設定ファイル (`$NEXUS_CONFIG` > `./nexus.js` > `~/.config/nexus/compositor.js`。
+`NEXUS_CONFIG` 明示時はフォールバックしない)
 から使えるAPI。
 
 設計原則:
@@ -582,7 +583,7 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
 | `zwlr_data_control_v1` | クリップボードマネージャ (wl-clipboard等) 向け。primary選択も可 | `data-control` |
 | `wp_tearing_control_v1` | ヒントを受理 (winitのため描画には未反映) | `tearing-control` |
 | `ext_session_lock_v1` | ロック中はロック面のみ描画し入力をロック面へ集中 | `session-lock` |
-| `zwlr_screencopy_manager_v1` | 出力を wl_shm バッファへコピー (grim等)。`capture_output`/`capture_output_region`、`copy`/`copy_with_damage`、`flags`(y-invert)/`ready`/`failed`。dmabuf コピーとカーソル除外は未対応 | `screencopy` |
+| `zwlr_screencopy_manager_v1` | 出力を wl_shm バッファへコピー (grim等)。`capture_output`/`capture_output_region`、`copy`/`copy_with_damage` (ready前に全画面 `damage`)、`flags`(y-invert)/`ready`/`failed`。dmabuf コピーとカーソル除外は未対応 | `screencopy` |
 | `zwp_pointer_gestures_v1` | swipe/pinch/hold のグローバルを広告 (winit は入力元を持たないためイベントは今後DRM/libinput移行で発火) | `pointer-gestures` |
 
 ## 汎用フック (`__nexus_hook`)
@@ -645,13 +646,19 @@ Nexus.configure({ layout: { gap: 12, margin: 16 } });
 | POST | `/api/eval` `{"code"}` | JS式を評価して `{ok,result}` を返す (デバッグ用。下記参照) |
 | POST | `/api/config/validate` `{configure?,inputPolicy?,inputCapture?,keybinds?,windowFlags?,workspace?}` | 状態を変更せず設定の形を検査。`{ok,errors[]}` |
 
+`/api/configure`・`/api/keybinds`・`/api/window/flags` も適用前に同じ規則で
+検証し、不正な入力は `400 {ok:false,errors[]}` を返す。`/api/close` は
+`id` 省略時のみアクティブ窓を閉じ、不正な `id` は400。
+
 127.0.0.1のみ。GETはトークン不要、状態変更系POSTはトークン必須
-(`X-Nexus-Token` / `Authorization: Bearer`。unix socketはファイル権限で認証)。
-`NEXUS_BRIDGE_INSECURE=1` は開発専用の認証無効化。
+(`X-Nexus-Token` / `Authorization: Bearer`。`?token=` は不可。
+unix socketはファイル権限で認証)。`NEXUS_BRIDGE_INSECURE=1` は開発専用の
+認証無効化。ヘッダは各行8KiB・合計64KiB、本文は1MiBまで (超過413)。
+SSEは同時16接続まで (超過503)。
 
 `/api/eval` はデバッグビルドでは既定で有効、リリースビルドでは
 `NEXUS_ALLOW_EVAL=1` のときのみ有効。`Nexus.*` と同じ権限で動くため、
-本番では有効化しないこと。
+本番では有効化しないこと。実行は2秒で打ち切り、結果は1MiBまで。
 
 設定ファイルは既定でmtime監視され、変更から約0.4〜0.8秒後に自動リロードされる。
 無効化は `NEXUS_CONFIG_WATCH=0`。

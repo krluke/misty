@@ -40,13 +40,27 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     os::unix::net::{UnixListener, UnixStream},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 
 use super::js::{self, JsRequest};
 
 const DEFAULT_PORT: u16 = 3939;
+/// リクエスト行・ヘッダ1行の上限。
+const MAX_HEADER_LINE: usize = 8 * 1024;
+/// ヘッダ合計の上限。
+const MAX_HEADER_TOTAL: usize = 64 * 1024;
+/// リクエストボディの上限。
+const MAX_BODY: usize = 1 << 20;
+/// SSE同時接続の上限 (通常のHTTP接続枠を食い潰さないため)。
+const MAX_SSE: usize = 16;
+
+/// 現在のSSE接続数。
+static SSE_ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
 /// 接続の種別を抽象化 (TCP/Unixで共通処理する)。
 trait BridgeIo: Read + Write {
@@ -198,10 +212,16 @@ fn bind_unix_listener(path: &std::path::Path) -> std::io::Result<UnixListener> {
         Ok(listener) => Ok(listener),
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             use std::os::unix::fs::FileTypeExt;
+            // 接続拒否 (ECONNREFUSED) のときだけstaleと判定する。
+            // backlog満杯など一時的な失敗で稼働中socketを消さない。
+            let refused = matches!(
+                UnixStream::connect(path),
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused
+            );
             let stale = std::fs::symlink_metadata(path)
                 .map(|m| m.file_type().is_socket())
                 .unwrap_or(false)
-                && UnixStream::connect(path).is_err();
+                && refused;
             if stale {
                 std::fs::remove_file(path)?;
                 UnixListener::bind(path)
@@ -247,6 +267,9 @@ fn resolve_token() -> Option<String> {
         {
             Ok(mut f) => {
                 let _ = f.write_all(token.as_bytes());
+                // 既存ファイルのパーミッションも0600へ揃える (modeはcreate時のみ有効)。
+                use std::os::unix::fs::PermissionsExt;
+                let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
                 tracing::info!("bridge token auth enabled (generated): {}", path.display());
             }
             Err(e) => tracing::warn!("bridge token file write failed: {e}"),
@@ -275,13 +298,12 @@ fn random_token() -> String {
 struct Request {
     method: String,
     path: String,
-    query: String,
     body: Vec<u8>,
     headers: std::collections::HashMap<String, String>,
 }
 
 impl Request {
-    /// リクエストが提示するトークン (ヘッダ優先、無ければ `?token=`)。
+    /// リクエストが提示するトークン (ヘッダのみ。クエリはログ等へ漏れるため不可)。
     fn presented_token(&self) -> Option<&str> {
         if let Some(v) = self.headers.get("authorization") {
             if let Some(t) = v.strip_prefix("Bearer ") {
@@ -291,33 +313,54 @@ impl Request {
         if let Some(v) = self.headers.get("x-nexus-token") {
             return Some(v.trim());
         }
-        for pair in self.query.split('&') {
-            if let Some((k, v)) = pair.split_once('=') {
-                if k == "token" {
-                    return Some(v);
-                }
-            }
-        }
         None
     }
 }
 
-fn read_request<S: Read>(stream: &mut S) -> Option<Request> {
+enum RequestError {
+    /// 解析不能・上限超過。
+    BadRequest,
+    /// Content-Lengthが大きすぎる。
+    TooLarge,
+}
+
+/// 1行だけ上限付きで読む。改行が見つからない/長すぎる場合はNone。
+fn read_line_limited<R: BufRead>(reader: &mut R, out: &mut String) -> Option<()> {
+    let mut buf = Vec::new();
+    let n = reader
+        .by_ref()
+        .take((MAX_HEADER_LINE + 1) as u64)
+        .read_until(b'\n', &mut buf)
+        .ok()?;
+    if n == 0 || buf.len() > MAX_HEADER_LINE || buf.last() != Some(&b'\n') {
+        return None;
+    }
+    *out = String::from_utf8(buf).ok()?;
+    Some(())
+}
+
+fn read_request<S: Read>(stream: &mut S) -> Result<Request, RequestError> {
     let mut reader = BufReader::new(stream);
     let mut request_line = String::new();
-    reader.read_line(&mut request_line).ok()?;
+    read_line_limited(&mut reader, &mut request_line).ok_or(RequestError::BadRequest)?;
     let mut parts = request_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let raw_path = parts.next()?.to_string();
-    let (path, query) = match raw_path.split_once('?') {
-        Some((p, q)) => (p.to_string(), q.to_string()),
-        None => (raw_path, String::new()),
-    };
+    let method = parts.next().ok_or(RequestError::BadRequest)?.to_string();
+    let raw_path = parts.next().ok_or(RequestError::BadRequest)?.to_string();
+    // クエリは使用しない (?token= は廃止。ヘッダのみ)。
+    let path = raw_path
+        .split_once('?')
+        .map(|(p, _)| p.to_string())
+        .unwrap_or(raw_path);
     let mut content_length = 0usize;
+    let mut header_total = request_line.len();
     let mut headers = std::collections::HashMap::new();
     loop {
         let mut line = String::new();
-        reader.read_line(&mut line).ok()?;
+        read_line_limited(&mut reader, &mut line).ok_or(RequestError::BadRequest)?;
+        header_total += line.len();
+        if header_total > MAX_HEADER_TOTAL {
+            return Err(RequestError::BadRequest);
+        }
         let line = line.trim_end();
         if line.is_empty() {
             break;
@@ -325,22 +368,43 @@ fn read_request<S: Read>(stream: &mut S) -> Option<Request> {
         if let Some((k, v)) = line.split_once(':') {
             let key = k.trim().to_ascii_lowercase();
             if key == "content-length" {
-                content_length = v.trim().parse().unwrap_or(0);
+                let n = v
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| RequestError::BadRequest)?;
+                if n > MAX_BODY {
+                    return Err(RequestError::TooLarge);
+                }
+                content_length = n;
             }
             headers.insert(key, v.trim().to_string());
         }
     }
-    let mut body = vec![0u8; content_length.min(1 << 20)];
+    let mut body = vec![0u8; content_length];
     if !body.is_empty() {
-        reader.read_exact(&mut body).ok()?;
+        reader
+            .read_exact(&mut body)
+            .map_err(|_| RequestError::BadRequest)?;
     }
-    Some(Request {
+    Ok(Request {
         method,
         path,
-        query,
         body,
         headers,
     })
+}
+
+/// トークンを定数時間で比較する (長さの差だけは漏れる)。
+fn token_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 /// Originヘッダがローカル由来か。ヘッダ無し (curl等) は許可する。
@@ -485,27 +549,24 @@ fn mime_for(path: &str) -> &'static str {
 }
 
 /// `%2e`等のエンコード回避用に最小限のpercent-decodeを行う。
+/// バイト列としてデコードするため、非ASCII (UTF-8) のパスも壊さない。
 fn percent_decode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut bytes = s.as_bytes().iter().peekable();
-    while let Some(&b) = bytes.next() {
-        if b == b'%' {
-            let hi = bytes.next().copied().unwrap_or(b'%');
-            let lo = bytes.next().copied().unwrap_or(b'%');
-            let hex = |c: u8| (c as char).to_digit(16);
-            match (hex(hi), hex(lo)) {
-                (Some(h), Some(l)) => out.push(((h * 16 + l) as u8) as char),
-                _ => {
-                    out.push('%');
-                    out.push(hi as char);
-                    out.push(lo as char);
-                }
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = |c: u8| (c as char).to_digit(16).map(|v| v as u8);
+            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push(h * 16 + l);
+                i += 3;
+                continue;
             }
-        } else {
-            out.push(b as char);
         }
+        out.push(bytes[i]);
+        i += 1;
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn serve_ui<W: Write>(stream: &mut W, path: &str) {
@@ -548,7 +609,28 @@ fn serve_ui<W: Write>(stream: &mut W, path: &str) {
     }
 }
 
+struct SseGuard;
+
+impl Drop for SseGuard {
+    fn drop(&mut self) {
+        SSE_ACTIVE.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn serve_sse<W: Write>(stream: &mut W, cors_origin: Option<&str>) {
+    // SSEは接続を保持し続けるため、通常のHTTP接続枠を占有しないよう別上限を設ける。
+    if SSE_ACTIVE.fetch_add(1, Ordering::SeqCst) >= MAX_SSE {
+        SSE_ACTIVE.fetch_sub(1, Ordering::SeqCst);
+        respond_with_cors(
+            stream,
+            "503 Service Unavailable",
+            "application/json",
+            br#"{"ok":false,"error":"too many SSE clients"}"#,
+            cors_origin,
+        );
+        return;
+    }
+    let _guard = SseGuard;
     let rx = js::register_sse();
     let mut header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n".to_string();
     if let Some(o) = cors_origin {
@@ -589,8 +671,19 @@ fn serve_sse<W: Write>(stream: &mut W, cors_origin: Option<&str>) {
 fn handle_stream<S: BridgeIo>(mut stream: S, ctx: Arc<BridgeCtx>, via_unix: bool) {
     stream.set_io_timeouts();
     let peer = stream.peer();
-    let Some(req) = read_request(&mut stream) else {
-        return;
+    let req = match read_request(&mut stream) {
+        Ok(req) => req,
+        Err(RequestError::TooLarge) => {
+            respond_with_cors(
+                &mut stream,
+                "413 Payload Too Large",
+                "application/json",
+                br#"{"ok":false,"error":"body too large"}"#,
+                None,
+            );
+            return;
+        }
+        Err(RequestError::BadRequest) => return,
     };
     if req.path != "/events" {
         tracing::debug!("bridge {} {} from {}", req.method, req.path, peer);
@@ -622,7 +715,10 @@ fn handle_stream<S: BridgeIo>(mut stream: S, ctx: Arc<BridgeCtx>, via_unix: bool
         // 状態変更系はトークン必須 (unix socket はファイル権限で認証済み)
         if !via_unix {
             if let Some(t) = &ctx.token {
-                let ok = req.presented_token() == Some(t.as_str());
+                let ok = req
+                    .presented_token()
+                    .map(|p| token_eq(p, t))
+                    .unwrap_or(false);
                 if !ok {
                     tracing::warn!(
                         "bridge forbidden (bad token): {} {} from {peer}",
@@ -650,6 +746,33 @@ fn handle_stream<S: BridgeIo>(mut stream: S, ctx: Arc<BridgeCtx>, via_unix: bool
     let _ = stream.flush();
 }
 
+/// u32のID/インデックスとして妥当なら返す。
+fn id_arg(v: &serde_json::Value) -> Option<u32> {
+    v.as_u64().and_then(|n| u32::try_from(n).ok())
+}
+
+/// 1セクションだけを `/api/config/validate` と同じ規則で検証する。
+fn validate_section(section: &str, value: &serde_json::Value) -> serde_json::Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert(section.to_string(), value.clone());
+    crate::config::validate_config_json(&serde_json::Value::Object(obj).to_string())
+}
+
+fn validation_ok(v: &serde_json::Value) -> bool {
+    v.get("ok").and_then(|b| b.as_bool()).unwrap_or(false)
+}
+
+fn bad_request_json<W: Write>(stream: &mut W, cors: Option<&str>, v: &serde_json::Value) {
+    let body = v.to_string();
+    respond_with_cors(
+        stream,
+        "400 Bad Request",
+        "application/json",
+        body.as_bytes(),
+        cors,
+    );
+}
+
 fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
     match (req.method.as_str(), req.path.as_str()) {
         ("OPTIONS", _) => respond_with_cors(stream, "204 No Content", "text/plain", b"", cors),
@@ -674,19 +797,32 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
             }
             _ => err_json(stream, cors),
         },
-        ("POST", "/api/focus") => match body_json(&req.body).get("id").and_then(|v| v.as_u64()) {
-            Some(id) => {
-                js::push_request(JsRequest::Focus(id as u32));
-                ok_json(stream, cors);
+        ("POST", "/api/focus") => {
+            let body = body_json(&req.body);
+            match body.get("id").and_then(id_arg) {
+                Some(id) => {
+                    js::push_request(JsRequest::Focus(id));
+                    ok_json(stream, cors);
+                }
+                None => err_json(stream, cors),
             }
-            _ => err_json(stream, cors),
-        },
+        }
         ("POST", "/api/close") => {
-            match body_json(&req.body).get("id").and_then(|v| v.as_u64()) {
-                Some(id) => js::push_request(JsRequest::Close(id as u32)),
-                None => js::push_request(JsRequest::CloseActive),
+            let body = body_json(&req.body);
+            match body.get("id") {
+                // id省略時のみアクティブ窓を閉じる。不正なidは400。
+                None => {
+                    js::push_request(JsRequest::CloseActive);
+                    ok_json(stream, cors);
+                }
+                Some(v) => match id_arg(v) {
+                    Some(id) => {
+                        js::push_request(JsRequest::Close(id));
+                        ok_json(stream, cors);
+                    }
+                    None => err_json(stream, cors),
+                },
             }
-            ok_json(stream, cors);
         }
         ("POST", "/api/relayout") => {
             js::push_request(JsRequest::RequestLayout);
@@ -809,15 +945,18 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
             }
             _ => err_json(stream, cors),
         },
-        ("POST", "/api/keybinds") => {
-            let raw = String::from_utf8_lossy(&req.body).into_owned();
-            if serde_json::from_str::<serde_json::Value>(&raw).is_ok() {
-                js::push_request(JsRequest::Keybinds(raw));
-                ok_json(stream, cors);
-            } else {
-                err_json(stream, cors);
+        ("POST", "/api/keybinds") => match serde_json::from_slice::<serde_json::Value>(&req.body) {
+            Ok(v) => {
+                let res = validate_section("keybinds", &v);
+                if validation_ok(&res) {
+                    js::push_request(JsRequest::Keybinds(v.to_string()));
+                    ok_json(stream, cors);
+                } else {
+                    bad_request_json(stream, cors, &res);
+                }
             }
-        }
+            Err(_) => err_json(stream, cors),
+        },
         ("POST", "/api/overlay") => {
             match body_json(&req.body).get("html").and_then(|v| v.as_str()) {
                 Some(html) => {
@@ -828,39 +967,47 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
             }
         }
         ("POST", "/api/configure") => {
-            let raw = String::from_utf8_lossy(&req.body).into_owned();
-            if serde_json::from_str::<serde_json::Value>(&raw).is_ok() {
-                js::push_request(JsRequest::Configure(raw));
-                ok_json(stream, cors);
-            } else {
-                err_json(stream, cors);
+            match serde_json::from_slice::<serde_json::Value>(&req.body) {
+                Ok(v) => {
+                    let res = validate_section("configure", &v);
+                    if validation_ok(&res) {
+                        js::push_request(JsRequest::Configure(v.to_string()));
+                        ok_json(stream, cors);
+                    } else {
+                        bad_request_json(stream, cors, &res);
+                    }
+                }
+                Err(_) => err_json(stream, cors),
             }
         }
         ("POST", "/api/window/flags") => {
-            let raw = String::from_utf8_lossy(&req.body).into_owned();
-            if serde_json::from_str::<serde_json::Value>(&raw).is_ok() {
-                js::push_request(JsRequest::WindowFlags(raw));
-                ok_json(stream, cors);
-            } else {
-                err_json(stream, cors);
-            }
-        }
-        ("POST", "/api/workspace") => {
-            match body_json(&req.body).get("index").and_then(|v| v.as_u64()) {
-                Some(index) => {
-                    js::push_request(JsRequest::Workspace(index as u32));
-                    ok_json(stream, cors);
+            match serde_json::from_slice::<serde_json::Value>(&req.body) {
+                Ok(v) => {
+                    let res = validate_section("windowFlags", &v);
+                    if validation_ok(&res) {
+                        js::push_request(JsRequest::WindowFlags(v.to_string()));
+                        ok_json(stream, cors);
+                    } else {
+                        bad_request_json(stream, cors, &res);
+                    }
                 }
-                None => err_json(stream, cors),
+                Err(_) => err_json(stream, cors),
             }
         }
+        ("POST", "/api/workspace") => match body_json(&req.body).get("index").and_then(id_arg) {
+            Some(index) => {
+                js::push_request(JsRequest::Workspace(index));
+                ok_json(stream, cors);
+            }
+            None => err_json(stream, cors),
+        },
         _ => respond_with_cors(stream, "404 Not Found", "text/plain", b"not found", cors),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{is_mutation, origin_is_local, percent_decode, Request};
+    use super::{is_mutation, origin_is_local, percent_decode, token_eq, Request};
 
     fn req_with_origin(origin: Option<&str>) -> Request {
         let mut headers = std::collections::HashMap::new();
@@ -870,7 +1017,6 @@ mod tests {
         Request {
             method: "GET".into(),
             path: "/api/windows".into(),
-            query: String::new(),
             body: vec![],
             headers,
         }
@@ -881,6 +1027,38 @@ mod tests {
         assert_eq!(percent_decode("a%2e%2eb"), "a..b");
         assert_eq!(percent_decode("hello"), "hello");
         assert_eq!(percent_decode("%41"), "A");
+    }
+
+    #[test]
+    fn percent_decode_preserves_utf8() {
+        // percent-encodedされたUTF-8をlossyにせず復元する
+        assert_eq!(percent_decode("%E3%81%82.png"), "あ.png");
+        assert_eq!(percent_decode("あ.png"), "あ.png");
+        // 不正なエンコードはそのまま残す
+        assert_eq!(percent_decode("%zz"), "%zz");
+        assert_eq!(percent_decode("%4"), "%4");
+    }
+
+    #[test]
+    fn token_compare() {
+        assert!(token_eq("abc", "abc"));
+        assert!(!token_eq("abc", "abd"));
+        assert!(!token_eq("abc", "ab"));
+        assert!(!token_eq("", "a"));
+        assert!(token_eq("", ""));
+    }
+
+    #[test]
+    fn token_not_taken_from_query() {
+        let mut headers = std::collections::HashMap::new();
+        headers.insert("host".to_string(), "127.0.0.1".to_string());
+        let req = Request {
+            method: "POST".into(),
+            path: "/api/close".into(),
+            body: vec![],
+            headers,
+        };
+        assert!(req.presented_token().is_none());
     }
 
     #[test]
@@ -934,9 +1112,6 @@ mod tests {
         let mut r = req_with_origin(None);
         r.headers.insert("x-nexus-token".into(), "xyz".into());
         assert_eq!(r.presented_token(), Some("xyz"));
-        let mut r = req_with_origin(None);
-        r.query = "foo=1&token=qtok".into();
-        assert_eq!(r.presented_token(), Some("qtok"));
         let r = req_with_origin(None);
         assert_eq!(r.presented_token(), None);
     }

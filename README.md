@@ -44,6 +44,8 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 ### 設定ファイルの解決順
 
 `$NEXUS_CONFIG` > `./nexus.js` > `~/.config/nexus/compositor.js`。
+`NEXUS_CONFIG` を明示した場合は他へフォールバックしない (存在しなければ警告して
+設定なし。一時的な消失では既定設定へ戻さず前回のまま維持する)。
 `Super/Ctrl+Alt+R` で再読み込み (購読と `__nexus_on_layout` はリセットされる)。
 
 ## キーバインド (内蔵既定)
@@ -166,7 +168,10 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
   /api/launch /api/keybinds /api/overlay /api/configure /api/marks /api/input
   /api/hit-test /api/emit /api/eval /api/config/validate /api/errors/clear`
 - 127.0.0.1のみバインド。外部Originは403。CORSはローカルOriginのみエコー。
-  同時64接続上限＋レート制限。`$XDG_RUNTIME_DIR/nexus-bridge.sock` (unix) も提供
+  同時64接続＋レート制限。トークンはヘッダ (`X-Nexus-Token` /
+  `Authorization: Bearer`) のみ (`?token=` は不可)。ヘッダ各行8KiB・合計64KiB、
+  本文1MiB (超過は413)。SSEは同時16接続まで (超過は503)。
+  `$XDG_RUNTIME_DIR/nexus-bridge.sock` (unix, 0600) も提供
 
 ## 動作確認
 
@@ -185,7 +190,7 @@ e2e は compositor を起動し、HTTPブリッジ経由で起動・spawn・装�
 ブリッジ認証・idle-notify・IME・layer-shell (swaybg)・拡張プロトコルのグローバル
 広告 (pointer-constraints/ショートカット抑止/data-control/tearing-control/
 session-lock)・フレーム統計・生入力/ヒットテスト・UI PNG・Atlasタイル/航行/
-カメラアニメ・ログ衛生・golden画像一致 (CPU描画と実フレーム) を検証する (現状 147 項目)。CIは
+カメラアニメ・ログ衛生・golden画像一致 (CPU描画と実フレーム) を検証する (現状 151 項目)。CIは
 `.github/workflows/ci.yml` (fmt/clippy/test/e2e)。
 
 ## トラブルシューティング
@@ -343,18 +348,37 @@ Cargoキャッシュ未取得＋`crates.io` 遮断のためビルド不可。ネ
   (`src/bridge.rs`)。
 - `Nexus.close/focus/setWindowFlags` の id 変換を `>>> 0` に統一
   (実害は無かったが意図を明確化) (`src/boot.js`)。
+- screencopy の `copy_with_damage` が `damage` イベントを送っていなかった。
+  version 2 以上で `ready` 前に全画面 damage を送る (`src/screencopy.rs`)。
+- `/api/close` が不正な `id` を黙って `CloseActive` に読み替えていた。
+  `id` 省略時のみアクティブ窓、不正値は 400。`focus`/`workspace` も
+  u32 範囲を検査する (`src/bridge.rs`, `src/wm.rs`)。
+- `NEXUS_CONFIG` 明示時に存在しない場合、黙って別の設定へフォールバックし、
+  監視ループが既定設定を再適用していた。明示時はフォールバックせず、
+  一時的な消失 (signature `None`) ではリロードしない (`src/js.rs`,
+  `src/main.rs`)。
+- `percent_decode` が非ASCIIをバイト単位で `char` 化して壊していた。
+  UTF-8 として復元するよう修正 (`src/bridge.rs`)。
+- dmabuf import を無条件に成功扱いしていた。renderer の広告フォーマット集合を
+  保持し、非対応フォーマットは `failed()` で拒否する (`src/main.rs`)。
+- `/api/configure`・`/api/keybinds`・`/api/window/flags` が保存前に検証せず
+  200 を返していた。`/api/config/validate` と同じ規則で検査し、不正は 400
+  (`src/bridge.rs`)。
+- bridge のヘッダ行/合計に上限が無く、本文超過を黙って切り捨てていた。
+  行8KiB・合計64KiB、本文1MiB (超過413)、SSE同時16接続 (超過503) に制限
+  (`src/bridge.rs`)。
+- トークンを定数時間比較し、生成トークンファイルを 0600 に揃えた。
+  stale unix socket は `ECONNREFUSED` のときだけ削除する (`src/bridge.rs`)。
+- `/api/eval` にタイムアウト (2秒) と結果サイズ上限 (1MiB)、`record_error`
+  に1件あたり8KiBの上限を追加 (`src/js.rs`)。
+- `/api/state`・`/api/config` のスナップショットを毎ループ JSON 化していた。
+  適用時と最大250ms間隔に間引く (`src/main.rs`)。
 
 **未対応の改善候補**
 
-- `/api/state`・`/api/config` のスナップショットを毎ループ JSON 化している
-  (`src/main.rs`)。signature 変化時のみ再生成、または HTTP ハンドラで遅延
-  生成にすると良い。
 - 設定監視が mtime+size のみ (`src/js.rs`)。同サイズの高速編集を取りこぼす
   ため、内容ハッシュか inotify への移行が望ましい。
 - `/api/eval` は無効時も capabilities に載る (`src/js.rs`)。
-- リクエストボディを 1MB で黙って切り捨てる (`src/bridge.rs`)。413 を返すべき。
-- トークンを `?token=` でも受ける (`src/bridge.rs`)。ヘッダ限定が安全。
-- `record_error` は件数のみ上限で、合計バイト上限が無い (`src/js.rs`)。
 - `render()` は毎フレーム全画面 damage で submit する (`src/render.rs`)。
   damage tracking を実際の部分再描画に活かす余地。
 - e2e の close テストが先頭ウィンドウ依存、hotreload に固定 sleep が残る

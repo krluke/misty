@@ -40,6 +40,8 @@ pub struct PendingFrame {
     pub buffer: Option<WlBuffer>,
     /// コピー範囲 (バッファ座標)。
     pub region: Rectangle<i32, BufferCoord>,
+    /// `copy_with_damage` で要求されたか (ready前にdamageを送る)。
+    pub with_damage: bool,
 }
 
 /// screencopy グローバル。
@@ -117,6 +119,7 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for NexusState {
                     frame,
                     buffer: None,
                     region: Rectangle::from_size((width as i32, height as i32).into()),
+                    with_damage: false,
                 });
             }
             zwlr_screencopy_manager_v1::Request::CaptureOutputRegion {
@@ -147,6 +150,7 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for NexusState {
                     frame,
                     buffer: None,
                     region,
+                    with_damage: false,
                 });
             }
             zwlr_screencopy_manager_v1::Request::Destroy => {}
@@ -183,34 +187,35 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for NexusState {
         _dh: &DisplayHandle,
         _data_init: &mut DataInit<'_, Self>,
     ) {
-        match request {
-            zwlr_screencopy_frame_v1::Request::Copy { buffer }
-            | zwlr_screencopy_frame_v1::Request::CopyWithDamage { buffer } => {
-                let Some(pending) = state
-                    .screencopy_frames
-                    .iter_mut()
-                    .find(|p| p.frame.id() == frame.id())
-                else {
-                    return;
-                };
-                if pending.buffer.is_some() {
-                    frame.post_error(
-                        zwlr_screencopy_frame_v1::Error::AlreadyUsed,
-                        "frame already has a buffer",
-                    );
-                    return;
-                }
-                pending.buffer = Some(buffer);
-                // 次の描画でコピーする。
-                state.redraw_dirty = true;
-            }
+        let (buffer, with_damage) = match request {
+            zwlr_screencopy_frame_v1::Request::Copy { buffer } => (buffer, false),
+            zwlr_screencopy_frame_v1::Request::CopyWithDamage { buffer } => (buffer, true),
             zwlr_screencopy_frame_v1::Request::Destroy => {
                 state
                     .screencopy_frames
                     .retain(|p| p.frame.id() != frame.id());
+                return;
             }
-            _ => {}
+            _ => return,
+        };
+        let Some(pending) = state
+            .screencopy_frames
+            .iter_mut()
+            .find(|p| p.frame.id() == frame.id())
+        else {
+            return;
+        };
+        if pending.buffer.is_some() {
+            frame.post_error(
+                zwlr_screencopy_frame_v1::Error::AlreadyUsed,
+                "frame already has a buffer",
+            );
+            return;
         }
+        pending.buffer = Some(buffer);
+        pending.with_damage = with_damage;
+        // 次の描画でコピーする。
+        state.redraw_dirty = true;
     }
 }
 
@@ -245,6 +250,16 @@ pub fn capture_pending(
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default();
                 item.frame.flags(Flags::YInvert);
+                // copy_with_damageではready前にdamageイベントが必要。
+                // フレーム間の差分は追跡していないため全領域を返す。
+                if item.with_damage && item.frame.version() >= 2 {
+                    item.frame.damage(
+                        0,
+                        0,
+                        item.region.size.w.max(0) as u32,
+                        item.region.size.h.max(0) as u32,
+                    );
+                }
                 item.frame.ready(
                     (now.as_secs() >> 32) as u32,
                     now.as_secs() as u32,
