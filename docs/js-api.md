@@ -31,6 +31,7 @@ await Nexus.focus(id);       // 除外中(hidden)の窓は復帰させて当て�
 await Nexus.closeActive();
 await Nexus.close(id);       // 指定IDの窓へcloseを要求 (クライアント拒否可)
 await Nexus.setWindowFlags(id, { floating: {x,y,w,h} }); // ネイティブWM指定
+await Nexus.setWindowRules([{ appId: "pavucontrol", floating: true }]); // 宣言的ルール
 await Nexus.setWorkspace(0); // 表示するワークスペース
 Nexus.on("window-opened", e => {});   // {id,title,appId,pid,cmd}
 Nexus.on("window-updated", e => {});  // {id,title,appId,maximized,fullscreen}
@@ -323,12 +324,20 @@ Nexus.setKeybinds([
 - 不正エントリは警告して捨てる。表が空でない間はRust内蔵表は使われない
   (Esc終了は安全のため常時有効)
 
-## __nexus_on_layout(windows, output, outputs) -> [{id,x,y,w,h,hidden?,z?,output?}] | null
+## __nexus_on_layout(windows, output, outputs) -> placements | v2 object | null
 
 設定がこの関数を定義するとレイアウト計算を担当する。
 引数は `[{id,x,y,w,h,active,title,appId,maximized,fullscreen,output,minimized,alwaysOnTop,workspace,floating}]` と
 `{w,h}` と `[{name,x,y,w,h}]` (付加は追加のみで旧設定と互換)。
-返値は配置配列。不正・例外・未定義時はRust内蔵グリッドにフォールバックする。
+
+返値は次のいずれか:
+
+- v1: 配置配列 `[{id,x,y,w,h,...}]` (従来通り)
+- v2: `{ "placements": [...], "remove": [id...] }`
+  (`patch`/`updates`/`windows` も placements の別名として受理)
+- `null` / 未定義 / 不正 / 例外: Rust内蔵レイアウトへフォールバック
+
+v2 の `remove` は指定窓をJS由来の非表示にする (`hiddenBy:"js"`)。
 
 配置の拡張フィールド:
 
@@ -338,6 +347,8 @@ Nexus.setKeybinds([
 | `z` | — | 数値昇順に重ねる (指定がある場合のみ。フォーカスは不変) |
 | `output` | 主出力 | 所属出力名。不明名は警告して主出力扱い |
 | `bufW`/`bufH` | 表示同値 | backing canvasサイズ (光学ズーム用)。指定時はconfigureがcanvasに追従し、表示はGPUスケールされる (内容ごと縮小、再流動なし)。省略時は表示サイズにconfigure |
+| `minW`/`minH` | 1 | タイル窓の表示サイズ下限px (v2。フロート窓には適用しない) |
+| `maxW`/`maxH` | 無制限 | タイル窓の表示サイズ上限px (v2。`max < min` の場合はminを優先) |
 
 ```js
 // 光学ズーム: canvasは全画面相当を維持し、表示だけタイルに縮小
@@ -357,6 +368,15 @@ globalThis.__nexus_on_layout = (windows, output) => {
     z: w.active ? 1 : 0,
   }));
 };
+
+// v2: 制約付き配置 + 明示削除
+globalThis.__nexus_on_layout = (windows, output) => ({
+  placements: windows.map((w) => ({
+    id: w.id, x: 0, y: 0, w: output.w, h: output.h,
+    minW: 320, minH: 200, maxW: 1600,
+  })),
+  remove: windows.filter((w) => w.minimized).map((w) => w.id),
+});
 ```
 
 含まれない窓には触らない (除外と同等扱いではない。明示除外は`hidden:true`)。
@@ -471,6 +491,31 @@ await Nexus.setWindowFlags(win.id, {
   alwaysOnTop: true,
   workspace: 0,                                 // null で全WS
 });
+```
+
+## Nexus.setWindowRules(rules) -> Promise<bool>
+
+宣言的ウィンドウルールを登録する。条件は `appId`/`title`/`cmd` の
+大文字小文字を無視した部分一致 (文字列または配列でOR)。複数ルールが一致した
+場合は記述順に適用し、後勝ち。登録時点で既存の未変更窓にも再適用する。
+ユーザーが `setWindowFlags`/ドラッグで明示変更した窓には再適用しない。
+
+| キー | 値 | 説明 |
+|---|---|---|
+| `appId`/`title`/`cmd` | 文字列 / 文字列配列 | 条件 (省略時は常に一致) |
+| `floating` | bool / null / `{x,y,w,h}` | フロート化。null/falseで解除 |
+| `workspace` | 数値 / null | 表示WS。nullで全WS |
+| `alwaysOnTop` | bool | 常に前面 |
+| `minimized` | bool | 最小化 |
+
+未知キー・型不正は拒否 (`/api/window/rules` は400)。
+モーダルダイアログ (`xdg-dialog`) は自動的にフロートする。
+
+```js
+Nexus.setWindowRules([
+  { appId: ["pavucontrol", "nm-connection-editor"], floating: true, alwaysOnTop: true },
+  { title: "Picture-in-Picture", floating: { x: 40, y: 40, w: 480, h: 270 } },
+]);
 ```
 
 ## Nexus.setWorkspace(index) -> Promise<bool>
@@ -598,13 +643,27 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
 内蔵グリッド用の配置ポリシー (JS主導レイアウトは自前で解釈する)。
 
 ```js
-Nexus.configure({ layout: { gap: 12, margin: 16 } });
+Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 ```
 
 | キー | 既定 | 説明 |
 |---|---|---|
-| `gap` | 8 | グリッド間隔px (0-128) |
+| `gap` | 8 | 間隔px (0-128) |
 | `margin` | 0 | 出力余白px (0-512。最大化窓にも適用) |
+| `preset` | `grid` | 内蔵配置: `grid` / `columns` / `rows` / `master` |
+
+## セッション復元
+
+`NEXUS_SESSION_RESTORE=1` のとき、終了時に窓の `appId`/`cmd`/WMフラグと
+アクティブワークスペースをJSONへ保存し、次回起動時にコマンドを再起動して
+フラグを再適用する。保存先は `NEXUS_SESSION_FILE`、既定は
+`$XDG_STATE_HOME/nexus/session.json` (`~/.local/state/nexus/session.json`)。
+
+- 条件は保存時の `appId` 完全一致。ユーザー設定のルールはセッションより後に
+  適用されるため、設定側で上書きできる
+- 再起動は実行ファイル名 (cmd) のみで、引数は保存しない
+- 起動順は保存順。クライアント側の自己保存機構との併用を想定
+- 既定は無効 (アプリの二重起動を避けるためオプトイン)
 
 ## HTTPブリッジ (`http://127.0.0.1:3939/`, `$NEXUS_BRIDGE_PORT`で変更可)
 
@@ -615,7 +674,7 @@ Nexus.configure({ layout: { gap: 12, margin: 16 } });
 | GET | `/api/outputs` | `Nexus.outputs()` と同内容 |
 | GET | `/api/version` | `{api, compositor}` |
 | GET | `/api/state` | `{appliedSeq,js,configPath,configWatch,workspace,windows,hiddenWindows,keybinds,activeWindow}` |
-| GET | `/api/config` | 現在の設定スナップショット (`render/grid/layout/window/input/wm/keybinds`) |
+| GET | `/api/config` | 現在の設定スナップショット (`render/grid/layout/window/input/wm/keybinds/windowRules`。ルールは件数のみ) |
 | GET | `/api/errors` | JS例外リングバッファ (`{errors:[{ts,message}],count}`) |
 | GET | `/api/capabilities` | 機能一覧 |
 | GET | `/api/apps` | `Nexus.apps.list()` と同内容 |
@@ -641,13 +700,14 @@ Nexus.configure({ layout: { gap: 12, margin: 16 } });
 | POST | `/api/hit-test` `{"x","y"}` | `Nexus.hitTest` 相当 |
 | POST | `/api/overlay` `{"html"}` | `Nexus.setOverlay` 相当 |
 | POST | `/api/window/flags` `{"id",...}` | `Nexus.setWindowFlags` 相当 |
+| POST | `/api/window/rules` `[...]` | `Nexus.setWindowRules` 相当 (不正は400) |
 | POST | `/api/workspace` `{"index"}` | `Nexus.setWorkspace` 相当 |
 | POST | `/api/errors/clear` `{}` | 例外リングを空にする |
 | POST | `/api/eval` `{"code"}` | JS式を評価して `{ok,result}` を返す (デバッグ用。下記参照) |
-| POST | `/api/config/validate` `{configure?,inputPolicy?,inputCapture?,keybinds?,windowFlags?,workspace?}` | 状態を変更せず設定の形を検査。`{ok,errors[]}` |
+| POST | `/api/config/validate` `{configure?,inputPolicy?,inputCapture?,keybinds?,windowRules?,windowFlags?,workspace?}` | 状態を変更せず設定の形を検査。`{ok,errors[]}` |
 
-`/api/configure`・`/api/keybinds`・`/api/window/flags` も適用前に同じ規則で
-検証し、不正な入力は `400 {ok:false,errors[]}` を返す。`/api/close` は
+`/api/configure`・`/api/keybinds`・`/api/window/flags`・`/api/window/rules`
+も適用前に同じ規則で検証し、不正な入力は `400 {ok:false,errors[]}` を返す。`/api/close` は
 `id` 省略時のみアクティブ窓を閉じ、不正な `id` は400。
 
 127.0.0.1のみ。GETはトークン不要、状態変更系POSTはトークン必須
@@ -660,8 +720,9 @@ SSEは同時16接続まで (超過503)。
 `NEXUS_ALLOW_EVAL=1` のときのみ有効。`Nexus.*` と同じ権限で動くため、
 本番では有効化しないこと。実行は2秒で打ち切り、結果は1MiBまで。
 
-設定ファイルは既定でmtime監視され、変更から約0.4〜0.8秒後に自動リロードされる。
-無効化は `NEXUS_CONFIG_WATCH=0`。
+設定ファイルは既定で内容ハッシュを監視され、変更から約0.4〜0.8秒後に
+自動リロードされる (同一mtime・同サイズの編集も検出)。無効化は
+`NEXUS_CONFIG_WATCH=0`。
 
 ### damage (変化領域) について
 

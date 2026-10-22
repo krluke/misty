@@ -74,6 +74,9 @@
     setInputCapture(obj) {
       return immediate(ops.op_nexus_input_capture(JSON.stringify(obj ?? {})));
     },
+    setWindowRules(rules) {
+      return immediate(ops.op_nexus_window_rules(JSON.stringify(rules ?? [])));
+    },
     setWindowFlags(id, obj) {
       return immediate(
         ops.op_nexus_window_flags(JSON.stringify({ ...(obj ?? {}), id: Number(id) >>> 0 })),

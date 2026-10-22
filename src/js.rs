@@ -10,12 +10,13 @@
 
 use std::{
     collections::VecDeque,
+    hash::{Hash, Hasher},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc, LazyLock, Mutex,
     },
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use deno_core::{extension, op2};
@@ -51,6 +52,8 @@ pub enum JsRequest {
     InputPolicy(String),
     /// `Nexus.setInputCapture({...})` のJSON (生入力フック/グラブ)
     InputCapture(String),
+    /// `Nexus.setWindowRules([...])` のJSON (宣言的ウィンドウルール)
+    WindowRules(String),
     /// `/api/input` からの疑似入力イベント (テスト・自動化用)
     SyntheticInput(String),
     /// `Nexus.setWindowFlags({...})` / `/api/window/flags` のJSON
@@ -127,6 +130,15 @@ pub struct Placement {
     pub buf_w: Option<i32>,
     #[serde(rename = "bufH", default)]
     pub buf_h: Option<i32>,
+    /// 表示サイズの制約 (レイアウト契約v2)。タイル窓にのみ適用。
+    #[serde(rename = "minW", default)]
+    pub min_w: Option<i32>,
+    #[serde(rename = "minH", default)]
+    pub min_h: Option<i32>,
+    #[serde(rename = "maxW", default)]
+    pub max_w: Option<i32>,
+    #[serde(rename = "maxH", default)]
+    pub max_h: Option<i32>,
 }
 
 /// JSに公開する出力情報1件 (マルチ出力足場。現状は単一)。
@@ -356,7 +368,7 @@ fn op_nexus_version() -> String {
 
 /// 使える機能一覧 (機能検出用。機能追加時はここも更新する)。
 pub(crate) fn capabilities_json() -> String {
-    json!([
+    let mut caps = vec![
         "windows",
         "spawn",
         "layout",
@@ -375,11 +387,11 @@ pub(crate) fn capabilities_json() -> String {
         "style",
         "input-policy",
         "window-flags",
+        "window-rules",
         "workspaces",
         "window-close",
         "state",
         "errors",
-        "eval",
         "config",
         "input",
         "hit-test",
@@ -392,8 +404,11 @@ pub(crate) fn capabilities_json() -> String {
         "data-control",
         "tearing-control",
         "session-lock",
-    ])
-    .to_string()
+    ];
+    if crate::bridge::eval_allowed() {
+        caps.push("eval");
+    }
+    json!(caps).to_string()
 }
 
 #[op2]
@@ -783,6 +798,13 @@ fn op_nexus_input_capture(#[string] json: String) -> bool {
     true
 }
 
+/// `Nexus.setWindowRules([...])` を受け取り、そのままRust側へ渡す。
+#[op2(fast)]
+fn op_nexus_window_rules(#[string] json: String) -> bool {
+    bridge().requests.push(JsRequest::WindowRules(json));
+    true
+}
+
 /// `Nexus.setWindowFlags(id, {...})` を受け取り、そのままRust側へ渡す。
 #[op2(fast)]
 fn op_nexus_window_flags(#[string] json: String) -> bool {
@@ -868,6 +890,7 @@ extension!(
         op_nexus_hook_result,
         op_nexus_input_policy,
         op_nexus_input_capture,
+        op_nexus_window_rules,
         op_nexus_window_flags,
         op_nexus_set_workspace,
         op_nexus_hit_test,
@@ -1134,12 +1157,15 @@ pub fn config_path() -> Option<PathBuf> {
     None
 }
 
-/// 設定ファイルの変更検出用シグネチャ (path, mtime, size)。
-/// 存在しない/読めない場合はNone。
-pub fn config_signature() -> Option<(PathBuf, Option<SystemTime>, u64)> {
+/// 設定ファイルの変更検出用シグネチャ (path, 内容ハッシュ)。
+/// mtime+sizeでは同サイズの高速編集を取りこぼすため内容をハッシュする。
+/// 存在しない/読めない場合はNone (呼び出し側はリロードしない)。
+pub fn config_signature() -> Option<(PathBuf, u64)> {
     let path = config_path()?;
-    let meta = std::fs::metadata(&path).ok()?;
-    Some((path, meta.modified().ok(), meta.len()))
+    let contents = std::fs::read(&path).ok()?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    contents.hash(&mut hasher);
+    Some((path, hasher.finish()))
 }
 
 fn run_config_code(js: &mut NexusJs, name: &'static str, code: String) {

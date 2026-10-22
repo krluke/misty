@@ -32,7 +32,9 @@ mod overlay;
 mod pixel_tests;
 mod protocols;
 mod render;
+mod rules;
 mod screencopy;
+mod session;
 mod session_lock;
 mod stats;
 mod tearing;
@@ -253,16 +255,52 @@ struct RenderConfigJson {
     window: Option<WindowConfigJson>,
 }
 
+/// 内蔵 (Rustフォールバック) レイアウトのプリセット。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum LayoutPreset {
+    #[default]
+    Grid,
+    Columns,
+    Rows,
+    Master,
+}
+
+impl LayoutPreset {
+    fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "grid" => Some(Self::Grid),
+            "columns" | "column" => Some(Self::Columns),
+            "rows" | "row" => Some(Self::Rows),
+            "master" | "master-stack" => Some(Self::Master),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Grid => "grid",
+            Self::Columns => "columns",
+            Self::Rows => "rows",
+            Self::Master => "master",
+        }
+    }
+}
+
 /// 配置ポリシー (内蔵グリッド用。JS主導レイアウトは自前で解釈する)。
 #[derive(Debug, Clone, Copy)]
 struct LayoutPolicy {
     gap: i32,
     margin: i32,
+    preset: LayoutPreset,
 }
 
 impl Default for LayoutPolicy {
     fn default() -> Self {
-        Self { gap: 8, margin: 0 }
+        Self {
+            gap: 8,
+            margin: 0,
+            preset: LayoutPreset::Grid,
+        }
     }
 }
 
@@ -270,6 +308,7 @@ impl Default for LayoutPolicy {
 struct LayoutPolicyJson {
     gap: Option<i32>,
     margin: Option<i32>,
+    preset: Option<String>,
 }
 
 /// タイトルバーの高さpx (表示時のみ窓上部に描く。領域確保はしない)。
@@ -671,6 +710,10 @@ struct NexusState {
     input_policy: InputPolicy,
     /// ネイティブ窓管理 (フロート/最小化/常に前面/WS)
     wm: wm::WmState,
+    /// 宣言的ウィンドウルール (`Nexus.setWindowRules`)
+    window_rules: Vec<rules::WindowRule>,
+    /// セッション復元ルール (ユーザー設定ルールより先に適用)
+    session_rules: Vec<rules::WindowRule>,
     /// 生入力の購読/グラブ (`Nexus.setInputCapture`)
     input_capture: InputCapture,
     /// `/api/input` の疑似入力キュー (テスト・自動化用)
@@ -686,9 +729,36 @@ struct NexusState {
     socket_name: OsString,
 }
 
+/// ルール/モーダル用の既定フロート矩形。現在サイズが分かれば尊重し、
+/// 無ければ利用可能領域の60%で中央配置する。
+fn default_float_rect(state: &NexusState, size: (i32, i32)) -> wm::FloatRect {
+    let (ux, uy, uw, uh) = active_output(state)
+        .map(|o| {
+            let u = layer_shell::usable_area(&o);
+            (u.loc.x, u.loc.y, u.size.w.max(1), u.size.h.max(1))
+        })
+        .unwrap_or((0, 0, 1280, 800));
+    let w = if size.0 > 0 {
+        size.0.min(uw)
+    } else {
+        (uw * 3 / 5).max(320).min(uw)
+    };
+    let h = if size.1 > 0 {
+        size.1.min(uh)
+    } else {
+        (uh * 3 / 5).max(200).min(uh)
+    };
+    wm::FloatRect {
+        x: ux + (uw - w) / 2,
+        y: uy + (uh - h) / 2,
+        w: w.max(1),
+        h: h.max(1),
+    }
+}
+
 impl NexusState {
     /// surfaceのtitle/app_idを読む (xdg-shellコミット済み状態)。
-    fn surface_title_appid(surface: &WlSurface) -> (String, String) {
+    pub(crate) fn surface_title_appid(surface: &WlSurface) -> (String, String) {
         with_states(surface, |states| {
             states
                 .data_map
@@ -737,6 +807,79 @@ impl NexusState {
         (pid, String::new())
     }
 
+    /// 現在のメタデータでウィンドウルールを評価し、未変更の窓へ適用する。
+    /// title/app_idはmap直後は空のことがあるため、更新時にも呼ぶ。
+    fn apply_window_rules(&mut self, surface: &WlSurface) {
+        let Some(&id) = self.windows.window_ids.get(surface) else {
+            return;
+        };
+        if self.wm.is_user_touched(id) {
+            return;
+        }
+        let (title, app_id) = Self::surface_title_appid(surface);
+        let cmd = self
+            .windows
+            .window_procs
+            .get(surface)
+            .map(|(_, c)| c.clone())
+            .unwrap_or_default();
+        let size = self
+            .windows
+            .window_sizes
+            .get(surface)
+            .copied()
+            .unwrap_or((0, 0));
+        let default = default_float_rect(self, size);
+        let mut flags = self.wm.get(id);
+        let mut matched = false;
+        for rule in self.session_rules.iter().chain(self.window_rules.iter()) {
+            if rule.matches(&app_id, &title, &cmd) {
+                rule.apply(&mut flags, default);
+                matched = true;
+            }
+        }
+        if matched {
+            self.wm.set_rule_flags(id, flags);
+            restore_wm_visible(self);
+            self.layout_dirty = true;
+            self.redraw_dirty = true;
+        }
+    }
+
+    /// ルール変更時に既存窓へ再評価する。
+    fn apply_window_rules_to_all(&mut self) {
+        let surfaces: Vec<WlSurface> = self.windows.window_ids.keys().cloned().collect();
+        for surface in surfaces {
+            self.apply_window_rules(&surface);
+        }
+    }
+
+    /// モーダルダイアログを自動でフロート表示する。
+    fn auto_float_modal(&mut self, surface: &WlSurface) {
+        let Some(&id) = self.windows.window_ids.get(surface) else {
+            return;
+        };
+        if self.wm.is_user_touched(id) {
+            return;
+        }
+        let mut flags = self.wm.get(id);
+        if flags.floating.is_some() {
+            return;
+        }
+        let size = self
+            .windows
+            .window_sizes
+            .get(surface)
+            .copied()
+            .unwrap_or((0, 0));
+        flags.floating = Some(default_float_rect(self, size));
+        self.wm.set_rule_flags(id, flags);
+        restore_wm_visible(self);
+        self.layout_dirty = true;
+        self.redraw_dirty = true;
+        tracing::info!("dialog: auto-float id={id}");
+    }
+
     /// foreign-toplevel-listにtitle/app_idの最新値を反映する。
     fn sync_foreign_info(&mut self, surface: &ToplevelSurface) {
         let (title, app_id) = Self::surface_title_appid(surface.wl_surface());
@@ -747,6 +890,7 @@ impl NexusState {
         }
         // JS側にも更新通知 (title/app_idが確定するのは大抵このタイミング)
         if let Some(wid) = wid {
+            self.apply_window_rules(surface.wl_surface());
             let (max, full) = toplevel_states(surface);
             js::emit_window_updated(wid, &title, &app_id, max, full);
         }
@@ -938,6 +1082,8 @@ impl NexusState {
             window_config: WindowConfig::default(),
             input_policy: InputPolicy::default(),
             wm: wm::WmState::default(),
+            window_rules: Vec::new(),
+            session_rules: Vec::new(),
             input_capture: InputCapture::default(),
             pending_inputs: std::collections::VecDeque::new(),
             style_dirty: true,
@@ -1090,6 +1236,7 @@ impl XdgShellHandler for NexusState {
         self.windows
             .window_procs
             .insert(surface.wl_surface().clone(), (pid, cmd.clone()));
+        self.apply_window_rules(surface.wl_surface());
         js::emit_window_opened(wid, &title, &app_id, pid, &cmd);
         // タスクバー等のためのforeign-toplevel登録
         // (title/app_idは設定後にapp_id_changed/title_changed経由で反映)
@@ -1410,8 +1557,11 @@ impl IdleNotifierHandler for NexusState {
 impl XdgToplevelIconHandler for NexusState {}
 impl smithay::wayland::tablet_manager::TabletSeatHandler for NexusState {}
 impl XdgDialogHandler for NexusState {
-    fn modal_changed(&mut self, _toplevel: ToplevelSurface, is_modal: bool) {
+    fn modal_changed(&mut self, toplevel: ToplevelSurface, is_modal: bool) {
         tracing::info!("dialog modal changed: {is_modal}");
+        if is_modal {
+            self.auto_float_modal(toplevel.wl_surface());
+        }
     }
 }
 impl XdgSystemBellHandler for NexusState {
@@ -1859,6 +2009,7 @@ fn config_snapshot_json(state: &NexusState, config_path: Option<String>) -> Stri
         "layout": {
             "gap": state.layout_policy.gap,
             "margin": state.layout_policy.margin,
+            "preset": state.layout_policy.preset.as_str(),
         },
         "window": {
             "margin": state.window_config.margin,
@@ -1874,6 +2025,7 @@ fn config_snapshot_json(state: &NexusState, config_path: Option<String>) -> Stri
         },
         "wm": state.wm.snapshot_json(),
         "keybinds": state.keybinds.len(),
+        "windowRules": state.window_rules.len(),
     })
     .to_string()
 }
@@ -2855,6 +3007,23 @@ fn main() -> anyhow::Result<()> {
     // Phase 3基盤: ローカルHTTPブリッジ (Web UI実画面表示用。失敗時は無効)
     bridge::start();
 
+    // セッション復元 (オプトイン)。保存済みフラグをルールとして先に適用し、
+    // アプリを保存順に再起動する。JS設定のルールは後段で上書きできる。
+    if let Some(session) = session::load() {
+        state.wm.set_workspace(session.active_workspace);
+        state.session_rules = session.rules();
+        let commands = session.commands();
+        tracing::info!(
+            "session: restoring workspace {} with {} command(s)",
+            session.active_workspace,
+            commands.len()
+        );
+        for cmd in commands {
+            spawn_client(&state, &cmd);
+        }
+        state.layout_dirty = true;
+    }
+
     let mut consecutive_render_errors: u32 = 0;
     let mut last_render_error_log = std::time::Instant::now() - Duration::from_secs(10);
     // 連続失敗が続く間は描画リトライを間引く (EGLスパム防止)
@@ -2918,9 +3087,9 @@ fn main() -> anyhow::Result<()> {
             last_cfg_check = std::time::Instant::now();
             // 一時的な消失 (None) ではリロードしない。前回の設定を維持する。
             if let Some(sig) = js::config_signature() {
-                if Some(sig.clone()) == cfg_sig {
+                if cfg_sig.as_ref() == Some(&sig) {
                     cfg_pending = cfg_sig.clone();
-                } else if Some(sig.clone()) == cfg_pending {
+                } else if cfg_pending.as_ref() == Some(&sig) {
                     tracing::info!("config changed on disk, reloading");
                     cfg_sig = Some(sig);
                     js::request_reload();
@@ -2953,6 +3122,16 @@ fn main() -> anyhow::Result<()> {
                     }
                     js::JsRequest::InputPolicy(json) => apply_input_policy(&mut state, &json),
                     js::JsRequest::InputCapture(json) => apply_input_capture(&mut state, &json),
+                    js::JsRequest::WindowRules(json) => match rules::parse_rules(&json) {
+                        Ok(rules) => {
+                            tracing::info!("window rules registered: {}", rules.len());
+                            state.window_rules = rules;
+                            state.apply_window_rules_to_all();
+                            state.layout_dirty = true;
+                            state.redraw_dirty = true;
+                        }
+                        Err(e) => tracing::warn!("window rules rejected: {e}"),
+                    },
                     js::JsRequest::WindowFlags(json) => match state.wm.patch(&json) {
                         Ok(id) => {
                             tracing::info!("wm: flags updated id={id}");
@@ -3051,7 +3230,7 @@ fn main() -> anyhow::Result<()> {
         if snapshot_due {
             last_snapshot_at = std::time::Instant::now();
             last_snapshot_seq = state.applied_seq;
-            let cfg_path = cfg_sig.as_ref().map(|(p, _, _)| p.display().to_string());
+            let cfg_path = cfg_sig.as_ref().map(|(p, _)| p.display().to_string());
             js::set_state_status(state_status_json(&state, config_watch, cfg_path.clone()));
             js::set_config_status(config_snapshot_json(&state, cfg_path));
         }
@@ -3160,6 +3339,7 @@ fn main() -> anyhow::Result<()> {
         // 待機は次回ループ先頭のdispatchタイムアウトが担う (P0-5)
     }
 
+    session::save(&state);
     tracing::info!("Nexus Compositor 終了");
     Ok(())
 }

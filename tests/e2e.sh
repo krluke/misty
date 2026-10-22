@@ -16,6 +16,8 @@ BASE="http://127.0.0.1:3939"
 # ブリッジの状態変更系APIはトークン必須 (P0-2)。e2eは明示トークンを渡す。
 export NEXUS_BRIDGE_TOKEN="e2e-token-$$-$RANDOM"
 TOKEN="$NEXUS_BRIDGE_TOKEN"
+# 開発環境のセッション設定がe2e起動へ漏れないようにする
+unset NEXUS_SESSION_RESTORE NEXUS_SESSION_FILE
 PASS=0
 FAIL=0
 
@@ -40,6 +42,9 @@ cleanup() {
     fi
     if [ -n "${NEXUS_BRIDGE_SOCK:-}" ]; then
         rm -f "$NEXUS_BRIDGE_SOCK"
+    fi
+    if [ -n "${SESSION_FILE:-}" ]; then
+        rm -f "$SESSION_FILE"
     fi
     if [ -n "${SWAYBG_PID:-}" ]; then
         kill "$SWAYBG_PID" 2>/dev/null || true
@@ -308,8 +313,13 @@ if [ "$appid" = "foot" ]; then pass "appId ($appid)"; else fail "appId ($appid)"
 if [ "$cmd" = "foot" ]; then pass "cmd ($cmd)"; else fail "cmd ($cmd)"; fi
 
 echo "== close round-trip =="
-sleep 0.5
-wid=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0].get("id",-1) if d else -1)' 2>/dev/null)
+# 先頭要素ではなくappIdで対象を選ぶ (列挙順に依存しない)
+wid=-1
+for _ in $(seq 1 40); do
+    wid=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next((w.get("id",-1) for w in d if w.get("appId")=="foot"), -1))' 2>/dev/null)
+    [ "$wid" != "-1" ] && break
+    sleep 0.1
+done
 post -d "{\"id\":$wid}" "$BASE/api/close" >/dev/null 2>&1
 count="?"
 for _ in $(seq 1 50); do
@@ -1147,6 +1157,106 @@ for _ in $(seq 1 50); do
 done
 if [ "$ok" = "True" ]; then pass "wm: clear floating returns to tile"; else fail "wm: clear floating returns to tile ($(wmget 'w'))"; fi
 
+echo "== window rules / layout v2 =="
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+sleep 1
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+NEXUS_CONFIG="$ROOT/samples/configs/grid.js" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
+booted=0
+for _ in $(seq 1 60); do
+    if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
+    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then break; fi
+    sleep 0.2
+done
+if [ "$booted" = "1" ]; then pass "rules: compositor boot"; else fail "rules: compositor boot"; fi
+# 不正キーはHTTP 400で拒否される
+code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST \
+    -H 'Content-Type: text/plain' -H "X-Nexus-Token: $TOKEN" \
+    -d '[{"appId":"foot","bogus":1}]' "$BASE/api/window/rules" 2>/dev/null)
+if [ "$code" = "400" ]; then pass "rules: unknown key rejected (400)"; else fail "rules: unknown key rejected (got $code)"; fi
+# 有効なルールを登録して新規窓に適用される
+post -d '[{"appId":"foot","floating":{"x":160,"y":120,"w":500,"h":320},"alwaysOnTop":true}]' "$BASE/api/window/rules" >/dev/null 2>&1
+post -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
+count=""
+for _ in $(seq 1 75); do
+    count=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
+    [ "$count" = "1" ] && break
+    sleep 0.2
+done
+rid=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0]["id"] if d else -1)' 2>/dev/null)
+rget() { curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | WID="$rid" python3 -c "import json,os,sys; d=json.load(sys.stdin); w=[x for x in d if x['id']==int(os.environ['WID'])][0]; print($1)" 2>/dev/null; }
+ok=""
+for _ in $(seq 1 50); do
+    ok=$(rget 'w["x"]==160 and w["y"]==120 and w["w"]==500 and w["h"]==320 and w.get("alwaysOnTop")')
+    [ "$ok" = "True" ] && break
+    sleep 0.2
+done
+if [ "$ok" = "True" ]; then pass "rules: applies floating/alwaysOnTop"; else fail "rules: applies floating/alwaysOnTop ($(rget 'w'))"; fi
+# レイアウト契約v2: オブジェクト返値 ({placements, remove}) と min/max制約
+post -d '{"id":'"$rid"',"floating":null}' "$BASE/api/window/flags" >/dev/null 2>&1
+post -d '{"code":"delete globalThis.__nexus_on_layout; globalThis.__nexus_on_layout=(windows,output)=>({placements:windows.map(w=>({id:w.id,x:0,y:0,w:500,h:320,minW:700,minH:450})),remove:[]}); Nexus.relayout(); 1"}' "$BASE/api/eval" >/dev/null 2>&1
+ok=""
+for _ in $(seq 1 50); do
+    ok=$(rget 'w["w"]>=700 and w["h"]>=450')
+    [ "$ok" = "True" ] && break
+    sleep 0.2
+done
+if [ "$ok" = "True" ]; then pass "layout v2: min constraints"; else fail "layout v2: min constraints ($(rget 'w'))"; fi
+post -d '{"code":"globalThis.__nexus_on_layout=(windows,output)=>({placements:windows.map(w=>({id:w.id,x:0,y:0,w:500,h:320,maxW:420,maxH:280})),remove:[]}); Nexus.relayout(); 1"}' "$BASE/api/eval" >/dev/null 2>&1
+ok=""
+for _ in $(seq 1 50); do
+    ok=$(rget 'w["w"]==420 and w["h"]==280')
+    [ "$ok" = "True" ] && break
+    sleep 0.2
+done
+if [ "$ok" = "True" ]; then pass "layout v2: max constraints"; else fail "layout v2: max constraints ($(rget 'w'))"; fi
+post -d '{"code":"globalThis.__nexus_on_layout=(windows,output)=>({placements:[],remove:windows.map(w=>w.id)}); Nexus.relayout(); 1"}' "$BASE/api/eval" >/dev/null 2>&1
+ok=""
+for _ in $(seq 1 50); do
+    ok=$(rget 'w.get("hidden") and w.get("hiddenBy")=="js"')
+    [ "$ok" = "True" ] && break
+    sleep 0.2
+done
+if [ "$ok" = "True" ]; then pass "layout v2: remove hides window"; else fail "layout v2: remove hides window ($(rget 'w'))"; fi
+
+echo "== session restore =="
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+sleep 1
+SESSION_FILE="/tmp/nexus-e2e-session-$$.json"
+printf '%s\n' '{"activeWorkspace":2,"windows":[{"appId":"foot","title":"restored","cmd":"foot","floating":{"x":210,"y":130,"w":460,"h":300},"minimized":false,"alwaysOnTop":false,"workspace":2}]}' > "$SESSION_FILE"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+NEXUS_SESSION_RESTORE=1 NEXUS_SESSION_FILE="$SESSION_FILE" \
+    NEXUS_CONFIG="$ROOT/samples/configs/grid.js" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
+booted=0
+for _ in $(seq 1 60); do
+    if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
+    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then break; fi
+    sleep 0.2
+done
+if [ "$booted" = "1" ]; then pass "session: compositor boot"; else fail "session: compositor boot"; fi
+count=""
+for _ in $(seq 1 75); do
+    count=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
+    [ "$count" = "1" ] && break
+    sleep 0.2
+done
+sget() { curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); w=d[0] if d else {}; print($1)" 2>/dev/null; }
+ok=""
+for _ in $(seq 1 50); do
+    ok=$(sget 'w.get("workspace")==2 and (w.get("floating") or {}).get("x")==210 and (w.get("floating") or {}).get("w")==460 and not w.get("hidden")')
+    [ "$ok" = "True" ] && break
+    sleep 0.2
+done
+if [ "$ok" = "True" ]; then pass "session: restores floating/workspace"; else fail "session: restores floating/workspace ($(sget 'w'))"; fi
+ws=$(curl -sf --max-time 2 "$BASE/api/state" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("workspace",-1))' 2>/dev/null)
+if [ "$ws" = "2" ]; then pass "session: restores active workspace"; else fail "session: restores active workspace (ws=$ws)"; fi
+rm -f "$SESSION_FILE"
+unset NEXUS_SESSION_RESTORE NEXUS_SESSION_FILE
+
 echo "== ui pixel test =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
@@ -1295,7 +1405,7 @@ for _ in $(seq 1 40); do
 done
 if grep -aq '\[hotreload\] v1' "$LOG"; then pass "hotreload: initial config"; else fail "hotreload: initial config"; fi
 seq_before=$(curl -sf --max-time 2 "$BASE/api/state" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("appliedSeq",-1))' 2>/dev/null)
-sleep 0.6
+# 内容ハッシュ監視なので、mtimeが同一秒でも即座に検出できる
 printf 'Nexus.configure({grid:{show:true,stepX:48,stepY:48}});\nconsole.log("[hotreload] v2");\n' > "$HOT_CONFIG"
 reloaded=0
 for _ in $(seq 1 60); do

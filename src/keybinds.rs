@@ -21,6 +21,7 @@ pub(crate) fn reset_applied_state(state: &mut NexusState) {
     state.window_config = WindowConfig::default();
     state.input_policy = InputPolicy::default();
     state.input_capture = InputCapture::default();
+    state.window_rules.clear();
     // 旧設定がJSから設定したフロート/最小化/常前面/WSも破棄する
     state.wm.reset();
     restore_wm_visible(state);

@@ -37,6 +37,8 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | `NEXUS_BRIDGE_INSECURE` | `1` で認証を無効化 (テスト専用) |
 | `NEXUS_NO_FULLSCREEN` | `1` で起動時フルスクリーン要求を無効化 |
 | `NEXUS_JS_TEST` | `1` でJS→foot起動の非同期往復テスト |
+| `NEXUS_SESSION_RESTORE` | `1` でセッション復元を有効化 (終了時に保存、次回起動時に再起動) |
+| `NEXUS_SESSION_FILE` | セッションJSONの保存先 (既定 `$XDG_STATE_HOME/nexus/session.json`) |
 | `NEXUS_UI_TEST` / `NEXUS_UI_TEST_HTML` | 内蔵HTMLレンダラのPNG出力テスト |
 | `RUST_LOG` | ログレベル (例: `RUST_LOG=warn cargo run`) |
 | `XCURSOR_THEME` / `XCURSOR_SIZE` | 名前付きカーソルのテーマ・サイズ |
@@ -66,15 +68,26 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 ## JS設定の要点
 
 ```js
-// レイアウト: [{id,x,y,w,h,hidden?,z?,output?}] を返す
-globalThis.__nexus_on_layout = (windows, output) =>
-  windows.map((w) => ({ id: w.id, x: 0, y: 0, w: output.w, h: output.h }));
+// レイアウト: 配列 (v1) または {placements, remove} (v2) を返す
+globalThis.__nexus_on_layout = (windows, output) => ({
+  placements: windows.map((w) => ({
+    id: w.id, x: 0, y: 0, w: output.w, h: output.h,
+    minW: 320, minH: 200, // v2: タイル窓の表示サイズ制約
+  })),
+  remove: [],
+});
 
 // 窓ごとの見た目
 globalThis.__nexus_on_style = (win) => ({ effects: { radius: 10 }, window: {} });
 
 Nexus.setInputPolicy({ clickToFocus: true, raiseOnClick: true, dragMods: ["ctrl","alt"] });
 Nexus.on("window-opened", (e) => console.log(e.id));
+
+// 宣言的ウィンドウルール (条件は appId/title/cmd の部分一致。後勝ち)
+Nexus.setWindowRules([
+  { appId: "pavucontrol", floating: true, alwaysOnTop: true },
+  { title: "Picture-in-Picture", floating: { x: 40, y: 40, w: 480, h: 270 } },
+]);
 ```
 
 - 同期スナップショット: `Nexus.windows()` / `Nexus.output()` / `Nexus.outputs()`
@@ -95,7 +108,7 @@ Nexus.on("window-opened", (e) => console.log(e.id));
 Nexus.configure({ cursor: false });
 Nexus.configure({ animations: { duration: 220, easing: "cubic-out" } });
 Nexus.configure({ effects: { shadows: true, borderWidth: 3, borderColor: "#ff5555" } });
-Nexus.configure({ layout: { gap: 12, margin: 16 } });
+Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 Nexus.configure({ grid: { show: true, step: 240, color: "#ffffff", alpha: 0.08 } });
 Nexus.configure({ window: { titlebar: true, margin: 8 } });
 ```
@@ -106,7 +119,7 @@ Nexus.configure({ window: { titlebar: true, margin: 8 } });
 | `overlay` | 内蔵HTMLオーバーレイを描画 |
 | `animations.*` | スライド+フェード、拡大縮小 `zoom`、カメラ移動品質 `marks: low/medium/high` |
 | `effects.*` | シャドウ、ディム、角丸 `radius`、選択縁 |
-| `layout.*` | 内蔵グリッドの `gap`/`margin` |
+| `layout.*` | 内蔵レイアウトの `gap`/`margin`/`preset` (`grid`/`columns`/`rows`/`master`) |
 | `window.*` | 窓余白 `margin`、名前欄 `titlebar` |
 | `grid.*` | 方眼グリッド `show/step/color/alpha` |
 
@@ -166,7 +179,8 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
   /api/marks /events(SSE) /ui/<path>`
 - `POST` (既定トークン必須): `/api/spawn /api/focus /api/close /api/relayout
   /api/launch /api/keybinds /api/overlay /api/configure /api/marks /api/input
-  /api/hit-test /api/emit /api/eval /api/config/validate /api/errors/clear`
+  /api/hit-test /api/emit /api/eval /api/config/validate /api/errors/clear
+  /api/window/flags /api/window/rules /api/workspace`
 - 127.0.0.1のみバインド。外部Originは403。CORSはローカルOriginのみエコー。
   同時64接続＋レート制限。トークンはヘッダ (`X-Nexus-Token` /
   `Authorization: Bearer`) のみ (`?token=` は不可)。ヘッダ各行8KiB・合計64KiB、
@@ -190,7 +204,8 @@ e2e は compositor を起動し、HTTPブリッジ経由で起動・spawn・装�
 ブリッジ認証・idle-notify・IME・layer-shell (swaybg)・拡張プロトコルのグローバル
 広告 (pointer-constraints/ショートカット抑止/data-control/tearing-control/
 session-lock)・フレーム統計・生入力/ヒットテスト・UI PNG・Atlasタイル/航行/
-カメラアニメ・ログ衛生・golden画像一致 (CPU描画と実フレーム) を検証する (現状 151 項目)。CIは
+カメラアニメ・ウィンドウルール・レイアウト契約v2・セッション復元・ログ衛生・
+golden画像一致 (CPU描画と実フレーム) を検証する (現状 160 項目)。CIは
 `.github/workflows/ci.yml` (fmt/clippy/test/e2e)。
 
 ## トラブルシューティング
@@ -281,8 +296,8 @@ swapが暗黙同期を提供)。
 | 18 | 設定ホットリロード / 適用シーケンス / 構造化エラー | 中 | 完了 |
 | 19 | 開発用 `/api/eval` / `/api/config` / `/api/config/validate` | 中 | 完了 |
 | 20 | `close(id)` / spawnオプション / `hiddenBy` / `window-moved` | 低 | 一部 |
-| 21 | ウィンドウルール + モーダルダイアログ自動フロート + セッション復元 | 中 | 未着手 |
-| 22 | レイアウト契約v2 (差分パッチ / 制約 / ネイティブプリセット) | 高 | 未着手 |
+| 21 | ウィンドウルール + モーダルダイアログ自動フロート + セッション復元 | 中 | 完了 |
+| 22 | レイアウト契約v2 (差分パッチ / 制約 / ネイティブプリセット) | 高 | 完了 |
 | 23 | 入力バインド拡張 (任意JSアクション / 条件 / ジェスチャ) | 中 | 未着手 |
 | 24 | 出力ごとの状態へ分割 (マルチ出力/DRMの前提) | 高 | 未着手 |
 | 25 | frame pacing / GPUテキスト / 部分再描画 | 高 | 未着手 |
@@ -298,6 +313,8 @@ swapが暗黙同期を提供)。
 | `NEXUS_BRIDGE_SOCK` | `$XDG_RUNTIME_DIR/nexus-bridge.sock` | HTTPブリッジのunix socket |
 | `NEXUS_CONFIG` | 自動探索 | 設定JSのパス |
 | `NEXUS_CONFIG_WATCH` | `1` | 設定ファイルの自動リロード (`0`で無効) |
+| `NEXUS_SESSION_RESTORE` | 無効 | `1` でセッション保存・復元を有効化 |
+| `NEXUS_SESSION_FILE` | `$XDG_STATE_HOME/nexus/session.json` | セッションJSONの保存先 |
 | `NEXUS_ALLOW_EVAL` | デバッグビルドのみ有効 | `/api/eval` をリリースでも許可 |
 
 DRM/libinput/session バックエンドは `input`/`udev`/`libseat` が
@@ -311,8 +328,8 @@ Cargoキャッシュ未取得＋`crates.io` 遮断のためビルド不可。ネ
 
 | フェーズ | 内容 | 状態 |
 |---|---|---|
-| P1 開発基盤 | 設定ホットリロード (mtime監視)、適用シーケンス (`appliedSeq`)、`/api/state`・`/api/errors`・`/api/eval`・`/api/config`・`/api/config/validate`、`close(id)`、e2eの動的ポート/ソケット | 完了 |
-| P2 WM/レイアウト | 宣言的ウィンドウルール、モーダルダイアログの自動フロート、セッション復元、レイアウト契約v2 (差分・制約・プリセット) | 未着手 |
+| P1 開発基盤 | 設定ホットリロード (内容ハッシュ監視)、適用シーケンス (`appliedSeq`)、`/api/state`・`/api/errors`・`/api/eval`・`/api/config`・`/api/config/validate`、`close(id)`、e2eの動的ポート/ソケット | 完了 |
+| P2 WM/レイアウト | 宣言的ウィンドウルール、モーダルダイアログの自動フロート、セッション復元、レイアウト契約v2 (差分・制約・プリセット) | 完了 |
 | P3 出力/表現 | 出力ごとの `layout/overlay/scene` 分割、複数オーバーレイ、パネルAPI、Cargo featureでバックエンド分離 | 未着手 |
 | P4 性能/入力 | refreshベースのframe pacing、GPUテキスト、damage、キーバインドの任意JSアクション/条件/ジェスチャ | 未着手 |
 | P5 バックエンド/品質 | DRM/マルチ出力/xwayland/touch/フラクショナルスケール、`main.rs` 追加分割、architecture/CONTRIBUTING、アクセシビリティ | 未着手/ブロック |
@@ -373,12 +390,20 @@ Cargoキャッシュ未取得＋`crates.io` 遮断のためビルド不可。ネ
   に1件あたり8KiBの上限を追加 (`src/js.rs`)。
 - `/api/state`・`/api/config` のスナップショットを毎ループ JSON 化していた。
   適用時と最大250ms間隔に間引く (`src/main.rs`)。
+- 設定監視が mtime+size のみで、同サイズ・同一秒の高速編集を取りこぼしていた。
+  ファイル内容のハッシュ比較へ変更 (`src/js.rs`, `src/main.rs`)。
+- `/api/eval` が無効時も capabilities に `eval` を載せていた。
+  `NEXUS_ALLOW_EVAL`/デバッグ判定に連動して出し分ける (`src/js.rs`)。
+- e2e の close が配列先頭ウィンドウ依存、hotreload に固定 sleep が残っていた。
+  appId指定＋ポーリングへ変更し、内容ハッシュ化で sleep を削除 (`tests/e2e.sh`)。
+- 宣言的ウィンドウルール、モーダル自動フロート、セッション復元を追加
+  (`src/rules.rs`, `src/session.rs`, `src/main.rs`)。
+- レイアウト契約v2として `{placements,remove}`、`minW/minH/maxW/maxH`、
+  内蔵プリセット (`grid`/`columns`/`rows`/`master`) を追加
+  (`src/layout.rs`, `src/config.rs`)。
 
 **未対応の改善候補**
 
-- 設定監視が mtime+size のみ (`src/js.rs`)。同サイズの高速編集を取りこぼす
-  ため、内容ハッシュか inotify への移行が望ましい。
-- `/api/eval` は無効時も capabilities に載る (`src/js.rs`)。
 - `render()` は毎フレーム全画面 damage で submit する (`src/render.rs`)。
   damage tracking を実際の部分再描画に活かす余地。
 - e2e の close テストが先頭ウィンドウ依存、hotreload に固定 sleep が残る

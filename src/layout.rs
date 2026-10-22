@@ -99,6 +99,78 @@ pub(crate) fn active_output(state: &NexusState) -> Option<Output> {
     state.space.outputs().next().cloned()
 }
 
+/// 利用可能領域をプリセットに従って分割する (x,y,w,h の順)。
+fn preset_rects(
+    n: usize,
+    preset: LayoutPreset,
+    (ux, uy): (i32, i32),
+    (uw, uh): (i32, i32),
+    gap: i32,
+    margin: i32,
+) -> Vec<(i32, i32, i32, i32)> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let aw = (uw - margin * 2).max(200);
+    let ah = (uh - margin * 2).max(200);
+    let ox = ux + margin;
+    let oy = uy + margin;
+    let mut out = Vec::with_capacity(n);
+    match preset {
+        LayoutPreset::Columns => {
+            let w = ((aw - gap * (n as i32 + 1)) / n as i32).max(100);
+            let h = (ah - gap * 2).max(100);
+            for i in 0..n {
+                out.push((ox + gap + i as i32 * (w + gap), oy + gap, w, h));
+            }
+        }
+        LayoutPreset::Rows => {
+            let w = (aw - gap * 2).max(100);
+            let h = ((ah - gap * (n as i32 + 1)) / n as i32).max(100);
+            for i in 0..n {
+                out.push((ox + gap, oy + gap + i as i32 * (h + gap), w, h));
+            }
+        }
+        LayoutPreset::Master => {
+            // 先頭を左60%、残りを右側に縦積みする master-stack。
+            if n == 1 {
+                out.push((
+                    ox + gap,
+                    oy + gap,
+                    (aw - gap * 2).max(100),
+                    (ah - gap * 2).max(100),
+                ));
+            } else {
+                let mw = ((aw - gap * 3) * 3 / 5).max(100);
+                let rest = n as i32 - 1;
+                let sw = (aw - gap * 3 - mw).max(100);
+                let sh = ((ah - gap * (rest + 1)) / rest).max(100);
+                out.push((ox + gap, oy + gap, mw, (ah - gap * 2).max(100)));
+                for i in 0..rest {
+                    out.push((ox + gap * 2 + mw, oy + gap + i * (sh + gap), sw, sh));
+                }
+            }
+        }
+        LayoutPreset::Grid => {
+            let cols = (n as f64).sqrt().ceil() as i32;
+            let rows = ((n as i32 + cols - 1) / cols).max(1);
+            let cell_w = ((aw - gap * (cols + 1)) / cols).max(100);
+            let cell_h = ((ah - gap * (rows + 1)) / rows).max(100);
+            for i in 0..n {
+                let col = i as i32 % cols;
+                let row = i as i32 / cols;
+                out.push((
+                    ox + gap + col * (cell_w + gap),
+                    oy + gap + row * (cell_h + gap),
+                    cell_w,
+                    cell_h,
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// 内蔵グリッド配置を計算する (JS未定義時のフォールバック)。
 /// 位置・サイズの決定のみ行い、適用は apply_placements が行う。
 fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
@@ -146,6 +218,10 @@ fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
                 output: None,
                 buf_w: None,
                 buf_h: None,
+                min_w: None,
+                min_h: None,
+                max_w: None,
+                max_h: None,
             });
         } else {
             tiled.push(id);
@@ -173,6 +249,10 @@ fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
                 output: None,
                 buf_w: None,
                 buf_h: None,
+                min_w: None,
+                min_h: None,
+                max_w: None,
+                max_h: None,
             });
         } else {
             grid_ids.push(id);
@@ -182,28 +262,35 @@ fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
     if n == 0 {
         return out;
     }
-    let cols = (n as f64).sqrt().ceil() as i32;
-    let rows = ((n as i32 + cols - 1) / cols).max(1);
-    let aw = (uw - margin * 2).max(200);
-    let ah = (uh - margin * 2).max(200);
-    let cell_w = ((aw - gap * (cols + 1)) / cols).max(100);
-    let cell_h = ((ah - gap * (rows + 1)) / rows).max(100);
-    out.extend(grid_ids.into_iter().enumerate().map(|(i, id)| {
-        let col = i as i32 % cols;
-        let row = i as i32 / cols;
-        js::Placement {
-            id,
-            x: ux + margin + gap + col * (cell_w + gap),
-            y: uy + margin + gap + row * (cell_h + gap),
-            w: cell_w,
-            h: cell_h,
-            hidden: false,
-            z: None,
-            output: None,
-            buf_w: None,
-            buf_h: None,
-        }
-    }));
+    let rects = preset_rects(
+        n,
+        state.layout_policy.preset,
+        (ux, uy),
+        (uw, uh),
+        gap,
+        margin,
+    );
+    out.extend(
+        grid_ids
+            .into_iter()
+            .zip(rects)
+            .map(|(id, (x, y, w, h))| js::Placement {
+                id,
+                x,
+                y,
+                w,
+                h,
+                hidden: false,
+                z: None,
+                output: None,
+                buf_w: None,
+                buf_h: None,
+                min_w: None,
+                min_h: None,
+                max_w: None,
+                max_h: None,
+            }),
+    );
     out
 }
 
@@ -408,6 +495,7 @@ fn hide_window(state: &mut NexusState, id: u32, by_wm: bool) {
 fn apply_placements(
     state: &mut NexusState,
     placements: Vec<js::Placement>,
+    remove: Vec<u32>,
     source: &str,
     js: &mut js::NexusJs,
 ) {
@@ -488,6 +576,14 @@ fn apply_placements(
             y = f.y.max(0);
             dw = f.w.max(1);
             dh = f.h.max(1);
+        } else {
+            // レイアウト契約v2: JSが指定した表示サイズ制約を適用する。
+            let min_w = p.min_w.unwrap_or(1).max(1);
+            let min_h = p.min_h.unwrap_or(1).max(1);
+            let max_w = p.max_w.unwrap_or(i32::MAX).max(min_w);
+            let max_h = p.max_h.unwrap_or(i32::MAX).max(min_h);
+            dw = dw.clamp(min_w, max_w);
+            dh = dh.clamp(min_h, max_h);
         }
         let loc = Point::<i32, Logical>::from((x, y));
         let is_new = !state.windows.window_sizes.contains_key(&surface);
@@ -587,6 +683,10 @@ fn apply_placements(
         }
         applied += 1;
     }
+    // レイアウト契約v2: 明示削除 (JS側のhide相当)。
+    for id in remove {
+        hide_window(state, id, false);
+    }
     // 重ね順: z昇順に前面化する (指定がある場合のみ。フォーカスは変えない)
     if !zorder.is_empty() {
         zorder.sort_by(|a, b| {
@@ -603,6 +703,31 @@ fn apply_placements(
     refresh_snapshot(state);
     state.redraw_dirty = true;
     tracing::info!("layout applied ({source}): {applied} window(s)");
+}
+
+/// JSレイアウト応答を解釈する。
+/// v1: `[{id,x,y,w,h,...}]`
+/// v2: `{"placements":[...],"remove":[id...]}` (`patch`/`updates`/`windows`も許容)
+fn parse_layout_output(s: &str) -> Option<(Vec<js::Placement>, Vec<u32>)> {
+    let value: serde_json::Value = serde_json::from_str(s).ok()?;
+    if value.is_array() {
+        return serde_json::from_value(value).ok().map(|p| (p, Vec::new()));
+    }
+    let obj = value.as_object()?;
+    let placements = ["placements", "patch", "updates", "windows"]
+        .iter()
+        .find_map(|k| obj.get(*k))
+        .map(|v| serde_json::from_value::<Vec<js::Placement>>(v.clone()))
+        .transpose()
+        .ok()?
+        .unwrap_or_default();
+    let remove = obj
+        .get("remove")
+        .map(|v| serde_json::from_value::<Vec<u32>>(v.clone()))
+        .transpose()
+        .ok()?
+        .unwrap_or_default();
+    Some((placements, remove))
 }
 
 /// レイアウトが必要なら実行する。JS設定があればJSに計算させ、
@@ -676,18 +801,17 @@ pub(crate) fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
         .map(|m| format!(r#"{{"w":{},"h":{}}}"#, m.size.w, m.size.h))
         .unwrap_or_else(|| r#"{"w":0,"h":0}"#.into());
     let outputs_json = serde_json::to_string(&state.output_infos()).unwrap_or_else(|_| "[]".into());
-    let placements = js
+    let (placements, remove, source) = js
         .request_layout(&wins_json, &out_json, &outputs_json)
         .and_then(|s| {
-            serde_json::from_str::<Vec<js::Placement>>(&s)
-                .map_err(|e| {
-                    tracing::warn!("layout: invalid JSON from JS, using grid: {e}");
-                })
-                .ok()
+            parse_layout_output(&s).or_else(|| {
+                tracing::warn!("layout: invalid JSON from JS, using grid");
+                None
+            })
         })
-        .map(|v| (v, "js"))
-        .unwrap_or_else(|| (compute_rust_grid(state), "rust-grid"));
-    apply_placements(state, placements.0, placements.1, js);
+        .map(|(p, r)| (p, r, "js"))
+        .unwrap_or_else(|| (compute_rust_grid(state), Vec::new(), "rust-grid"));
+    apply_placements(state, placements, remove, source, js);
 }
 
 /// per-windowスタイル (`__nexus_on_style`) を解決する。
@@ -749,4 +873,59 @@ pub(crate) fn style_step(state: &mut NexusState, js: &mut js::NexusJs) {
     }
     state.windows.window_styles = styles;
     state.redraw_dirty = true;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn no_overlap(rects: &[(i32, i32, i32, i32)]) -> bool {
+        for (i, a) in rects.iter().enumerate() {
+            for b in &rects[i + 1..] {
+                let overlap_x = a.0 < b.0 + b.2 && b.0 < a.0 + a.2;
+                let overlap_y = a.1 < b.1 + b.3 && b.1 < a.1 + a.3;
+                if overlap_x && overlap_y {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    #[test]
+    fn presets_tile_without_overlap() {
+        for preset in [
+            LayoutPreset::Grid,
+            LayoutPreset::Columns,
+            LayoutPreset::Rows,
+            LayoutPreset::Master,
+        ] {
+            for n in 1..=9 {
+                let rects = preset_rects(n, preset, (0, 0), (1280, 800), 8, 0);
+                assert_eq!(rects.len(), n, "{preset:?} n={n}");
+                assert!(no_overlap(&rects), "{preset:?} n={n}: {rects:?}");
+                assert!(rects.iter().all(|r| r.2 >= 100 && r.3 >= 100));
+            }
+        }
+    }
+
+    #[test]
+    fn layout_output_v1_and_v2() {
+        let (p, r) = parse_layout_output(r#"[{"id":1,"x":0,"y":0,"w":100,"h":100,"minW":200}]"#)
+            .expect("v1");
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].min_w, Some(200));
+        assert!(r.is_empty());
+
+        let (p, r) = parse_layout_output(
+            r#"{"patch":[{"id":2,"x":1,"y":2,"w":3,"h":4,"maxH":500}],"remove":[3,4]}"#,
+        )
+        .expect("v2");
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].max_h, Some(500));
+        assert_eq!(r, vec![3, 4]);
+
+        assert!(parse_layout_output("null").is_none());
+        assert!(parse_layout_output(r#"{"patch":[{"id":"x"}]}"#).is_none());
+    }
 }

@@ -519,7 +519,7 @@ fn too_many<W: Write>(stream: &mut W, cors: Option<&str>) {
 }
 
 /// `/api/eval` の可否。デバッグビルドか、明示的にNEXUS_ALLOW_EVAL=1のときのみ。
-fn eval_allowed() -> bool {
+pub(crate) fn eval_allowed() -> bool {
     cfg!(debug_assertions)
         || std::env::var("NEXUS_ALLOW_EVAL")
             .map(|v| v == "1")
@@ -978,6 +978,20 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
                     }
                 }
                 Err(_) => err_json(stream, cors),
+            }
+        }
+        ("POST", "/api/window/rules") => {
+            let v = String::from_utf8_lossy(&req.body).into_owned();
+            match crate::rules::parse_rules(&v) {
+                Ok(_) => {
+                    js::push_request(JsRequest::WindowRules(v));
+                    ok_json(stream, cors);
+                }
+                Err(e) => bad_request_json(
+                    stream,
+                    cors,
+                    &serde_json::json!({"ok": false, "errors": [e]}),
+                ),
             }
         }
         ("POST", "/api/window/flags") => {

@@ -18,7 +18,7 @@ pub(crate) struct FloatRect {
 }
 
 /// 窓ごとの管理フラグ。`workspace: None` は全ワークスペースで表示。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub(crate) struct WindowFlags {
     pub floating: Option<FloatRect>,
     pub minimized: bool,
@@ -39,6 +39,8 @@ impl WindowFlags {
 pub(crate) struct WmState {
     flags: HashMap<u32, WindowFlags>,
     pub active_workspace: u32,
+    /// ユーザー (JS/HTTP/ドラッグ) が明示変更した窓。ルールの再適用を止める。
+    touched: std::collections::HashSet<u32>,
 }
 
 /// `/api/config` 用のフラグ1件 (idを含む)。
@@ -53,7 +55,18 @@ impl WmState {
     /// 設定リロード時にJS由来のWM状態を破棄する。
     pub(crate) fn reset(&mut self) {
         self.flags.clear();
+        self.touched.clear();
         self.active_workspace = 0;
+    }
+
+    /// 明示変更済みか (ウィンドウルールの再適用可否)。
+    pub(crate) fn is_user_touched(&self, id: u32) -> bool {
+        self.touched.contains(&id)
+    }
+
+    /// ルール適用結果を保存する (touchedは立てない)。
+    pub(crate) fn set_rule_flags(&mut self, id: u32, flags: WindowFlags) {
+        self.flags.insert(id, flags);
     }
 
     /// 現在のWM状態をJSONで返す (デバッグ/設定スナップショット用)。
@@ -112,6 +125,7 @@ impl WmState {
             };
         }
         self.flags.insert(id, f);
+        self.touched.insert(id);
         Ok(id)
     }
 
@@ -124,6 +138,7 @@ impl WmState {
         match self.flags.get_mut(&id) {
             Some(f) if f.floating.is_some() => {
                 f.floating = Some(rect);
+                self.touched.insert(id);
                 true
             }
             _ => false,
@@ -133,6 +148,7 @@ impl WmState {
     pub(crate) fn clear_minimized(&mut self, id: u32) {
         if let Some(f) = self.flags.get_mut(&id) {
             f.minimized = false;
+            self.touched.insert(id);
         }
     }
 
@@ -145,6 +161,7 @@ impl WmState {
 
     pub(crate) fn forget(&mut self, id: u32) {
         self.flags.remove(&id);
+        self.touched.remove(&id);
     }
 }
 

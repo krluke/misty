@@ -30,6 +30,12 @@ pub(crate) fn apply_render_config(state: &mut NexusState, json: &str) {
                 if let Some(margin) = layout.margin {
                     state.layout_policy.margin = margin.clamp(0, 512);
                 }
+                if let Some(preset) = layout.preset.as_deref() {
+                    match LayoutPreset::parse(preset) {
+                        Some(p) => state.layout_policy.preset = p,
+                        None => tracing::warn!("layout: unknown preset '{preset}'"),
+                    }
+                }
                 state.layout_dirty = true;
             }
             if let Some(win) = cfg.window {
@@ -249,7 +255,13 @@ pub(crate) fn validate_config_json(raw: &str) -> serde_json::Value {
     for key in obj.keys() {
         if !matches!(
             key.as_str(),
-            "configure" | "inputPolicy" | "inputCapture" | "keybinds" | "windowFlags" | "workspace"
+            "configure"
+                | "inputPolicy"
+                | "inputCapture"
+                | "keybinds"
+                | "windowRules"
+                | "windowFlags"
+                | "workspace"
         ) {
             errors.push(format!("unknown key '{key}'"));
         }
@@ -289,6 +301,11 @@ pub(crate) fn validate_config_json(raw: &str) -> serde_json::Value {
                 }
             }
             None => errors.push("keybinds: must be an array".into()),
+        }
+    }
+    if let Some(v) = obj.get("windowRules") {
+        if let Err(e) = crate::rules::parse_rules(&v.to_string()) {
+            errors.push(format!("windowRules: {e}"));
         }
     }
     if let Some(v) = obj.get("windowFlags") {
