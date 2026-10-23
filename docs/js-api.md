@@ -657,6 +657,8 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
 | `ext_session_lock_v1` | ロック中はロック面のみ描画し入力をロック面へ集中 | `session-lock` |
 | `zwlr_screencopy_manager_v1` | 出力を wl_shm バッファへコピー (grim等)。`capture_output`/`capture_output_region`、`copy`/`copy_with_damage` (ready前に全画面 `damage`)、`flags`(y-invert)/`ready`/`failed`。dmabuf コピーとカーソル除外は未対応 | `screencopy` |
 | `zwp_pointer_gestures_v1` | swipe/pinch/hold のグローバルを広告。疑似入力 (`/api/input` の `gesture-*`) で `PointerHandle` へ流せる (実入力はDRM後) | `pointer-gestures` |
+| `zxdg_exporter_v2` / `zxdg_importer_v2` | サーフェスを他クライアントへエクスポート/インポート (タブ共有等) | `xdg-foreign` |
+| `wp_security_context_manager_v1` | サンドボックス用の隔離ソケットを作成し、接続クライアントを追跡する | `security-context` |
 
 ## マルチ出力・タッチ・ジェスチャ・セッション・XWayland
 

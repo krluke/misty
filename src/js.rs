@@ -434,6 +434,8 @@ pub(crate) fn capabilities_json() -> String {
         "ext-data-control",
         "tearing-control",
         "session-lock",
+        "xdg-foreign",
+        "security-context",
         // 日常用: タッチ入力・マルチ出力・条件付きキーバインド
         "touch",
         "multi-output",

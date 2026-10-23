@@ -141,6 +141,10 @@ use smithay::{
         pointer_gestures::PointerGesturesState,
         presentation::{PresentationFeedbackCachedState, PresentationState, Refresh},
         relative_pointer::RelativePointerManagerState,
+        security_context::{
+            SecurityContext, SecurityContextHandler, SecurityContextListenerSource,
+            SecurityContextState,
+        },
         selection::{
             data_device::{
                 set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState,
@@ -172,6 +176,7 @@ use smithay::{
         xdg_activation::{
             XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
         },
+        xdg_foreign::{XdgForeignHandler, XdgForeignState},
         xdg_system_bell::{XdgSystemBellHandler, XdgSystemBellState},
         xdg_toplevel_icon::{XdgToplevelIconHandler, XdgToplevelIconManager},
         xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
@@ -180,7 +185,8 @@ use smithay::{
 use smithay::{
     delegate_data_control, delegate_ext_data_control, delegate_input_method_manager,
     delegate_keyboard_shortcuts_inhibit, delegate_pointer_constraints, delegate_pointer_gestures,
-    delegate_session_lock, delegate_text_input_manager, delegate_xwayland_shell,
+    delegate_security_context, delegate_session_lock, delegate_text_input_manager,
+    delegate_xwayland_shell,
 };
 
 /// 描画要素のまとめ。ウィンドウ/カーソルの異種 texture を同一配列で扱う。
@@ -1150,12 +1156,23 @@ impl NexusState {
             fractional_scale_state: FractionalScaleManagerState::new::<Self>(&display_handle),
             viewporter_state: ViewporterState::new::<Self>(&display_handle),
             activation_state: XdgActivationState::new::<Self>(&display_handle),
+            xdg_foreign_state: XdgForeignState::new::<Self>(&display_handle),
             primary_selection_state,
             data_control_state,
             ext_data_control_state,
             tearing_state: tearing::TearingControlState::new(&display_handle),
             screencopy_state: screencopy::ScreencopyState::new(&display_handle),
             session_lock_state: SessionLockManagerState::new::<Self, _>(&display_handle, |_| true),
+            security_context_state: SecurityContextState::new::<Self, _>(
+                &display_handle,
+                |client| {
+                    // セキュリティコンテキスト内のクライアントにはこのグローバルを見せない。
+                    client
+                        .get_data::<ClientState>()
+                        .map(|d| d.security_context.is_none())
+                        .unwrap_or(true)
+                },
+            ),
             single_pixel_state: SinglePixelBufferState::new::<Self>(&display_handle),
             toplevel_icon_manager: XdgToplevelIconManager::new::<Self>(&display_handle),
             system_bell_state: XdgSystemBellState::new::<Self>(&display_handle),
@@ -1264,6 +1281,9 @@ impl NexusState {
 
 struct ClientState {
     compositor_state: CompositorClientState,
+    /// セキュリティコンテキスト経由で接続した場合のメタデータ。
+    #[allow(dead_code)]
+    security_context: Option<SecurityContext>,
 }
 impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
@@ -1826,6 +1846,28 @@ impl XdgSystemBellHandler for NexusState {
         tracing::info!("system bell rang (surface present: {})", surface.is_some());
     }
 }
+impl XdgForeignHandler for NexusState {
+    fn xdg_foreign_state(&mut self) -> &mut XdgForeignState {
+        &mut self.protocols.xdg_foreign_state
+    }
+}
+impl SecurityContextHandler for NexusState {
+    fn context_created(&mut self, source: SecurityContextListenerSource, context: SecurityContext) {
+        // サンドボックス内のクライアントは専用ソケット経由で接続する。
+        let handle = self.loop_handle.clone();
+        if let Err(e) = handle.insert_source(source, move |stream, _, state: &mut NexusState| {
+            let client = Arc::new(ClientState {
+                compositor_state: CompositorClientState::default(),
+                security_context: Some(context.clone()),
+            });
+            if let Err(e) = state.display_handle.insert_client(stream, client) {
+                tracing::error!("security context: insert_client failed: {e}");
+            }
+        }) {
+            tracing::error!("security context: listener registration failed: {e}");
+        }
+    }
+}
 impl XdgActivationHandler for NexusState {
     fn activation_state(&mut self) -> &mut XdgActivationState {
         &mut self.protocols.activation_state
@@ -1892,8 +1934,8 @@ use smithay::{
     delegate_idle_notify, delegate_layer_shell, delegate_output, delegate_presentation,
     delegate_primary_selection, delegate_relative_pointer, delegate_seat, delegate_shm,
     delegate_single_pixel_buffer, delegate_viewporter, delegate_xdg_activation,
-    delegate_xdg_decoration, delegate_xdg_dialog, delegate_xdg_shell, delegate_xdg_system_bell,
-    delegate_xdg_toplevel_icon,
+    delegate_xdg_decoration, delegate_xdg_dialog, delegate_xdg_foreign, delegate_xdg_shell,
+    delegate_xdg_system_bell, delegate_xdg_toplevel_icon,
 };
 delegate_compositor!(NexusState);
 delegate_shm!(NexusState);
@@ -1908,6 +1950,7 @@ delegate_viewporter!(NexusState);
 delegate_primary_selection!(NexusState);
 delegate_single_pixel_buffer!(NexusState);
 delegate_xdg_activation!(NexusState);
+delegate_xdg_foreign!(NexusState);
 delegate_xdg_system_bell!(NexusState);
 delegate_xdg_toplevel_icon!(NexusState);
 delegate_xdg_decoration!(NexusState);
@@ -1919,6 +1962,7 @@ delegate_pointer_constraints!(NexusState);
 delegate_keyboard_shortcuts_inhibit!(NexusState);
 delegate_data_control!(NexusState);
 delegate_ext_data_control!(NexusState);
+delegate_security_context!(NexusState);
 delegate_session_lock!(NexusState);
 delegate_idle_inhibit!(NexusState);
 delegate_idle_notify!(NexusState);
@@ -2663,6 +2707,7 @@ fn main() -> anyhow::Result<()> {
             stream,
             Arc::new(ClientState {
                 compositor_state: CompositorClientState::default(),
+                security_context: None,
             }),
         ) {
             tracing::error!("insert_client failed: {e}");

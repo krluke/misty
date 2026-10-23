@@ -210,7 +210,7 @@ e2e は compositor を起動し、HTTPブリッジ経由で起動・spawn・装�
 session-lock)・フレーム統計・生入力/ヒットテスト・UI PNG・Atlasタイル/航行/
 カメラアニメ・ウィンドウルール・レイアウト契約v2・セッション復元 (argv含む)・
 XWayland (X11窓のマップ/close)・ログ衛生・golden画像一致 (CPU描画と実フレーム)
-を検証する (現状 175 項目)。CIは `.github/workflows/ci.yml`
+を検証する (現状 178 項目)。CIは `.github/workflows/ci.yml`
 (fmt/clippy/test/e2e)。
 
 ## トラブルシューティング
@@ -232,17 +232,18 @@ swapが暗黙同期を提供)。
 | 区分 | 対応 |
 |---|---|
 | コア | `wl_compositor` `wl_subcompositor` `wl_shm` `wl_seat` `wl_output` `wl_data_device` `primary-selection` |
-| shell | `xdg_wm_base` (装飾=server-side固定) `xdg_popup` `xdg-activation` `xdg-decoration` `xdg-dialog` `xdg-toplevel-icon` `xdg-system-bell` `xdg-foreign`(無) |
+| shell | `xdg_wm_base` (装飾=server-side固定) `xdg_popup` `xdg-activation` `xdg-decoration` `xdg-dialog` `xdg-toplevel-icon` `xdg-system-bell` `xdg-foreign-v2` |
 | 入力 | `wl_pointer/keyboard` `wl_touch` `relative-pointer` `pointer-constraints` (locked/confined) `keyboard-shortcuts-inhibit` `pointer-gestures` (疑似入力で発火可) `tablet`(無) |
 | IME | `zwp_text_input_manager_v3` `zwp_input_method_manager_v2` (候補ウィンドウ追従) |
 | 表示 | `wlr-layer-shell` `wp-tearing-control-v1` `fractional-scale` `viewporter` `presentation-time` `content-type` `alpha-modifier` `commit-timing` `fifo` `single-pixel-buffer` `cursor-shape` |
 | dmabuf | `zwp_linux_dmabuf_v1` (explicit-sync/feedback は無) |
 | 選択 | `wl_data_device` `primary-selection` `zwlr-data-control-v1` `ext-data-control-v1` (クリップボードマネージャ向け) |
 | セッション | `idle-inhibit` `ext-idle-notify-v1` `ext-session-lock-v1` |
+| サンドボックス | `wp-security-context-v1` (専用ソケット経由で接続する隔離クライアント) |
 | キャプチャ | `zwlr-screencopy-v1` (wl_shmのみ。grim等) |
 | トップレベル | `ext-foreign-toplevel-list-v1` |
 | X11 | `Xwayland` + `xwayland-shell-v1` (X11クライアントを通常窓として統合。クリップボード/Primaryを双方向ブリッジ) |
-| 未実装 | `image-copy-capture` `drm-lease` `security-context` `color-management` `ext-input-capture` |
+| 未実装 | `image-copy-capture` `drm-lease` `color-management` `ext-input-capture` |
 
 ### 入力・描画・WM
 
@@ -279,7 +280,7 @@ swapが暗黙同期を提供)。
 | 入力 | ○ | 生入力フック・IME・layer-shell・光学ズーム・拘束/抑止/ロック・touch (winit転送)・疑似ジェスチャAPI 対応。実ジェスチャはDRM後 |
 | 描画性能 | △ | 無変化スキップ＋FPS観測＋シーン要素再利用＋refresh基準frame pacing。要素damage・GPUテキスト未対応、pixmapはCPU生成 |
 | 安定性/防御 | ○ | 非テストコードの panic 無し。ブリッジは unix socket＋トークン+Origin検査 |
-| テスト | ○ | 単体 (golden画像差分含む)＋e2e (175項目)＋CI (fmt/clippy/test/e2e) |
+| テスト | ○ | 単体 (golden画像差分含む)＋e2e (178項目)＋CI (fmt/clippy/test/e2e) |
 | 構造 | ○ | 描画/入力/キーバインド/配置/設定/台帳/プロトコル/統計/WM/XWayland/出力をモジュール分割 (全体~15k行、`main.rs` 3.3k行) |
 
 ## 残作業 (優先順)
