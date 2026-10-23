@@ -665,7 +665,9 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
   `active` (ポインタ直下 > アクティブ窓 > 先頭) を公開する。内蔵グリッドも
   出力ごとに独立して配置する。`active_output` はポインタ位置で切り替わる。
 - `fractional-scale`: `NEXUS_SCALE` (0.5〜4.0) で出力scaleを設定し、winit入力の
-  物理座標を論理座標へ変換する。`Nexus.outputs()` の `scale` に現れる。
+  物理座標を論理座標へ変換する。`Nexus.outputs()` の `scale` に現れる。窓が
+  載る出力に応じて `wp_fractional_scale_v1` の preferred scale を通知する
+  (レイアウト更新時・オブジェクト生成時)。`Nexus.output()` は論理サイズを返す。
 - `session-restore`: `NEXUS_SESSION_RESTORE=1` で有効。窓の起動argv
   (`/proc/pid/cmdline`)・appId・フラグを保存し、次回起動時に再実行する。
   窓の増減/フラグ変更は約1秒デバウンスで自動保存し、終了時にも保存する。
@@ -675,8 +677,9 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
   タイル/フォーカス/最小化/ワークスペース/`Nexus.close(id)` がそのまま使える。
   `title` はX11の `_NET_WM_NAME`、`appId` はWM_CLASS。`Nexus.spawn`/
   `apps.launch` で起動した子プロセスには `DISPLAY`/`XAUTHORITY` が渡され、
-  `/api/xwayland` から外部からも取得できる。Wayland側のクリップボード/Primaryは
-  X11クライアントから読める (Wayland→X)。X→Waylandは未対応。
+  `/api/xwayland` から外部からも取得できる。クリップボード/Primaryは双方向:
+  Wayland側の選択はX11クライアントから読め、X11クライアントの選択はWayland
+  (data_device / primary / data-control) から読める。
 - `backend-winit` / `backend-drm`: 使用バックエンド。DRMは `--features drm` +
   `NEXUS_BACKEND=drm` で選択 (現状は足場)。
 

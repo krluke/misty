@@ -1289,6 +1289,26 @@ if command -v Xwayland >/dev/null 2>&1 && command -v xeyes >/dev/null 2>&1; then
     else
         echo "SKIP: wl-copy/xclip not installed"
     fi
+    # X→Wayland クリップボード (xclipの選択をwl-pasteが読める)
+    if command -v xclip >/dev/null 2>&1 && command -v wl-paste >/dev/null 2>&1; then
+        xdisp=$(echo "$xw" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("displayString",""))' 2>/dev/null)
+        xauth=$(echo "$xw" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("xauthority") or "")' 2>/dev/null)
+        printf 'x-to-way-clip' | DISPLAY="$xdisp" XAUTHORITY="$xauth" \
+            xclip -selection clipboard -i -loops 4 >/dev/null 2>&1 &
+        XPID=$!
+        got=""
+        for _ in $(seq 1 25); do
+            sleep 0.2
+            got=$(WAYLAND_DISPLAY="$SOCK" wl-paste --no-newline \
+                --type 'text/plain;charset=utf-8' 2>/dev/null)
+            [ "$got" = "x-to-way-clip" ] && break
+        done
+        kill "$XPID" 2>/dev/null || true
+        wait "$XPID" 2>/dev/null || true
+        if [ "$got" = "x-to-way-clip" ]; then pass "xwayland: x->wayland clipboard"; else fail "xwayland: x->wayland clipboard (got='$got')"; fi
+    else
+        echo "SKIP: xclip/wl-paste not installed"
+    fi
     post -d '{"cmd":"xeyes"}' "$BASE/api/spawn" >/dev/null 2>&1
     xcount() { curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(sum(1 for x in json.load(sys.stdin) if "eye" in (x.get("appId") or "").lower() or "eye" in (x.get("title") or "").lower()))' 2>/dev/null; }
     n=0
@@ -1400,7 +1420,14 @@ if [ -s /tmp/nexus-ui-test-custom.png ]; then pass "ui pixel test (custom png)";
 
 echo "== frame pixel regression =="
 # 背景+方眼のみの決定的なシーンを grim で取得し golden と比較する。
+# UIテストのオーバーレイ等が残らないよう、素の設定で起動し直す。
 # golden 更新: UPDATE_GOLDEN=1 ./tests/e2e.sh
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+sleep 1
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+"$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
 for _ in $(seq 1 50); do
     curl -sf --max-time 1 "$BASE/api/version" >/dev/null 2>&1 && break
     sleep 0.2
@@ -1540,6 +1567,33 @@ for _ in $(seq 1 40); do
     sleep 0.1
 done
 if [ "$seq_after" -gt "$seq_before" ] 2>/dev/null; then pass "hotreload: appliedSeq advances ($seq_before -> $seq_after)"; else fail "hotreload: appliedSeq advances ($seq_before -> $seq_after)"; fi
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+sleep 1
+
+echo "== fractional scale =="
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+NEXUS_SCALE=1.25 "$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
+booted=0
+for _ in $(seq 1 60); do
+    if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
+    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then break; fi
+    sleep 0.2
+done
+if [ "$booted" = "1" ]; then pass "scale: boot (1.25)"; else fail "scale: boot (1.25)"; fi
+outs=$(curl -sf --max-time 2 "$BASE/api/outputs" 2>/dev/null)
+if echo "$outs" | python3 -c 'import json,sys; d=json.load(sys.stdin); o=d[0] if d else {}; sys.exit(0 if abs(o.get("scale",0)-1.25)<1e-6 and o.get("w")==1536 and o.get("h")==960 else 1)' 2>/dev/null; then
+    pass "scale: outputs logical size (1536x960 @1.25)"
+else
+    fail "scale: outputs logical size ($outs)"
+fi
+out=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null)
+if echo "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("w")==1536 and d.get("h")==960 else 1)' 2>/dev/null; then
+    pass "scale: Nexus.output logical size"
+else
+    fail "scale: Nexus.output logical size ($out)"
+fi
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 

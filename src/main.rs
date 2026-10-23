@@ -61,7 +61,7 @@ use layout::{
 use overlay::OverlayState;
 use protocols::Protocols;
 use render::{render, RenderError};
-use stats::FrameStats;
+use stats::{advance_frame_deadline, FrameStats};
 use windows::{window_send_close, window_title_appid, window_wl_surface, WindowRegistry};
 
 use smithay::xwayland::X11Surface;
@@ -123,7 +123,9 @@ use smithay::{
         foreign_toplevel_list::{
             ForeignToplevelHandle, ForeignToplevelListHandler, ForeignToplevelListState,
         },
-        fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState},
+        fractional_scale::{
+            with_fractional_scale, FractionalScaleHandler, FractionalScaleManagerState,
+        },
         idle_inhibit::{IdleInhibitHandler, IdleInhibitManagerState},
         idle_notify::{IdleNotifierHandler, IdleNotifierState},
         input_method::InputMethodManagerState,
@@ -1563,11 +1565,11 @@ impl XdgShellHandler for NexusState {
     /// 実配置は次回layout (JSはmaximizedフラグを見て決める) で確定する。
     fn maximize_request(&mut self, surface: ToplevelSurface) {
         let (w, h) = active_output(self)
-            .and_then(|o| o.current_mode())
-            .map(|m| {
+            .map(|o| crate::outputs::logical_size(&o))
+            .map(|(w, h)| {
                 (
-                    m.size.w - self.layout_policy.margin * 2,
-                    m.size.h - self.layout_policy.margin * 2,
+                    w - self.layout_policy.margin * 2,
+                    h - self.layout_policy.margin * 2,
                 )
             })
             .unwrap_or((800, 600));
@@ -1632,18 +1634,38 @@ impl DataDeviceHandler for NexusState {
     }
 }
 impl SelectionHandler for NexusState {
-    type SelectionUserData = ();
+    // X11由来のコンポジタ提供選択では、どの選択かを保持してX11Wmから読む。
+    type SelectionUserData = SelectionTarget;
+
     fn new_selection(
         &mut self,
         ty: SelectionTarget,
         source: Option<SelectionSource>,
         _seat: Seat<Self>,
     ) {
-        // Wayland側の選択をX11クライアントへ見せる (Wayland→X)。X→Waylandは未対応。
+        // Wayland側の選択をX11クライアントへ見せる (Wayland→X)。
+        // X→WaylandはXwmHandler::new_selectionが担当する。
         let mime_types = source.as_ref().map(|s| s.mime_types());
         if let Some(xwm) = self.protocols.xwm.as_mut() {
             if let Err(e) = xwm.new_selection(ty, mime_types) {
                 tracing::warn!("xwayland: new_selection failed: {e:?}");
+            }
+        }
+    }
+
+    fn send_selection(
+        &mut self,
+        _ty: SelectionTarget,
+        mime_type: String,
+        fd: std::os::unix::io::OwnedFd,
+        _seat: Seat<Self>,
+        user_data: &Self::SelectionUserData,
+    ) {
+        // X→Wayland: Waylandクライアントの読み取り要求をX11へ転送する。
+        let loop_handle = self.loop_handle.clone();
+        if let Some(xwm) = self.protocols.xwm.as_mut() {
+            if let Err(e) = xwm.send_selection(*user_data, mime_type.clone(), fd, loop_handle) {
+                tracing::warn!("xwayland: X11 selection read failed ({mime_type}): {e:?}");
             }
         }
     }
@@ -1694,7 +1716,58 @@ impl PointerConstraintsHandler for NexusState {
     ) {
     }
 }
-impl FractionalScaleHandler for NexusState {}
+/// 窓が載っている出力のfractional scale (未配置ならフォーカス出力)。
+fn window_fractional_scale(state: &NexusState, win: &Window) -> f64 {
+    state
+        .space
+        .outputs_for_element(win)
+        .first()
+        .map(outputs::scale)
+        .or_else(|| outputs::focused(state).map(|o| outputs::scale(&o)))
+        .unwrap_or(1.0)
+}
+
+/// wp_fractional_scale_v1 クライアントへ現在の推奨scaleを通知する。
+pub(crate) fn set_window_fractional_scale(state: &NexusState, win: &Window) {
+    let Some(surface) = win.wl_surface() else {
+        return;
+    };
+    let scale = window_fractional_scale(state, win);
+    with_states(&surface, |states| {
+        with_fractional_scale(states, |data| data.set_preferred_scale(scale));
+    });
+}
+
+/// 全窓 (一時的に隠れている窓も含む) の推奨scaleを現在の配置に合わせる。
+pub(crate) fn sync_fractional_scales(state: &NexusState) {
+    for win in state.space.elements() {
+        set_window_fractional_scale(state, win);
+    }
+    for (win, _, _) in state.windows.hidden_windows.values() {
+        set_window_fractional_scale(state, win);
+    }
+}
+
+impl FractionalScaleHandler for NexusState {
+    fn new_fractional_scale(&mut self, surface: WlSurface) {
+        // オブジェクト生成時点の配置から推奨scaleを返す。
+        let win = self
+            .space
+            .elements()
+            .find(|w| w.wl_surface().as_deref() == Some(&surface))
+            .cloned();
+        if let Some(win) = win {
+            set_window_fractional_scale(self, &win);
+        } else {
+            let scale = outputs::focused(self)
+                .map(|o| outputs::scale(&o))
+                .unwrap_or(1.0);
+            with_states(&surface, |states| {
+                with_fractional_scale(states, |data| data.set_preferred_scale(scale));
+            });
+        }
+    }
+}
 impl ForeignToplevelListHandler for NexusState {
     fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {
         &mut self.protocols.foreign_toplevel_state
@@ -2358,155 +2431,6 @@ fn update_hit_scene(state: &NexusState) {
     js::set_hit_scene(serde_json::json!({"windows":windows,"marks":marks}).to_string());
 }
 
-/// `/api/input` の疑似入力を処理する (テスト・自動化用)。
-/// JSフックへの配送と最小限のWM挙動のみ行い、クライアントへは転送しない。
-fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJs, raw: &str) {
-    let Ok(mut ev) = serde_json::from_str::<serde_json::Value>(raw) else {
-        tracing::warn!("synthetic input: invalid JSON, ignored");
-        return;
-    };
-    let ty = ev
-        .get("type")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let (capture, grab) = match ty.as_str() {
-        "key" => (
-            state.input_capture.keyboard,
-            state.input_capture.grab_keyboard,
-        ),
-        "pointer-axis" => (state.input_capture.axis, state.input_capture.grab_pointer),
-        "pointer-motion" | "pointer-button" => (
-            state.input_capture.pointer,
-            state.input_capture.grab_pointer,
-        ),
-        // 疑似ジェスチャ (PointerGesturesStateの動作確認・自動化用)
-        t if t.starts_with("gesture-") => (
-            state.input_capture.pointer,
-            state.input_capture.grab_pointer,
-        ),
-        _ => {
-            tracing::warn!("synthetic input: unknown type '{ty}'");
-            return;
-        }
-    };
-    // ジェスチャはlibinput入力が無い環境でも検証できるよう、PointerHandleへ流す。
-    if ty.starts_with("gesture-") {
-        let time = state.clock.now().as_millis();
-        let serial = SERIAL_COUNTER.next_serial();
-        let f = |ev: &serde_json::Value, key: &str, def: f64| ev[key].as_f64().unwrap_or(def);
-        let fingers = ev["fingers"].as_u64().unwrap_or(3) as u32;
-        let cancelled = ev["cancelled"].as_bool().unwrap_or(false);
-        let pointer = state.pointer.clone();
-        match ty.as_str() {
-            "gesture-swipe-begin" => {
-                pointer.gesture_swipe_begin(
-                    state,
-                    &smithay::input::pointer::GestureSwipeBeginEvent {
-                        serial,
-                        time,
-                        fingers,
-                    },
-                );
-            }
-            "gesture-swipe-update" => {
-                pointer.gesture_swipe_update(
-                    state,
-                    &smithay::input::pointer::GestureSwipeUpdateEvent {
-                        time,
-                        delta: Point::from((f(&ev, "dx", 0.0), f(&ev, "dy", 0.0))),
-                    },
-                );
-            }
-            "gesture-swipe-end" => {
-                pointer.gesture_swipe_end(
-                    state,
-                    &smithay::input::pointer::GestureSwipeEndEvent {
-                        serial,
-                        time,
-                        cancelled,
-                    },
-                );
-            }
-            "gesture-pinch-begin" => {
-                pointer.gesture_pinch_begin(
-                    state,
-                    &smithay::input::pointer::GesturePinchBeginEvent {
-                        serial,
-                        time,
-                        fingers,
-                    },
-                );
-            }
-            "gesture-pinch-update" => {
-                pointer.gesture_pinch_update(
-                    state,
-                    &smithay::input::pointer::GesturePinchUpdateEvent {
-                        time,
-                        delta: Point::from((f(&ev, "dx", 0.0), f(&ev, "dy", 0.0))),
-                        scale: f(&ev, "scale", 1.0),
-                        rotation: f(&ev, "rotation", 0.0),
-                    },
-                );
-            }
-            "gesture-pinch-end" => {
-                pointer.gesture_pinch_end(
-                    state,
-                    &smithay::input::pointer::GesturePinchEndEvent {
-                        serial,
-                        time,
-                        cancelled,
-                    },
-                );
-            }
-            "gesture-hold-begin" => {
-                pointer.gesture_hold_begin(
-                    state,
-                    &smithay::input::pointer::GestureHoldBeginEvent {
-                        serial,
-                        time,
-                        fingers,
-                    },
-                );
-            }
-            "gesture-hold-end" => {
-                pointer.gesture_hold_end(
-                    state,
-                    &smithay::input::pointer::GestureHoldEndEvent {
-                        serial,
-                        time,
-                        cancelled,
-                    },
-                );
-            }
-            _ => {}
-        }
-        state.redraw_dirty = true;
-        // JSフックにも同じイベントを渡す (下の共通経路へフォールスルー)。
-    }
-    // pointer-motion は実入力と同じく座標変化で再描画される (dirty不要)。
-    if ty != "pointer-motion" {
-        state.redraw_dirty = true;
-    }
-    if ty == "pointer-motion" {
-        if let (Some(x), Some(y)) = (ev["x"].as_f64(), ev["y"].as_f64()) {
-            state.pointer_pos = Point::from((x, y));
-        }
-    }
-    if ty.starts_with("pointer") {
-        let pos = state.pointer_pos;
-        ev["hit"] = hit_json(state, pos.x, pos.y);
-    }
-    if js_input_handled(js, ev.clone(), capture, grab) {
-        return;
-    }
-    // 最小限のWM挙動 (フォーカス/最前面/背景blur)
-    if ty == "pointer-button" && ev["pressed"].as_bool().unwrap_or(false) {
-        pointer_click_focus(state, state.pointer_pos);
-        update_hit_scene(state);
-    }
-}
-
 /// JS宣言的キーバインド (Nexus.setKeybinds) の1件。
 #[derive(Debug, Clone, Copy, Default)]
 struct KeyMods {
@@ -2960,7 +2884,7 @@ fn main() -> anyhow::Result<()> {
 
         // /api/input の疑似入力をJSフックへ流す (テスト・自動化用)
         while let Some(raw) = state.pending_inputs.pop_front() {
-            handle_synthetic_input(&mut state, &mut js, &raw);
+            input::handle_synthetic_input(&mut state, &mut js, &raw);
         }
 
         // Phase 2.2: レイアウトが必要ならJS (なければ内蔵グリッド) で配置する
@@ -3036,7 +2960,8 @@ fn main() -> anyhow::Result<()> {
         let mut rendered = false;
         if needs_redraw && now >= render_suspended_until && now >= next_frame_deadline {
             let frame_started = now;
-            next_frame_deadline = frame_started + frame_interval;
+            next_frame_deadline =
+                advance_frame_deadline(next_frame_deadline, frame_started, frame_interval);
             rendered = true;
             match render(&mut state, &mut backend, &output) {
                 Ok(()) => {

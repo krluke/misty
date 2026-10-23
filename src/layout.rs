@@ -242,10 +242,10 @@ fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
     }
     let mut out = Vec::new();
     for output in &outputs {
-        let Some(mode) = output.current_mode() else {
+        let (ow, oh) = crate::outputs::logical_size(output);
+        if ow <= 0 || oh <= 0 {
             continue;
-        };
-        let (ow, oh) = (mode.size.w, mode.size.h);
+        }
         // パネル等の排他ゾーンを除いた利用可能領域を通常窓の基準にする。
         let usable = layer_shell::usable_area(output);
         let (ux, uy) = (usable.loc.x, usable.loc.y);
@@ -713,6 +713,8 @@ fn apply_placements(
     // JSのz指定より常に前面を優先する
     raise_always_on_top(state);
     refresh_snapshot(state);
+    // 出力移動・scale設定変更を wp_fractional_scale_v1 クライアントへ反映する。
+    crate::sync_fractional_scales(state);
     state.redraw_dirty = true;
     tracing::info!("layout applied ({source}): {applied} window(s)");
 }
@@ -754,8 +756,7 @@ pub(crate) fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
     if state.space.elements().count() == 0 && state.windows.hidden_windows.is_empty() {
         // 窓が無くても出力サイズは追従させる (JSの初期配置・Marks計算用)
         let out_wh = active_output(state)
-            .and_then(|o| o.current_mode())
-            .map(|m| (m.size.w, m.size.h))
+            .map(|o| crate::outputs::logical_size(&o))
             .unwrap_or((0, 0));
         js::set_snapshot(vec![], out_wh);
         js::set_outputs(state.output_infos());

@@ -78,3 +78,48 @@ impl NexusState {
         .to_string()
     }
 }
+
+/// 次フレームの締切を進める (ドリフト補正つき)。
+///
+/// 前回の締切に間隔を足して基準を維持する。大きく遅延して締切が現在時刻より
+/// 過去になった場合のみ現在時刻基準へ戻し、キャッチアップ連打を防ぐ。
+pub(crate) fn advance_frame_deadline(
+    prev: std::time::Instant,
+    now: std::time::Instant,
+    interval: std::time::Duration,
+) -> std::time::Instant {
+    let next = prev + interval;
+    if next <= now {
+        now + interval
+    } else {
+        next
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn frame_deadline_tracks_cadence() {
+        let t0 = Instant::now();
+        let interval = Duration::from_millis(16);
+        // 予定通り (遅延なし) なら基準を維持する
+        let d1 = advance_frame_deadline(t0, t0, interval);
+        assert_eq!(d1, t0 + interval);
+        // 1ms遅れても基準は変わらない (ドリフトしない)
+        let d2 = advance_frame_deadline(d1, d1 + Duration::from_millis(1), interval);
+        assert_eq!(d2, t0 + interval * 2);
+    }
+
+    #[test]
+    fn frame_deadline_recovers_from_lag() {
+        let t0 = Instant::now();
+        let interval = Duration::from_millis(16);
+        // 大幅に遅れたら現在時刻基準へ戻す
+        let late = t0 + Duration::from_millis(100);
+        let d = advance_frame_deadline(t0, late, interval);
+        assert_eq!(d, late + interval);
+    }
+}

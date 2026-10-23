@@ -210,7 +210,7 @@ e2e は compositor を起動し、HTTPブリッジ経由で起動・spawn・装�
 session-lock)・フレーム統計・生入力/ヒットテスト・UI PNG・Atlasタイル/航行/
 カメラアニメ・ウィンドウルール・レイアウト契約v2・セッション復元 (argv含む)・
 XWayland (X11窓のマップ/close)・ログ衛生・golden画像一致 (CPU描画と実フレーム)
-を検証する (現状 170 項目)。CIは `.github/workflows/ci.yml`
+を検証する (現状 174 項目)。CIは `.github/workflows/ci.yml`
 (fmt/clippy/test/e2e)。
 
 ## トラブルシューティング
@@ -241,7 +241,7 @@ swapが暗黙同期を提供)。
 | セッション | `idle-inhibit` `ext-idle-notify-v1` `ext-session-lock-v1` |
 | キャプチャ | `zwlr-screencopy-v1` (wl_shmのみ。grim等) |
 | トップレベル | `ext-foreign-toplevel-list-v1` |
-| X11 | `Xwayland` + `xwayland-shell-v1` (X11クライアントを通常窓として統合。Wayland→X クリップボード) |
+| X11 | `Xwayland` + `xwayland-shell-v1` (X11クライアントを通常窓として統合。クリップボード/Primaryを双方向ブリッジ) |
 | 未実装 | `image-copy-capture` `ext-data-control` `drm-lease` `security-context` `color-management` `ext-input-capture` |
 
 ### 入力・描画・WM
@@ -255,8 +255,8 @@ swapが暗黙同期を提供)。
   **タッチは winit のイベントを座標下の面へ `wl_touch` として転送** (`touch`
   capability)。ポインタジェスチャは `/api/input` の疑似入力 (`gesture-swipe-*`/
   `gesture-pinch-*`/`gesture-hold-*`) で `PointerHandle` へ流せる。ペン/タブレットは無し。
-- **クリップボード**: Waylandの選択 (クリップボード/Primary) をXWayland経由で
-  X11クライアントへ提供する (Wayland→X)。X→Waylandは未対応。
+- **クリップボード**: Waylandの選択 (クリップボード/Primary) をX11クライアントへ、
+  X11の選択をWaylandクライアントへ、XWayland経由で双方向に提供する。
 - **描画**: 変化検出で無変化時は描画スキップ (`/api/stats/frame` で FPS/所要ms/
   キャッシュ数/変化領域推定を観測可)。シャドウ/ディム/角丸/縁/方眼/タイトル/HTML
   オーバーレイ。ウィンドウ内容は commit で更新。**部分再描画・explicit-sync・
@@ -279,8 +279,8 @@ swapが暗黙同期を提供)。
 | 入力 | ○ | 生入力フック・IME・layer-shell・光学ズーム・拘束/抑止/ロック・touch (winit転送)・疑似ジェスチャAPI 対応。実ジェスチャはDRM後 |
 | 描画性能 | △ | 無変化スキップ＋FPS観測＋シーン要素再利用＋refresh基準frame pacing。要素damage・GPUテキスト未対応、pixmapはCPU生成 |
 | 安定性/防御 | ○ | 非テストコードの panic 無し。ブリッジは unix socket＋トークン+Origin検査 |
-| テスト | ○ | 単体 (golden画像差分含む)＋e2e (170項目)＋CI (fmt/clippy/test/e2e) |
-| 構造 | ○ | 描画/入力/キーバインド/配置/設定/台帳/プロトコル/統計/WM/XWayland/出力をモジュール分割 (全体~15k行、`main.rs` 3.4k行) |
+| テスト | ○ | 単体 (golden画像差分含む)＋e2e (174項目)＋CI (fmt/clippy/test/e2e) |
+| 構造 | ○ | 描画/入力/キーバインド/配置/設定/台帳/プロトコル/統計/WM/XWayland/出力をモジュール分割 (全体~15k行、`main.rs` 3.3k行) |
 
 ## 残作業 (優先順)
 
@@ -297,7 +297,7 @@ swapが暗黙同期を提供)。
 | 9 | `wlr-screencopy` (画面キャプチャ) | 高 | 完了 |
 | 10 | touch / pointer-gestures | 中 | 一部 (winit touch転送＋疑似ジェスチャAPIは完了。実ジェスチャはDRM後) |
 | 11 | explicit-sync (linux-dmabuf feedback) | 高 | 未着手 |
-| 12 | `xwayland` | 高 (環境依存) | 一部 (X11窓統合＋Wayland→Xクリップボード完了。X→Waylandは未対応) |
+| 12 | `xwayland` | 高 (環境依存) | 完了 (X11窓統合＋クリップボード/Primary双方向ブリッジ) |
 | 13 | `main.rs` 分割 / `NexusState` サブステート化 | 高 | 完了 |
 | 14 | マルチ出力 / DRMバックエンド実機 | 高 (要crate) | 一部 (`--features drm` 足場と `NEXUS_BACKEND=drm`。描画ループ未実装・実機検証不可) |
 | 15 | 描画最適化 (シーン要素キャッシュ / 変化時のみ再構築) | 中 | 完了 |
@@ -345,7 +345,7 @@ DRM/libinput/session バックエンドは `--features drm` で Smithay の
 | P2 WM/レイアウト | 宣言的ウィンドウルール、モーダルダイアログの自動フロート、セッション復元、レイアウト契約v2 (差分・制約・プリセット) | 完了 |
 | P3 出力/表現 | 出力ごとの `layout/overlay/scene` 分割、複数オーバーレイ、パネルAPI、Cargo featureでバックエンド分離 | 一部 (フォーカス出力抽象・出力別グリッド。DRM分離はブロック) |
 | P4 性能/入力 | refreshベースのframe pacing、GPUテキスト、damage、キーバインドの任意JSアクション/条件/ジェスチャ | 一部 (frame pacing・`when`条件・疑似ジェスチャ完了。GPUテキスト/damage未着手) |
-| P5 バックエンド/品質 | DRM/マルチ出力/フラクショナルスケール、`main.rs` 追加分割、architecture/CONTRIBUTING、アクセシビリティ | 一部 (touch/argv復元/XWayland/クリップボード/scale/入力分割は完了。DRM描画ループは足場) |
+| P5 バックエンド/品質 | DRM/マルチ出力/フラクショナルスケール、`main.rs` 追加分割、architecture/CONTRIBUTING、アクセシビリティ | 一部 (touch/argv復元/XWayland/双方向クリップボード/scale/入力分割は完了。DRM描画ループは足場) |
 
 ### 開発用APIの位置づけ
 
@@ -424,8 +424,6 @@ DRM/libinput/session バックエンドは `--features drm` で Smithay の
 
 - `render()` は毎フレーム全画面 damage で submit する (`src/render.rs`)。
   winit はスワップチェーンを保持しないため部分再描画はDRM移行後。
-- X→Wayland のクリップボード (X11でコピー→Waylandで貼付) は未実装。
-  XWaylandの選択読み出しAPIがSmithayに無いため低レベル実装が必要。
 - 疑似ジェスチャは `PointerHandle` へ流すが、実入力 (libinput) はDRMバックエンド待ち。
 - 既知のバックエンドギャップ: dmabuf screencopy / Linux-dmabuf feedback・
   explicit-sync / DRM実機描画ループ / GPUテキスト (ロードマップ参照)。

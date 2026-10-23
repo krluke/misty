@@ -11,8 +11,15 @@ use std::{io::Read, path::PathBuf, process::Stdio};
 use smithay::{
     utils::{Logical, Rectangle},
     wayland::selection::{
-        data_device::request_data_device_client_selection,
-        primary_selection::request_primary_client_selection, SelectionTarget,
+        data_device::{
+            clear_data_device_selection, current_data_device_selection_userdata,
+            request_data_device_client_selection, set_data_device_selection,
+        },
+        primary_selection::{
+            clear_primary_selection, current_primary_selection_userdata,
+            request_primary_client_selection, set_primary_selection,
+        },
+        SelectionTarget,
     },
     xwayland::{
         xwm::{Reorder, ResizeEdge, WmWindowProperty, X11Surface, XwmId},
@@ -436,6 +443,46 @@ impl XwmHandler for NexusState {
         match result {
             Ok(()) => tracing::debug!(?selection, "xwayland: served wayland selection to X11"),
             Err(e) => tracing::warn!("xwayland: selection transfer failed: {e}"),
+        }
+    }
+
+    fn new_selection(&mut self, _xwm: XwmId, selection: SelectionTarget, mime_types: Vec<String>) {
+        // X→Wayland: X11クライアントが選択を所有したら、コンポジタ提供の
+        // 選択としてWayland側へ公開する。データ本体はsend_selection時に
+        // X11WmがX11から転送する。
+        let dh = self.display_handle.clone();
+        let seat = self.seat.clone();
+        match selection {
+            SelectionTarget::Clipboard => {
+                set_data_device_selection(&dh, &seat, mime_types, selection)
+            }
+            SelectionTarget::Primary => set_primary_selection(&dh, &seat, mime_types, selection),
+        }
+        tracing::debug!(?selection, "xwayland: exposed X11 selection to wayland");
+    }
+
+    fn cleared_selection(&mut self, _xwm: XwmId, selection: SelectionTarget) {
+        // 現在Wayland側へ公開しているのがこのX11選択のときだけ解除する
+        // (Waylandクライアントが選択を奪った後に消さない)。
+        let dh = self.display_handle.clone();
+        let seat = self.seat.clone();
+        match selection {
+            SelectionTarget::Clipboard => {
+                if current_data_device_selection_userdata(&seat)
+                    .map(|d| *d == selection)
+                    .unwrap_or(false)
+                {
+                    clear_data_device_selection(&dh, &seat);
+                }
+            }
+            SelectionTarget::Primary => {
+                if current_primary_selection_userdata(&seat)
+                    .map(|d| *d == selection)
+                    .unwrap_or(false)
+                {
+                    clear_primary_selection(&dh, &seat);
+                }
+            }
         }
     }
 

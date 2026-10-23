@@ -697,3 +697,152 @@ pub(crate) fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, 
         _ => {}
     }
 }
+
+/// `/api/input` の疑似入力を処理する (テスト・自動化用)。
+/// JSフックへの配送と最小限のWM挙動のみ行い、クライアントへは転送しない。
+pub(crate) fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJs, raw: &str) {
+    let Ok(mut ev) = serde_json::from_str::<serde_json::Value>(raw) else {
+        tracing::warn!("synthetic input: invalid JSON, ignored");
+        return;
+    };
+    let ty = ev
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let (capture, grab) = match ty.as_str() {
+        "key" => (
+            state.input_capture.keyboard,
+            state.input_capture.grab_keyboard,
+        ),
+        "pointer-axis" => (state.input_capture.axis, state.input_capture.grab_pointer),
+        "pointer-motion" | "pointer-button" => (
+            state.input_capture.pointer,
+            state.input_capture.grab_pointer,
+        ),
+        // 疑似ジェスチャ (PointerGesturesStateの動作確認・自動化用)
+        t if t.starts_with("gesture-") => (
+            state.input_capture.pointer,
+            state.input_capture.grab_pointer,
+        ),
+        _ => {
+            tracing::warn!("synthetic input: unknown type '{ty}'");
+            return;
+        }
+    };
+    // ジェスチャはlibinput入力が無い環境でも検証できるよう、PointerHandleへ流す。
+    if ty.starts_with("gesture-") {
+        let time = state.clock.now().as_millis();
+        let serial = SERIAL_COUNTER.next_serial();
+        let f = |ev: &serde_json::Value, key: &str, def: f64| ev[key].as_f64().unwrap_or(def);
+        let fingers = ev["fingers"].as_u64().unwrap_or(3) as u32;
+        let cancelled = ev["cancelled"].as_bool().unwrap_or(false);
+        let pointer = state.pointer.clone();
+        match ty.as_str() {
+            "gesture-swipe-begin" => {
+                pointer.gesture_swipe_begin(
+                    state,
+                    &smithay::input::pointer::GestureSwipeBeginEvent {
+                        serial,
+                        time,
+                        fingers,
+                    },
+                );
+            }
+            "gesture-swipe-update" => {
+                pointer.gesture_swipe_update(
+                    state,
+                    &smithay::input::pointer::GestureSwipeUpdateEvent {
+                        time,
+                        delta: Point::from((f(&ev, "dx", 0.0), f(&ev, "dy", 0.0))),
+                    },
+                );
+            }
+            "gesture-swipe-end" => {
+                pointer.gesture_swipe_end(
+                    state,
+                    &smithay::input::pointer::GestureSwipeEndEvent {
+                        serial,
+                        time,
+                        cancelled,
+                    },
+                );
+            }
+            "gesture-pinch-begin" => {
+                pointer.gesture_pinch_begin(
+                    state,
+                    &smithay::input::pointer::GesturePinchBeginEvent {
+                        serial,
+                        time,
+                        fingers,
+                    },
+                );
+            }
+            "gesture-pinch-update" => {
+                pointer.gesture_pinch_update(
+                    state,
+                    &smithay::input::pointer::GesturePinchUpdateEvent {
+                        time,
+                        delta: Point::from((f(&ev, "dx", 0.0), f(&ev, "dy", 0.0))),
+                        scale: f(&ev, "scale", 1.0),
+                        rotation: f(&ev, "rotation", 0.0),
+                    },
+                );
+            }
+            "gesture-pinch-end" => {
+                pointer.gesture_pinch_end(
+                    state,
+                    &smithay::input::pointer::GesturePinchEndEvent {
+                        serial,
+                        time,
+                        cancelled,
+                    },
+                );
+            }
+            "gesture-hold-begin" => {
+                pointer.gesture_hold_begin(
+                    state,
+                    &smithay::input::pointer::GestureHoldBeginEvent {
+                        serial,
+                        time,
+                        fingers,
+                    },
+                );
+            }
+            "gesture-hold-end" => {
+                pointer.gesture_hold_end(
+                    state,
+                    &smithay::input::pointer::GestureHoldEndEvent {
+                        serial,
+                        time,
+                        cancelled,
+                    },
+                );
+            }
+            _ => {}
+        }
+        state.redraw_dirty = true;
+        // JSフックにも同じイベントを渡す (下の共通経路へフォールスルー)。
+    }
+    // pointer-motion は実入力と同じく座標変化で再描画される (dirty不要)。
+    if ty != "pointer-motion" {
+        state.redraw_dirty = true;
+    }
+    if ty == "pointer-motion" {
+        if let (Some(x), Some(y)) = (ev["x"].as_f64(), ev["y"].as_f64()) {
+            state.pointer_pos = Point::from((x, y));
+        }
+    }
+    if ty.starts_with("pointer") {
+        let pos = state.pointer_pos;
+        ev["hit"] = hit_json(state, pos.x, pos.y);
+    }
+    if js_input_handled(js, ev.clone(), capture, grab) {
+        return;
+    }
+    // 最小限のWM挙動 (フォーカス/最前面/背景blur)
+    if ty == "pointer-button" && ev["pressed"].as_bool().unwrap_or(false) {
+        pointer_click_focus(state, state.pointer_pos);
+        update_hit_scene(state);
+    }
+}
