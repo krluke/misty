@@ -652,6 +652,7 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
 | `wp_pointer_constraints_v1` | locked/confined pointer を移動時に適用 (領域外/不動を弾く) | `pointer-constraints` |
 | `wp_keyboard_shortcuts_inhibit_v1` | 有効化中はコンポジタのホットキーを抑止しキーを面へ流す | `keyboard-shortcuts-inhibit` |
 | `zwlr_data_control_v1` | クリップボードマネージャ (wl-clipboard等) 向け。primary選択も可 | `data-control` |
+| `ext_data_control_v1` | wlr-data-controlの後継。クリップボードマネージャ向け。primary選択も可 | `ext-data-control` |
 | `wp_tearing_control_v1` | ヒントを受理 (winitのため描画には未反映) | `tearing-control` |
 | `ext_session_lock_v1` | ロック中はロック面のみ描画し入力をロック面へ集中 | `session-lock` |
 | `zwlr_screencopy_manager_v1` | 出力を wl_shm バッファへコピー (grim等)。`capture_output`/`capture_output_region`、`copy`/`copy_with_damage` (ready前に全画面 `damage`)、`flags`(y-invert)/`ready`/`failed`。dmabuf コピーとカーソル除外は未対応 | `screencopy` |

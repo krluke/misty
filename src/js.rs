@@ -431,6 +431,7 @@ pub(crate) fn capabilities_json() -> String {
         "pointer-constraints",
         "keyboard-shortcuts-inhibit",
         "data-control",
+        "ext-data-control",
         "tearing-control",
         "session-lock",
         // 日常用: タッチ入力・マルチ出力・条件付きキーバインド

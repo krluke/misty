@@ -65,12 +65,49 @@ fn binary_on_path(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// lockファイルの中身 (XサーバのPID) を読む。
+fn lock_pid(lock: &std::path::Path) -> Option<i32> {
+    std::fs::read_to_string(lock)
+        .ok()
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .filter(|p| *p > 0)
+}
+
+/// PIDが生きているか (signal 0)。
+fn pid_alive(pid: i32) -> bool {
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// そのディスプレイ番号が使用中か。死んだXサーバの残骸 (lock/socket) は掃除する。
+fn display_in_use(n: u32) -> bool {
+    let lock = PathBuf::from(format!("/tmp/.X{n}-lock"));
+    let sock = PathBuf::from(format!("/tmp/.X11-unix/X{n}"));
+    // 生きたXサーバならソケットへ接続できる。これが最も確実な判定。
+    if sock.exists() {
+        match std::os::unix::net::UnixStream::connect(&sock) {
+            Ok(_) => return true,
+            Err(_) => {
+                // 誰もlistenしていない残骸ソケット。lockごと掃除して再利用する。
+                let _ = std::fs::remove_file(&sock);
+                let _ = std::fs::remove_file(&lock);
+                return false;
+            }
+        }
+    }
+    // ソケットが無くlockだけある場合: 起動途中か残骸かをPIDで判定する。
+    if lock.exists() {
+        if lock_pid(&lock).map(pid_alive).unwrap_or(false) {
+            return true;
+        }
+        let _ = std::fs::remove_file(&lock);
+    }
+    false
+}
+
 /// 未使用のX11ディスプレイ番号を探す。
 fn pick_display() -> u32 {
     for n in 1..64u32 {
-        let lock = PathBuf::from(format!("/tmp/.X{n}-lock"));
-        let sock = PathBuf::from(format!("/tmp/.X11-unix/X{n}"));
-        if !lock.exists() && !sock.exists() {
+        if !display_in_use(n) {
             return n;
         }
     }
@@ -505,3 +542,28 @@ impl XWaylandShellHandler for NexusState {
 }
 
 delegate_xwayland_shell!(NexusState);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_pid_parses_and_filters() {
+        let dir = std::env::temp_dir().join(format!("nexus-lock-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(".X1-lock");
+        std::fs::write(&p, "  1234\n").unwrap();
+        assert_eq!(lock_pid(&p), Some(1234));
+        std::fs::write(&p, "0").unwrap();
+        assert_eq!(lock_pid(&p), None);
+        std::fs::write(&p, "garbage").unwrap();
+        assert_eq!(lock_pid(&p), None);
+        assert_eq!(lock_pid(&dir.join("missing")), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pid_alive_detects_current_process() {
+        assert!(pid_alive(std::process::id() as i32));
+    }
+}

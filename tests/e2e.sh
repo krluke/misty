@@ -226,7 +226,7 @@ fi
 echo "== protocol globals =="
 if command -v wayland-info >/dev/null 2>&1; then
     info=$(WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null)
-    for g in wp_pointer_constraints_v1 wp_keyboard_shortcuts_inhibit_manager_v1 zwlr_data_control_manager_v1 wp_tearing_control_manager_v1 ext_session_lock_manager_v1 zwlr_screencopy_manager_v1 zwp_pointer_gestures_v1; do
+    for g in wp_pointer_constraints_v1 wp_keyboard_shortcuts_inhibit_manager_v1 zwlr_data_control_manager_v1 ext_data_control_manager_v1 wp_tearing_control_manager_v1 ext_session_lock_manager_v1 zwlr_screencopy_manager_v1 zwp_pointer_gestures_v1; do
         if echo "$info" | grep -q "$g"; then pass "$g advertised"; else fail "$g advertised"; fi
     done
 else
@@ -335,7 +335,7 @@ api=$(echo "$ver" | python3 -c 'import json,sys; print(json.load(sys.stdin).get(
 if [ "$api" = "1" ]; then pass "version (api=1)"; else fail "version ($ver)"; fi
 caps=$(curl -sf --max-time 5 "$BASE/api/capabilities" 2>/dev/null)
 missing=""
-for c in windows spawn apps theme stats animations effects keybinds keyboard drag style input-policy window-flags workspaces window-close state errors eval config input hit-test ime layer-shell screencopy pointer-gestures pointer-constraints keyboard-shortcuts-inhibit data-control tearing-control session-lock touch multi-output output-focus keybind-conditions; do
+for c in windows spawn apps theme stats animations effects keybinds keyboard drag style input-policy window-flags workspaces window-close state errors eval config input hit-test ime layer-shell screencopy pointer-gestures pointer-constraints keyboard-shortcuts-inhibit data-control ext-data-control tearing-control session-lock touch multi-output output-focus keybind-conditions; do
     echo "$caps" | grep -q "\"$c\"" || missing="$missing $c"
 done
 if [ -z "$missing" ]; then pass "capabilities (all present)"; else fail "capabilities (missing:$missing)"; fi

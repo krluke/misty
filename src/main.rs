@@ -146,6 +146,10 @@ use smithay::{
                 set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState,
                 ServerDndGrabHandler,
             },
+            ext_data_control::{
+                DataControlHandler as ExtDataControlHandler,
+                DataControlState as ExtDataControlState,
+            },
             primary_selection::{PrimarySelectionHandler, PrimarySelectionState},
             wlr_data_control::{DataControlHandler, DataControlState},
             SelectionHandler, SelectionSource, SelectionTarget,
@@ -174,9 +178,9 @@ use smithay::{
     },
 };
 use smithay::{
-    delegate_data_control, delegate_input_method_manager, delegate_keyboard_shortcuts_inhibit,
-    delegate_pointer_constraints, delegate_pointer_gestures, delegate_session_lock,
-    delegate_text_input_manager, delegate_xwayland_shell,
+    delegate_data_control, delegate_ext_data_control, delegate_input_method_manager,
+    delegate_keyboard_shortcuts_inhibit, delegate_pointer_constraints, delegate_pointer_gestures,
+    delegate_session_lock, delegate_text_input_manager, delegate_xwayland_shell,
 };
 
 /// 描画要素のまとめ。ウィンドウ/カーソルの異種 texture を同一配列で扱う。
@@ -1124,6 +1128,12 @@ impl NexusState {
             Some(&primary_selection_state),
             |_| true,
         );
+        // ext-data-control-v1 (wlr-data-control-v1の後継)
+        let ext_data_control_state = ExtDataControlState::new::<Self, _>(
+            &display_handle,
+            Some(&primary_selection_state),
+            |_| true,
+        );
 
         let protocols = Protocols {
             compositor_state: CompositorState::new::<Self>(&display_handle),
@@ -1142,6 +1152,7 @@ impl NexusState {
             activation_state: XdgActivationState::new::<Self>(&display_handle),
             primary_selection_state,
             data_control_state,
+            ext_data_control_state,
             tearing_state: tearing::TearingControlState::new(&display_handle),
             screencopy_state: screencopy::ScreencopyState::new(&display_handle),
             session_lock_state: SessionLockManagerState::new::<Self, _>(&display_handle, |_| true),
@@ -1680,6 +1691,11 @@ impl DataControlHandler for NexusState {
         &self.protocols.data_control_state
     }
 }
+impl ExtDataControlHandler for NexusState {
+    fn data_control_state(&self) -> &ExtDataControlState {
+        &self.protocols.ext_data_control_state
+    }
+}
 impl KeyboardShortcutsInhibitHandler for NexusState {
     fn keyboard_shortcuts_inhibit_state(&mut self) -> &mut KeyboardShortcutsInhibitState {
         &mut self.protocols.keyboard_shortcuts_inhibit_state
@@ -1902,6 +1918,7 @@ delegate_pointer_gestures!(NexusState);
 delegate_pointer_constraints!(NexusState);
 delegate_keyboard_shortcuts_inhibit!(NexusState);
 delegate_data_control!(NexusState);
+delegate_ext_data_control!(NexusState);
 delegate_session_lock!(NexusState);
 delegate_idle_inhibit!(NexusState);
 delegate_idle_notify!(NexusState);

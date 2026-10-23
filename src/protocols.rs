@@ -31,6 +31,7 @@ pub(crate) struct Protocols {
     pub(crate) pointer_constraints_state: PointerConstraintsState,
     pub(crate) keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState,
     pub(crate) data_control_state: DataControlState,
+    pub(crate) ext_data_control_state: ExtDataControlState,
     pub(crate) tearing_state: tearing::TearingControlState,
     pub(crate) screencopy_state: screencopy::ScreencopyState,
     pub(crate) session_lock_state: SessionLockManagerState,
