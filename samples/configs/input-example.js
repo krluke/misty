@@ -34,6 +34,12 @@
       Nexus.log(`[input-example] pointer-axis dx=${ev.dx} dy=${ev.dy}`);
       return { pass: true };
     }
+    if (ev.type.startsWith("gesture-")) {
+      Nexus.log(
+        `[input-example] ${ev.type} fingers=${ev.fingers ?? "-"} scale=${ev.scale ?? "-"}`,
+      );
+      return { pass: true };
+    }
     if (ev.type === "key") {
       Nexus.log(`[input-example] key code=${ev.code} pressed=${ev.pressed}`);
       // 例: 'a' はコンポジタ側で消費する

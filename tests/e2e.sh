@@ -518,6 +518,19 @@ if grep -a '\[input-example\] key code=38 pressed=true' "$LOG" >/dev/null 2>&1; 
 else
     fail "raw key event"
 fi
+post -d '{"type":"gesture-swipe-begin","fingers":3}' "$BASE/api/input" >/dev/null 2>&1
+post -d '{"type":"gesture-swipe-update","dx":12,"dy":-4}' "$BASE/api/input" >/dev/null 2>&1
+post -d '{"type":"gesture-swipe-end","cancelled":false}' "$BASE/api/input" >/dev/null 2>&1
+post -d '{"type":"gesture-pinch-begin","fingers":2}' "$BASE/api/input" >/dev/null 2>&1
+post -d '{"type":"gesture-pinch-update","scale":1.05,"rotation":0}' "$BASE/api/input" >/dev/null 2>&1
+post -d '{"type":"gesture-pinch-end","cancelled":false}' "$BASE/api/input" >/dev/null 2>&1
+sleep 0.4
+if grep -a '\[input-example\] gesture-swipe-begin fingers=3' "$LOG" >/dev/null 2>&1 \
+    && grep -a '\[input-example\] gesture-pinch-update .*scale=1.05' "$LOG" >/dev/null 2>&1; then
+    pass "synthetic gestures (swipe/pinch)"
+else
+    fail "synthetic gestures (swipe/pinch)"
+fi
 sleep 1
 
 echo "== atlas config =="
@@ -1249,8 +1262,33 @@ if command -v Xwayland >/dev/null 2>&1 && command -v xeyes >/dev/null 2>&1; then
     else
         fail "xwayland: capability"
     fi
-    # XWaylandのReadyを待ってからX11クライアントを起動する。
-    sleep 2
+    # /api/xwayland が display/xauthority を公開する (外部ランチャー連携用)
+    xw=$(curl -sf --max-time 5 "$BASE/api/xwayland" 2>/dev/null)
+    if echo "$xw" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("running") is True and isinstance(d.get("display"),int) and d.get("display") > 0 and d.get("displayString")==":%d" % d["display"] else 1)' 2>/dev/null; then
+        pass "xwayland: api status"
+    else
+        fail "xwayland: api status ($xw)"
+    fi
+    # XWaylandのReadyを待ってからX11クライアント/クリップボードを試す。
+    sleep 2.5
+    # Wayland→X クリップボード (wl-copyの選択をX11クライアントが読める)
+    if command -v wl-copy >/dev/null 2>&1 && command -v xclip >/dev/null 2>&1; then
+        xdisp=$(echo "$xw" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("displayString",""))' 2>/dev/null)
+        xauth=$(echo "$xw" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("xauthority") or "")' 2>/dev/null)
+        WAYLAND_DISPLAY="$SOCK" wl-copy -f "nexus-clip-e2e" &
+        WLPID=$!
+        got=""
+        for _ in $(seq 1 25); do
+            sleep 0.2
+            got=$(DISPLAY="$xdisp" XAUTHORITY="$xauth" xclip -o -selection clipboard -target TEXT 2>/dev/null)
+            [ "$got" = "nexus-clip-e2e" ] && break
+        done
+        kill "$WLPID" 2>/dev/null || true
+        wait "$WLPID" 2>/dev/null || true
+        if [ "$got" = "nexus-clip-e2e" ]; then pass "xwayland: wayland->x clipboard"; else fail "xwayland: wayland->x clipboard (got='$got')"; fi
+    else
+        echo "SKIP: wl-copy/xclip not installed"
+    fi
     post -d '{"cmd":"xeyes"}' "$BASE/api/spawn" >/dev/null 2>&1
     xcount() { curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(sum(1 for x in json.load(sys.stdin) if "eye" in (x.get("appId") or "").lower() or "eye" in (x.get("title") or "").lower()))' 2>/dev/null; }
     n=0
@@ -1260,6 +1298,11 @@ if command -v Xwayland >/dev/null 2>&1 && command -v xeyes >/dev/null 2>&1; then
         sleep 0.2
     done
     if [ "$n" = "1" ]; then pass "xwayland: x11 window maps"; else fail "xwayland: x11 window maps (n=$n)"; fi
+    if curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); w=[x for x in d if "eye" in (x.get("appId") or "").lower()]; sys.exit(0 if w and w[0].get("x11") is True else 1)' 2>/dev/null; then
+        pass "xwayland: window flagged x11"
+    else
+        fail "xwayland: window flagged x11"
+    fi
     xid=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); w=[x for x in d if "eye" in (x.get("appId") or "").lower()]; print(w[0]["id"] if w else "")' 2>/dev/null)
     if [ -n "$xid" ]; then
         post -d '{"id":'"$xid"'}' "$BASE/api/close" >/dev/null 2>&1

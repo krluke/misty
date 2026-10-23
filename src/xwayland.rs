@@ -10,15 +10,19 @@ use std::{io::Read, path::PathBuf, process::Stdio};
 
 use smithay::{
     utils::{Logical, Rectangle},
-    wayland::selection::SelectionTarget,
+    wayland::selection::{
+        data_device::request_data_device_client_selection,
+        primary_selection::request_primary_client_selection, SelectionTarget,
+    },
     xwayland::{
-        xwm::{Reorder, ResizeEdge, X11Surface, XwmId},
+        xwm::{Reorder, ResizeEdge, WmWindowProperty, X11Surface, XwmId},
         X11Wm, XWayland, XWaylandEvent, XwmHandler,
     },
 };
 use tracing::{error, info, warn};
 
 use super::*;
+use crate::windows::window_toplevel_states;
 
 /// 実行中XWaylandの情報。子プロセスへ DISPLAY/XAUTHORITY を渡すために保持する。
 pub(crate) struct XWaylandInfo {
@@ -360,9 +364,79 @@ impl XwmHandler for NexusState {
         self.x11_set_minimized(window.window_id(), false);
     }
 
+    fn property_notify(&mut self, _xwm: XwmId, window: X11Surface, property: WmWindowProperty) {
+        let Some((win, surface)) = self.x11_find_window(window.window_id()) else {
+            return;
+        };
+        let Some(id) = self.windows.window_ids.get(&surface).copied() else {
+            return;
+        };
+        match property {
+            WmWindowProperty::Pid => {
+                // _NET_WM_PID はmap後に設定されることが多いため後追いで反映する。
+                let pid = window
+                    .pid()
+                    .map(|p| p as i32)
+                    .or_else(|| window.get_client_pid().ok().map(|p| p as i32))
+                    .unwrap_or(0);
+                if pid <= 0 {
+                    return;
+                }
+                let cmd = NexusState::cmd_for_pid(pid);
+                self.windows
+                    .window_procs
+                    .insert(surface.clone(), (pid, cmd.clone()));
+                self.windows
+                    .window_argv
+                    .insert(surface.clone(), NexusState::argv_for_pid(pid, &cmd));
+                self.session_dirty = true;
+                tracing::debug!("xwayland: pid updated id={id} pid={pid}");
+            }
+            WmWindowProperty::Title | WmWindowProperty::Class => {
+                let (title, app_id) = window_title_appid(&win);
+                if let Some(handle) = self.protocols.foreign_handles.get(&id) {
+                    handle.send_title(&title);
+                    handle.send_app_id(&app_id);
+                }
+                let (maximized, fullscreen) = window_toplevel_states(&win);
+                js::emit_window_updated(id, &title, &app_id, maximized, fullscreen);
+                self.apply_window_rules(&surface);
+                self.style_dirty = true;
+                self.redraw_dirty = true;
+                self.session_dirty = true;
+            }
+            _ => {}
+        }
+    }
+
     fn allow_selection_access(&mut self, _xwm: XwmId, _selection: SelectionTarget) -> bool {
-        // Wayland側クリップボードとのブリッジは未実装 (X11内で完結させる)。
-        false
+        // X11クライアントの読み取り要求を許可し、send_selectionでWayland側の
+        // 選択データ (クリップボード/Primary) を流す。
+        true
+    }
+
+    fn send_selection(
+        &mut self,
+        _xwm: XwmId,
+        selection: SelectionTarget,
+        mime_type: String,
+        fd: std::os::unix::io::OwnedFd,
+    ) {
+        // Wayland→X: Waylandクライアントに要求mimeでfdへ書き出させる。
+        let seat = self.seat.clone();
+        let result: Result<(), String> = match selection {
+            SelectionTarget::Clipboard => {
+                request_data_device_client_selection(&seat, mime_type, fd)
+                    .map_err(|e| e.to_string())
+            }
+            SelectionTarget::Primary => {
+                request_primary_client_selection(&seat, mime_type, fd).map_err(|e| e.to_string())
+            }
+        };
+        match result {
+            Ok(()) => tracing::debug!(?selection, "xwayland: served wayland selection to X11"),
+            Err(e) => tracing::warn!("xwayland: selection transfer failed: {e}"),
+        }
     }
 
     fn disconnected(&mut self, _xwm: XwmId) {

@@ -82,6 +82,9 @@ pub struct WindowGeom {
     pub app_id: String,
     pub pid: i32,
     pub cmd: String,
+    /// XWayland (X11) の窓かどうか。
+    #[serde(default)]
+    pub x11: bool,
     #[serde(default)]
     pub maximized: bool,
     #[serde(default)]
@@ -213,6 +216,8 @@ struct JsBridge {
     state_json: String,
     /// `/api/config` が返す現在設定スナップショット
     config_json: String,
+    /// `/api/xwayland` が返すXWayland状態JSON (compositorが更新)
+    xwayland_json: String,
 }
 
 /// JSランタイムが起動済みか (HTTPブリッジからeval可否を判断するため)。
@@ -283,6 +288,19 @@ pub(crate) fn snapshot_config_json() -> String {
     let s = bridge().config_json.clone();
     if s.is_empty() {
         "{}".into()
+    } else {
+        s
+    }
+}
+
+pub(crate) fn set_xwayland_status(json: String) {
+    bridge().xwayland_json = json;
+}
+
+pub(crate) fn snapshot_xwayland_json() -> String {
+    let s = bridge().xwayland_json.clone();
+    if s.is_empty() {
+        r#"{"running":false}"#.into()
     } else {
         s
     }
@@ -420,7 +438,12 @@ pub(crate) fn capabilities_json() -> String {
         "multi-output",
         "output-focus",
         "keybind-conditions",
+        "backend-winit",
+        "fractional-scale",
     ];
+    if cfg!(feature = "drm") {
+        caps.push("backend-drm");
+    }
     if crate::bridge::eval_allowed() {
         caps.push("eval");
     }

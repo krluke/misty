@@ -832,6 +832,7 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
         ("GET", "/api/debug") => respond_json(stream, cors, js::snapshot_debug_json()),
         ("GET", "/api/state") => respond_json(stream, cors, js::snapshot_state_json()),
         ("GET", "/api/config") => respond_json(stream, cors, js::snapshot_config_json()),
+        ("GET", "/api/xwayland") => respond_json(stream, cors, js::snapshot_xwayland_json()),
         ("GET", "/api/errors") => respond_json(stream, cors, js::errors_json()),
         ("POST", "/api/errors/clear") => {
             js::clear_errors();

@@ -82,11 +82,12 @@ v1は静的既定値を返す。実検出 (gsettings等) は将来拡張。
 await Nexus.spawn("foot");
 ```
 
-## Nexus.windows() -> [{id,x,y,w,h,active,title,appId,pid,cmd,maximized,fullscreen,hidden,hiddenBy?,output,minimized,alwaysOnTop,workspace,floating}]
+## Nexus.windows() -> [{id,x,y,w,h,active,title,appId,pid,cmd,x11,maximized,fullscreen,hidden,hiddenBy?,output,minimized,alwaysOnTop,workspace,floating}]
 
 直近スナップショットの配列。`x/y/w/h` は論理座標・サイズ。
-`title`/`appId` はxdg-shell由来 (未設定時は空文字)。
-`pid` はWaylandクライアントのプロセスID (取得失敗時0)、
+`title`/`appId` はxdg-shell (X11窓は `_NET_WM_NAME`/WM_CLASS) 由来 (未設定時は空文字)。
+`x11` はXWayland経由のX11窓かどうか。
+`pid` はクライアントのプロセスID (取得失敗時0)、
 `cmd` は `/proc/pid/exe` の basename (失敗時空文字)。
 `maximized`/`fullscreen` はクライアント要求状態、`hidden` は除外中、
 `hiddenBy` は除外理由 (`js`=レイアウトのhidden指定 / `wm`=最小化・別ワークスペース。
@@ -563,7 +564,20 @@ await Nexus.setWorkspace(1);
   mods:{...}, hit:{window:3, mark:null} }
 { type:"pointer-axis", dx:0, dy:-15, source:"Wheel", x:640, y:360,
   hit:{window:3, mark:null} }
+
+// ジェスチャ (疑似入力専用。実入力はDRM/libinput移行後)
+{ type:"gesture-swipe-begin", fingers:3 }
+{ type:"gesture-swipe-update", dx:12, dy:-4 }
+{ type:"gesture-swipe-end", cancelled:false }
+{ type:"gesture-pinch-begin", fingers:2 }
+{ type:"gesture-pinch-update", dx:0, dy:0, scale:1.05, rotation:0.0 }
+{ type:"gesture-pinch-end", cancelled:false }
+{ type:"gesture-hold-begin", fingers:3 }
+{ type:"gesture-hold-end", cancelled:false }
 ```
+
+ジェスチャは `__nexus_on_input` に渡ると同時に `PointerHandle` へ流れ、
+ポインタフォーカス面があれば `zwp_pointer_gestures_v1` のクライアントへ配信される。
 
 ```js
 globalThis.__nexus_on_input = (ev) => {
@@ -641,25 +655,30 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
 | `wp_tearing_control_v1` | ヒントを受理 (winitのため描画には未反映) | `tearing-control` |
 | `ext_session_lock_v1` | ロック中はロック面のみ描画し入力をロック面へ集中 | `session-lock` |
 | `zwlr_screencopy_manager_v1` | 出力を wl_shm バッファへコピー (grim等)。`capture_output`/`capture_output_region`、`copy`/`copy_with_damage` (ready前に全画面 `damage`)、`flags`(y-invert)/`ready`/`failed`。dmabuf コピーとカーソル除外は未対応 | `screencopy` |
-| `zwp_pointer_gestures_v1` | swipe/pinch/hold のグローバルを広告 (winit は入力元を持たないためイベントは今後DRM/libinput移行で発火) | `pointer-gestures` |
+| `zwp_pointer_gestures_v1` | swipe/pinch/hold のグローバルを広告。疑似入力 (`/api/input` の `gesture-*`) で `PointerHandle` へ流せる (実入力はDRM後) | `pointer-gestures` |
 
-## マルチ出力・タッチ・セッション・XWayland
+## マルチ出力・タッチ・ジェスチャ・セッション・XWayland
 
 - `capabilities()` の `touch`: winitからのタッチイベントを座標下の面へ
   `wl_touch` として転送する (`down`/`motion`/`up`/`cancel`)。
 - `multi-output` / `output-focus`: `Nexus.outputs()` に全出力と
   `active` (ポインタ直下 > アクティブ窓 > 先頭) を公開する。内蔵グリッドも
   出力ごとに独立して配置する。`active_output` はポインタ位置で切り替わる。
+- `fractional-scale`: `NEXUS_SCALE` (0.5〜4.0) で出力scaleを設定し、winit入力の
+  物理座標を論理座標へ変換する。`Nexus.outputs()` の `scale` に現れる。
 - `session-restore`: `NEXUS_SESSION_RESTORE=1` で有効。窓の起動argv
   (`/proc/pid/cmdline`)・appId・フラグを保存し、次回起動時に再実行する。
   窓の増減/フラグ変更は約1秒デバウンスで自動保存し、終了時にも保存する。
   `capabilities()` に `session-restore` が現れる。
 - `xwayland`: `Xwayland` がPATHにあれば自動起動 (`NEXUS_NO_XWAYLAND=1` で無効)。
-  X11クライアントは通常の窓として `Nexus.windows()` に現れ、タイル/フォーカス/
-  最小化/ワークスペース/`Nexus.close(id)` がそのまま使える。`title` はX11の
-  `_NET_WM_NAME`、`appId` はWM_CLASS。`Nexus.spawn`/`apps.launch` で起動した子
-  プロセスには `DISPLAY`/`XAUTHORITY` が渡される。X11⇔Waylandのクリップボード
-  連携は未対応。
+  X11クライアントは通常の窓 (`x11: true`) として `Nexus.windows()` に現れ、
+  タイル/フォーカス/最小化/ワークスペース/`Nexus.close(id)` がそのまま使える。
+  `title` はX11の `_NET_WM_NAME`、`appId` はWM_CLASS。`Nexus.spawn`/
+  `apps.launch` で起動した子プロセスには `DISPLAY`/`XAUTHORITY` が渡され、
+  `/api/xwayland` から外部からも取得できる。Wayland側のクリップボード/Primaryは
+  X11クライアントから読める (Wayland→X)。X→Waylandは未対応。
+- `backend-winit` / `backend-drm`: 使用バックエンド。DRMは `--features drm` +
+  `NEXUS_BACKEND=drm` で選択 (現状は足場)。
 
 ## 汎用フック (`__nexus_hook`)
 
@@ -691,7 +710,9 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 
 - 条件は保存時の `appId` 完全一致。ユーザー設定のルールはセッションより後に
   適用されるため、設定側で上書きできる
-- 再起動は実行ファイル名 (cmd) のみで、引数は保存しない
+- 再起動は起動argv (`/proc/pid/cmdline`) を保存して再実行する。
+  旧形式 (`argv` 無し) は `cmd` をシェル風に分割して後方互換する
+- 窓の増減・フラグ変更は約1秒デバウンスで自動保存し、終了時にも保存する
 - 起動順は保存順。クライアント側の自己保存機構との併用を想定
 - 既定は無効 (アプリの二重起動を避けるためオプトイン)
 
@@ -705,6 +726,7 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 | GET | `/api/version` | `{api, compositor}` |
 | GET | `/api/state` | `{appliedSeq,js,configPath,configWatch,workspace,windows,hiddenWindows,keybinds,activeWindow}` |
 | GET | `/api/config` | 現在の設定スナップショット (`render/grid/layout/window/input/wm/keybinds/windowRules`。ルールは件数のみ) |
+| GET | `/api/xwayland` | XWayland状態 (`{running,display,displayString,xauthority}`)。外部ランチャーが `DISPLAY`/`XAUTHORITY` を再利用できる |
 | GET | `/api/errors` | JS例外リングバッファ (`{errors:[{ts,message}],count}`) |
 | GET | `/api/capabilities` | 機能一覧 |
 | GET | `/api/apps` | `Nexus.apps.list()` と同内容 |
@@ -726,7 +748,7 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 | POST | `/api/configure` `{...}` | `Nexus.configure` 相当 |
 | POST | `/api/launch` `{"id"}` | アプリID指定起動 |
 | POST | `/api/keybinds` `[...]` | `Nexus.setKeybinds` 相当 |
-| POST | `/api/input` `{"type":...}` | 疑似入力 (`__nexus_on_input` と最小WM挙動。テスト・自動化用) |
+| POST | `/api/input` `{"type":...}` | 疑似入力 (`key`/`pointer-*`/`gesture-swipe-*`/`gesture-pinch-*`/`gesture-hold-*`)。`__nexus_on_input` と最小WM挙動、ジェスチャは `PointerHandle` へも配送 (テスト・自動化用) |
 | POST | `/api/hit-test` `{"x","y"}` | `Nexus.hitTest` 相当 |
 | POST | `/api/overlay` `{"html"}` | `Nexus.setOverlay` 相当 |
 | POST | `/api/window/flags` `{"id",...}` | `Nexus.setWindowFlags` 相当 |

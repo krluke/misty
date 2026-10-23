@@ -9,6 +9,18 @@ license = "MIT"
 name = "nexus-compositor"
 path = "src/main.rs"
 
+[features]
+default = []
+# 実機DRM/GBM/libinput/sessionバックエンド (要: seat/DRM環境での検証)。
+# `cargo build --features drm` でのみ有効。既定ビルド (winit) には影響しない。
+drm = [
+  "smithay/backend_drm",
+  "smithay/backend_gbm",
+  "smithay/backend_udev",
+  "smithay/backend_libinput",
+  "smithay/backend_session_libseat",
+]
+
 [dependencies]
 # Phase 1: winitバックエンドでのネスト動作に絞る。
 # default-featuresを切ることで libudev/libseat等のビルドを一旦回避し、

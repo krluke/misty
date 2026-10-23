@@ -54,6 +54,9 @@
             xwayland
             xauth
             xeyes
+            # クリップボード連携の検証用 (Wayland⇔X)
+            wl-clipboard
+            xclip
 
             # GitHub / CI
             gh

@@ -345,6 +345,7 @@ fn refresh_snapshot(state: &mut NexusState) {
                 app_id,
                 pid,
                 cmd,
+                x11: w.x11_surface().is_some(),
                 maximized,
                 fullscreen,
                 hidden: false,
@@ -394,6 +395,7 @@ fn refresh_snapshot(state: &mut NexusState) {
             app_id,
             pid,
             cmd,
+            x11: win.x11_surface().is_some(),
             maximized,
             fullscreen,
             hidden: true,
@@ -432,8 +434,7 @@ fn refresh_snapshot(state: &mut NexusState) {
         }
     }
     let out_wh = active_output(state)
-        .and_then(|o| o.current_mode())
-        .map(|m| (m.size.w, m.size.h))
+        .map(|o| crate::outputs::logical_size(&o))
         .unwrap_or((0, 0));
     js::set_snapshot(geoms, out_wh);
     js::set_outputs(state.output_infos());
@@ -790,6 +791,7 @@ pub(crate) fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
                     "x": loc.x, "y": loc.y, "w": gw, "h": gh,
                     "active": active_surface.as_ref() == Some(&surface),
                     "title": title, "appId": app_id,
+                    "x11": w.x11_surface().is_some(),
                     "maximized": maximized, "fullscreen": fullscreen,
                     "output": output,
                     "minimized": flags.minimized,
@@ -804,8 +806,10 @@ pub(crate) fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
     let wins: Vec<serde_json::Value> = entries.into_iter().map(|(_, v)| v).collect();
     let wins_json = serde_json::to_string(&wins).unwrap_or_else(|_| "[]".into());
     let out_json = active_output(state)
-        .and_then(|o| o.current_mode())
-        .map(|m| format!(r#"{{"w":{},"h":{}}}"#, m.size.w, m.size.h))
+        .map(|o| {
+            let (w, h) = crate::outputs::logical_size(&o);
+            format!(r#"{{"w":{w},"h":{h}}}"#)
+        })
         .unwrap_or_else(|| r#"{"w":0,"h":0}"#.into());
     let outputs_json = serde_json::to_string(&state.output_infos()).unwrap_or_else(|_| "[]".into());
     let (placements, remove, source) = js
