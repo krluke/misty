@@ -1099,13 +1099,13 @@ post -d '{"name":"ws-1"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 1
 vis=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin); sys.exit(0 if w and (not w[0].get("hidden")) else 1)' 2>/dev/null && echo True || echo False)
 if [ "$vis" = "True" ]; then pass "term-tile: terminal restored on WS return"; else fail "term-tile: terminal restored on WS return"; fi
-# 全体表示は光学ズームせず reflow する (端末の文字を拡大しない)
+# 全体表示は端末を縮小表示する (光学ズーム。文字ごとミニチュア)
 post -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 1.5
 if tail -n +$((log_start+1)) "$LOG" 2>/dev/null | grep -aq 'layout: optical'; then
-    fail "term-tile: overview reflows (optical found)"
+    pass "term-tile: overview scales (optical)"
 else
-    pass "term-tile: overview reflows (no optical)"
+    fail "term-tile: overview scales (optical not found)"
 fi
 post -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 1
@@ -1143,6 +1143,13 @@ sleep 0.8
 n=$(wcount)
 vis=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin); print("True" if w and all((not x.get("hidden")) and x.get("w",0)>0 for x in w) else "False")' 2>/dev/null)
 if [ "$n" = "2" ] && [ "$vis" = "True" ]; then pass "term-tile: split fills both halves"; else fail "term-tile: split fills both halves (n=$n vis=$vis)"; fi
+# フォーカス枠 (青) がフォーカス切替に追従する
+bmark() { curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); b=[m.get("name") for m in d if m.get("border")]; print(b[0] if b else "")' 2>/dev/null; }
+b1=$(bmark)
+post -d '{"name":"tile-right"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+b2=$(bmark)
+if [ -n "$b1" ] && [ -n "$b2" ] && [ "$b1" != "$b2" ]; then pass "term-tile: focus border follows focus ($b1->$b2)"; else fail "term-tile: focus border follows focus ($b1->$b2)"; fi
 
 echo "== window flags =="
 kill "$NEXUS_PID" 2>/dev/null || true

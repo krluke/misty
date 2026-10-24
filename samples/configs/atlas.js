@@ -642,11 +642,11 @@
     } else {
       updateBar(out);
     }
-    // 方眼+市松: タイリング確認モードの作業空間のみ (標準は端末だけ見せる)
-    const gridKey = `${mode}:${out.w}x${out.h}:${cam.z}:${TILE_ONLY}`;
+    // 方眼+市松: 作業空間のみ (タイル割を薄表示)。メニューでは消す
+    const gridKey = `${mode}:${out.w}x${out.h}:${cam.z}`;
     if (gridKey !== lastGrid) {
       lastGrid = gridKey;
-      if (TILE_ONLY && mode === "ws" && out.w > 100) {
+      if (mode === "ws" && out.w > 100) {
         Nexus.configure({
           grid: {
             show: true,
@@ -706,13 +706,6 @@
   // - フォーカス中タイルは青枠で示す
   const updateBar = (out) => {
     Nexus.configure({ overlay: false });
-    // 標準モードではタイルは端末そのもの。基盤・選択枠は描かない。
-    // (メニュー表示から戻った時の menu marks もここで消す)
-    if (!TILE_ONLY) {
-      Nexus.setMarks([]);
-      marksCam = null;
-      return;
-    }
     // 出力サイズ確定前はMarksに触らない (空表で上書きしない)
     if (out.w < 100 || out.h < 100) return;
     if (tiles.length === 0) {
@@ -725,6 +718,8 @@
     const ch = out.h / vh();
     const marks = [];
     tiles.forEach((t, ti) => {
+      // 標準モードではタイル=端末。空きタイルの基盤は描かない。
+      if (!TILE_ONLY && t.win == null) return;
       // 可視域でクリップせずタイル全体の画面矩形を出す。画面外へ出るタイルもMarksに
       // 残すことで、カメラ移動のアフィン補間が画面外へ/から滑らかにスライドさせる
       // (部分的に切れるタイルも含めて即時クリップしない)。
@@ -744,26 +739,35 @@
         return;
       }
       const m = { x, y, w, h, radius: WIN_RADIUS, name: "tile:" + ti };
-      const covered = Object.entries(spots).some(([id, sp]) => {
-        // 非表示 (メニュー等) の窓は無視する
-        const win = wins.find((w) => String(w.id) === id);
-        if (win && win.hidden) return false;
-        return (
-          sp.col < t.col + t.cs &&
-          sp.col + (sp.cs || 1) > t.col &&
-          sp.row < t.row + t.rs &&
-          sp.row + (sp.rs || 1) > t.row
-        );
-      });
-      if (!covered) {
-        m.fill = "#f3ebe0";
-        m.fill_alpha = 1.0;
+      if (TILE_ONLY) {
+        const covered = Object.entries(spots).some(([id, sp]) => {
+          // 非表示 (メニュー等) の窓は無視する
+          const win = wins.find((w) => String(w.id) === id);
+          if (win && win.hidden) return false;
+          return (
+            sp.col < t.col + t.cs &&
+            sp.col + (sp.cs || 1) > t.col &&
+            sp.row < t.row + t.rs &&
+            sp.row + (sp.rs || 1) > t.row
+          );
+        });
+        if (!covered) {
+          m.fill = "#f3ebe0";
+          m.fill_alpha = 1.0;
+        }
       }
       if (ti === sel) {
+        // 標準では窓の外側に見えるよう枠を少し外へ広げる (窓が上に乗るため)。
+        if (!TILE_ONLY) {
+          m.x -= 3;
+          m.y -= 3;
+          m.w += 6;
+          m.h += 6;
+        }
         m.border = "#6ea8ff";
         m.border_width = 3;
       }
-      if (m.fill || m.border || m.name) marks.push(m);
+      marks.push(m);
     });
     // 前回Marks登録時からのカメラ変化をアフィン変換にして渡す (全タイル一括補間)。
     // 単位変換 (移動なし) やカメラ未確定のときは渡さずスナップさせる。
@@ -1208,8 +1212,9 @@
       }
       // 光学ズーム: ズームアウト中はcanvas=単セル全画面相当を維持し表示だけ縮小。
       // フォーカスタイルは reflow (読める)。ただし全体表示 (cam.z=0) では全タイル光学。
-      // 端末タイル (標準モード) では巨大バッファのGPUスケールが重いため reflow する。
-      const useBuf = TILE_ONLY && zoomed && !reflow && (!w.active || cam.z === 0);
+      // 全体表示 (cam.z=0) は端末を縮小表示 (文字ごとミニチュア)。
+      // 標準モードの中間ズームは reflow (全文読める)、タイリング確認は非フォーカスを光学。
+      const useBuf = zoomed && !reflow && (cam.z === 0 || (TILE_ONLY && !w.active));
       const c0 = Math.max(sp.col, cam.cx);
       const c1 = Math.min(sp.col + sp.cs, cam.cx + vc);
       const r0 = Math.max(sp.row, cam.cy);
