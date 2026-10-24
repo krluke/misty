@@ -70,6 +70,10 @@
   let mode = "menu";
   let menuSel = 0;
   const focusTile = { col: 0, row: 0 };
+  // 閉じている途中の窓 (再割当されて一瞬別サイズで出るのを防ぐ)。
+  const closing = new Set();
+  // 分割で出来た空き区画へ載せる端末 (フォーカス/カメラは元の端末に留める)。
+  let pendingFill = null;
 
   const saveWs = () => {
     workspaces[curWs].tiles = tiles;
@@ -367,8 +371,18 @@
   // 窓をタイルへ割り当てる。フォーカスタイルが空ならそこ、無ければ最寄り空き、
   // それも無ければ最寄り空きセルに1x1タイルを作って割り当てる。
   const assignTile = (id) => {
+    if (closing.has(id)) return;
     // 既に別WS含めどこかのタイルへ所属していれば触らない。
     if (wsOfWin(id) >= 0) return;
+    // 分割直後: できた空き区画へ載せ、フォーカスは元の端末へ戻す。
+    if (pendingFill && pendingFill.tile.win == null) {
+      pendingFill.tile.win = id;
+      const fw = pendingFill.focusWin;
+      pendingFill = null;
+      syncSpots();
+      if (fw != null) Nexus.focus(fw);
+      return;
+    }
     const cur = selTile();
     if (cur && cur.win == null) {
       cur.win = id;
@@ -425,10 +439,10 @@
       return;
     }
     // タイルに載っている端末も閉じる (残すと再割当されて「消えない」ように見える)。
+    // 閉じ終わるまでは closing で隠し、一瞬1セルで出るのを防ぐ。
     if (t.win != null) {
-      const id = t.win;
-      detachWin(id);
-      Nexus.close(id);
+      closing.add(t.win);
+      Nexus.close(t.win);
     }
     tiles.splice(sel, 1);
     clampSel();
@@ -772,6 +786,8 @@
 
   // フォーカス窓 ↔ 選択タイル を同期する (フォーカス統合)。
   Nexus.on("window-focused", (e) => {
+    // 分割で追加中の端末はフォーカス/カメラを動かさない。
+    if (pendingFill) return;
     const ti = tiles.findIndex((t) => t.win === e.id);
     if (mode === "ws" && ti >= 0) {
       if (ti !== sel) {
@@ -883,24 +899,19 @@
     { mods: ["ctrl", "alt"], code: 40, action: "emit:menu-del" },
   ]);
 
-  // 標準 (端末タイル) は軽量優先でアニメーションを無効化し、影/調光も切る。
-  // タイリング確認モード (NEXUS_TILES_ONLY=1) では従来の演出を維持する。
+  // 移動・ズームはタイル同様にアニメーションさせる (出現は即時=タイルと同じ)。
   await Nexus.configure({
-    animations: TILE_ONLY
-      ? {
-          duration: 220, easing: "cubic-out", fade: true, slide: true,
-          // 拡大縮小 (ズーム・リサイズ) 専用。enabled:false で即時切替
-          zoom: { enabled: true, duration: 260, easing: "cubic-out" },
-          // カメラ移動時のタイル基盤アニメ品質:
-          //   "low"=即時 / "medium"=拡縮 (軽量) / "high"=毎フレーム生成 (滑らか)
-          marks: "high",
-        }
-      : { enabled: false },
+    animations: {
+      duration: 220, easing: "cubic-out", fade: true, slide: true,
+      // 拡大縮小は端末の文字が伸びるため標準モードでは即時 (reflow)。
+      // タイリング確認モードでは従来のズーム演出を維持する。
+      zoom: { enabled: TILE_ONLY, duration: 260, easing: "cubic-out" },
+      // カメラ移動時のタイル基盤アニメ品質 (タイリング確認モードで使用)
+      marks: "high",
+    },
     // 端末に窓余白を付ける (タイルに相当)。名前欄は出さない
     window: { margin: WIN_MARGIN, titlebar: false },
-    effects: TILE_ONLY
-      ? { radius: WIN_RADIUS }
-      : { radius: WIN_RADIUS, shadows: false, dim: false },
+    effects: { radius: WIN_RADIUS },
   });
 
   const activeSpot = () => {
@@ -1013,10 +1024,20 @@
       case "tile-right": moveSel(1, 0); break;
       case "tile-up": moveSel(0, -1); break;
       case "tile-down": moveSel(0, 1); break;
-      case "tile-split":
+      case "tile-split": {
+        // 標準は分割でできた新しい区画にも端末を載せる (タイル=端末)。
+        // フォーカス/カメラは元の端末に留める (片方が見えなくなるのを防ぐ)。
+        const before = tiles.length;
+        const orig = selTile();
+        const origWin = orig ? orig.win : null;
         splitTile();
         clampSel();
+        if (!TILE_ONLY && tiles.length > before) {
+          pendingFill = { tile: tiles[tiles.length - 1], focusWin: origWin };
+          Nexus.spawn(TILE_TERM);
+        }
         break;
+      }
       case "tile-merge-v":
         mergeTileVert();
         clampSel();
@@ -1086,6 +1107,7 @@
   });
 
   Nexus.on("window-closed", (e) => {
+    closing.delete(e.id);
     const loc = locateWin(e.id);
     detachWin(e.id);
     // 標準モードはタイル=端末。端末が閉じたらタイルも消す (空タイルを残さない)。
@@ -1158,6 +1180,10 @@
     // 構造変化 (reflow) 時・単一セル表示は表示サイズでconfigureする。
     const zoomed = vw() > 1 || vh() > 1;
     const out = windows.map((w) => {
+      // 閉じている途中の窓は再割当せず隠す (タイル削除時のチラつき防止)。
+      if (closing.has(w.id)) {
+        return { id: w.id, x: 0, y: 0, w: 1, h: 1, hidden: true };
+      }
       let sp = spots[w.id];
       // 未所属の新しい窓はこのWSのタイルへ割り当てる。
       if (!sp && wsOfWin(w.id) < 0) {
@@ -1213,12 +1239,10 @@
   };
 
   globalThis.__nexus_on_transition = (kind) => {
-    // 標準 (端末タイル) は軽量優先で即時切替 (アニメーション無し)。
-    if (!TILE_ONLY) return { duration: 0, fade: false, slide: false };
-    if (kind === "open") return { duration: 300, fade: true, slide: true };
-    // 拡大縮小は animations.zoom の設定に任せる (上書きしない)
-    if (kind === "zoom") return {};
-    return { duration: 200, fade: false, slide: true };
+    // 出現はタイルと同じく即時。移動/ズームはタイルと同じアニメーション。
+    if (kind === "open") return { duration: 0, fade: false, slide: false };
+    // 拡大縮小は animations.zoom、移動は全体設定に任せる (上書きしない)。
+    return {};
   };
 
   updateOverlay();

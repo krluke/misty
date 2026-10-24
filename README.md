@@ -158,11 +158,12 @@ await Nexus.setMarks([{ x: 100, y: 200, w: 300, h: 200, border: "#00cc66", name:
 | Ctrl+Alt+左ドラッグ | 窓を掴んで移動、離した位置のセルへスナップ |
 
 標準では**タイルは端末そのもの**で、`Ctrl+Alt+Enter` が端末を起動してその
-区画へ載せる (端末が閉じればタイルも消える)。タイル基盤・方眼・アニメーションは
-出さず、影/調光も切って軽量に動かす (`Ctrl+Alt+Q` で端末ごと削除)。
-タイリングそのものを確認したいときは `NEXUS_TILES_ONLY=1` で起動すると
-空タイル＋基盤＋方眼＋演出の従来モードになる (個別には Ctrl+Alt+Shift+Enter)。
-詳細設計は [`docs/atlas-tile-window.md`](docs/atlas-tile-window.md)。
+区画へ載せる。分割すると両区画に端末が載り、`Ctrl+Alt+Q` で端末ごと区画を削除
+(基盤・方眼は描かない)。出現は即時、移動/レイアウトはタイル同様にアニメーション、
+全体表示は端末を再レイアウト (文字を拡大しない)。タイリングそのものを確認したい
+ときは `NEXUS_TILES_ONLY=1` で起動すると空タイル＋基盤＋方眼＋演出の従来モードに
+なる (個別には Ctrl+Alt+Shift+Enter)。詳細設計は
+[`docs/atlas-tile-window.md`](docs/atlas-tile-window.md)。
 
 ## Web UIサンプル (`samples/`)
 
