@@ -216,7 +216,7 @@ e2e は compositor を起動し、HTTPブリッジ経由で起動・spawn・装�
 session-lock)・フレーム統計・生入力/ヒットテスト・UI PNG・Atlasタイル/航行/
 カメラアニメ・ウィンドウルール・レイアウト契約v2・セッション復元 (argv含む)・
 XWayland (X11窓のマップ/close)・ログ衛生・golden画像一致 (CPU描画と実フレーム)
-を検証する (現状 181 項目)。CIは `.github/workflows/ci.yml`
+を検証する (現状 184 項目)。CIは `.github/workflows/ci.yml`
 (fmt/clippy/test/e2e)。
 
 ## トラブルシューティング
@@ -286,7 +286,7 @@ swapが暗黙同期を提供)。
 | 入力 | ○ | 生入力フック・IME・layer-shell・光学ズーム・拘束/抑止/ロック・touch (winit転送)・疑似ジェスチャAPI 対応。実ジェスチャはDRM後 |
 | 描画性能 | △ | 無変化スキップ＋FPS観測＋シーン要素再利用＋refresh基準frame pacing。要素damage・GPUテキスト未対応、pixmapはCPU生成 |
 | 安定性/防御 | ○ | 非テストコードの panic 無し。ブリッジは unix socket＋トークン+Origin検査 |
-| テスト | ○ | 単体 (golden画像差分含む)＋e2e (181項目)＋CI (fmt/clippy/test/e2e) |
+| テスト | ○ | 単体 (golden画像差分含む)＋e2e (184項目)＋CI (fmt/clippy/test/e2e) |
 | 構造 | ○ | 描画/入力/キーバインド/配置/設定/台帳/プロトコル/統計/WM/XWayland/出力をモジュール分割 (全体~15k行、`main.rs` 3.3k行) |
 
 ## 残作業 (優先順)

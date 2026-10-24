@@ -303,6 +303,16 @@
   // 窓は必ずいずれかのタイルに属する。タイル矩形(base)が窓の配置を決める。
   const tileOfWin = (id) => tiles.find((t) => t.win === id) || null;
 
+  // 窓を所有するワークスペース。未所有は -1。
+  // (窓は全WSで共有されるため、WS表示の可否判定に使う)
+  const wsOfWin = (id) => {
+    for (let i = 0; i < workspaces.length; i++) {
+      const w = workspaces[i];
+      if ((w.tiles || []).some((t) => t.win === id)) return i;
+    }
+    return -1;
+  };
+
   // 窓付きタイルの矩形を窓配置(spots)へ写す。spots は全WS共有のため、
   // 別WSの窓の spot は保持したままにする (削除は detachWin が担う)。
   const syncSpots = () => {
@@ -346,7 +356,8 @@
   // 窓をタイルへ割り当てる。フォーカスタイルが空ならそこ、無ければ最寄り空き、
   // それも無ければ最寄り空きセルに1x1タイルを作って割り当てる。
   const assignTile = (id) => {
-    if (tileOfWin(id)) return;
+    // 既に別WS含めどこかのタイルへ所属していれば触らない。
+    if (wsOfWin(id) >= 0) return;
     const cur = selTile();
     if (cur && cur.win == null) {
       cur.win = id;
@@ -370,8 +381,11 @@
   };
 
   const detachWin = (id) => {
-    const t = tileOfWin(id);
-    if (t) t.win = null;
+    // 全WSを走査して所属を外す (別WSのタイルに居る場合も含む)。
+    for (const w of workspaces) {
+      const t = (w.tiles || []).find((t) => t.win === id);
+      if (t) t.win = null;
+    }
     delete spots[id];
   };
 
@@ -399,7 +413,12 @@
       Nexus.closeActive();
       return;
     }
-    detachWin(t.win);
+    // タイルに載っている端末も閉じる (残すと再割当されて「消えない」ように見える)。
+    if (t.win != null) {
+      const id = t.win;
+      detachWin(id);
+      Nexus.close(id);
+    }
     tiles.splice(sel, 1);
     clampSel();
     syncSpots();
@@ -1104,11 +1123,18 @@
     const zoomed = vw() > 1 || vh() > 1;
     const out = windows.map((w) => {
       let sp = spots[w.id];
-      if (!sp) {
+      // 未所属の新しい窓はこのWSのタイルへ割り当てる。
+      if (!sp && wsOfWin(w.id) < 0) {
         assignTile(w.id);
         sp = spots[w.id];
       }
-      if (!sp) return { id: w.id, x: 0, y: 0, w: 1, h: 1, hidden: true };
+      // 他ワークスペース所有の窓は、このWSでは表示しない (別WSへ戻らない)。
+      if (wsOfWin(w.id) !== curWs) {
+        return { id: w.id, x: 0, y: 0, w: 1, h: 1, hidden: true };
+      }
+      if (!sp) {
+        return { id: w.id, x: 0, y: 0, w: 1, h: 1, hidden: true };
+      }
       // グリッド外にはみ出す割当は収める
       sp.col = Math.max(0, Math.min(COLS - 1, sp.col));
       sp.row = Math.max(0, Math.min(rows - 1, sp.row));
@@ -1120,7 +1146,8 @@
       }
       // 光学ズーム: ズームアウト中はcanvas=単セル全画面相当を維持し表示だけ縮小。
       // フォーカスタイルは reflow (読める)。ただし全体表示 (cam.z=0) では全タイル光学。
-      const useBuf = zoomed && !reflow && (!w.active || cam.z === 0);
+      // 端末タイル (標準モード) では巨大バッファのGPUスケールが重いため reflow する。
+      const useBuf = TILE_ONLY && zoomed && !reflow && (!w.active || cam.z === 0);
       const c0 = Math.max(sp.col, cam.cx);
       const c1 = Math.min(sp.col + sp.cs, cam.cx + vc);
       const r0 = Math.max(sp.row, cam.cy);

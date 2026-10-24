@@ -340,9 +340,12 @@ Nexus.setKeybinds([
 ## __nexus_on_layout(windows, output, outputs) -> placements | v2 object | null
 
 設定がこの関数を定義するとレイアウト計算を担当する。
-引数は `[{id,x,y,w,h,active,title,appId,maximized,fullscreen,output,minimized,alwaysOnTop,workspace,floating}]` と
+引数は `[{id,x,y,w,h,active,title,appId,maximized,fullscreen,output,minimized,alwaysOnTop,workspace,floating,hidden}]` と
 `{w,h}` (フォーカス出力) と `[{name,x,y,w,h,active,scale,usableX,usableY,usableW,usableH}]`
 (付加は追加のみで旧設定と互換)。
+
+`hidden:true` の窓も入力に含まれる (`hiddenBy:"js"` で除外した窓を再表示できる)。
+`hiddenBy:"wm"` (最小化・別ワークスペース) の窓はwmが管理するため含まれない。
 
 返値は次のいずれか:
 

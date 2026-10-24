@@ -799,10 +799,49 @@ pub(crate) fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
                     "alwaysOnTop": flags.always_on_top,
                     "workspace": flags.workspace,
                     "floating": flags.floating,
+                    "hidden": false,
                 }),
             ))
         })
         .collect();
+    // JSが除外した窓 (hidden_windows かつ wm由来でない) もレイアウト入力へ含める。
+    // これを渡さないと、JSが一度 hidden を返した窓を再表示できなくなる
+    // (spaceから外れると以降の入力に現れないため)。
+    for (id, (win, hx, hy)) in state.windows.hidden_windows.clone() {
+        if state.windows.hidden_by_wm.contains(&id) {
+            continue;
+        }
+        let Some(surface) = window_wl_surface(&win) else {
+            continue;
+        };
+        let (gw, gh) = state
+            .windows
+            .window_display
+            .get(&surface)
+            .copied()
+            .or_else(|| state.windows.window_sizes.get(&surface).copied())
+            .unwrap_or((0, 0));
+        let (title, app_id) = window_title_appid(&win);
+        let (maximized, fullscreen) = window_toplevel_states(&win);
+        let flags = state.wm.get(id);
+        entries.push((
+            id,
+            serde_json::json!({
+                "id": id,
+                "x": hx, "y": hy, "w": gw, "h": gh,
+                "active": false,
+                "title": title, "appId": app_id,
+                "x11": win.x11_surface().is_some(),
+                "maximized": maximized, "fullscreen": fullscreen,
+                "output": "",
+                "minimized": flags.minimized,
+                "alwaysOnTop": flags.always_on_top,
+                "workspace": flags.workspace,
+                "floating": flags.floating,
+                "hidden": true,
+            }),
+        ));
+    }
     entries.sort_by_key(|(id, _)| *id);
     let wins: Vec<serde_json::Value> = entries.into_iter().map(|(_, v)| v).collect();
     let wins_json = serde_json::to_string(&wins).unwrap_or_else(|_| "[]".into());

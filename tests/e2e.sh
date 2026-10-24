@@ -1082,6 +1082,23 @@ if [ "$n" = "1" ]; then pass "term-tile: spawns terminal in tile"; else fail "te
 geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
 vis=$(echo "$geom" | python3 -c 'import json,sys; w=json.load(sys.stdin); sys.exit(0 if w and (not w[0].get("hidden")) and w[0].get("w",0)>0 and w[0].get("h",0)>0 else 1)' 2>/dev/null && echo True || echo False)
 if [ "$vis" = "True" ]; then pass "term-tile: terminal visible in tile"; else fail "term-tile: terminal visible in tile ($geom)"; fi
+# Q (tile-del) はタイルを消し、その端末も閉じる
+post -d '{"name":"tile-del"}' "$BASE/api/emit" >/dev/null 2>&1
+for _ in $(seq 1 75); do [ "$(wcount)" = "0" ] && break; sleep 0.2; done
+n=$(wcount)
+if [ "$n" = "0" ]; then pass "term-tile: tile-del closes terminal"; else fail "term-tile: tile-del closes terminal (n=$n)"; fi
+# 別WSへ切り替えると、そのWSの端末は表示されない (再割当されない)
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+for _ in $(seq 1 75); do [ "$(wcount)" = "1" ] && break; sleep 0.2; done
+post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 1
+hid=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin); print(all(x.get("hidden") for x in w) if w else True)' 2>/dev/null)
+if [ "$hid" = "True" ]; then pass "term-tile: other WS terminal hidden"; else fail "term-tile: other WS terminal hidden ($hid)"; fi
+# 元WSへ戻すと再び表示される
+post -d '{"name":"ws-1"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 1
+vis=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin); sys.exit(0 if w and (not w[0].get("hidden")) else 1)' 2>/dev/null && echo True || echo False)
+if [ "$vis" = "True" ]; then pass "term-tile: terminal restored on WS return"; else fail "term-tile: terminal restored on WS return"; fi
 
 echo "== window flags =="
 kill "$NEXUS_PID" 2>/dev/null || true
