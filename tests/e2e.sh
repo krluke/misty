@@ -1688,6 +1688,42 @@ kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
 
+echo "== standard config =="
+# 既定 (standard.js): 最小タイリング + 外部ランチャー。窓は自動で格子配置。
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+NEXUS_CONFIG="$ROOT/samples/configs/standard.js" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
+booted=0
+for _ in $(seq 1 60); do
+    if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
+    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then break; fi
+    sleep 0.2
+done
+if [ "$booted" = "1" ]; then pass "standard: boot"; else fail "standard: boot"; fi
+for _ in $(seq 1 60); do
+    grep -aq '\[standard\] ready' "$LOG" && break
+    sleep 0.1
+done
+if grep -aq '\[standard\] ready' "$LOG"; then pass "standard: config loaded"; else fail "standard: config loaded"; fi
+kb=$(curl -sf --max-time 2 "$BASE/api/state" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("keybinds",-1))' 2>/dev/null)
+if [ "$kb" = "9" ]; then pass "standard: keybinds (9)"; else fail "standard: keybinds ($kb)"; fi
+wcount() { curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null; }
+post -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
+for _ in $(seq 1 75); do [ "$(wcount)" = "1" ] && break; sleep 0.2; done
+sleep 0.6
+ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("w",0))' 2>/dev/null)
+g1=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin); x=w[0] if w else {}; print(x.get("x",-1), x.get("w",-1))' 2>/dev/null)
+ok=$(echo "$g1" | python3 -c "import sys; x,w=map(int,sys.stdin.read().split()); print(abs(x-8)<=4 and abs(w-(${ow:-0}-16))<=24)" 2>/dev/null)
+if [ "$ok" = "True" ]; then pass "standard: single window tiled"; else fail "standard: single window tiled ($g1/out=$ow)"; fi
+post -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
+for _ in $(seq 1 75); do [ "$(wcount)" = "2" ] && break; sleep 0.2; done
+sleep 0.6
+vis=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin); print("True" if len(w)==2 and all((not x.get("hidden")) and x.get("w",0)>0 and x.get("h",0)>0 for x in w) else "False")' 2>/dev/null)
+if [ "$vis" = "True" ]; then pass "standard: two windows tiled"; else fail "standard: two windows tiled ($vis)"; fi
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+sleep 1
+
 echo "== fractional scale =="
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
 NEXUS_SCALE=1.25 "$BIN" >>"$LOG" 2>&1 &

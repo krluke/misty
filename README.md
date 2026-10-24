@@ -13,11 +13,12 @@ JS単一言語で配置・アニメ・装飾・UIを即時リロードし、失�
 nix develop
 
 # 起動 (親Wayland上に実画面大で開く。ソケット: wayland-nexus-0)
-# リポジトリ直下では既定でAtlas (タイル・ワークスペース) が起動する
+# 既定は standard (最小タイリング + 外部ランチャー Super+D)。設定が無くても内蔵。
 cargo run
 
 # 明示指定の例
-NEXUS_CONFIG=samples/configs/grid.js cargo run
+NEXUS_CONFIG=samples/configs/standard.js cargo run
+NEXUS_CONFIG=samples/configs/atlas.js cargo run   # タイル×ワークスペース試作
 
 # 別ターミナルでクライアントを出す
 WAYLAND_DISPLAY=wayland-nexus-0 foot
@@ -138,6 +139,26 @@ await Nexus.setMarks([{ x: 100, y: 200, w: 300, h: 200, border: "#00cc66", name:
 `border`付きは縁、`fill`付きは全窓背後の塗り、`radius`付きは角丸。
 `name`付きはクリックで `mark` イベントを配送 (上限64件)。
 
+## 標準構成 (`samples/configs/standard.js`)
+
+既定の起動構成。**Compositorは最小限**で、ランチャー等は外部クライアントに委譲する
+(バーは搭載しない)。開いた窓は正方形に近い格子へ自動タイル配置される。
+
+| キー (実機Super) | 動作 |
+|---|---|
+| Super+Enter | 端末 (foot) を起動 |
+| Super+D | ランチャー (wofi `--show drun`) を起動 |
+| Super+Q | アクティブ窓を閉じる |
+| Super+H/J/K/L | フォーカス移動 |
+| Super+R | 設定リロード |
+| Super+Shift+Q | 終了 |
+
+- ネスト実行時は親コンポジタがSuperを横取りするため、`standard.js` の `mods` を
+  `["ctrl","alt"]` に置き換えて試す。
+- ランチャーの見た目・キー操作は wofi 側の設定 (`~/.config/wofi/`) で完結し、
+  Compositorの設定とは独立。
+- `~/.config/nexus/compositor.js` に置けば、任意のディレクトリからでも既定になる。
+
 ## Atlas試作 (`samples/configs/atlas.js`)
 
 起動直後はセンタータイル (メニュー画面)。入室後に2次元グリッド内で自由配置。
@@ -171,7 +192,7 @@ Ctrl+Alt+Shift+Enter)。詳細設計は
 
 - `samples/taskbar/`・`samples/launcher/`: ブラウザプレビュー用
   (`firefox samples/taskbar/taskbar.html`)。`mock-nexus.js` が `Nexus` APIを模倣
-- `samples/configs/`: `grid`/`stack`/`cascade`/`keybinds-example`/
+- `samples/configs/`: `standard`/`grid`/`stack`/`cascade`/`keybinds-example`/
   `transition-example`/`effects-example`/`input-example`/`atlas`
 - `samples/nexus-bridge.js`: 実機ブリッジ実装 (127.0.0.1で実データ接続)
 
@@ -219,7 +240,7 @@ e2e は compositor を起動し、HTTPブリッジ経由で起動・spawn・装�
 session-lock)・フレーム統計・生入力/ヒットテスト・UI PNG・Atlasタイル/航行/
 カメラアニメ・ウィンドウルール・レイアウト契約v2・セッション復元 (argv含む)・
 XWayland (X11窓のマップ/close)・ログ衛生・golden画像一致 (CPU描画と実フレーム)
-を検証する (現状 189 項目)。CIは `.github/workflows/ci.yml`
+を検証する (現状 194 項目)。CIは `.github/workflows/ci.yml`
 (fmt/clippy/test/e2e)。
 
 ## トラブルシューティング
@@ -289,7 +310,7 @@ swapが暗黙同期を提供)。
 | 入力 | ○ | 生入力フック・IME・layer-shell・光学ズーム・拘束/抑止/ロック・touch (winit転送)・疑似ジェスチャAPI 対応。実ジェスチャはDRM後 |
 | 描画性能 | △ | 無変化スキップ＋FPS観測＋シーン要素再利用＋refresh基準frame pacing。要素damage・GPUテキスト未対応、pixmapはCPU生成 |
 | 安定性/防御 | ○ | 非テストコードの panic 無し。ブリッジは unix socket＋トークン+Origin検査 |
-| テスト | ○ | 単体 (golden画像差分含む)＋e2e (189項目)＋CI (fmt/clippy/test/e2e) |
+| テスト | ○ | 単体 (golden画像差分含む)＋e2e (194項目)＋CI (fmt/clippy/test/e2e) |
 | 構造 | ○ | 描画/入力/キーバインド/配置/設定/台帳/プロトコル/統計/WM/XWayland/出力をモジュール分割 (全体~15k行、`main.rs` 3.3k行) |
 
 ## 残作業 (優先順)
