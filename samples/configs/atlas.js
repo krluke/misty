@@ -9,7 +9,8 @@
 // - グリッド寸法は画面アスペクト比に従う (COLSxROWS、セルは正方形に近い)
 // - Mキー (Ctrl+Alt+M) でメニュー⇔作業空間を往復する
 // - タイル (作業空間のみ): Enter=端末タイルを追加 (foot) / Q=削除 / ←→↑↓=フォーカス移動 /
-//   \=長辺分割 / [=縦合成 ]=横合成 / -+ または Ctrl+Alt+スクロールでズーム。
+//   \=長辺分割 / [=縦合成 ]=横合成 (フォーカス側が残り相手端末は閉じる) /
+//   -+ または Ctrl+Alt+スクロールでズーム。
 //   WS入場直後は非表示。全体表示 (Ctrl+Alt+O) 中はEnter無効。
 //   ズーム段は 1→2→3→4→8 セル。ズームでタイルは表示領域に追従
 //   (2x2表示の縦長1x2→単一セルで1x1→縮小で1x2へ復帰)
@@ -274,7 +275,17 @@
     if (i < 0) i = tiles.findIndex((o) => same(o) && o.row + baseOf(o).rs === t.row);
     if (i < 0) return;
     const o = tiles[i];
-    if (t.win != null && o.win != null && t.win !== o.win) return;
+    // 合成はフォーカス側が主役。相手側に端末があれば閉じる (標準)。
+    if (o.win != null && o.win !== t.win) {
+      if (t.win == null) {
+        t.win = o.win;
+      } else if (!TILE_ONLY) {
+        closing.add(o.win);
+        Nexus.close(o.win);
+      } else {
+        return;
+      }
+    }
     t.win = t.win != null ? t.win : o.win;
     t.row = Math.min(t.row, o.row);
     b.rs += baseOf(o).rs;
@@ -294,7 +305,17 @@
     if (i < 0) i = tiles.findIndex((o) => same(o) && o.col + baseOf(o).cs === t.col);
     if (i < 0) return;
     const o = tiles[i];
-    if (t.win != null && o.win != null && t.win !== o.win) return;
+    // 合成はフォーカス側が主役。相手側に端末があれば閉じる (標準)。
+    if (o.win != null && o.win !== t.win) {
+      if (t.win == null) {
+        t.win = o.win;
+      } else if (!TILE_ONLY) {
+        closing.add(o.win);
+        Nexus.close(o.win);
+      } else {
+        return;
+      }
+    }
     t.win = t.win != null ? t.win : o.win;
     t.col = Math.min(t.col, o.col);
     b.cs += baseOf(o).cs;
@@ -915,7 +936,8 @@
     },
     // 端末に窓余白を付ける (タイルに相当)。名前欄は出さない
     window: { margin: WIN_MARGIN, titlebar: false },
-    effects: { radius: WIN_RADIUS },
+    // フォーカス枠はMarksで1つだけ描くため、Rust内蔵のアクティブ枠は切る。
+    effects: { radius: WIN_RADIUS, borderWidth: 0 },
   });
 
   const activeSpot = () => {

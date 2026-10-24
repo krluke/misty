@@ -1150,6 +1150,17 @@ post -d '{"name":"tile-right"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.6
 b2=$(bmark)
 if [ -n "$b1" ] && [ -n "$b2" ] && [ "$b1" != "$b2" ]; then pass "term-tile: focus border follows focus ($b1->$b2)"; else fail "term-tile: focus border follows focus ($b1->$b2)"; fi
+bcnt=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(sum(1 for m in json.load(sys.stdin) if m.get("border")))' 2>/dev/null)
+if [ "$bcnt" = "1" ]; then pass "term-tile: single focus border"; else fail "term-tile: single focus border (count=$bcnt)"; fi
+# 合成: フォーカス側が残り、相手側の端末は閉じる
+post -d '{"name":"tile-merge-h"}' "$BASE/api/emit" >/dev/null 2>&1
+for _ in $(seq 1 75); do [ "$(wcount)" = "1" ] && break; sleep 0.2; done
+sleep 0.6
+n=$(wcount)
+mw=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin); print(w[0].get("w",0) if w else 0)' 2>/dev/null)
+ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("w",0))' 2>/dev/null)
+ok=$(python3 -c "print(abs((${mw:-0}+16)-${ow:-0}) <= 24)" 2>/dev/null)
+if [ "$n" = "1" ] && [ "$ok" = "True" ]; then pass "term-tile: merge keeps focus side (w=$mw/out=$ow)"; else fail "term-tile: merge keeps focus side (n=$n w=$mw/out=$ow)"; fi
 
 echo "== window flags =="
 kill "$NEXUS_PID" 2>/dev/null || true
