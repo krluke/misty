@@ -538,7 +538,7 @@ kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
-NEXUS_CONFIG="$ROOT/samples/configs/atlas.js" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_TILES_ONLY=1 NEXUS_CONFIG="$ROOT/samples/configs/atlas.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
 for _ in $(seq 1 50); do
@@ -629,7 +629,7 @@ wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
 log_start=$(wc -l < "$LOG" 2>/dev/null || echo 0)
-NEXUS_CONFIG="$ROOT/samples/configs/atlas.js" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_TILES_ONLY=1 NEXUS_CONFIG="$ROOT/samples/configs/atlas.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
 for _ in $(seq 1 50); do
@@ -1044,6 +1044,44 @@ if [ "$a1" != "-1" ] && [ "$a2" != "-1" ] && [ "$a1" != "$a2" ]; then pass "tile
 # 選択タイルの窓が active (ちょうど1つ)
 na=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(sum(1 for w in json.load(sys.stdin) if w.get("active")))' 2>/dev/null)
 if [ "$na" = "1" ]; then pass "tile-window: exactly one focused window"; else fail "tile-window: focused window count ($na)"; fi
+
+echo "== atlas terminal tiles =="
+# 標準 (NEXUS_TILES_ONLY未設定) ではタイル追加で端末が起動し、そのタイルに載る。
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+sleep 1
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+log_start=$(wc -l < "$LOG" 2>/dev/null || echo 0)
+NEXUS_CONFIG="$ROOT/samples/configs/atlas.js" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
+booted=0
+for _ in $(seq 1 50); do
+    if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
+    sleep 0.2
+done
+for _ in $(seq 1 100); do
+    tail -n +$((log_start+1)) "$LOG" 2>/dev/null | grep -aq '\[atlas\] ready' && break
+    sleep 0.2
+done
+wcount() { curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null; }
+post -d '{"name":"ws-1"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+# 空タイル (Shift+Enter相当) では窓は増えない
+post -d '{"name":"tile-add-empty"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.8
+n=$(wcount)
+if [ "$n" = "0" ]; then pass "term-tile: empty tile adds no window"; else fail "term-tile: empty tile adds no window (n=$n)"; fi
+# 空きセルを作るためズームアウトしてから端末タイルを追加する
+post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.6
+# 端末タイル (Enter) は foot を起動してタイルに載せる
+post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+for _ in $(seq 1 75); do [ "$(wcount)" = "1" ] && break; sleep 0.2; done
+n=$(wcount)
+if [ "$n" = "1" ]; then pass "term-tile: spawns terminal in tile"; else fail "term-tile: spawns terminal in tile (n=$n)"; fi
+geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
+vis=$(echo "$geom" | python3 -c 'import json,sys; w=json.load(sys.stdin); sys.exit(0 if w and (not w[0].get("hidden")) and w[0].get("w",0)>0 and w[0].get("h",0)>0 else 1)' 2>/dev/null && echo True || echo False)
+if [ "$vis" = "True" ]; then pass "term-tile: terminal visible in tile"; else fail "term-tile: terminal visible in tile ($geom)"; fi
 
 echo "== window flags =="
 kill "$NEXUS_PID" 2>/dev/null || true

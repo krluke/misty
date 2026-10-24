@@ -37,9 +37,11 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | `NEXUS_BRIDGE_INSECURE` | `1` で認証を無効化 (テスト専用) |
 | `NEXUS_NO_FULLSCREEN` | `1` で起動時フルスクリーン要求を無効化 |
 | `NEXUS_NO_XWAYLAND` | `1` でXWayland起動を無効化 (既定は `Xwayland` がPATHにあれば有効) |
-| `NEXUS_SCALE` | `1.0` | 出力のフラクショナルスケール (0.5〜4.0)。入力座標も自動変換 |
-| `NEXUS_REFRESH` | `60` | 出力リフレッシュレート(Hz)。フレームペーシングの基準 |
-| `NEXUS_BACKEND` | `winit` | `drm` で実機DRMバックエンドを要求 (`--features drm` ビルド時のみ。現状は足場) |
+| `NEXUS_SCALE` | 出力のフラクショナルスケール (既定 `1.0`、0.5〜4.0)。入力座標も自動変換 |
+| `NEXUS_REFRESH` | 出力リフレッシュレートHz (既定 `60`)。フレームペーシングの基準 |
+| `NEXUS_BACKEND` | `drm` で実機DRMバックエンドを要求 (既定 `winit`。`--features drm` 時のみ。現状は足場) |
+| `NEXUS_TILES_ONLY` | Atlas: `1` でタイル追加を空タイルのみにする (タイリング確認用) |
+| `NEXUS_TILE_TERM` | Atlas: タイルに載せる端末コマンド (既定 `foot`) |
 | `NEXUS_JS_TEST` | `1` でJS→foot起動の非同期往復テスト |
 | `NEXUS_SESSION_RESTORE` | `1` でセッション復元を有効化 (起動argv/フラグを自動保存、次回起動時に再実行) |
 | `NEXUS_SESSION_FILE` | セッションJSONの保存先 (既定 `$XDG_STATE_HOME/nexus/session.json`) |
@@ -148,14 +150,18 @@ await Nexus.setMarks([{ x: 100, y: 200, w: 300, h: 200, border: "#00cc66", name:
 | Ctrl+Alt+1..4 | ワークスペース選択 |
 | Ctrl+Alt+-/+ / スクロール | ズーム (全体→1/2→1/3→1/4→単一セル) |
 | Ctrl+Alt+O / G | 単一セル⇔グリッド全体 |
-| Ctrl+Alt+Enter | タイル追加 |
+| Ctrl+Alt+Enter | 端末タイル追加 (foot。`NEXUS_TILE_TERM` で変更) |
+| Ctrl+Alt+Shift+Enter | 空タイル追加 (タイリング確認用) |
 | Ctrl+Alt+←→↑↓ | タイルのフォーカス移動 (可視端で無限キャンバスをパン) |
 | Ctrl+Alt+`\` / `[` / `]` | 長辺分割 / 縦合成 / 横合成 |
 | Ctrl+Alt+Shift+hjkl | 窓サイズ (±1セル) |
 | Ctrl+Alt+左ドラッグ | 窓を掴んで移動、離した位置のセルへスナップ |
 
 タイルは実ウィンドウと同じ形 (余白＋角丸) で描き、カメラ移動は全Marksを
-1つの変換で補間する (`animations.marks: low/medium/high`)。詳細設計は
+1つの変換で補間する (`animations.marks: low/medium/high`)。標準では
+**タイル追加 (Ctrl+Alt+Enter) が端末を起動してそのタイルに載せる**。
+タイリングのみを確認したいときは `NEXUS_TILES_ONLY=1` で起動すると
+全タイルが空タイルになる (個別には Ctrl+Alt+Shift+Enter)。詳細設計は
 [`docs/atlas-tile-window.md`](docs/atlas-tile-window.md)。
 
 ## Web UIサンプル (`samples/`)
@@ -210,7 +216,7 @@ e2e は compositor を起動し、HTTPブリッジ経由で起動・spawn・装�
 session-lock)・フレーム統計・生入力/ヒットテスト・UI PNG・Atlasタイル/航行/
 カメラアニメ・ウィンドウルール・レイアウト契約v2・セッション復元 (argv含む)・
 XWayland (X11窓のマップ/close)・ログ衛生・golden画像一致 (CPU描画と実フレーム)
-を検証する (現状 178 項目)。CIは `.github/workflows/ci.yml`
+を検証する (現状 181 項目)。CIは `.github/workflows/ci.yml`
 (fmt/clippy/test/e2e)。
 
 ## トラブルシューティング
@@ -280,7 +286,7 @@ swapが暗黙同期を提供)。
 | 入力 | ○ | 生入力フック・IME・layer-shell・光学ズーム・拘束/抑止/ロック・touch (winit転送)・疑似ジェスチャAPI 対応。実ジェスチャはDRM後 |
 | 描画性能 | △ | 無変化スキップ＋FPS観測＋シーン要素再利用＋refresh基準frame pacing。要素damage・GPUテキスト未対応、pixmapはCPU生成 |
 | 安定性/防御 | ○ | 非テストコードの panic 無し。ブリッジは unix socket＋トークン+Origin検査 |
-| テスト | ○ | 単体 (golden画像差分含む)＋e2e (178項目)＋CI (fmt/clippy/test/e2e) |
+| テスト | ○ | 単体 (golden画像差分含む)＋e2e (181項目)＋CI (fmt/clippy/test/e2e) |
 | 構造 | ○ | 描画/入力/キーバインド/配置/設定/台帳/プロトコル/統計/WM/XWayland/出力をモジュール分割 (全体~15k行、`main.rs` 3.3k行) |
 
 ## 残作業 (優先順)

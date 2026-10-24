@@ -24,6 +24,11 @@
     log(msg) {
       ops.op_nexus_log(String(msg));
     },
+    // 環境変数を読む (未設定は null)。設定スクリプトの挙動切替に使う。
+    env(name) {
+      const v = ops.op_nexus_env(String(name));
+      return v === "" ? null : v;
+    },
     // -- 同期スナップショット --
     windows() {
       return JSON.parse(ops.op_nexus_windows());

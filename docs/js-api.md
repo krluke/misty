@@ -18,6 +18,7 @@ await Nexus.version();       // { api: "1", compositor: "0.1.0" }
 await Nexus.capabilities();  // ["windows","spawn","layout",...] 使える機能一覧
 await Nexus.ready();         // ブリッジ接続完了 (compositor内では即時)
 Nexus.log(level, ...args);   // Rust側ログに流す (levelは将来用。現状info扱い)
+Nexus.env("NAME");           // 環境変数を読む (未設定は null)。設定の挙動切替用
 ```
 
 ## 1. ウィンドウ

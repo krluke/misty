@@ -321,6 +321,13 @@ fn op_nexus_spawn(#[string] cmd: String) -> bool {
     true
 }
 
+/// `Nexus.env(name)`。環境変数を読む (未設定は空文字)。
+#[op2]
+#[string]
+fn op_nexus_env(#[string] name: String) -> String {
+    std::env::var(name).unwrap_or_default()
+}
+
 #[op2]
 #[string]
 fn op_nexus_windows() -> String {
@@ -924,6 +931,7 @@ extension!(
     nexus_ext,
     ops = [
         op_nexus_log,
+        op_nexus_env,
         op_nexus_spawn,
         op_nexus_windows,
         op_nexus_keyboard,

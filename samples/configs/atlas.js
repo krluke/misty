@@ -8,7 +8,7 @@
 //   グリッド内自由配置の体験が始まる
 // - グリッド寸法は画面アスペクト比に従う (COLSxROWS、セルは正方形に近い)
 // - Mキー (Ctrl+Alt+M) でメニュー⇔作業空間を往復する
-// - タイル (作業空間のみ): Enter=追加 / Q=削除 / ←→↑↓=フォーカス移動 /
+// - タイル (作業空間のみ): Enter=端末タイルを追加 (foot) / Q=削除 / ←→↑↓=フォーカス移動 /
 //   \=長辺分割 / [=縦合成 ]=横合成 / -+ または Ctrl+Alt+スクロールでズーム。
 //   WS入場直後は非表示。全体表示 (Ctrl+Alt+O) 中はEnter無効。
 //   ズーム段は 1→2→3→4→8 セル。ズームでタイルは表示領域に追従
@@ -22,6 +22,8 @@
 //   スライドさせる (可視部分への即時クリップはしない)。
 //   拡大縮小は animations.zoom で時間・easing を設定できる。
 //   Qはタイルが無ければ従来どおり最前面の窓を閉じる
+//   Shift+Enter (Ctrl+Alt+Shift+Enter) は空タイルだけを追加する (タイリング確認用)。
+//   さらに NEXUS_TILES_ONLY=1 で起動すると全タイル追加が空タイルになる。
 // - Ctrl+Alt+左ドラッグ: 窓を掴んで離した位置のセルへスナップ (window-drag-drop)
 // - 窓はタイルの「中身」。窓を開くとフォーカスタイル(無ければ最寄り空き)へ割当て、
 //   フォーカス移動・タイルクリックで窓フォーカスも追従する (Tiles↔Windows 統合)
@@ -47,6 +49,11 @@
   // 実ウィンドウと見分けが付かないようにする (Rust側 window.margin と一致させる)
   const WIN_MARGIN = 8;
   const WIN_RADIUS = 12;
+  // 標準: タイルを追加すると端末 (既定 foot) を起動してそのタイルに載せる。
+  // タイリングだけを確認したいときは NEXUS_TILES_ONLY=1 で起動すると
+  // 従来どおり空タイルのみになる。個別に空タイルを足すには Ctrl+Alt+Shift+Enter。
+  const TILE_ONLY = Nexus.env("NEXUS_TILES_ONLY") === "1";
+  const TILE_TERM = Nexus.env("NEXUS_TILE_TERM") || "foot";
 
   const gridRows = () => ROWS;
 
@@ -178,6 +185,15 @@
       if (push(bx1 + 1, by0, 1, bh)) return;
     }
     fillFirstFree();
+  };
+
+  // タイルを1つ追加する。標準では端末を起動してそのタイルに載せる
+  // (新しいタイルが出来たときだけ spawn する。NEXUS_TILES_ONLY=1 では追加のみ)。
+  const addTileWithTerm = () => {
+    const before = tiles.length;
+    addTile();
+    clampSel();
+    if (!TILE_ONLY && tiles.length > before) Nexus.spawn(TILE_TERM);
   };
 
   // base(本来の大きさ)を取り出す。無ければ現在サイズで初期化。
@@ -798,8 +814,9 @@
   // (コードが合わない場合はログの hotkey candidate: code=N で実測すること)
   await Nexus.setKeybinds([
     { mods: ["ctrl", "alt"], code: 28, action: "spawn:foot" },
-    // Enter: タイルを1つ追加 (連続実行しない)
+    // Enter: 端末タイルを1つ追加 (連続実行しない)。Shift併用で空タイル。
     { mods: ["ctrl", "alt"], code: 36, action: "emit:tile-add", repeat: false },
+    { mods: ["ctrl", "alt", "shift"], code: 36, action: "emit:tile-add-empty", repeat: false },
     // Q: フォーカス中タイルを削除 (タイルが無ければ窓を閉じる)
     { mods: ["ctrl", "alt"], code: 24, action: "emit:tile-del", repeat: false },
     { mods: ["ctrl", "alt"], code: 58, action: "emit:menu" },
@@ -937,6 +954,11 @@
       case "pan-down": overviewSaved = null; reflow = false; cam.cy++; break;
       // ---- タイル編集 ----
       case "tile-add":
+        // 標準は端末タイル。NEXUS_TILES_ONLY=1 なら空タイル。
+        addTileWithTerm();
+        break;
+      case "tile-add-empty":
+        // タイリング確認用: 空タイルだけを追加する。
         addTile();
         clampSel();
         break;
