@@ -22,8 +22,9 @@
 //   スライドさせる (可視部分への即時クリップはしない)。
 //   拡大縮小は animations.zoom で時間・easing を設定できる。
 //   Qはタイルが無ければ従来どおり最前面の窓を閉じる
-//   Shift+Enter (Ctrl+Alt+Shift+Enter) は空タイルだけを追加する (タイリング確認用)。
-//   さらに NEXUS_TILES_ONLY=1 で起動すると全タイル追加が空タイルになる。
+//   標準ではタイルは端末そのもの (基盤・方眼・アニメは無し)。端末が閉じればタイルも消える。
+//   タイリング確認は NEXUS_TILES_ONLY=1 (全タイル追加が空タイル・方眼/演出あり)。
+//   そのモードでは Ctrl+Alt+Shift+Enter で空タイルを1つ追加できる。
 // - Ctrl+Alt+左ドラッグ: 窓を掴んで離した位置のセルへスナップ (window-drag-drop)
 // - 窓はタイルの「中身」。窓を開くとフォーカスタイル(無ければ最寄り空き)へ割当て、
 //   フォーカス移動・タイルクリックで窓フォーカスも追従する (Tiles↔Windows 統合)
@@ -311,6 +312,16 @@
       if ((w.tiles || []).some((t) => t.win === id)) return i;
     }
     return -1;
+  };
+
+  // 窓が属するタイルの位置 {ws, idx}。無ければ null。
+  const locateWin = (id) => {
+    for (let i = 0; i < workspaces.length; i++) {
+      const arr = workspaces[i].tiles || [];
+      const idx = arr.findIndex((t) => t.win === id);
+      if (idx >= 0) return { ws: i, idx };
+    }
+    return null;
   };
 
   // 窓付きタイルの矩形を窓配置(spots)へ写す。spots は全WS共有のため、
@@ -617,11 +628,11 @@
     } else {
       updateBar(out);
     }
-    // 方眼+市松: 作業空間のみ (タイル割を薄表示)。メニューでは消す
-    const gridKey = `${mode}:${out.w}x${out.h}:${cam.z}`;
+    // 方眼+市松: タイリング確認モードの作業空間のみ (標準は端末だけ見せる)
+    const gridKey = `${mode}:${out.w}x${out.h}:${cam.z}:${TILE_ONLY}`;
     if (gridKey !== lastGrid) {
       lastGrid = gridKey;
-      if (mode === "ws" && out.w > 100) {
+      if (TILE_ONLY && mode === "ws" && out.w > 100) {
         Nexus.configure({
           grid: {
             show: true,
@@ -681,6 +692,13 @@
   // - フォーカス中タイルは青枠で示す
   const updateBar = (out) => {
     Nexus.configure({ overlay: false });
+    // 標準モードではタイルは端末そのもの。基盤・選択枠は描かない。
+    // (メニュー表示から戻った時の menu marks もここで消す)
+    if (!TILE_ONLY) {
+      Nexus.setMarks([]);
+      marksCam = null;
+      return;
+    }
     // 出力サイズ確定前はMarksに触らない (空表で上書きしない)
     if (out.w < 100 || out.h < 100) return;
     if (tiles.length === 0) {
@@ -865,19 +883,24 @@
     { mods: ["ctrl", "alt"], code: 40, action: "emit:menu-del" },
   ]);
 
+  // 標準 (端末タイル) は軽量優先でアニメーションを無効化し、影/調光も切る。
+  // タイリング確認モード (NEXUS_TILES_ONLY=1) では従来の演出を維持する。
   await Nexus.configure({
-    animations: {
-      duration: 220, easing: "cubic-out", fade: true, slide: true,
-      // 拡大縮小 (ズーム・リサイズ) 専用。enabled:false で即時切替
-      zoom: { enabled: true, duration: 260, easing: "cubic-out" },
-      // カメラ移動時のタイル基盤アニメ品質:
-      //   "low"=即時 / "medium"=拡縮 (軽量) / "high"=毎フレーム生成 (滑らか)
-      marks: "high",
-    },
-    // タイル内に窓余白を付け、下のタイル基盤を見せる。名前欄は出さない
+    animations: TILE_ONLY
+      ? {
+          duration: 220, easing: "cubic-out", fade: true, slide: true,
+          // 拡大縮小 (ズーム・リサイズ) 専用。enabled:false で即時切替
+          zoom: { enabled: true, duration: 260, easing: "cubic-out" },
+          // カメラ移動時のタイル基盤アニメ品質:
+          //   "low"=即時 / "medium"=拡縮 (軽量) / "high"=毎フレーム生成 (滑らか)
+          marks: "high",
+        }
+      : { enabled: false },
+    // 端末に窓余白を付ける (タイルに相当)。名前欄は出さない
     window: { margin: WIN_MARGIN, titlebar: false },
-    // 窓の角丸半径 (タイル基盤もこの値で揃える)
-    effects: { radius: WIN_RADIUS },
+    effects: TILE_ONLY
+      ? { radius: WIN_RADIUS }
+      : { radius: WIN_RADIUS, shadows: false, dim: false },
   });
 
   const activeSpot = () => {
@@ -977,9 +1000,11 @@
         addTileWithTerm();
         break;
       case "tile-add-empty":
-        // タイリング確認用: 空タイルだけを追加する。
-        addTile();
-        clampSel();
+        // タイリング確認用: 空タイルだけを追加する (TILE_ONLY時のみ有効)。
+        if (TILE_ONLY) {
+          addTile();
+          clampSel();
+        }
         break;
       case "tile-del":
         delTile();
@@ -1061,8 +1086,19 @@
   });
 
   Nexus.on("window-closed", (e) => {
+    const loc = locateWin(e.id);
     detachWin(e.id);
+    // 標準モードはタイル=端末。端末が閉じたらタイルも消す (空タイルを残さない)。
+    if (!TILE_ONLY && loc) {
+      const arr = workspaces[loc.ws].tiles;
+      if (arr[loc.idx] && arr[loc.idx].win == null) arr.splice(loc.idx, 1);
+      if (loc.ws === curWs) {
+        clampSel();
+        syncSpots();
+      }
+    }
     updateOverlay();
+    Nexus.relayout();
   });
 
   // title/appId確定時: タイル所属は変えない (配置はタイルが決める)。
@@ -1177,6 +1213,8 @@
   };
 
   globalThis.__nexus_on_transition = (kind) => {
+    // 標準 (端末タイル) は軽量優先で即時切替 (アニメーション無し)。
+    if (!TILE_ONLY) return { duration: 0, fade: false, slide: false };
     if (kind === "open") return { duration: 300, fade: true, slide: true };
     // 拡大縮小は animations.zoom の設定に任せる (上書きしない)
     if (kind === "zoom") return {};

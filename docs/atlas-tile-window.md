@@ -88,10 +88,11 @@ Nexus 本体 (Rust) は「窓ID と配置の適用」だけを担い、**タイ�
 
 ## 4. 生成フロー
 
-標準では `Ctrl+Alt+Enter` (tile-add) が**端末を起動して新しいタイルに載せる**
-(`Nexus.spawn(NEXUS_TILE_TERM || "foot")`)。タイリングだけを確認したいときは
-`Ctrl+Alt+Shift+Enter` (空タイル1つ) または `NEXUS_TILES_ONLY=1` (全タイル空)
-を使う。
+標準では**タイルは端末そのもの**で、`Ctrl+Alt+Enter` (tile-add) が端末を起動して
+新しい区画に載せる (`Nexus.spawn(NEXUS_TILE_TERM || "foot")`)。基盤Marks・方眼・
+アニメーションは描かず、端末が閉じたら (`Ctrl+Alt+Q` または端末終了) タイルも消す。
+タイリングだけを確認したいときは `NEXUS_TILES_ONLY=1` (全タイル空、基盤/方眼/演出
+あり) を使う。そのモードでは `Ctrl+Alt+Shift+Enter` で空タイルを1つ追加できる。
 
 1. `Ctrl+Alt+T` → `Nexus.launch`。
 2. `window-opened` 受信 → フォーカスタイルが空なら割当、埋まっていれば

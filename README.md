@@ -157,12 +157,12 @@ await Nexus.setMarks([{ x: 100, y: 200, w: 300, h: 200, border: "#00cc66", name:
 | Ctrl+Alt+Shift+hjkl | 窓サイズ (±1セル) |
 | Ctrl+Alt+左ドラッグ | 窓を掴んで移動、離した位置のセルへスナップ |
 
-タイルは実ウィンドウと同じ形 (余白＋角丸) で描き、カメラ移動は全Marksを
-1つの変換で補間する (`animations.marks: low/medium/high`)。標準では
-**タイル追加 (Ctrl+Alt+Enter) が端末を起動してそのタイルに載せる**。
-タイリングのみを確認したいときは `NEXUS_TILES_ONLY=1` で起動すると
-全タイルが空タイルになる (個別には Ctrl+Alt+Shift+Enter)。詳細設計は
-[`docs/atlas-tile-window.md`](docs/atlas-tile-window.md)。
+標準では**タイルは端末そのもの**で、`Ctrl+Alt+Enter` が端末を起動してその
+区画へ載せる (端末が閉じればタイルも消える)。タイル基盤・方眼・アニメーションは
+出さず、影/調光も切って軽量に動かす (`Ctrl+Alt+Q` で端末ごと削除)。
+タイリングそのものを確認したいときは `NEXUS_TILES_ONLY=1` で起動すると
+空タイル＋基盤＋方眼＋演出の従来モードになる (個別には Ctrl+Alt+Shift+Enter)。
+詳細設計は [`docs/atlas-tile-window.md`](docs/atlas-tile-window.md)。
 
 ## Web UIサンプル (`samples/`)
 
