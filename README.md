@@ -43,6 +43,7 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | `NEXUS_BACKEND` | `drm` で実機DRMバックエンドを要求 (既定 `winit`。`--features drm` 時のみ。現状は足場) |
 | `NEXUS_TILES_ONLY` | Atlas: `1` でタイル追加を空タイルのみにする (タイリング確認用) |
 | `NEXUS_TILE_TERM` | Atlas: タイルに載せる端末コマンド (既定 `foot`) |
+| `NEXUS_SUPER` | Atlas: `1` でキーバインドを Ctrl+Alt から Super(logo) に切替 (実機用) |
 | `NEXUS_JS_TEST` | `1` でJS→foot起動の非同期往復テスト |
 | `NEXUS_SESSION_RESTORE` | `1` でセッション復元を有効化 (起動argv/フラグを自動保存、次回起動時に再実行) |
 | `NEXUS_SESSION_FILE` | セッションJSONの保存先 (既定 `$XDG_STATE_HOME/nexus/session.json`) |
@@ -163,10 +164,11 @@ await Nexus.setMarks([{ x: 100, y: 200, w: 300, h: 200, border: "#00cc66", name:
 ## Atlas試作 (`samples/configs/atlas.js`)
 
 起動直後はセンタータイル (メニュー画面)。入室後に2次元グリッド内で自由配置。
-全キーCtrl+Alt (ネスト対策。実機では `["logo"]` 置換でSuper運用可)。
+全キーCtrl+Alt (ネスト対策)。**実機は `NEXUS_SUPER=1` で Super 運用に切替**。
 
 | キー | 動作 |
 |---|---|
+| Ctrl+Alt+A | アプリランチャー (外部 wofi `--show drun`) |
 | Ctrl+Alt+M | メニュー⇔作業空間 |
 | Ctrl+Alt+N / D | (メニュー) ワークスペース作成 / 削除 |
 | Ctrl+Alt+1..4 | ワークスペース選択 |
@@ -184,7 +186,8 @@ await Nexus.setMarks([{ x: 100, y: 200, w: 300, h: 200, border: "#00cc66", name:
 方眼は表示し、フォーカス中の端末は青枠で示す (空きタイルの基盤塗りはしない)。
 出現は即時、移動/レイアウトはタイル同様にアニメーション、全体表示 (`Ctrl+Alt+O`)
 は端末をミニチュア表示 (文字ごと縮小)。合成 (`Ctrl+Alt+[`/`]`) はフォーカス中の
-端末が残り、相手側の端末は閉じる。タイリングそのものを確認したいときは
+端末が残り、相手側の端末は閉じる。**フロート窓 (ダイアログ等) はタイルに載せず**、
+**全画面/最大化は出力全体を専有**する。タイリングそのものを確認したいときは
 `NEXUS_TILES_ONLY=1` で起動すると空タイル＋基盤の従来モードになる (個別には
 Ctrl+Alt+Shift+Enter)。詳細設計は
 [`docs/atlas-tile-window.md`](docs/atlas-tile-window.md)。
@@ -241,7 +244,7 @@ e2e は compositor を起動し、HTTPブリッジ経由で起動・spawn・装�
 session-lock)・フレーム統計・生入力/ヒットテスト・UI PNG・Atlasタイル/航行/
 カメラアニメ・ウィンドウルール・レイアウト契約v2・セッション復元 (argv含む)・
 XWayland (X11窓のマップ/close)・ログ衛生・golden画像一致 (CPU描画と実フレーム)
-を検証する (現状 194 項目)。CIは `.github/workflows/ci.yml`
+を検証する (現状 195 項目)。CIは `.github/workflows/ci.yml`
 (fmt/clippy/test/e2e)。
 
 ## トラブルシューティング
@@ -311,7 +314,7 @@ swapが暗黙同期を提供)。
 | 入力 | ○ | 生入力フック・IME・layer-shell・光学ズーム・拘束/抑止/ロック・touch (winit転送)・疑似ジェスチャAPI 対応。実ジェスチャはDRM後 |
 | 描画性能 | △ | 無変化スキップ＋FPS観測＋シーン要素再利用＋refresh基準frame pacing。要素damage・GPUテキスト未対応、pixmapはCPU生成 |
 | 安定性/防御 | ○ | 非テストコードの panic 無し。ブリッジは unix socket＋トークン+Origin検査 |
-| テスト | ○ | 単体 (golden画像差分含む)＋e2e (194項目)＋CI (fmt/clippy/test/e2e) |
+| テスト | ○ | 単体 (golden画像差分含む)＋e2e (195項目)＋CI (fmt/clippy/test/e2e) |
 | 構造 | ○ | 描画/入力/キーバインド/配置/設定/台帳/プロトコル/統計/WM/XWayland/出力をモジュール分割 (全体~15k行、`main.rs` 3.3k行) |
 
 ## 残作業 (優先順)

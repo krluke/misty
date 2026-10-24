@@ -1161,6 +1161,12 @@ mw=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import 
 ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("w",0))' 2>/dev/null)
 ok=$(python3 -c "print(abs((${mw:-0}+16)-${ow:-0}) <= 24)" 2>/dev/null)
 if [ "$n" = "1" ] && [ "$ok" = "True" ]; then pass "term-tile: merge keeps focus side (w=$mw/out=$ow)"; else fail "term-tile: merge keeps focus side (n=$n w=$mw/out=$ow)"; fi
+# フロート窓はタイルに載らず、指定矩形で表示される
+fid=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin); print(w[0]["id"] if w else "")' 2>/dev/null)
+post -d '{"id":'"${fid:-0}"',"floating":{"x":40,"y":50,"w":320,"h":240}}' "$BASE/api/window/flags" >/dev/null 2>&1
+sleep 0.8
+fchk=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); w=[x for x in d if x['id']==${fid:-0}]; x=w[0] if w else {}; print(x.get('x'),x.get('y'),x.get('w'),x.get('h'),not x.get('hidden'))" 2>/dev/null)
+if [ "$fchk" = "40 50 320 240 True" ]; then pass "term-tile: floating window not tiled"; else fail "term-tile: floating window not tiled ($fchk)"; fi
 
 echo "== window flags =="
 kill "$NEXUS_PID" 2>/dev/null || true

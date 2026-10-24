@@ -26,11 +26,15 @@
 //   標準ではタイルは端末そのもの (基盤・方眼・アニメは無し)。端末が閉じればタイルも消える。
 //   タイリング確認は NEXUS_TILES_ONLY=1 (全タイル追加が空タイル・方眼/演出あり)。
 //   そのモードでは Ctrl+Alt+Shift+Enter で空タイルを1つ追加できる。
+// - Ctrl+Alt+A: アプリランチャー (外部 wofi --show drun) を起動。
+// - フロート窓 (ダイアログ等) はタイルに載せず、Rustのfloat矩形で表示する。
+// - 全画面/最大化の窓は出力全体を専有する (タイル配置より優先)。
 // - Ctrl+Alt+左ドラッグ: 窓を掴んで離した位置のセルへスナップ (window-drag-drop)
 // - 窓はタイルの「中身」。窓を開くとフォーカスタイル(無ければ最寄り空き)へ割当て、
 //   フォーカス移動・タイルクリックで窓フォーカスも追従する (Tiles↔Windows 統合)
+// - 実機では NEXUS_SUPER=1 で Super 運用に切替 (既定はネスト用 Ctrl+Alt)。
 //
-// XKBコード (evdev+8)。T=28 Enter=36 Q=24 M=58 N=57 W=25
+// XKBコード (evdev+8)。T=28 A=38 Enter=36 Q=24 M=58 N=57 W=25
 // h/j/k/l=43/44/45/46 -/==20/21 1-4=10-13 [/]=34/35 \=51
 // 矢印 ←=113 →=114 ↑=111 ↓=116
 (async () => {
@@ -56,6 +60,10 @@
   // 従来どおり空タイルのみになる。個別に空タイルを足すには Ctrl+Alt+Shift+Enter。
   const TILE_ONLY = Nexus.env("NEXUS_TILES_ONLY") === "1";
   const TILE_TERM = Nexus.env("NEXUS_TILE_TERM") || "foot";
+  // 実機では NEXUS_SUPER=1 で Super 運用 (ネスト時は既定の Ctrl+Alt)。
+  const SUPER = Nexus.env("NEXUS_SUPER") === "1";
+  const MOD1 = SUPER ? ["logo"] : ["ctrl", "alt"];
+  const MOD2 = SUPER ? ["logo", "shift"] : ["ctrl", "alt", "shift"];
 
   const gridRows = () => ROWS;
 
@@ -435,6 +443,22 @@
     delete spots[id];
   };
 
+  // フロート化した窓をタイルから外す (標準では空きタイルを残さない)。
+  const clearWinTiles = (id) => {
+    for (const w of workspaces) {
+      const arr = w.tiles || [];
+      for (let i = arr.length - 1; i >= 0; i--) {
+        if (arr[i].win === id) {
+          arr[i].win = null;
+          if (!TILE_ONLY) arr.splice(i, 1);
+        }
+      }
+    }
+    delete spots[id];
+    clampSel();
+    syncSpots();
+  };
+
   // 選択タイルの窓へキーボードフォーカスを合わせる (空きタイルなら解除)。
   const focusSel = () => {
     const t = selTile();
@@ -778,15 +802,20 @@
         }
       }
       if (ti === sel) {
-        // 標準では窓の外側に見えるよう枠を少し外へ広げる (窓が上に乗るため)。
-        if (!TILE_ONLY) {
-          m.x -= 3;
-          m.y -= 3;
-          m.w += 6;
-          m.h += 6;
+        // フロート/全画面/最大化の窓には枠を出さない (実体とズレるため)。
+        const sw = t.win != null ? wins.find((x) => x.id === t.win) : null;
+        const skip = sw && (sw.floating || sw.fullscreen || sw.maximized);
+        if (!skip) {
+          // 標準では窓の外側に見えるよう枠を少し外へ広げる (窓が上に乗るため)。
+          if (!TILE_ONLY) {
+            m.x -= 3;
+            m.y -= 3;
+            m.w += 6;
+            m.h += 6;
+          }
+          m.border = "#6ea8ff";
+          m.border_width = 3;
         }
-        m.border = "#6ea8ff";
-        m.border_width = 3;
       }
       marks.push(m);
     });
@@ -891,37 +920,39 @@
   // 矢印: Left=113 Right=114 Up=111 Down=116
   // (コードが合わない場合はログの hotkey candidate: code=N で実測すること)
   await Nexus.setKeybinds([
-    { mods: ["ctrl", "alt"], code: 28, action: "spawn:foot" },
+    { mods: MOD1, code: 28, action: "spawn:foot" },
+    // アプリランチャー (外部 wofi drun)。A=38
+    { mods: MOD1, code: 38, action: "spawn:wofi --show drun" },
     // Enter: 端末タイルを1つ追加 (連続実行しない)。Shift併用で空タイル。
-    { mods: ["ctrl", "alt"], code: 36, action: "emit:tile-add", repeat: false },
-    { mods: ["ctrl", "alt", "shift"], code: 36, action: "emit:tile-add-empty", repeat: false },
+    { mods: MOD1, code: 36, action: "emit:tile-add", repeat: false },
+    { mods: MOD2, code: 36, action: "emit:tile-add-empty", repeat: false },
     // Q: フォーカス中タイルを削除 (タイルが無ければ窓を閉じる)
-    { mods: ["ctrl", "alt"], code: 24, action: "emit:tile-del", repeat: false },
-    { mods: ["ctrl", "alt"], code: 58, action: "emit:menu" },
-    { mods: ["ctrl", "alt"], code: 20, action: "emit:zoom-out" },
-    { mods: ["ctrl", "alt"], code: 21, action: "emit:zoom-in" },
-    { mods: ["ctrl", "alt"], code: 32, action: "emit:overview" },
-    { mods: ["ctrl", "alt"], code: 42, action: "emit:overview" },
-    { mods: ["ctrl", "alt", "shift"], code: 46, action: "emit:grow-w" },
-    { mods: ["ctrl", "alt", "shift"], code: 43, action: "emit:shrink-w" },
-    { mods: ["ctrl", "alt", "shift"], code: 44, action: "emit:grow-h" },
-    { mods: ["ctrl", "alt", "shift"], code: 45, action: "emit:shrink-h" },
+    { mods: MOD1, code: 24, action: "emit:tile-del", repeat: false },
+    { mods: MOD1, code: 58, action: "emit:menu" },
+    { mods: MOD1, code: 20, action: "emit:zoom-out" },
+    { mods: MOD1, code: 21, action: "emit:zoom-in" },
+    { mods: MOD1, code: 32, action: "emit:overview" },
+    { mods: MOD1, code: 42, action: "emit:overview" },
+    { mods: MOD2, code: 46, action: "emit:grow-w" },
+    { mods: MOD2, code: 43, action: "emit:shrink-w" },
+    { mods: MOD2, code: 44, action: "emit:grow-h" },
+    { mods: MOD2, code: 45, action: "emit:shrink-h" },
     // タイルのフォーカス移動 (長押しで連続)
-    { mods: ["ctrl", "alt"], code: 113, action: "emit:tile-left" },
-    { mods: ["ctrl", "alt"], code: 114, action: "emit:tile-right" },
-    { mods: ["ctrl", "alt"], code: 111, action: "emit:tile-up" },
-    { mods: ["ctrl", "alt"], code: 116, action: "emit:tile-down" },
+    { mods: MOD1, code: 113, action: "emit:tile-left" },
+    { mods: MOD1, code: 114, action: "emit:tile-right" },
+    { mods: MOD1, code: 111, action: "emit:tile-up" },
+    { mods: MOD1, code: 116, action: "emit:tile-down" },
     // 分割(\\)と合成([=縦 ]=横)
-    { mods: ["ctrl", "alt"], code: 51, action: "emit:tile-split", repeat: false },
-    { mods: ["ctrl", "alt"], code: 34, action: "emit:tile-merge-v", repeat: false },
-    { mods: ["ctrl", "alt"], code: 35, action: "emit:tile-merge-h", repeat: false },
-    { mods: ["ctrl", "alt"], code: 10, action: "emit:ws-1" },
-    { mods: ["ctrl", "alt"], code: 11, action: "emit:ws-2" },
-    { mods: ["ctrl", "alt"], code: 12, action: "emit:ws-3" },
-    { mods: ["ctrl", "alt"], code: 13, action: "emit:ws-4" },
-    { mods: ["ctrl", "alt"], code: 57, action: "emit:ws-new" },
-    { mods: ["ctrl", "alt"], code: 25, action: "emit:ws-del" },
-    { mods: ["ctrl", "alt"], code: 40, action: "emit:menu-del" },
+    { mods: MOD1, code: 51, action: "emit:tile-split", repeat: false },
+    { mods: MOD1, code: 34, action: "emit:tile-merge-v", repeat: false },
+    { mods: MOD1, code: 35, action: "emit:tile-merge-h", repeat: false },
+    { mods: MOD1, code: 10, action: "emit:ws-1" },
+    { mods: MOD1, code: 11, action: "emit:ws-2" },
+    { mods: MOD1, code: 12, action: "emit:ws-3" },
+    { mods: MOD1, code: 13, action: "emit:ws-4" },
+    { mods: MOD1, code: 57, action: "emit:ws-new" },
+    { mods: MOD1, code: 25, action: "emit:ws-del" },
+    { mods: MOD1, code: 40, action: "emit:menu-del" },
   ]);
 
   // 移動・ズームはタイル同様にアニメーションさせる (出現は即時=タイルと同じ)。
@@ -1209,6 +1240,22 @@
       // 閉じている途中の窓は再割当せず隠す (タイル削除時のチラつき防止)。
       if (closing.has(w.id)) {
         return { id: w.id, x: 0, y: 0, w: 1, h: 1, hidden: true };
+      }
+      // フロート窓 (ダイアログ等) はタイルに載せない (Rustがfloat矩形で配置)。
+      if (w.floating) {
+        clearWinTiles(w.id);
+        return {
+          id: w.id,
+          x: w.floating.x,
+          y: w.floating.y,
+          w: w.floating.w,
+          h: w.floating.h,
+          z: 3,
+        };
+      }
+      // 全画面/最大化は出力全体を専有する (タイル配置より優先)。
+      if (w.fullscreen || w.maximized) {
+        return { id: w.id, x: 0, y: 0, w: output.w, h: output.h, z: w.fullscreen ? 2 : 1 };
       }
       let sp = spots[w.id];
       // 未所属の新しい窓はこのWSのタイルへ割り当てる。
