@@ -1172,8 +1172,8 @@ pub fn emit_window_drag_drop(id: u32, x: f64, y: f64) {
 // ---------------------------------------------------------------------------
 
 /// 組み込みデフォルト設定 (設定ファイルが無い場合に実行)。
-/// 外部ランチャー前提の最小タイリング構成 (`samples/configs/standard.js`)。
-const DEFAULT_CONFIG: &str = include_str!("../samples/configs/standard.js");
+/// 既定の環境 (`samples/configs/atlas.js` の標準モード)。
+const DEFAULT_CONFIG: &str = include_str!("../samples/configs/atlas.js");
 
 /// 設定ファイルの解決順: $NEXUS_CONFIG > ./nexus.js > ~/.config/nexus/compositor.js
 /// `NEXUS_CONFIG` が明示されていて存在しない場合はフォールバックせずNoneを返す
@@ -1200,11 +1200,11 @@ pub fn config_path() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    // リポジトリ直下での実行は標準構成を既定にする (素のcargo runでstandard起動)。
-    // 存在しなければ内蔵デフォルト設定 (同じstandard) にフォールバックする。
-    let standard = PathBuf::from("./samples/configs/standard.js");
-    if standard.is_file() {
-        return Some(standard);
+    // リポジトリ直下での実行は既定環境 (Atlas = 端末タイル) を読み込む。
+    // 存在しなければ内蔵デフォルト設定 (同じAtlas) にフォールバックする。
+    let atlas = PathBuf::from("./samples/configs/atlas.js");
+    if atlas.is_file() {
+        return Some(atlas);
     }
     None
 }

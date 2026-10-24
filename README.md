@@ -13,12 +13,12 @@ JS単一言語で配置・アニメ・装飾・UIを即時リロードし、失�
 nix develop
 
 # 起動 (親Wayland上に実画面大で開く。ソケット: wayland-nexus-0)
-# 既定は standard (最小タイリング + 外部ランチャー Super+D)。設定が無くても内蔵。
+# 既定は Atlas 標準モード (端末＝タイル・方眼・フォーカス枠)。設定が無くても内蔵。
 cargo run
 
 # 明示指定の例
-NEXUS_CONFIG=samples/configs/standard.js cargo run
-NEXUS_CONFIG=samples/configs/atlas.js cargo run   # タイル×ワークスペース試作
+NEXUS_CONFIG=samples/configs/standard.js cargo run  # 最小タイリング + 外部ランチャー
+NEXUS_CONFIG=samples/configs/grid.js cargo run      # 単純グリッド
 
 # 別ターミナルでクライアントを出す
 WAYLAND_DISPLAY=wayland-nexus-0 foot
@@ -139,10 +139,11 @@ await Nexus.setMarks([{ x: 100, y: 200, w: 300, h: 200, border: "#00cc66", name:
 `border`付きは縁、`fill`付きは全窓背後の塗り、`radius`付きは角丸。
 `name`付きはクリックで `mark` イベントを配送 (上限64件)。
 
-## 標準構成 (`samples/configs/standard.js`)
+## 最小構成 (`samples/configs/standard.js`)
 
-既定の起動構成。**Compositorは最小限**で、ランチャー等は外部クライアントに委譲する
-(バーは搭載しない)。開いた窓は正方形に近い格子へ自動タイル配置される。
+任意の最小構成 (`NEXUS_CONFIG=samples/configs/standard.js`)。**Compositorは最小限**で、
+ランチャー等は外部クライアントに委譲する (バーは搭載しない)。開いた窓は正方形に
+近い格子へ自動タイル配置される。既定は Atlas 標準モード (`atlas.js`)。
 
 | キー (実機Super) | 動作 |
 |---|---|
