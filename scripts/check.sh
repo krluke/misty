@@ -7,6 +7,7 @@ cd "$(dirname "$0")/.."
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo clippy --all-targets --locked --features drm -- -D warnings
+cargo build --locked --features drm
 cargo test --locked
 if [ "${CHECK_E2E:-1}" != "0" ]; then
     ./tests/e2e.sh

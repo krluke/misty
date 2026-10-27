@@ -13,6 +13,7 @@ use anyhow::Result;
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
+    path::PathBuf,
     rc::Rc,
     time::Instant,
 };
@@ -44,6 +45,7 @@ fn pick_output(
     connector::Handle,
     crtc::Handle,
     smithay::reexports::drm::control::Mode,
+    (u32, u32),
 )> {
     let resources = drm
         .resource_handles()
@@ -76,7 +78,7 @@ fn pick_output(
             .and_then(|enc| enc.crtc())
             .or_else(|| resources.crtcs().first().copied());
         if let Some(crtc) = crtc {
-            return Ok((conn, crtc, mode));
+            return Ok((conn, crtc, mode, info.size().unwrap_or((0, 0))));
         }
     }
     Err(anyhow::anyhow!(
@@ -89,9 +91,16 @@ pub(crate) fn run() -> Result<()> {
         LibSeatSession::new().map_err(|e| anyhow::anyhow!("libseat session: {e:?}"))?;
     let seat_name = session.seat();
 
-    let path = udev::primary_gpu(&seat_name)
-        .map_err(|e| anyhow::anyhow!("udev primary_gpu: {e}"))?
-        .ok_or_else(|| anyhow::anyhow!("no DRM GPU for seat {seat_name}"))?;
+    let path = match std::env::var_os("NEXUS_DRM_DEVICE") {
+        Some(p) => {
+            let p = PathBuf::from(p);
+            tracing::info!("DRM: using NEXUS_DRM_DEVICE={}", p.display());
+            p
+        }
+        None => udev::primary_gpu(&seat_name)
+            .map_err(|e| anyhow::anyhow!("udev primary_gpu: {e}"))?
+            .ok_or_else(|| anyhow::anyhow!("no DRM GPU for seat {seat_name}"))?,
+    };
     tracing::info!("DRM: opening {:?} (seat {})", path, seat_name);
 
     let fd = session
@@ -107,7 +116,7 @@ pub(crate) fn run() -> Result<()> {
         .ok()
         .and_then(|v| v.parse::<i32>().ok())
         .map(|hz| hz.clamp(24, 360));
-    let (connector, crtc, drm_mode) = pick_output(&drm_device, desired_refresh)?;
+    let (connector, crtc, drm_mode, connector_mm) = pick_output(&drm_device, desired_refresh)?;
     if let Some(hz) = desired_refresh {
         if drm_mode.vrefresh() as i32 != hz {
             tracing::warn!(
@@ -136,7 +145,10 @@ pub(crate) fn run() -> Result<()> {
     let drm_surface = drm_device
         .create_surface(crtc, drm_mode, &[connector])
         .map_err(|e| anyhow::anyhow!("drm surface: {e:?}"))?;
-    let allocator = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING);
+    let allocator = GbmAllocator::new(
+        gbm.clone(),
+        GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+    );
     let color_formats = [Fourcc::Xrgb8888, Fourcc::Argb8888];
     let renderer_formats: Vec<_> = renderer.dmabuf_formats().iter().copied().collect();
     let mut surface: GbmBufferedSurface<_, ()> =
@@ -170,7 +182,7 @@ pub(crate) fn run() -> Result<()> {
     let output = Output::new(
         "nexus-drm-0".to_string(),
         PhysicalProperties {
-            size: (0, 0).into(),
+            size: (connector_mm.0 as i32, connector_mm.1 as i32).into(),
             subpixel: Subpixel::Unknown,
             make: "Nexus".into(),
             model: "DRM".into(),
@@ -306,7 +318,7 @@ pub(crate) fn run() -> Result<()> {
     let mut render_suspended_until = Instant::now();
     let mut last_render_error_log = Instant::now() - Duration::from_secs(2);
 
-    while state.running.load(Ordering::SeqCst) {
+    while state.running.load(Ordering::SeqCst) && !crate::signals::interrupted() {
         let timeout = if idle_frames > 60 {
             Duration::from_millis(50)
         } else {

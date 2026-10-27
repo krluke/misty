@@ -40,7 +40,8 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | `NEXUS_NO_XWAYLAND` | `1` でXWayland起動を無効化 (既定は `Xwayland` がPATHにあれば有効) |
 | `NEXUS_SCALE` | 出力のフラクショナルスケール (既定 `1.0`、0.5〜4.0)。入力座標も自動変換 |
 | `NEXUS_REFRESH` | winit: 出力リフレッシュレートHz (既定 `60`)。DRM: 優先するモードのHz (無ければ実モード) |
-| `NEXUS_BACKEND` | `drm` で実機DRMバックエンドを要求 (既定 `winit`。`--features drm` 時のみ。単一出力) |
+| `NEXUS_BACKEND` | `winit` / `drm` / `auto` (既定 `auto`)。`auto`は親ディスプレイ無し+`/dev/dri/card*`でDRM (単一出力) |
+| `NEXUS_DRM_DEVICE` | DRMバックエンドで使う `/dev/dri/cardN` を明示 (既定: udevのprimary GPU) |
 | `NEXUS_TILES_ONLY` | Atlas: `1` でタイル追加を空タイルのみにする (タイリング確認用) |
 | `NEXUS_TILE_TERM` | Atlas: タイルに載せる端末コマンド (既定 `foot`) |
 | `NEXUS_SUPER` | Atlas: `1` でキーバインドを Ctrl+Alt から Super(logo) に切替 (実機用) |
@@ -239,6 +240,8 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
 `--features drm` で libseat + udev + GBM/GLES + libinput の実機バックエンドを
 ビルドできる。**TTYから起動すること** (Waylandセッション上で起動するとGPUの
 DRM masterを奪い合うため動かない)。既定ビルド (winit) には影響しない。
+`NEXUS_BACKEND=auto` (既定) は親Wayland/X11が無く `/dev/dri/card*` があれば
+DRM、それ以外はwinitを選ぶ。
 
 ```bash
 # ビルド
@@ -246,8 +249,9 @@ nix develop --command cargo build --release --features drm
 
 # TTY (Ctrl+Alt+F3等) に切り替えてから
 NEXUS_BACKEND=drm ./target/release/nexus-compositor
-# 実機では Super 運用 + 高リフレッシュレートの例
-NEXUS_BACKEND=drm NEXUS_SUPER=1 NEXUS_REFRESH=120 ./target/release/nexus-compositor
+# デバイス/モードを明示する例 (vkms・第2GPU・120Hz優先モード)
+NEXUS_BACKEND=drm NEXUS_DRM_DEVICE=/dev/dri/card1 NEXUS_REFRESH=120 \
+  NEXUS_SUPER=1 ./target/release/nexus-compositor
 ```
 
 前提:
@@ -257,13 +261,34 @@ NEXUS_BACKEND=drm NEXUS_SUPER=1 NEXUS_REFRESH=120 ./target/release/nexus-composi
 - 最初の接続済みコネクタ1つだけを駆動する (ホットプラグ・複数出力は未対応)。
 - XWayland を使う場合は TTY 側でも `Xwayland` が PATH にあること。
 
+### VM / vkms で先に試す (推奨)
+
+実機前に **vkms (仮想KMS)** や **QEMU + virtio-gpu** で先に検証できる。
+`scripts/drm-smoke.sh` はDRM起動〜ブリッジAPI (出力/クライアント起動/ヒット
+テスト/疑似入力/フレーム統計) までを自動確認する。
+
+```bash
+sudo modprobe vkms                       # /dev/dri/cardN が増える
+NEXUS_DRM_DEVICE=/dev/dri/cardN ./scripts/drm-smoke.sh
+# DRM不可でも失敗扱いにする場合
+NEXUS_DRM_REQUIRE=1 ./scripts/drm-smoke.sh
+```
+
+- vkms は入力を持たないため、確認はブリッジAPIの疑似入力で行う。
+- 目視確認は QEMU (`-device virtio-gpu-pci`) か実機TTYで行う。
+- 先に `weston --backend=drm-backend.so` 等が動くか確認すると切り分けやすい。
+- `scripts/drm-smoke.sh` は親Wayland上での誤爆を防ぐため、TTY外では
+  `NEXUS_DRM_DEVICE` 未指定だと実行を拒否する。
+
 現時点の制限:
 
 - 単一出力・単一GPU。出力の抜き差し (ホットプラグ) は未対応。
 - HWカーソルプレーンは使わず、カーソルはソフトウェア描画。
-- direct scanout / dmabuf feedback / explicit sync / screencopy は未対応。
+- direct scanout / dmabuf feedback / explicit sync は未対応
+  (screencopy はDRM経路にも接続済みで `grim` が使える)。
 - VT切替は pause/activate のみ (セッション復帰時の出力再構成は最小限)。
-- CIではコンパイル/lintのみ検証し、実機描画は検証しない。
+- CIではコンパイル/lintのみ検証し、実機描画は検証しない
+  (VM/vkmsの自動化はロードマップ Phase 6)。
 
 ## 動作確認
 
@@ -284,7 +309,7 @@ e2e は compositor を起動し、HTTPブリッジ経由で起動・spawn・装�
 session-lock)・フレーム統計・生入力/ヒットテスト・UI PNG・Atlasタイル/航行/
 カメラアニメ・ウィンドウルール・レイアウト契約v2・セッション復元 (argv含む)・
 XWayland (X11窓のマップ/close)・ログ衛生・golden画像一致 (CPU描画と実フレーム)
-を検証する (現状 195 項目)。CIは `.github/workflows/ci.yml`
+を検証する (現状 198 項目)。CIは `.github/workflows/ci.yml`
 (fmt/clippy/test/e2e)。
 
 ## トラブルシューティング
@@ -354,7 +379,7 @@ swapが暗黙同期を提供)。
 | 入力 | ○ | 生入力フック・IME・layer-shell・光学ズーム・拘束/抑止/ロック・touch (winit転送)・疑似ジェスチャAPI 対応。実ジェスチャはDRM後 |
 | 描画性能 | △ | 無変化スキップ＋FPS観測＋シーン要素再利用＋refresh基準frame pacing。要素damage・GPUテキスト未対応、pixmapはCPU生成 |
 | 安定性/防御 | ○ | 非テストコードの panic 無し。ブリッジは unix socket＋トークン+Origin検査 |
-| テスト | ○ | 単体 (golden画像差分含む)＋e2e (195項目)＋CI (fmt/clippy/test/e2e) |
+| テスト | ○ | 単体 (golden画像差分含む)＋e2e (198項目)＋CI (fmt/clippy/test/e2e) |
 | 構造 | ○ | 描画/入力/キーバインド/配置/設定/台帳/プロトコル/統計/WM/XWayland/出力をモジュール分割 (全体~15k行、`main.rs` 3.3k行) |
 
 ## 残作業 (優先順)
@@ -403,27 +428,58 @@ swapが暗黙同期を提供)。
 | `NEXUS_SESSION_RESTORE` | 無効 | `1` でセッション保存・復元を有効化 |
 | `NEXUS_SESSION_FILE` | `$XDG_STATE_HOME/nexus/session.json` | セッションJSONの保存先 |
 | `NEXUS_ALLOW_EVAL` | デバッグビルドのみ有効 | `/api/eval` をリリースでも許可 |
+| `NEXUS_BACKEND` | `auto` | `winit`/`drm`/`auto`。`auto`は親Wayland/X11無し+`/dev/dri/card*`でDRM |
+| `NEXUS_DRM_DEVICE` | udev primary | DRMバックエンドのカードノードを明示 (vkms/第2GPUで便利) |
 
 DRM/libinput/session バックエンドは `--features drm` で Smithay の
 `backend_drm`/`backend_gbm`/`backend_libinput`/`backend_udev`/
 `backend_session_libseat` を有効化できる (`Cargo.toml` の `[features] drm`)。
-`NEXUS_BACKEND=drm` で単一出力の描画ループを起動できる (libseat + udev +
-GBM/GLES + libinput)。複数出力・ホットプラグ・HWカーソル・direct scanout・
-screencopyは未対応。実DRM seat/出力が無いCIではコンパイル/lintのみ検証する
-ため、実機での最終確認はTTYで別途行う。
+`NEXUS_BACKEND=drm` (または `auto`) で単一出力の描画ループを起動できる
+(libseat + udev + GBM/GLES + libinput)。`SIGINT`/`SIGTERM` でセッション保存して
+終了し、screencopy はDRM経路にも接続済み。複数出力・ホットプラグ・HWカーソル・
+direct scanout・dmabuf feedback・explicit sync は未対応。実DRM seat/出力が無い
+CIではコンパイル/lintのみ検証するため、`scripts/drm-smoke.sh` と実機TTYで別途
+確認する (ロードマップ参照)。
 
-## 開発ロードマップ (自由度・開発體驗)
+## 開発ロードマップ (実機DRM → daily driver)
 
-「設定を書く → 試す → 直す」を短くすることを最優先に、以下の順で進める。
-各フェーズは単体でリリース可能な状態を保つ。
+方針: winit を開発/CI、DRM を実機の主軸にする。JS/HTTP駆動アーキテクチャは
+不変。各フェーズで `./scripts/check.sh` を緑に保つ。対象は AMD/Intel (Mesa) を
+第一とし、まず単一出力を固め、マルチ出力は後段に回す。
 
-| フェーズ | 内容 | 状態 |
-|---|---|---|
-| P1 開発基盤 | 設定ホットリロード (内容ハッシュ監視)、適用シーケンス (`appliedSeq`)、`/api/state`・`/api/errors`・`/api/eval`・`/api/config`・`/api/config/validate`、`close(id)`、e2eの動的ポート/ソケット | 完了 |
-| P2 WM/レイアウト | 宣言的ウィンドウルール、モーダルダイアログの自動フロート、セッション復元、レイアウト契約v2 (差分・制約・プリセット) | 完了 |
-| P3 出力/表現 | 出力ごとの `layout/overlay/scene` 分割、複数オーバーレイ、パネルAPI、Cargo featureでバックエンド分離 | 一部 (フォーカス出力抽象・出力別グリッド。DRM分離はブロック) |
-| P4 性能/入力 | refreshベースのframe pacing、GPUテキスト、damage、キーバインドの任意JSアクション/条件/ジェスチャ | 一部 (frame pacing・`when`条件・疑似ジェスチャ完了。GPUテキスト/damage未着手) |
-| P5 バックエンド/品質 | DRM/マルチ出力/フラクショナルスケール、`main.rs` 追加分割、architecture/CONTRIBUTING、アクセシビリティ | 一部 (touch/argv復元/XWayland/双方向クリップボード/scale/入力分割は完了。DRM描画ループは足場) |
+### 実機前チェック (Phase 0 の先行修正)
+
+| 項目 | 状態 |
+|---|---|
+| GBM確保フラグに `SCANOUT` を追加 | 完了 (`src/backend_drm.rs`) |
+| DRMデバイスを明示する `NEXUS_DRM_DEVICE` (vkms/第2GPU) | 完了 |
+| `SIGINT`/`SIGTERM` で安全終了 (セッション保存) | 完了 (`src/main.rs` の `signals`) |
+| コネクタ物理サイズ (mm) を `wl_output` へ反映 | 完了 |
+| screencopy をDRM経路へ接続 (`grim` 用) | 完了 (`src/render.rs`) |
+| `NEXUS_BACKEND=auto` (既定) | 完了 |
+| 画面の向き (Transform) | 実機で要確認 (未検証) |
+| VT切替/復帰の出力再構成 | 実機で要確認 (未検証) |
+
+### フェーズ
+
+| フェーズ | 主眼 | 主な項目 | 完了条件 |
+|---|---|---|---|
+| **1. 単一出力DRM安定化** | 実機の穴を潰す | vm/vkms→virtio-gpu→実機の順で検証、pause/activateのbuffer再構成、XWayland/dmabuf実機検証、seatd/logind差 | `scripts/drm-smoke.sh` と実機チェックリストが緑 |
+| **2. バックエンド抽象化＋ループ統合** | 重複解消・テスト土台 | winit/DRMの共通コアループ抽出、`Backend` trait、headlessバックエンド新設、lib/bin分割 | winit/DRM/headless が同一コアを共有、回帰なし |
+| **3. 描画性能** | 体感品質 | damage追跡→部分再描画、HWカーソル、direct scanout、explicit-sync/linux-dmabuf feedback、GPUテキスト | アイドル低負荷・スクロール滑らか |
+| **4. マルチ出力/ホットプラグ** | daily driverの必須要件 | `DrmOutputManager`/`DrmOutput` へ移行、udev追加/削除、出力別 layout/overlay/scene、`wlr-output-management-v1`、`NEXUS_OUTPUT` | 抜き差し・2画面が安定 |
+| **5. セッション/運用** | 実運用 | systemd unit & NixOS module、DRM lease、`wp-security-context`、suspend/lid/DPMS、CLI | display-manager から起動可 |
+| **6. 自動テスト/リリース** | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkmsが使えるか検証、ファズ、ドキュメント、flake app/package | CI/nightly でDRMスモークが緑 |
+
+### 実機ブリングアップ runbook (Phase 1)
+
+1. 健全性: 対象機で `weston --backend=drm-backend.so` 等の既知DRMコンポジタが動くか確認。
+2. 依存: libdrm/libgbm/libEGL/libGLESv2/libinput/libudev/seatd。ユーザーは `video` グループ。
+3. `XDG_RUNTIME_DIR` を設定し、TTYで `NEXUS_BACKEND=drm RUST_LOG=info` 起動。
+4. 別TTY/SSHから `curl` (トークン: `$XDG_RUNTIME_DIR/nexus-bridge-token`) で観測・駆動。
+5. 目視: 画面/カーソル/foot/XWayland/alacritty、VT切替復帰、終了で元の表示へ復帰。
+6. 記録: `dmesg`/`journalctl -b`/GPUドライバ/ログ。失敗はバグ一覧化。
+7. 復旧: SSH常時確保。別VT→`systemctl restart display-manager`。最終手段はSysRq。
 
 ### 開発用APIの位置づけ
 

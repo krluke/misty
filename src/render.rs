@@ -875,6 +875,9 @@ pub(crate) fn render_drm_frame(
     let sync = frame
         .finish()
         .map_err(|e| RenderError::Other(anyhow::anyhow!("drm finish: {e:?}")))?;
+    if prepared.needs_capture {
+        let _ = screencopy::capture_pending(state, renderer, &target);
+    }
     drop(target);
 
     let time = state.clock.now();

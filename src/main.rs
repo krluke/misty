@@ -16,6 +16,28 @@ use std::{
     time::Duration,
 };
 
+/// SIGINT/SIGTERMを捕捉し、メインループを安全に終了させる。
+mod signals {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+    extern "C" fn handle(_sig: libc::c_int) {
+        INTERRUPTED.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn install() {
+        unsafe {
+            libc::signal(libc::SIGINT, handle as *const () as libc::sighandler_t);
+            libc::signal(libc::SIGTERM, handle as *const () as libc::sighandler_t);
+        }
+    }
+
+    pub(crate) fn interrupted() -> bool {
+        INTERRUPTED.load(Ordering::Relaxed)
+    }
+}
+
 mod anim;
 #[cfg(feature = "drm")]
 mod backend_drm;
@@ -2573,6 +2595,57 @@ struct HeldHotkey {
 const HOTKEY_REPEAT_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
 const HOTKEY_REPEAT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(45);
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum BackendKind {
+    Winit,
+    Drm,
+}
+
+/// `NEXUS_BACKEND` (`winit`/`drm`/`auto`、既定 `auto`) からバックエンドを決める。
+/// `auto` は親Wayland/X11が無く `/dev/dri/card*` があればDRM、それ以外はwinit。
+fn select_backend() -> BackendKind {
+    let requested = std::env::var("NEXUS_BACKEND")
+        .map(|v| v.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    match requested.as_str() {
+        "winit" => BackendKind::Winit,
+        "drm" => BackendKind::Drm,
+        "auto" | "" => auto_backend(),
+        other => {
+            tracing::warn!("unknown NEXUS_BACKEND={other:?}; using auto");
+            auto_backend()
+        }
+    }
+}
+
+fn auto_backend() -> BackendKind {
+    #[cfg(feature = "drm")]
+    {
+        let has_display = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+            || std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
+        if !has_display && has_drm_card() {
+            return BackendKind::Drm;
+        }
+    }
+    BackendKind::Winit
+}
+
+#[cfg(feature = "drm")]
+fn has_drm_card() -> bool {
+    std::fs::read_dir("/dev/dri")
+        .map(|entries| {
+            entries.flatten().any(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|name| name.strip_prefix("card"))
+                    .map(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false)
+}
+
 // --- main ---
 
 fn main() -> anyhow::Result<()> {
@@ -2583,21 +2656,22 @@ fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    // バックエンド選択: 既定は winit。DRMは `--features drm` ビルドでのみ受け付ける。
-    let wants_drm = std::env::var("NEXUS_BACKEND")
-        .map(|v| v.eq_ignore_ascii_case("drm"))
-        .unwrap_or(false);
-    if wants_drm {
-        #[cfg(feature = "drm")]
-        {
-            return backend_drm::run();
+    signals::install();
+    match select_backend() {
+        BackendKind::Drm => {
+            #[cfg(feature = "drm")]
+            {
+                tracing::info!("backend: drm (NEXUS_BACKEND)");
+                return backend_drm::run();
+            }
+            #[cfg(not(feature = "drm"))]
+            {
+                tracing::warn!(
+                    "NEXUS_BACKEND=drm but built without `--features drm`; falling back to winit"
+                );
+            }
         }
-        #[cfg(not(feature = "drm"))]
-        {
-            tracing::warn!(
-                "NEXUS_BACKEND=drm but built without `--features drm`; falling back to winit"
-            );
-        }
+        BackendKind::Winit => {}
     }
 
     let mut event_loop: EventLoop<NexusState> =
@@ -2800,7 +2874,7 @@ fn main() -> anyhow::Result<()> {
     // セッションのクラッシュ耐性のためのデバウンス自動保存。
     let mut last_session_save = std::time::Instant::now();
 
-    while state.running.load(Ordering::SeqCst) {
+    while state.running.load(Ordering::SeqCst) && !signals::interrupted() {
         winit_events.dispatch_new_events(|event| match event {
             WinitEvent::CloseRequested => {
                 state.running.store(false, Ordering::SeqCst);
