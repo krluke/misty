@@ -152,20 +152,29 @@ fn draw_main_scene(
     Ok(())
 }
 
-pub(crate) fn render(
+/// 1フレームぶんの描画データ (フレームバッファに依存しない)。
+/// winit と DRM の両バックエンドが `draw_main_scene` で共有する。
+struct Prepared {
+    full: Rectangle<i32, Physical>,
+    scale: Scale<f64>,
+    transform: Transform,
+    grid_draw: Option<(GlesTexture, f32)>,
+    overlay: Option<GlesTexture>,
+    mark_draws: Vec<(GlesTexture, i32, i32)>,
+    cursor_elements: Vec<NexusRenderElement>,
+    needs_capture: bool,
+    cursor_visible: bool,
+    frame_windows: Vec<Window>,
+}
+
+/// シーン (窓・Marks・レイヤー・オーバーレイ・カーソル) を構築する。
+/// テクスチャ生成のみ `renderer` を使い、出力先フレームバッファには依存しない。
+fn prepare_scene(
     state: &mut NexusState,
-    backend: &mut smithay::backend::winit::WinitGraphicsBackend<GlesRenderer>,
+    renderer: &mut GlesRenderer,
     output: &Output,
-) -> Result<(), RenderError> {
-    use smithay::backend::renderer::{Bind, Frame, Offscreen, Renderer, Texture};
-    use smithay::utils::{Physical, Size};
-
-    // セッションロック中はロック面のみを描画する。
-    if state.session_lock.locked {
-        return render_locked(state, backend, output);
-    }
-
-    let size: Size<i32, Physical> = backend.window_size();
+    size: Size<i32, Physical>,
+) -> Prepared {
     let scale = Scale::from(output.current_scale().fractional_scale());
     let transform = output.current_transform();
 
@@ -277,537 +286,667 @@ pub(crate) fn render(
         state.scene.hits += 1;
     }
 
-    let _captured;
-    {
-        let (renderer, mut framebuffer) = backend
-            .bind()
-            .map_err(|e| RenderError::Other(anyhow::anyhow!("bind: {e:?}")))?;
-
-        // 先にエレメントを集める (rendererの可変借用が必要なためrender()の前に行う)
-        // Phase 4: 進行中トランジションがあれば補間位置・alphaで描画する
-        // Phase 4.2: 各窓の背後にシャドウ、非アクティブ窓の前面にディムを重ねる
-        let now = std::time::Instant::now();
-        // 名前付きMarksの補間矩形 (カメラ移動・ズーム時のタイル基盤アニメ)。
-        // 補間中でない/名前なしは目標矩形を使う。端を丸めて幅を導出し、
-        // 隣接タイルの継ぎ目を揃える。
-        let round_rect = |x: f64, y: f64, w: f64, h: f64| -> (i32, i32, i32, i32) {
-            let x0 = x.round() as i32;
-            let y0 = y.round() as i32;
-            (
-                x0,
-                y0,
-                ((x + w).round() as i32 - x0).max(1),
-                ((y + h).round() as i32 - y0).max(1),
-            )
-        };
-        let mark_rect: std::collections::HashMap<usize, (i32, i32, i32, i32)> = state
-            .marks
-            .iter()
-            .enumerate()
-            .filter_map(|(i, m)| {
-                let name = m.name.as_deref()?;
-                state
-                    .mark_anim
-                    .sample(name, now)
-                    .map(|(x, y, w, h)| (i, round_rect(x, y, w, h)))
-            })
-            .collect();
-        // Marksアニメ品質: High は補間サイズで角丸テクスチャを毎フレーム生成する
-        let high_marks = state.anim_config.marks == anim::MarkQuality::High;
-        if !reuse_scene {
-            state.scene.misses += 1;
-            // High用の使い捨て角丸塗りは毎フレーム作り直す
-            if high_marks {
-                state.effects.clear_anim_fills();
-            }
-            let active_surface = state
-                .active_window
-                .as_ref()
-                .and_then(crate::windows::window_wl_surface);
-            let mut elements: Vec<NexusRenderElement> = Vec::new();
-            // Marks塗りテクスチャを用意 (要素化より前に必要。初回フレーム取りこぼし防止)
-            for (i, m) in state.marks.iter().enumerate() {
-                if let Some((color, _)) = m.fill {
-                    let (_, _, mw, mh) = mark_rect.get(&i).copied().unwrap_or((m.x, m.y, m.w, m.h));
-                    match m.radius.filter(|r| *r > 0) {
-                        // High: サイズが変化している間だけ補間サイズで角丸を生成する
-                        // (平行移動はサイズ不変なので通常キャッシュを等倍描画)。
-                        Some(r) if high_marks && (mw, mh) != (m.w, m.h) => state
-                            .effects
-                            .ensure_anim_round_fill(renderer, mw, mh, r, color),
-                        Some(r) => state
-                            .effects
-                            .ensure_round_fill(renderer, m.w, m.h, r, color),
-                        None => state.effects.ensure_fill(renderer, color),
-                    }
-                }
-            }
-            // Marks塗りは全窓の背後に描く (配置基盤タイル等。窓を覆わない)
-            for (i, m) in state.marks.iter().enumerate() {
-                let Some((color, alpha)) = m.fill else {
-                    continue;
-                };
-                // 補間中は補間矩形で位置・サイズを描く (カメラ移動のアニメ)
-                let (mx, my, mw, mh) = mark_rect.get(&i).copied().unwrap_or((m.x, m.y, m.w, m.h));
-                // radius指定時は窓と同じ角丸形状で塗る (タイルとウィンドウの形を一致させる)。
-                // High はサイズ変化中だけ補間サイズのテクスチャを等倍で描く (滲みなし)。
-                let buf = match m.radius.filter(|r| *r > 0) {
-                    Some(r) if high_marks && (mw, mh) != (m.w, m.h) => {
-                        state.effects.anim_round_fill_buffer(mw, mh, r, color)
-                    }
-                    Some(r) => state.effects.round_fill_buffer(m.w, m.h, r, color),
-                    None => state.effects.fill_buffer(color),
-                };
-                let Some(buf) = buf else {
-                    continue;
-                };
-                let pos = Point::<i32, Physical>::from((mx, my));
-                elements.push(NexusRenderElement::Cursor(
-                    TextureRenderElement::from_texture_buffer(
-                        pos.to_f64(),
-                        buf,
-                        Some(alpha),
-                        None,
-                        Some((mw, mh).into()),
-                        Kind::Unspecified,
-                    ),
-                ));
-            }
-            // レイヤー面 (Background/Bottom) は通常窓より背面に描く。
-            elements.extend(
-                layer_shell::render_layers(
-                    output,
-                    renderer,
-                    scale,
-                    &[WlrLayer::Background, WlrLayer::Bottom],
-                )
-                .into_iter()
-                .map(NexusRenderElement::Surface),
-            );
-            for window in &frame_windows {
-                let Some(loc) = state.space.element_location(window) else {
-                    continue;
-                };
-                let surface_opt = crate::windows::window_wl_surface(window);
-                let wid = surface_opt
-                    .as_ref()
-                    .and_then(|s| state.windows.window_ids.get(s).copied());
-                let is_active = surface_opt.as_ref() == active_surface.as_ref();
-                // per-windowスタイル (未定義の窓は全体設定へフォールバック)
-                let wcfg = wid
-                    .and_then(|id| state.windows.window_styles.get(&id).copied())
-                    .unwrap_or(WindowStyle {
-                        effects: state.effects_config,
-                        titlebar: state.window_config.titlebar,
-                    });
-                // 表示サイズ (装飾用) とcanvasサイズ (configure済み)。不一致時は
-                // 光学スケール描画する (ズームアウトで内容ごと縮小)。
-                // アニメ中は補間された位置・サイズを使う (ズーム=サイズ補間)。
-                let (draw_loc, gw, gh, alpha) = match wid.and_then(|id| state.anim.sample(id, now))
-                {
-                    Some((fx, fy, fw, fh, a)) => (
-                        Point::<f64, Logical>::from((fx, fy)).to_i32_round(),
-                        (fw.round() as i32).max(0),
-                        (fh.round() as i32).max(0),
-                        a,
-                    ),
-                    None => {
-                        let (gw, gh) = surface_opt
-                            .as_ref()
-                            .and_then(|s| {
-                                state
-                                    .windows
-                                    .window_display
-                                    .get(s)
-                                    .copied()
-                                    .or_else(|| state.windows.window_sizes.get(s).copied())
-                            })
-                            .unwrap_or((0, 0));
-                        (loc, gw, gh, 1.0)
-                    }
-                };
-                let (bw, bh) = surface_opt
-                    .as_ref()
-                    .and_then(|s| state.windows.window_sizes.get(s).copied())
-                    .unwrap_or((gw.max(1), gh.max(1)));
-                let (fx, fy) = (gw as f64 / bw.max(1) as f64, gh as f64 / bh.max(1) as f64);
-                let scaled = (fx - 1.0).abs() > 0.001 || (fy - 1.0).abs() > 0.001;
-                // シャドウ (窓の背後。色・ブラー・オフセットはJS設定可)
-                if wcfg.effects.shadows_active() && gw > 0 && gh > 0 {
-                    let cfg = wcfg.effects;
-                    if let Some((buf, pad)) = state.effects.shadow_for(renderer, gw, gh, &cfg) {
-                        let (ox, oy) = cfg.shadow_offset;
-                        let shadow_pos: Point<i32, Physical> = (draw_loc.to_f64()
-                            - Point::<i32, Logical>::from((pad - ox, pad - oy)).to_f64())
-                        .to_physical_precise_round(scale);
-                        elements.push(NexusRenderElement::Cursor(
-                            TextureRenderElement::from_texture_buffer(
-                                shadow_pos.to_f64(),
-                                buf,
-                                Some(cfg.shadow_opacity * alpha),
-                                None,
-                                None,
-                                Kind::Unspecified,
-                            ),
-                        ));
-                    }
-                }
-                let phys = draw_loc.to_physical_precise_round(scale);
-                if scaled {
-                    // 光学ズーム: 各要素を窓原点基準で表示サイズへスケールする
-                    for elem in window.render_elements(renderer, phys, scale, alpha) {
-                        elements.push(NexusRenderElement::ScaledSurface(elem, phys, fx, fy));
-                    }
-                } else {
-                    elements.extend(
-                        window
-                            .render_elements(renderer, phys, scale, alpha)
-                            .into_iter()
-                            .map(NexusRenderElement::Surface),
-                    );
-                }
-                // ディム (非アクティブ窓の前面)
-                if wcfg.effects.dim_active() && !is_active && gw > 0 && gh > 0 {
-                    // 角丸でクリップするため、1x1伸長ではなく窓と同形の黒塗りを使う
-                    let cfg = wcfg.effects;
-                    state
+    // 先にエレメントを集める (rendererの可変借用が必要なためrender()の前に行う)
+    // Phase 4: 進行中トランジションがあれば補間位置・alphaで描画する
+    // Phase 4.2: 各窓の背後にシャドウ、非アクティブ窓の前面にディムを重ねる
+    let now = std::time::Instant::now();
+    // 名前付きMarksの補間矩形 (カメラ移動・ズーム時のタイル基盤アニメ)。
+    // 補間中でない/名前なしは目標矩形を使う。端を丸めて幅を導出し、
+    // 隣接タイルの継ぎ目を揃える。
+    let round_rect = |x: f64, y: f64, w: f64, h: f64| -> (i32, i32, i32, i32) {
+        let x0 = x.round() as i32;
+        let y0 = y.round() as i32;
+        (
+            x0,
+            y0,
+            ((x + w).round() as i32 - x0).max(1),
+            ((y + h).round() as i32 - y0).max(1),
+        )
+    };
+    let mark_rect: std::collections::HashMap<usize, (i32, i32, i32, i32)> = state
+        .marks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| {
+            let name = m.name.as_deref()?;
+            state
+                .mark_anim
+                .sample(name, now)
+                .map(|(x, y, w, h)| (i, round_rect(x, y, w, h)))
+        })
+        .collect();
+    // Marksアニメ品質: High は補間サイズで角丸テクスチャを毎フレーム生成する
+    let high_marks = state.anim_config.marks == anim::MarkQuality::High;
+    if !reuse_scene {
+        state.scene.misses += 1;
+        // High用の使い捨て角丸塗りは毎フレーム作り直す
+        if high_marks {
+            state.effects.clear_anim_fills();
+        }
+        let active_surface = state
+            .active_window
+            .as_ref()
+            .and_then(crate::windows::window_wl_surface);
+        let mut elements: Vec<NexusRenderElement> = Vec::new();
+        // Marks塗りテクスチャを用意 (要素化より前に必要。初回フレーム取りこぼし防止)
+        for (i, m) in state.marks.iter().enumerate() {
+            if let Some((color, _)) = m.fill {
+                let (_, _, mw, mh) = mark_rect.get(&i).copied().unwrap_or((m.x, m.y, m.w, m.h));
+                match m.radius.filter(|r| *r > 0) {
+                    // High: サイズが変化している間だけ補間サイズで角丸を生成する
+                    // (平行移動はサイズ不変なので通常キャッシュを等倍描画)。
+                    Some(r) if high_marks && (mw, mh) != (m.w, m.h) => state
                         .effects
-                        .ensure_round_fill(renderer, gw, gh, cfg.radius, (0, 0, 0));
-                    if let Some(buf) =
-                        state
-                            .effects
-                            .round_fill_buffer(gw, gh, cfg.radius, (0, 0, 0))
-                    {
-                        elements.push(NexusRenderElement::Cursor(
-                            TextureRenderElement::from_texture_buffer(
-                                phys.to_f64(),
-                                buf,
-                                Some(cfg.dim_strength * alpha),
-                                None,
-                                None,
-                                Kind::Unspecified,
-                            ),
-                        ));
-                    }
-                }
-                // タイトルバー (窓上部の名前欄。既定OFF。領域確保はしない)
-                if wcfg.titlebar && gw > 0 {
-                    let (t, a) = crate::windows::window_title_appid(window);
-                    let title = if t.is_empty() { a } else { t };
-                    let key = (gw, title.clone());
-                    if !state.tex.title_tex.contains_key(&key) {
-                        if state.tex.title_tex.len() > 32 {
-                            state.tex.title_tex.clear();
-                        }
-                        if let Some(pm) = state.webui.render_titlebar(gw as u32, &title) {
-                            let (pw, ph) = (pm.width() as i32, pm.height() as i32);
-                            if let Ok(tex) = renderer.import_memory(
-                                pm.data(),
-                                Fourcc::Abgr8888,
-                                (pw, ph).into(),
-                                false,
-                            ) {
-                                let buf = TextureBuffer::from_texture(
-                                    renderer,
-                                    tex,
-                                    1,
-                                    Transform::Normal,
-                                    None,
-                                );
-                                state.tex.title_tex.insert(key.clone(), buf);
-                            }
-                        }
-                    }
-                    if let Some(buf) = state.tex.title_tex.get(&key) {
-                        let tpos: Point<i32, Physical> = (draw_loc.to_f64()
-                            - Point::<i32, Logical>::from((0, TITLEBAR_H)).to_f64())
-                        .to_physical_precise_round(scale);
-                        elements.push(NexusRenderElement::Cursor(
-                            TextureRenderElement::from_texture_buffer(
-                                tpos.to_f64(),
-                                buf,
-                                Some(alpha),
-                                None,
-                                None,
-                                Kind::Unspecified,
-                            ),
-                        ));
-                    }
-                }
-                // アクティブ縁 (選択窓の周囲。幅・色はJS設定可)
-                if wcfg.effects.border_active() && is_active && gw > 0 && gh > 0 {
-                    let cfg = wcfg.effects;
-                    if let Some(buf) = state.effects.border_for(renderer, gw, gh, &cfg) {
-                        let bw = cfg.border_width;
-                        let border_pos: Point<i32, Physical> = (draw_loc.to_f64()
-                            - Point::<i32, Logical>::from((bw, bw)).to_f64())
-                        .to_physical_precise_round(scale);
-                        elements.push(NexusRenderElement::Cursor(
-                            TextureRenderElement::from_texture_buffer(
-                                border_pos.to_f64(),
-                                buf,
-                                Some(alpha),
-                                None,
-                                None,
-                                Kind::Unspecified,
-                            ),
-                        ));
-                    }
+                        .ensure_anim_round_fill(renderer, mw, mh, r, color),
+                    Some(r) => state
+                        .effects
+                        .ensure_round_fill(renderer, m.w, m.h, r, color),
+                    None => state.effects.ensure_fill(renderer, color),
                 }
             }
-
-            // 破棄フェードアウト中: 減衰alphaで描画する (失敗時は黙って消える)
-            for c in state.windows.closing.clone() {
-                let elapsed = now.duration_since(c.start).as_millis() as f32;
-                let total = c.duration_ms.max(1) as f32;
-                let alpha = (1.0 - elapsed / total).clamp(0.0, 1.0);
-                if alpha <= 0.0 {
-                    continue;
+        }
+        // Marks塗りは全窓の背後に描く (配置基盤タイル等。窓を覆わない)
+        for (i, m) in state.marks.iter().enumerate() {
+            let Some((color, alpha)) = m.fill else {
+                continue;
+            };
+            // 補間中は補間矩形で位置・サイズを描く (カメラ移動のアニメ)
+            let (mx, my, mw, mh) = mark_rect.get(&i).copied().unwrap_or((m.x, m.y, m.w, m.h));
+            // radius指定時は窓と同じ角丸形状で塗る (タイルとウィンドウの形を一致させる)。
+            // High はサイズ変化中だけ補間サイズのテクスチャを等倍で描く (滲みなし)。
+            let buf = match m.radius.filter(|r| *r > 0) {
+                Some(r) if high_marks && (mw, mh) != (m.w, m.h) => {
+                    state.effects.anim_round_fill_buffer(mw, mh, r, color)
                 }
-                let Some(loc) = state.space.element_location(&c.window) else {
-                    continue;
-                };
-                let phys = loc.to_physical_precise_round(scale);
+                Some(r) => state.effects.round_fill_buffer(m.w, m.h, r, color),
+                None => state.effects.fill_buffer(color),
+            };
+            let Some(buf) = buf else {
+                continue;
+            };
+            let pos = Point::<i32, Physical>::from((mx, my));
+            elements.push(NexusRenderElement::Cursor(
+                TextureRenderElement::from_texture_buffer(
+                    pos.to_f64(),
+                    buf,
+                    Some(alpha),
+                    None,
+                    Some((mw, mh).into()),
+                    Kind::Unspecified,
+                ),
+            ));
+        }
+        // レイヤー面 (Background/Bottom) は通常窓より背面に描く。
+        elements.extend(
+            layer_shell::render_layers(
+                output,
+                renderer,
+                scale,
+                &[WlrLayer::Background, WlrLayer::Bottom],
+            )
+            .into_iter()
+            .map(NexusRenderElement::Surface),
+        );
+        for window in &frame_windows {
+            let Some(loc) = state.space.element_location(window) else {
+                continue;
+            };
+            let surface_opt = crate::windows::window_wl_surface(window);
+            let wid = surface_opt
+                .as_ref()
+                .and_then(|s| state.windows.window_ids.get(s).copied());
+            let is_active = surface_opt.as_ref() == active_surface.as_ref();
+            // per-windowスタイル (未定義の窓は全体設定へフォールバック)
+            let wcfg = wid
+                .and_then(|id| state.windows.window_styles.get(&id).copied())
+                .unwrap_or(WindowStyle {
+                    effects: state.effects_config,
+                    titlebar: state.window_config.titlebar,
+                });
+            // 表示サイズ (装飾用) とcanvasサイズ (configure済み)。不一致時は
+            // 光学スケール描画する (ズームアウトで内容ごと縮小)。
+            // アニメ中は補間された位置・サイズを使う (ズーム=サイズ補間)。
+            let (draw_loc, gw, gh, alpha) = match wid.and_then(|id| state.anim.sample(id, now)) {
+                Some((fx, fy, fw, fh, a)) => (
+                    Point::<f64, Logical>::from((fx, fy)).to_i32_round(),
+                    (fw.round() as i32).max(0),
+                    (fh.round() as i32).max(0),
+                    a,
+                ),
+                None => {
+                    let (gw, gh) = surface_opt
+                        .as_ref()
+                        .and_then(|s| {
+                            state
+                                .windows
+                                .window_display
+                                .get(s)
+                                .copied()
+                                .or_else(|| state.windows.window_sizes.get(s).copied())
+                        })
+                        .unwrap_or((0, 0));
+                    (loc, gw, gh, 1.0)
+                }
+            };
+            let (bw, bh) = surface_opt
+                .as_ref()
+                .and_then(|s| state.windows.window_sizes.get(s).copied())
+                .unwrap_or((gw.max(1), gh.max(1)));
+            let (fx, fy) = (gw as f64 / bw.max(1) as f64, gh as f64 / bh.max(1) as f64);
+            let scaled = (fx - 1.0).abs() > 0.001 || (fy - 1.0).abs() > 0.001;
+            // シャドウ (窓の背後。色・ブラー・オフセットはJS設定可)
+            if wcfg.effects.shadows_active() && gw > 0 && gh > 0 {
+                let cfg = wcfg.effects;
+                if let Some((buf, pad)) = state.effects.shadow_for(renderer, gw, gh, &cfg) {
+                    let (ox, oy) = cfg.shadow_offset;
+                    let shadow_pos: Point<i32, Physical> = (draw_loc.to_f64()
+                        - Point::<i32, Logical>::from((pad - ox, pad - oy)).to_f64())
+                    .to_physical_precise_round(scale);
+                    elements.push(NexusRenderElement::Cursor(
+                        TextureRenderElement::from_texture_buffer(
+                            shadow_pos.to_f64(),
+                            buf,
+                            Some(cfg.shadow_opacity * alpha),
+                            None,
+                            None,
+                            Kind::Unspecified,
+                        ),
+                    ));
+                }
+            }
+            let phys = draw_loc.to_physical_precise_round(scale);
+            if scaled {
+                // 光学ズーム: 各要素を窓原点基準で表示サイズへスケールする
+                for elem in window.render_elements(renderer, phys, scale, alpha) {
+                    elements.push(NexusRenderElement::ScaledSurface(elem, phys, fx, fy));
+                }
+            } else {
                 elements.extend(
-                    c.window
+                    window
                         .render_elements(renderer, phys, scale, alpha)
                         .into_iter()
                         .map(NexusRenderElement::Surface),
                 );
             }
-
-            state.scene.elements = elements;
-            state.scene.key = if scene_time_dependent {
-                None
-            } else {
-                Some(scene_key)
-            };
-        }
-        let scene_elements: &[NexusRenderElement] = &state.scene.elements;
-
-        // カーソルは別配列に集める。オーバーレイ・方眼・Marksより後 (最前面) に
-        // 描画し、何にも隠れないようにする。
-        // IME候補ウィンドウは窓・オーバーレイの上、カーソルの下に描く。
-        // Top/Overlay レイヤーは窓・HTMLオーバーレイの前面、IME/カーソルの背面。
-        let mut cursor_elements: Vec<NexusRenderElement> = layer_shell::render_layers(
-            output,
-            renderer,
-            scale,
-            &[WlrLayer::Top, WlrLayer::Overlay],
-        )
-        .into_iter()
-        .map(NexusRenderElement::Surface)
-        .collect();
-        cursor_elements.extend(ime::render_popups(state, renderer, scale));
-        match &cursor_draw {
-            Some(CursorDraw::ClientSurface(surface, pos)) => {
-                cursor_elements.extend(
-                    smithay::desktop::space::SurfaceTree::from_surface(surface)
-                        .render_elements(renderer, *pos, scale, 1.0)
-                        .into_iter()
-                        .map(NexusRenderElement::Surface),
-                );
-            }
-            Some(CursorDraw::Named(icon, pos)) => {
-                let scale_u32 = output.current_scale().integer_scale().max(1) as u32;
-                if let Some((buffer, hotspot)) =
-                    state
-                        .cursor_theme
-                        .get_or_load(renderer, icon.name(), scale_u32)
+            // ディム (非アクティブ窓の前面)
+            if wcfg.effects.dim_active() && !is_active && gw > 0 && gh > 0 {
+                // 角丸でクリップするため、1x1伸長ではなく窓と同形の黒塗りを使う
+                let cfg = wcfg.effects;
+                state
+                    .effects
+                    .ensure_round_fill(renderer, gw, gh, cfg.radius, (0, 0, 0));
+                if let Some(buf) = state
+                    .effects
+                    .round_fill_buffer(gw, gh, cfg.radius, (0, 0, 0))
                 {
-                    let pos = *pos - hotspot;
-                    cursor_elements.push(NexusRenderElement::Cursor(
+                    elements.push(NexusRenderElement::Cursor(
                         TextureRenderElement::from_texture_buffer(
-                            pos.to_f64(),
-                            buffer,
+                            phys.to_f64(),
+                            buf,
+                            Some(cfg.dim_strength * alpha),
                             None,
                             None,
-                            None,
-                            Kind::Cursor,
+                            Kind::Unspecified,
                         ),
                     ));
                 }
             }
-            None => {}
+            // タイトルバー (窓上部の名前欄。既定OFF。領域確保はしない)
+            if wcfg.titlebar && gw > 0 {
+                let (t, a) = crate::windows::window_title_appid(window);
+                let title = if t.is_empty() { a } else { t };
+                let key = (gw, title.clone());
+                if !state.tex.title_tex.contains_key(&key) {
+                    if state.tex.title_tex.len() > 32 {
+                        state.tex.title_tex.clear();
+                    }
+                    if let Some(pm) = state.webui.render_titlebar(gw as u32, &title) {
+                        let (pw, ph) = (pm.width() as i32, pm.height() as i32);
+                        if let Ok(tex) = renderer.import_memory(
+                            pm.data(),
+                            Fourcc::Abgr8888,
+                            (pw, ph).into(),
+                            false,
+                        ) {
+                            let buf = TextureBuffer::from_texture(
+                                renderer,
+                                tex,
+                                1,
+                                Transform::Normal,
+                                None,
+                            );
+                            state.tex.title_tex.insert(key.clone(), buf);
+                        }
+                    }
+                }
+                if let Some(buf) = state.tex.title_tex.get(&key) {
+                    let tpos: Point<i32, Physical> = (draw_loc.to_f64()
+                        - Point::<i32, Logical>::from((0, TITLEBAR_H)).to_f64())
+                    .to_physical_precise_round(scale);
+                    elements.push(NexusRenderElement::Cursor(
+                        TextureRenderElement::from_texture_buffer(
+                            tpos.to_f64(),
+                            buf,
+                            Some(alpha),
+                            None,
+                            None,
+                            Kind::Unspecified,
+                        ),
+                    ));
+                }
+            }
+            // アクティブ縁 (選択窓の周囲。幅・色はJS設定可)
+            if wcfg.effects.border_active() && is_active && gw > 0 && gh > 0 {
+                let cfg = wcfg.effects;
+                if let Some(buf) = state.effects.border_for(renderer, gw, gh, &cfg) {
+                    let bw = cfg.border_width;
+                    let border_pos: Point<i32, Physical> = (draw_loc.to_f64()
+                        - Point::<i32, Logical>::from((bw, bw)).to_f64())
+                    .to_physical_precise_round(scale);
+                    elements.push(NexusRenderElement::Cursor(
+                        TextureRenderElement::from_texture_buffer(
+                            border_pos.to_f64(),
+                            buf,
+                            Some(alpha),
+                            None,
+                            None,
+                            Kind::Unspecified,
+                        ),
+                    ));
+                }
+            }
         }
 
-        // 診断: ウィンドウ数・描画要素数・commit数に変化があれば記録
-        let stats = (
-            state.space.elements().count(),
-            scene_elements.len(),
-            state.stats.commits,
-        );
-        if state.stats.last_frame_stats != Some(stats) {
-            state.stats.last_frame_stats = Some(stats);
-            tracing::info!(
-                "render stats: {} window(s), {} element(s), {} commit(s)",
-                stats.0,
-                stats.1,
-                stats.2
+        // 破棄フェードアウト中: 減衰alphaで描画する (失敗時は黙って消える)
+        for c in state.windows.closing.clone() {
+            let elapsed = now.duration_since(c.start).as_millis() as f32;
+            let total = c.duration_ms.max(1) as f32;
+            let alpha = (1.0 - elapsed / total).clamp(0.0, 1.0);
+            if alpha <= 0.0 {
+                continue;
+            }
+            let Some(loc) = state.space.element_location(&c.window) else {
+                continue;
+            };
+            let phys = loc.to_physical_precise_round(scale);
+            elements.extend(
+                c.window
+                    .render_elements(renderer, phys, scale, alpha)
+                    .into_iter()
+                    .map(NexusRenderElement::Surface),
             );
         }
 
-        // 内蔵HTMLオーバーレイのテクスチャ化 (frame生成前にimportを済ませる)
-        if let Some(pixmap) = new_overlay {
-            let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
-            match renderer.import_memory(pixmap.data(), Fourcc::Abgr8888, (pw, ph).into(), false) {
-                Ok(tex) => {
-                    state.overlay.tex = Some(tex);
-                    state.overlay.tex_size = (pw, ph);
-                }
-                Err(e) => tracing::warn!("overlay texture import failed: {e:?}"),
-            }
-        }
+        state.scene.elements = elements;
+        state.scene.key = if scene_time_dependent {
+            None
+        } else {
+            Some(scene_key)
+        };
+    }
+    let scene_elements: &[NexusRenderElement] = &state.scene.elements;
 
-        // Marks縁・方眼テクスチャの準備 (frame生成前にimportを済ませる)
-        let mut mark_draws: Vec<(GlesTexture, i32, i32)> = Vec::new();
-        for (i, m) in state.marks.iter().enumerate() {
-            if let Some(((r, g, b), bw)) = m.border {
-                let base_radius = m.radius.unwrap_or(8);
-                // 補間中は補間矩形で縁も位置・サイズを合わせる (タイル基盤のアニメ)
-                let (mx, my, mw, mh) = mark_rect.get(&i).copied().unwrap_or((m.x, m.y, m.w, m.h));
-                let (mw, mh) = (mw.max(bw * 2 + 2), mh.max(bw * 2 + 2));
-                // Medium: 塗りは目標サイズのテクスチャを縮尺描画するため、縁の角丸も
-                // 同じ比率でスケールさせて角を一致させる。Highは等倍描画なので固定。
-                let radius = if high_marks {
-                    base_radius
-                } else {
-                    ((base_radius as f64) * (mw as f64 / m.w.max(1) as f64))
-                        .round()
-                        .max(1.0) as i32
-                };
-                let key = (mw, mh, radius, r, g, b, bw);
-                if !state.tex.mark_tex.contains_key(&key) {
-                    if state.tex.mark_tex.len() > 32 {
-                        state.tex.mark_tex.clear();
-                    }
-                    if let Some(t) =
-                        effects::import_border_gl(renderer, mw, mh, radius, bw, (r, g, b))
-                    {
-                        state.tex.mark_tex.insert(key, t);
-                    }
-                }
-                if let Some(t) = state.tex.mark_tex.get(&key) {
-                    mark_draws.push((t.clone(), mx - bw, my - bw));
-                }
+    // カーソルは別配列に集める。オーバーレイ・方眼・Marksより後 (最前面) に
+    // 描画し、何にも隠れないようにする。
+    // IME候補ウィンドウは窓・オーバーレイの上、カーソルの下に描く。
+    // Top/Overlay レイヤーは窓・HTMLオーバーレイの前面、IME/カーソルの背面。
+    let mut cursor_elements: Vec<NexusRenderElement> =
+        layer_shell::render_layers(output, renderer, scale, &[WlrLayer::Top, WlrLayer::Overlay])
+            .into_iter()
+            .map(NexusRenderElement::Surface)
+            .collect();
+    cursor_elements.extend(ime::render_popups(state, renderer, scale));
+    match &cursor_draw {
+        Some(CursorDraw::ClientSurface(surface, pos)) => {
+            cursor_elements.extend(
+                smithay::desktop::space::SurfaceTree::from_surface(surface)
+                    .render_elements(renderer, *pos, scale, 1.0)
+                    .into_iter()
+                    .map(NexusRenderElement::Surface),
+            );
+        }
+        Some(CursorDraw::Named(icon, pos)) => {
+            let scale_u32 = output.current_scale().integer_scale().max(1) as u32;
+            if let Some((buffer, hotspot)) =
+                state
+                    .cursor_theme
+                    .get_or_load(renderer, icon.name(), scale_u32)
+            {
+                let pos = *pos - hotspot;
+                cursor_elements.push(NexusRenderElement::Cursor(
+                    TextureRenderElement::from_texture_buffer(
+                        pos.to_f64(),
+                        buffer,
+                        None,
+                        None,
+                        None,
+                        Kind::Cursor,
+                    ),
+                ));
             }
         }
-        let mut grid_draw: Option<(GlesTexture, f32)> = None;
-        if state.grid_config.show
-            && state.grid_config.step_x >= 20
-            && state.grid_config.step_y >= 20
-        {
-            let (r, g, b) = state.grid_config.color;
-            let (fr, fg, fb, fa8) = match state.grid_config.fill {
-                Some(((fr, fg, fb), fa)) => (fr, fg, fb, (fa.clamp(0.0, 0.5) * 255.0) as u8),
-                None => (0, 0, 0, 0),
+        None => {}
+    }
+
+    // 診断: ウィンドウ数・描画要素数・commit数に変化があれば記録
+    let stats = (
+        state.space.elements().count(),
+        scene_elements.len(),
+        state.stats.commits,
+    );
+    if state.stats.last_frame_stats != Some(stats) {
+        state.stats.last_frame_stats = Some(stats);
+        tracing::info!(
+            "render stats: {} window(s), {} element(s), {} commit(s)",
+            stats.0,
+            stats.1,
+            stats.2
+        );
+    }
+
+    // 内蔵HTMLオーバーレイのテクスチャ化 (frame生成前にimportを済ませる)
+    if let Some(pixmap) = new_overlay {
+        let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
+        match renderer.import_memory(pixmap.data(), Fourcc::Abgr8888, (pw, ph).into(), false) {
+            Ok(tex) => {
+                state.overlay.tex = Some(tex);
+                state.overlay.tex_size = (pw, ph);
+            }
+            Err(e) => tracing::warn!("overlay texture import failed: {e:?}"),
+        }
+    }
+
+    // Marks縁・方眼テクスチャの準備 (frame生成前にimportを済ませる)
+    let mut mark_draws: Vec<(GlesTexture, i32, i32)> = Vec::new();
+    for (i, m) in state.marks.iter().enumerate() {
+        if let Some(((r, g, b), bw)) = m.border {
+            let base_radius = m.radius.unwrap_or(8);
+            // 補間中は補間矩形で縁も位置・サイズを合わせる (タイル基盤のアニメ)
+            let (mx, my, mw, mh) = mark_rect.get(&i).copied().unwrap_or((m.x, m.y, m.w, m.h));
+            let (mw, mh) = (mw.max(bw * 2 + 2), mh.max(bw * 2 + 2));
+            // Medium: 塗りは目標サイズのテクスチャを縮尺描画するため、縁の角丸も
+            // 同じ比率でスケールさせて角を一致させる。Highは等倍描画なので固定。
+            let radius = if high_marks {
+                base_radius
+            } else {
+                ((base_radius as f64) * (mw as f64 / m.w.max(1) as f64))
+                    .round()
+                    .max(1.0) as i32
             };
-            let key = (
+            let key = (mw, mh, radius, r, g, b, bw);
+            if !state.tex.mark_tex.contains_key(&key) {
+                if state.tex.mark_tex.len() > 32 {
+                    state.tex.mark_tex.clear();
+                }
+                if let Some(t) = effects::import_border_gl(renderer, mw, mh, radius, bw, (r, g, b))
+                {
+                    state.tex.mark_tex.insert(key, t);
+                }
+            }
+            if let Some(t) = state.tex.mark_tex.get(&key) {
+                mark_draws.push((t.clone(), mx - bw, my - bw));
+            }
+        }
+    }
+    let mut grid_draw: Option<(GlesTexture, f32)> = None;
+    if state.grid_config.show && state.grid_config.step_x >= 20 && state.grid_config.step_y >= 20 {
+        let (r, g, b) = state.grid_config.color;
+        let (fr, fg, fb, fa8) = match state.grid_config.fill {
+            Some(((fr, fg, fb), fa)) => (fr, fg, fb, (fa.clamp(0.0, 0.5) * 255.0) as u8),
+            None => (0, 0, 0, 0),
+        };
+        let key = (
+            size.w,
+            size.h,
+            state.grid_config.step_x,
+            state.grid_config.step_y,
+            r,
+            g,
+            b,
+            fr,
+            fg,
+            fb,
+            fa8,
+        );
+        if state.tex.grid_tex.as_ref().map(|(k, _)| k) != Some(&key) {
+            state.tex.grid_tex = None;
+            tracing::info!(
+                "grid shown: {}x{} step={}x{}",
+                size.w,
+                size.h,
+                state.grid_config.step_x,
+                state.grid_config.step_y
+            );
+            if let Some(pm) = effects::grid_pixmap(
                 size.w,
                 size.h,
                 state.grid_config.step_x,
                 state.grid_config.step_y,
-                r,
-                g,
-                b,
-                fr,
-                fg,
-                fb,
-                fa8,
-            );
-            if state.tex.grid_tex.as_ref().map(|(k, _)| k) != Some(&key) {
-                state.tex.grid_tex = None;
-                tracing::info!(
-                    "grid shown: {}x{} step={}x{}",
-                    size.w,
-                    size.h,
-                    state.grid_config.step_x,
-                    state.grid_config.step_y
-                );
-                if let Some(pm) = effects::grid_pixmap(
-                    size.w,
-                    size.h,
-                    state.grid_config.step_x,
-                    state.grid_config.step_y,
-                    (r, g, b),
-                    state.grid_config.fill,
+                (r, g, b),
+                state.grid_config.fill,
+            ) {
+                match renderer.import_memory(
+                    pm.data(),
+                    Fourcc::Abgr8888,
+                    (size.w, size.h).into(),
+                    false,
                 ) {
-                    match renderer.import_memory(
-                        pm.data(),
-                        Fourcc::Abgr8888,
-                        (size.w, size.h).into(),
-                        false,
-                    ) {
-                        Ok(t) => state.tex.grid_tex = Some((key, t)),
-                        Err(e) => tracing::warn!("grid texture import failed: {e:?}"),
-                    }
+                    Ok(t) => state.tex.grid_tex = Some((key, t)),
+                    Err(e) => tracing::warn!("grid texture import failed: {e:?}"),
                 }
             }
-            if let Some((_, t)) = &state.tex.grid_tex {
-                grid_draw = Some((t.clone(), state.grid_config.alpha));
+        }
+        if let Some((_, t)) = &state.tex.grid_tex {
+            grid_draw = Some((t.clone(), state.grid_config.alpha));
+        }
+    } else {
+        state.tex.grid_tex = None;
+    }
+
+    // 描画レイヤー状態を公開 (デバッグ・UI診断用)。
+    // 内容が変わるまでJSON生成を省略する (毎フレームのformat!/serializeを回避)。
+    let debug_sig = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        size.w.hash(&mut h);
+        size.h.hash(&mut h);
+        state.render_flags.draw_overlay.hash(&mut h);
+        state.grid_config.show.hash(&mut h);
+        state.render_flags.draw_cursor.hash(&mut h);
+        state.window_config.titlebar.hash(&mut h);
+        state.window_config.margin.hash(&mut h);
+        state.marks.len().hash(&mut h);
+        state.effects_config.shadows.hash(&mut h);
+        state.effects_config.border_active().hash(&mut h);
+        state.mark_anim.total().hash(&mut h);
+        state.anim_config.marks.as_str().hash(&mut h);
+        for m in &state.marks {
+            m.x.hash(&mut h);
+            m.y.hash(&mut h);
+            m.w.hash(&mut h);
+            m.h.hash(&mut h);
+            m.name.hash(&mut h);
+            m.radius.hash(&mut h);
+            m.border.hash(&mut h);
+            m.fill.map(|(rgb, a)| (rgb, a.to_bits())).hash(&mut h);
+        }
+        h.finish()
+    };
+    if state.stats.debug_sig != Some(debug_sig) {
+        state.stats.debug_sig = Some(debug_sig);
+        let dbg = serde_json::json!({
+            "output": { "w": size.w, "h": size.h },
+            "layers": {
+                "overlay": state.render_flags.draw_overlay,
+                "grid": state.grid_config.show,
+                "cursor": state.render_flags.draw_cursor,
+                "titlebar": state.window_config.titlebar,
+                "window_margin": state.window_config.margin,
+                "marks": state.marks.len(),
+                "shadows": state.effects_config.shadows,
+                "border": state.effects_config.border_active(),
+                "mark_anim": state.mark_anim.total(),
+                "mark_anim_quality": state.anim_config.marks.as_str(),
+            },
+            "marks": state.marks_debug(),
+        });
+        js::set_debug_snapshot(dbg.to_string());
+    }
+
+    let full = Rectangle::from_size(size);
+    // オーバーレイ無効化中は古いテクスチャを破棄する
+    if !state.render_flags.draw_overlay {
+        state.overlay.tex = None;
+    }
+    let overlay_tex = state.overlay.tex.clone();
+    let needs_capture = state.screencopy_frames.iter().any(|f| f.buffer.is_some());
+
+    Prepared {
+        full,
+        scale,
+        transform,
+        grid_draw,
+        overlay: overlay_tex,
+        mark_draws,
+        cursor_elements,
+        needs_capture,
+        cursor_visible: cursor_draw.is_none(),
+        frame_windows,
+    }
+}
+
+/// DRM/GBMのdmabufへ1フレーム描画する。
+/// winit版と同じシーン構築・描画経路を共有し、終了時のSyncPointを返す。
+#[cfg(feature = "drm")]
+pub(crate) fn render_drm_frame(
+    state: &mut NexusState,
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    dmabuf: &mut Dmabuf,
+    size: Size<i32, Physical>,
+) -> Result<smithay::backend::renderer::sync::SyncPoint, RenderError> {
+    use smithay::backend::renderer::{Bind, Frame, Renderer};
+
+    let scale = Scale::from(output.current_scale().fractional_scale());
+    let transform = output.current_transform();
+    let full = Rectangle::from_size(size);
+
+    let mut target = renderer
+        .bind(dmabuf)
+        .map_err(|e| RenderError::Other(anyhow::anyhow!("drm bind: {e:?}")))?;
+
+    if state.session_lock.locked {
+        let elems: Vec<NexusRenderElement> = session_lock::render_surfaces(state, renderer, scale)
+            .into_iter()
+            .map(NexusRenderElement::Surface)
+            .collect();
+        let mut frame = renderer
+            .render(&mut target, size, transform)
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("drm render: {e:?}")))?;
+        frame
+            .clear([0.0, 0.0, 0.0, 1.0].into(), &[full])
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("drm clear: {e:?}")))?;
+        for elem in elems.iter() {
+            elem.draw(&mut frame, full)
+                .map_err(|e| RenderError::Other(anyhow::anyhow!("drm locked draw: {e:?}")))?;
+        }
+        let sync = frame
+            .finish()
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("drm finish: {e:?}")))?;
+        session_lock::send_frames(state, output, state.clock.now());
+        return Ok(sync);
+    }
+
+    let prepared = prepare_scene(state, renderer, output, size);
+    let scene_elements = &state.scene.elements;
+    let mut frame = renderer
+        .render(&mut target, size, transform)
+        .map_err(|e| RenderError::Other(anyhow::anyhow!("drm render: {e:?}")))?;
+    draw_main_scene(
+        &mut frame,
+        full,
+        scale,
+        prepared.grid_draw.as_ref(),
+        scene_elements,
+        prepared.overlay.as_ref(),
+        &prepared.mark_draws,
+        &prepared.cursor_elements,
+    )?;
+    let sync = frame
+        .finish()
+        .map_err(|e| RenderError::Other(anyhow::anyhow!("drm finish: {e:?}")))?;
+    drop(target);
+
+    let time = state.clock.now();
+    for window in &prepared.frame_windows {
+        window.send_frame(output, time, None, |_, _| Some(output.clone()));
+    }
+    layer_shell::send_frames(output, time);
+
+    let refresh = output
+        .current_mode()
+        .map(|mode| Refresh::Fixed(Duration::from_secs_f64(1_000f64 / mode.refresh as f64)))
+        .unwrap_or(Refresh::Unknown);
+    for window in &prepared.frame_windows {
+        let mut feeds = Vec::new();
+        if let Some(surface) = window.wl_surface() {
+            let mut collect = |surface: &WlSurface| {
+                with_states(surface, |states| {
+                    feeds.append(
+                        &mut states
+                            .cached_state
+                            .get::<PresentationFeedbackCachedState>()
+                            .current()
+                            .callbacks,
+                    );
+                })
+            };
+            collect(&surface);
+            for (popup, _) in PopupManager::popups_for_surface(&surface) {
+                collect(popup.wl_surface());
             }
-        } else {
-            state.tex.grid_tex = None;
         }
-
-        // 描画レイヤー状態を公開 (デバッグ・UI診断用)。
-        // 内容が変わるまでJSON生成を省略する (毎フレームのformat!/serializeを回避)。
-        let debug_sig = {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            size.w.hash(&mut h);
-            size.h.hash(&mut h);
-            state.render_flags.draw_overlay.hash(&mut h);
-            state.grid_config.show.hash(&mut h);
-            state.render_flags.draw_cursor.hash(&mut h);
-            state.window_config.titlebar.hash(&mut h);
-            state.window_config.margin.hash(&mut h);
-            state.marks.len().hash(&mut h);
-            state.effects_config.shadows.hash(&mut h);
-            state.effects_config.border_active().hash(&mut h);
-            state.mark_anim.total().hash(&mut h);
-            state.anim_config.marks.as_str().hash(&mut h);
-            for m in &state.marks {
-                m.x.hash(&mut h);
-                m.y.hash(&mut h);
-                m.w.hash(&mut h);
-                m.h.hash(&mut h);
-                m.name.hash(&mut h);
-                m.radius.hash(&mut h);
-                m.border.hash(&mut h);
-                m.fill.map(|(rgb, a)| (rgb, a.to_bits())).hash(&mut h);
-            }
-            h.finish()
-        };
-        if state.stats.debug_sig != Some(debug_sig) {
-            state.stats.debug_sig = Some(debug_sig);
-            let dbg = serde_json::json!({
-                "output": { "w": size.w, "h": size.h },
-                "layers": {
-                    "overlay": state.render_flags.draw_overlay,
-                    "grid": state.grid_config.show,
-                    "cursor": state.render_flags.draw_cursor,
-                    "titlebar": state.window_config.titlebar,
-                    "window_margin": state.window_config.margin,
-                    "marks": state.marks.len(),
-                    "shadows": state.effects_config.shadows,
-                    "border": state.effects_config.border_active(),
-                    "mark_anim": state.mark_anim.total(),
-                    "mark_anim_quality": state.anim_config.marks.as_str(),
-                },
-                "marks": state.marks_debug(),
-            });
-            js::set_debug_snapshot(dbg.to_string());
+        for feedback in feeds {
+            feedback.presented(
+                output,
+                time,
+                refresh,
+                state.stats.presentation_seq,
+                wp_presentation_feedback::Kind::Vsync,
+            );
         }
+    }
+    state.stats.presentation_seq += 1;
 
-        let full = Rectangle::from_size(size);
-        // オーバーレイ無効化中は古いテクスチャを破棄する
-        if !state.render_flags.draw_overlay {
-            state.overlay.tex = None;
-        }
-        let overlay_tex = state.overlay.tex.clone();
-        let needs_capture = state.screencopy_frames.iter().any(|f| f.buffer.is_some());
+    Ok(sync)
+}
 
+pub(crate) fn render(
+    state: &mut NexusState,
+    backend: &mut smithay::backend::winit::WinitGraphicsBackend<GlesRenderer>,
+    output: &Output,
+) -> Result<(), RenderError> {
+    use smithay::backend::renderer::{Bind, Frame, Offscreen, Renderer, Texture};
+    use smithay::utils::{Physical, Size};
+
+    // セッションロック中はロック面のみを描画する。
+    if state.session_lock.locked {
+        return render_locked(state, backend, output);
+    }
+
+    let size: Size<i32, Physical> = backend.window_size();
+    let _captured;
+    let prepared;
+    {
+        let (renderer, mut framebuffer) = backend
+            .bind()
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("bind: {e:?}")))?;
+        prepared = prepare_scene(state, renderer, output, size);
+        let scene_elements = &state.scene.elements;
+        let full = prepared.full;
+        let scale = prepared.scale;
+        let transform = prepared.transform;
+        let needs_capture = prepared.needs_capture;
         if needs_capture {
             // winit のスワップチェーンは内容を保持しないため、ウィンドウ
             // サーフェスから直接 ReadPixels するとサーフェスが壊れる。
@@ -831,11 +970,11 @@ pub(crate) fn render(
                         &mut frame,
                         full,
                         scale,
-                        grid_draw.as_ref(),
+                        prepared.grid_draw.as_ref(),
                         scene_elements,
-                        overlay_tex.as_ref(),
-                        &mark_draws,
-                        &cursor_elements,
+                        prepared.overlay.as_ref(),
+                        &prepared.mark_draws,
+                        &prepared.cursor_elements,
                     )?;
                     let _ = frame.finish().map_err(|e| {
                         RenderError::Other(anyhow::anyhow!("offscreen finish: {e:?}"))
@@ -872,11 +1011,11 @@ pub(crate) fn render(
                 &mut frame,
                 full,
                 scale,
-                grid_draw.as_ref(),
+                prepared.grid_draw.as_ref(),
                 scene_elements,
-                overlay_tex.as_ref(),
-                &mark_draws,
-                &cursor_elements,
+                prepared.overlay.as_ref(),
+                &prepared.mark_draws,
+                &prepared.cursor_elements,
             )?;
             // finish()の返すSyncPointは単一バックエンドでは不要なので破棄する
             // (swapが暗黙同期を提供する)
@@ -885,12 +1024,7 @@ pub(crate) fn render(
                 .map_err(|e| RenderError::Other(anyhow::anyhow!("finish: {e:?}")))?;
             _captured = false;
         }
-        // NOTE: renderer.wait()は呼ばない。単一GLESバックエンドではswapが
-        // 暗黙同期を提供し、wait()内のmake_currentがサーフェス状態を壊して
-        // 以降のswapをBAD_SURFACEにする (radeonsi+Mesaで確認)。
-        // anvilのwinitバックエンドもwait()していない。
     } // renderer / framebuffer の借用をここで終わらせる
-      // anvil同様に全画面damage付きでsubmitする (submit(None)との差異切り分け)
     let full_damage = [Rectangle::from_size(size)];
     match backend.submit(Some(&full_damage)) {
         Ok(()) => {}
@@ -904,7 +1038,7 @@ pub(crate) fn render(
 
     // frameコールバック
     let time = state.clock.now();
-    for window in &frame_windows {
+    for window in &prepared.frame_windows {
         window.send_frame(output, time, None, |_, _| Some(output.clone()));
     }
     layer_shell::send_frames(output, time);
@@ -915,7 +1049,7 @@ pub(crate) fn render(
         .current_mode()
         .map(|mode| Refresh::Fixed(Duration::from_secs_f64(1_000f64 / mode.refresh as f64)))
         .unwrap_or(Refresh::Unknown);
-    for window in &frame_windows {
+    for window in &prepared.frame_windows {
         let mut feeds = Vec::new();
         if let Some(surface) = window.wl_surface() {
             let mut collect = |surface: &WlSurface| {
@@ -946,8 +1080,7 @@ pub(crate) fn render(
     }
     state.stats.presentation_seq += 1;
 
-    // クライアントカーソル描画中は親カーソルを隠し、そうでなければ表示する
-    backend.window().set_cursor_visible(cursor_draw.is_none());
+    backend.window().set_cursor_visible(prepared.cursor_visible);
 
     Ok(())
 }

@@ -509,7 +509,32 @@ pub fn clean_exec(exec: &str) -> String {
             out.push(c);
         }
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    // フィールドコード除去で残った空白は詰めるが、クォート内の連続空白は
+    // そのまま保持する (例: `--msg="a  b"`)。引数分割は split_argv が行う。
+    let mut normalized = String::with_capacity(out.len());
+    let mut in_quotes = false;
+    let mut pending_space = false;
+    for c in out.chars() {
+        if c == '"' {
+            in_quotes = !in_quotes;
+            if pending_space && !normalized.is_empty() {
+                normalized.push(' ');
+            }
+            pending_space = false;
+            normalized.push(c);
+            continue;
+        }
+        if !in_quotes && c.is_whitespace() {
+            pending_space = true;
+            continue;
+        }
+        if pending_space && !normalized.is_empty() {
+            normalized.push(' ');
+        }
+        pending_space = false;
+        normalized.push(c);
+    }
+    normalized
 }
 
 /// ダブルクォートを意識した簡易argv分割。
@@ -1627,6 +1652,8 @@ mod tests {
         assert_eq!(clean_exec("code --new-window %F"), "code --new-window");
         assert_eq!(clean_exec("100%% sure"), "100% sure");
         assert_eq!(clean_exec("prog %i --icon %c"), "prog --icon");
+        // クォート内の連続空白は保持する (フィールドコード除去で潰さない)
+        assert_eq!(clean_exec("prog \"--msg=a  b\" %u"), "prog \"--msg=a  b\"");
     }
 
     #[test]

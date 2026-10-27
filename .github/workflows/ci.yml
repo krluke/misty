@@ -18,6 +18,15 @@ jobs:
       - name: clippy
         run: nix develop --command cargo clippy --all-targets --locked -- -D warnings
 
+      - name: clippy (drm feature)
+        # DRM/GBM/libinput/sessionバックエンドが腐らないようlintする。
+        # 実機が無いため実行はしない (コンパイルとlintのみ)。
+        run: nix develop --command cargo clippy --all-targets --locked --features drm -- -D warnings
+
+      - name: build (drm feature)
+        # libgbm等のリンクまで確認する (clippyはリンクしない)。
+        run: nix develop --command cargo build --locked --features drm
+
       - name: cargo test
         run: nix develop --command cargo test --locked
 

@@ -166,13 +166,29 @@ pub(crate) fn save(state: &NexusState) {
         }
     };
     if let Some(parent) = path.parent() {
-        if let Err(e) = std::fs::create_dir_all(parent) {
+        // 新規作成時は0700で作る (タイトル/cmdlineを含むため他ユーザに読ませない)。
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = std::fs::DirBuilder::new();
+        if let Err(e) = builder.recursive(true).mode(0o700).create(parent) {
             tracing::warn!("session: mkdir {} failed: {e}", parent.display());
             return;
         }
     }
     let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    if let Err(e) = std::fs::write(&tmp, data) {
+    // 0600で書き、既存ファイルのパーミッションも揃える。
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let write_result = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| {
+            use std::io::Write;
+            f.write_all(data.as_bytes())?;
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))
+        });
+    if let Err(e) = write_result {
         tracing::warn!("session: write {} failed: {e}", tmp.display());
         return;
     }

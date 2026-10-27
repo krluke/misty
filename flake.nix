@@ -34,7 +34,8 @@
             fontconfig # cosmic-textのシステムフォント検出用
             libGL
             libglvnd       # EGL/GLヘッダ (use_system_lib用)
-            mesa          # libEGL / libGLESv2 / GBM
+            mesa          # libEGL / libGLESv2
+            libgbm        # libgbm (DRM/GBMバックエンドのリンク用)
             libdrm
             seatd
             systemd       # libudev
@@ -70,6 +71,7 @@
               pkgs.libxkbcommon
               pkgs.libGL
               pkgs.mesa
+              pkgs.libgbm
               pkgs.libdrm
               pkgs.systemd
               pkgs.seatd

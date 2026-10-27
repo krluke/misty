@@ -772,11 +772,16 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 も適用前に同じ規則で検証し、不正な入力は `400 {ok:false,errors[]}` を返す。`/api/close` は
 `id` 省略時のみアクティブ窓を閉じ、不正な `id` は400。
 
-127.0.0.1のみ。GETはトークン不要、状態変更系POSTはトークン必須
-(`X-Nexus-Token` / `Authorization: Bearer`。`?token=` は不可。
-unix socketはファイル権限で認証)。`NEXUS_BRIDGE_INSECURE=1` は開発専用の
-認証無効化。ヘッダは各行8KiB・合計64KiB、本文は1MiBまで (超過413)。
-SSEは同時16接続まで (超過503)。
+127.0.0.1のみ。`/api/*` と `/events` は読み取りも含めてトークン必須
+(`X-Nexus-Token` / `Authorization: Bearer`。`?token=` は不可)。
+読み取り系GETと `/events` はCookie (`nexus_token`) も使える (EventSource用)。
+`/ui/<path>` の静的配信はトークン不要。unix socketは親ディレクトリが本人専用
+(0700相当) ならファイル権限で認証しトークン省略可。トークンは起動時に
+`$XDG_RUNTIME_DIR/nexus-bridge-token` (0600) に書かれ、ブラウザにはURLフラグメント
+`#token=...` で渡す。`NEXUS_BRIDGE_INSECURE=1` は開発専用の認証無効化。
+ヘッダは各行8KiB・合計64KiB、本文は1MiBまで (超過413)。
+SSEは同時16接続まで (超過503)。乱数源異常でトークンを生成できない場合は
+TCPを起動しない (fail closed)。
 
 `/api/eval` はデバッグビルドでは既定で有効、リリースビルドでは
 `NEXUS_ALLOW_EVAL=1` のときのみ有効。`Nexus.*` と同じ権限で動くため、

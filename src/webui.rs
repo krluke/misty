@@ -29,6 +29,10 @@ use tiny_skia::{
     Transform as SkTransform,
 };
 
+/// 再帰走査の最大深さ。深いネストでスタックオーバーフローさせないための上限。
+/// 通常のUIでは十分大きく、悪意ある/壊れたHTMLはここで打ち切る。
+const MAX_DOM_DEPTH: usize = 256;
+
 // ---------------------------------------------------------------------------
 // DOM (html5ever TreeSinkの最小実装)
 // ---------------------------------------------------------------------------
@@ -224,6 +228,18 @@ fn insert_before_recursive(
     sibling: &DomHandle,
     new_node: NodeOrText<DomHandle>,
 ) -> bool {
+    insert_before_recursive_at(parent, sibling, new_node, 0)
+}
+
+fn insert_before_recursive_at(
+    parent: &DomHandle,
+    sibling: &DomHandle,
+    new_node: NodeOrText<DomHandle>,
+    depth: usize,
+) -> bool {
+    if depth > MAX_DOM_DEPTH {
+        return false;
+    }
     let pos = {
         let borrowed = parent.0.borrow();
         borrowed
@@ -244,7 +260,7 @@ fn insert_before_recursive(
     }
     let children = parent.0.borrow().children.clone();
     for child in children {
-        if insert_before_recursive(&child, sibling, clone_node_or_text(&new_node)) {
+        if insert_before_recursive_at(&child, sibling, clone_node_or_text(&new_node), depth + 1) {
             return true;
         }
     }
@@ -259,13 +275,20 @@ fn clone_node_or_text(node: &NodeOrText<DomHandle>) -> NodeOrText<DomHandle> {
 }
 
 fn remove_child_recursive(parent: &DomHandle, target: &DomHandle) {
+    remove_child_recursive_at(parent, target, 0);
+}
+
+fn remove_child_recursive_at(parent: &DomHandle, target: &DomHandle, depth: usize) {
+    if depth > MAX_DOM_DEPTH {
+        return;
+    }
     {
         let mut borrowed = parent.0.borrow_mut();
         borrowed.children.retain(|c| !Rc::ptr_eq(&c.0, &target.0));
     }
     let children = parent.0.borrow().children.clone();
     for child in children {
-        remove_child_recursive(&child, target);
+        remove_child_recursive_at(&child, target, depth + 1);
     }
 }
 
@@ -623,7 +646,7 @@ impl WebUi {
         let mut taffy: TaffyTree<TextMeasure> = TaffyTree::new();
         let mut paints: HashMap<NodeId, PaintBox> = HashMap::new();
         let inherited = CssStyle::default();
-        let taffy_root = self.build_node(&mut taffy, &mut paints, &root, &inherited)?;
+        let taffy_root = self.build_node(&mut taffy, &mut paints, &root, &inherited, 0)?;
 
         let space = Size {
             width: AvailableSpace::Definite(viewport_w as f32),
@@ -669,7 +692,7 @@ impl WebUi {
 
         let mut pixmap = tiny_skia::Pixmap::new(viewport_w, viewport_h)
             .ok_or_else(|| anyhow::anyhow!("pixmap alloc failed"))?;
-        self.paint_node(&mut taffy, &paints, taffy_root, &mut pixmap, 0.0, 0.0)?;
+        self.paint_node(&mut taffy, &paints, taffy_root, &mut pixmap, 0.0, 0.0, 0)?;
         Ok(pixmap)
     }
 
@@ -679,7 +702,12 @@ impl WebUi {
         paints: &mut HashMap<NodeId, PaintBox>,
         handle: &DomHandle,
         inherited: &CssStyle,
+        depth: usize,
     ) -> anyhow::Result<NodeId> {
+        // 深すぎるネストはスタックオーバーフローを招くため拒否する。
+        if depth > MAX_DOM_DEPTH {
+            anyhow::bail!("html nesting too deep (> {MAX_DOM_DEPTH})");
+        }
         // 先に種類判定だけ行い、borrowを終わらせる
         enum Kind {
             Doc(Vec<DomHandle>),
@@ -703,7 +731,7 @@ impl WebUi {
                     if is_blank_handle(child) {
                         continue;
                     }
-                    kids.push(self.build_node(taffy, paints, child, inherited)?);
+                    kids.push(self.build_node(taffy, paints, child, inherited, depth + 1)?);
                 }
                 // 文書ルートはviewportいっぱいの縦flex
                 let root_style = CssStyle {
@@ -782,7 +810,7 @@ impl WebUi {
                     if is_blank_handle(child) {
                         continue;
                     }
-                    kids.push(self.build_node(taffy, paints, child, &style)?);
+                    kids.push(self.build_node(taffy, paints, child, &style, depth + 1)?);
                 }
                 let id = taffy
                     .new_with_children(taffy_style(&style)?, &kids)
@@ -800,6 +828,7 @@ impl WebUi {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn paint_node(
         &mut self,
         taffy: &mut TaffyTree<TextMeasure>,
@@ -808,7 +837,11 @@ impl WebUi {
         pixmap: &mut tiny_skia::Pixmap,
         off_x: f32,
         off_y: f32,
+        depth: usize,
     ) -> anyhow::Result<()> {
+        if depth > MAX_DOM_DEPTH {
+            return Ok(());
+        }
         let layout = taffy
             .layout(node)
             .map_err(|e| anyhow::anyhow!("taffy layout missing: {e:?}"))?;
@@ -844,7 +877,7 @@ impl WebUi {
 
         let children: Vec<NodeId> = taffy.children(node).unwrap_or_default();
         for child in children {
-            self.paint_node(taffy, paints, child, pixmap, x, y)?;
+            self.paint_node(taffy, paints, child, pixmap, x, y, depth + 1)?;
         }
         Ok(())
     }

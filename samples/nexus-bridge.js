@@ -13,9 +13,42 @@
   const handlers = {};
   const cache = { windows: [], output: { w: 0, h: 0 }, outputs: [] };
 
+  // 認証トークンはURLフラグメント (#token=...) で渡す。フラグメントは
+  // サーバへ送信されないため、他ユーザのブラウザからは読めない。
+  // 一度読み込んだら sessionStorage に保持し、SSE用にCookieにも載せる。
+  const TOKEN = (() => {
+    const m = /(?:^|[#&])token=([^&]+)/.exec(location.hash || "");
+    const t = m ? decodeURIComponent(m[1]) : "";
+    if (t) {
+      try {
+        sessionStorage.setItem("nexus_token", t);
+      } catch {
+        /* プライベートモード等では無視 */
+      }
+      return t;
+    }
+    try {
+      return sessionStorage.getItem("nexus_token") || "";
+    } catch {
+      return "";
+    }
+  })();
+  if (TOKEN) {
+    // EventSource はヘッダを付けられないため Cookie を使う。
+    document.cookie = `nexus_token=${encodeURIComponent(TOKEN)}; path=/; SameSite=Strict`;
+  } else {
+    console.warn(
+      "[nexus-bridge] no token: append #token=... to the URL " +
+        "(or run with NEXUS_BRIDGE_INSECURE=1)",
+    );
+  }
+  function authHeaders() {
+    return TOKEN ? { "X-Nexus-Token": TOKEN } : {};
+  }
+
   async function refreshWindows() {
     try {
-      const r = await fetch(`${BASE}/api/windows`);
+      const r = await fetch(`${BASE}/api/windows`, { headers: authHeaders() });
       if (r.ok) cache.windows = await r.json();
     } catch (err) {
       /* 起動直後などは失敗しうる。次回に持ち越し */
@@ -24,13 +57,13 @@
 
   async function refreshOutput() {
     try {
-      const r = await fetch(`${BASE}/api/output`);
+      const r = await fetch(`${BASE}/api/output`, { headers: authHeaders() });
       if (r.ok) cache.output = await r.json();
     } catch (err) {
       /* 同上 */
     }
     try {
-      const r = await fetch(`${BASE}/api/outputs`);
+      const r = await fetch(`${BASE}/api/outputs`, { headers: authHeaders() });
       if (r.ok) cache.outputs = await r.json();
     } catch (err) {
       /* 同上 */
@@ -82,7 +115,7 @@
     try {
       const r = await fetch(`${BASE}${path}`, {
         method: "POST",
-        headers: { "Content-Type": "text/plain" },
+        headers: { "Content-Type": "text/plain", ...authHeaders() },
         body: JSON.stringify(body),
       });
       return r.ok;
@@ -93,7 +126,7 @@
 
   async function getJson(path, fallback) {
     try {
-      const r = await fetch(`${BASE}${path}`);
+      const r = await fetch(`${BASE}${path}`, { headers: authHeaders() });
       if (r.ok) return await r.json();
     } catch {
       /* 無視してfallback */

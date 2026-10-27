@@ -23,15 +23,19 @@
 //!
 //! ## セキュリティ (P0)
 //! - **unix socket** (`$XDG_RUNTIME_DIR/nexus-bridge.sock`, 0600) を既定で開く。
-//!   同一ユーザのみ接続可 (ファイル権限で認証)。
-//! - **TCP** (`127.0.0.1:3939`) も開くが、**状態変更系APIはトークン必須**。
+//!   親ディレクトリが本人専用 (0700相当) なら同一ユーザ接続をトークン省略で信頼する。
+//!   共有ディレクトリを指定した場合はトークン必須になる。
+//! - **TCP** (`127.0.0.1:3939`) も開くが、**`/api/*` と `/events` はトークン必須**
+//!   (読み取りも含む。他ユーザがloopbackから窓情報を読むのを防ぐ)。
 //!   トークンは `NEXUS_BRIDGE_TOKEN` か、無ければ起動時に自動生成し
-//!   `$XDG_RUNTIME_DIR/nexus-bridge-token` (0600) とログに出す。
-//!   参照系 (GET /ui /events) はトークン不要 (同一オリジンのUIが使う)。
+//!   `$XDG_RUNTIME_DIR/nexus-bridge-token` (0600) へ書く。
+//!   読み取り系GETはCookie (`nexus_token`) も許容する (SSEのEventSource用)。
+//!   `/ui/<path>` の静的配信はトークン不要。
+//! - トークンを生成できない場合 (乱数源異常) はTCPを起動しない (fail closed)。
 //! - `NEXUS_BRIDGE_INSECURE=1` で従来通りトークン不要 (開発専用)。
 //! - Originは**完全一致** (scheme://loopback[:port]) のみ許可し、外部サイトからの
 //!   CSRF/DNSリバインドを拒否する。
-//! - 状態変更系はレート制限し、監査ログ (AUDIT) を残す。
+//! - 状態変更系は認証後にレート制限し、監査ログ (AUDIT) を残す。
 //!
 //! 依存なし (stdのみ)。compositorとはstaticブリッジ経由で疎通するため
 //! NexusStateを一切触らない。
@@ -90,11 +94,45 @@ impl BridgeIo for UnixStream {
     }
 }
 
+/// 認証モード。`Insecure` は NEXUS_BRIDGE_INSECURE=1 の明示的な開発用。
+/// `Unavailable` はトークンを生成できなかった状態 (TCP/unixを起動しない)。
+enum AuthMode {
+    Insecure,
+    Required(String),
+    Unavailable,
+}
+
 /// 全接続で共有するブリッジ設定。
 struct BridgeCtx {
-    /// None なら認証無効 (INSECURE)。Some なら状態変更系に必須。
-    token: Option<String>,
+    auth: AuthMode,
+    /// unix socket の親ディレクトリが本人専用 (0700相当) ならunix接続を信頼する。
+    unix_trusted: bool,
     rate: Mutex<RateLimit>,
+}
+
+impl BridgeCtx {
+    /// 提示トークンが有効か。`via_unix` かつ信頼できるディレクトリなら省略可。
+    fn authorized(&self, req: &Request, via_unix: bool) -> bool {
+        // 本人専用ディレクトリのunix socketはファイル権限で認証済みとみなす。
+        if via_unix && self.unix_trusted {
+            return true;
+        }
+        match &self.auth {
+            AuthMode::Insecure => true,
+            AuthMode::Unavailable => false,
+            AuthMode::Required(token) => {
+                // 読み取り系GETのみCookieも許容する (SSEはEventSourceがヘッダを付けられない)。
+                let presented = req.presented_token().or_else(|| {
+                    if req.method == "GET" {
+                        req.cookie_token()
+                    } else {
+                        None
+                    }
+                });
+                presented.map(|p| token_eq(p, token)).unwrap_or(false)
+            }
+        }
+    }
 }
 
 /// 状態変更系APIの簡易レート制限 (1秒あたり30回)。
@@ -122,44 +160,66 @@ impl RateLimit {
 }
 
 pub fn start() {
-    let token = resolve_token();
+    let auth = resolve_token();
+    let maybe_unix = unix_socket_path();
+    let unix_trusted = maybe_unix
+        .as_deref()
+        .map(unix_path_trusted)
+        .unwrap_or(false);
+    if maybe_unix.is_some() && !unix_trusted {
+        tracing::warn!(
+            "bridge unix socket directory is not private; token required for unix connections"
+        );
+    }
+    let tcp_allowed = !matches!(auth, AuthMode::Unavailable);
     let ctx = Arc::new(BridgeCtx {
-        token,
+        auth,
+        unix_trusted,
         rate: Mutex::new(RateLimit::new()),
     });
 
-    // unix socket (同一ユーザのみ。ファイル権限で認証)
-    if let Some(path) = unix_socket_path() {
-        match bind_unix_listener(&path) {
-            Ok(listener) => {
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-                }
-                tracing::info!("bridge listening on unix:{}", path.display());
-                let ctx = ctx.clone();
-                std::thread::spawn(move || {
-                    let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-                    for stream in listener.incoming().filter_map(|s| s.ok()) {
-                        if active.load(std::sync::atomic::Ordering::SeqCst) >= 64 {
-                            drop(stream);
-                            continue;
-                        }
-                        active.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        let active = active.clone();
-                        let ctx = ctx.clone();
-                        std::thread::spawn(move || {
-                            handle_stream(stream, ctx, true);
-                            active.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-                        });
+    // unix socket (本人専用ディレクトリならファイル権限で認証)
+    if let Some(path) = maybe_unix {
+        // トークンが無く、unixも信頼できないなら認証不能なので起動しない。
+        if !tcp_allowed && !unix_trusted {
+            tracing::error!("bridge unix disabled: no auth token and directory is not private");
+        } else {
+            match bind_unix_listener(&path) {
+                Ok(listener) => {
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ =
+                            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
                     }
-                });
+                    tracing::info!("bridge listening on unix:{}", path.display());
+                    let ctx = ctx.clone();
+                    std::thread::spawn(move || {
+                        let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                        for stream in listener.incoming().filter_map(|s| s.ok()) {
+                            if active.load(std::sync::atomic::Ordering::SeqCst) >= 64 {
+                                drop(stream);
+                                continue;
+                            }
+                            active.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            let active = active.clone();
+                            let ctx = ctx.clone();
+                            std::thread::spawn(move || {
+                                handle_stream(stream, ctx, true);
+                                active.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                            });
+                        }
+                    });
+                }
+                Err(e) => tracing::warn!("bridge unix socket disabled: {e}"),
             }
-            Err(e) => tracing::warn!("bridge unix socket disabled: {e}"),
         }
     }
 
-    // TCP (loopbackのみ)
+    // TCP (loopbackのみ)。トークン生成不能時は起動しない (fail closed)。
+    if !tcp_allowed {
+        tracing::error!("bridge TCP disabled: failed to generate an auth token");
+        return;
+    }
     let port: u16 = std::env::var("NEXUS_BRIDGE_PORT")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -190,6 +250,20 @@ pub fn start() {
             });
         }
     });
+}
+
+/// unix socketの親ディレクトリが本人専用か (所有者一致 かつ group/other権限なし)。
+/// これを満たすディレクトリ (通常 XDG_RUNTIME_DIR=0700) ではunix接続を信頼する。
+fn unix_path_trusted(path: &std::path::Path) -> bool {
+    let Some(dir) = path.parent() else {
+        return false;
+    };
+    let Ok(meta) = std::fs::metadata(dir) else {
+        return false;
+    };
+    use std::os::unix::fs::MetadataExt;
+    let euid = unsafe { libc::geteuid() };
+    meta.is_dir() && meta.uid() == euid && meta.mode() & 0o077 == 0
 }
 
 fn unix_socket_path() -> Option<std::path::PathBuf> {
@@ -234,24 +308,28 @@ fn bind_unix_listener(path: &std::path::Path) -> std::io::Result<UnixListener> {
 }
 
 /// トークンを解決する。優先順:
-/// 1. `NEXUS_BRIDGE_INSECURE=1` → None (認証無効・開発用)
+/// 1. `NEXUS_BRIDGE_INSECURE=1` → Insecure (認証無効・開発用)
 /// 2. `NEXUS_BRIDGE_TOKEN` → その値
-/// 3. 自動生成した乱数トークン (ファイル+ログへ)
-fn resolve_token() -> Option<String> {
+/// 3. 自動生成した乱数トークン (ファイルへ書く)
+/// 4. 乱数源が使えなければ Unavailable (TCPを起動しない)
+fn resolve_token() -> AuthMode {
     if std::env::var("NEXUS_BRIDGE_INSECURE")
         .map(|v| v == "1")
         .unwrap_or(false)
     {
         tracing::warn!("bridge token auth DISABLED (NEXUS_BRIDGE_INSECURE=1)");
-        return None;
+        return AuthMode::Insecure;
     }
     if let Ok(t) = std::env::var("NEXUS_BRIDGE_TOKEN") {
         if !t.is_empty() {
             tracing::info!("bridge token auth enabled (NEXUS_BRIDGE_TOKEN)");
-            return Some(t);
+            return AuthMode::Required(t);
         }
     }
-    let token = random_token();
+    let Some(token) = random_token() else {
+        tracing::error!("bridge: cannot generate a secure token (no entropy source)");
+        return AuthMode::Unavailable;
+    };
     if let Some(dir) = std::env::var("XDG_RUNTIME_DIR")
         .ok()
         .filter(|d| !d.is_empty())
@@ -277,22 +355,38 @@ fn resolve_token() -> Option<String> {
     } else {
         tracing::info!("bridge token auth enabled (generated, no runtime dir)");
     }
-    Some(token)
+    AuthMode::Required(token)
 }
 
-/// /dev/urandom から16バイトのhexトークンを作る (依存なし)。
-fn random_token() -> String {
-    let mut buf = [0u8; 16];
+fn hex_encode(buf: &[u8]) -> String {
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 32バイトのhexトークンを作る。`/dev/urandom` が使えなければ
+/// `getrandom(2)` を試し、どちらも失敗したら None (呼び出し側でfail closed)。
+fn random_token() -> Option<String> {
+    let mut buf = [0u8; 32];
     if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
         if f.read_exact(&mut buf).is_ok() {
-            return buf.iter().map(|b| format!("{b:02x}")).collect();
+            return Some(hex_encode(&buf));
         }
     }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!("{:x}{nanos:x}", std::process::id())
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        // SAFETY: 有効な可変スライスへのポインタと残り長を渡す。
+        let n = unsafe {
+            libc::getrandom(
+                buf[filled..].as_mut_ptr() as *mut libc::c_void,
+                buf.len() - filled,
+                0,
+            )
+        };
+        if n <= 0 {
+            return None;
+        }
+        filled += n as usize;
+    }
+    Some(hex_encode(&buf))
 }
 
 struct Request {
@@ -314,6 +408,16 @@ impl Request {
             return Some(v.trim());
         }
         None
+    }
+
+    /// Cookie `nexus_token=...` からトークンを取る。EventSourceはヘッダを
+    /// 付けられないためSSE用に必要。トークンはhexなのでデコード不要。
+    fn cookie_token(&self) -> Option<&str> {
+        let cookies = self.headers.get("cookie")?;
+        cookies.split(';').find_map(|part| {
+            let (k, v) = part.split_once('=')?;
+            (k.trim() == "nexus_token").then(|| v.trim())
+        })
     }
 }
 
@@ -452,9 +556,19 @@ fn cors_origin_value(req: &Request) -> Option<String> {
     }
 }
 
-/// 状態変更系 (POST) か。参照系はトークン不要で通す。
+/// 状態変更系 (POST) か。
 fn is_mutation(method: &str, path: &str) -> bool {
     method == "POST" && path.starts_with("/api/")
+}
+
+/// トークン認証が必要なパスか。`/api/*` と `/events` は読み取りも含めて認証する
+/// (loopbackは他ユーザからも到達できるため、窓情報の漏えいを防ぐ)。
+/// `/ui/*` の静的配信は認証不要。OPTIONS (preflight) も通す。
+fn needs_auth(method: &str, path: &str) -> bool {
+    if method == "OPTIONS" {
+        return false;
+    }
+    path.starts_with("/api/") || path == "/events"
 }
 
 fn respond_with_cors<W: Write>(
@@ -699,9 +813,20 @@ fn handle_stream<S: BridgeIo>(mut stream: S, ctx: Arc<BridgeCtx>, via_unix: bool
         return;
     }
 
+    // 認証を先に行う (未認証トラフィックにレート制限枠を消費させない)。
+    if needs_auth(&req.method, &req.path) && !ctx.authorized(&req, via_unix) {
+        tracing::warn!(
+            "bridge forbidden (auth): {} {} from {peer}",
+            req.method,
+            req.path
+        );
+        forbidden(&mut stream, cors.as_deref());
+        return;
+    }
+
     let mutation = is_mutation(&req.method, &req.path);
     if mutation {
-        // レート制限
+        // レート制限 (認証通過後のみ)
         let allowed = ctx.rate.lock().map(|mut r| r.allow()).unwrap_or(false);
         if !allowed {
             tracing::warn!(
@@ -711,24 +836,6 @@ fn handle_stream<S: BridgeIo>(mut stream: S, ctx: Arc<BridgeCtx>, via_unix: bool
             );
             too_many(&mut stream, cors.as_deref());
             return;
-        }
-        // 状態変更系はトークン必須 (unix socket はファイル権限で認証済み)
-        if !via_unix {
-            if let Some(t) = &ctx.token {
-                let ok = req
-                    .presented_token()
-                    .map(|p| token_eq(p, t))
-                    .unwrap_or(false);
-                if !ok {
-                    tracing::warn!(
-                        "bridge forbidden (bad token): {} {} from {peer}",
-                        req.method,
-                        req.path
-                    );
-                    forbidden(&mut stream, cors.as_deref());
-                    return;
-                }
-            }
         }
         // 監査ログ
         tracing::info!(
@@ -1022,7 +1129,11 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_mutation, origin_is_local, percent_decode, token_eq, Request};
+    use super::{
+        is_mutation, needs_auth, origin_is_local, percent_decode, token_eq, AuthMode, BridgeCtx,
+        RateLimit, Request,
+    };
+    use std::sync::Mutex;
 
     fn req_with_origin(origin: Option<&str>) -> Request {
         let mut headers = std::collections::HashMap::new();
@@ -1129,5 +1240,52 @@ mod tests {
         assert_eq!(r.presented_token(), Some("xyz"));
         let r = req_with_origin(None);
         assert_eq!(r.presented_token(), None);
+    }
+
+    #[test]
+    fn needs_auth_covers_reads() {
+        assert!(needs_auth("GET", "/api/windows"));
+        assert!(needs_auth("GET", "/events"));
+        assert!(needs_auth("POST", "/api/spawn"));
+        // 静的配信とpreflightはトークン不要
+        assert!(!needs_auth("GET", "/ui/taskbar/taskbar.html"));
+        assert!(!needs_auth("OPTIONS", "/api/spawn"));
+    }
+
+    #[test]
+    fn cookie_token_parsing() {
+        let mut r = req_with_origin(None);
+        r.headers
+            .insert("cookie".into(), "other=1; nexus_token=abc123; x=y".into());
+        assert_eq!(r.cookie_token(), Some("abc123"));
+        let r = req_with_origin(None);
+        assert_eq!(r.cookie_token(), None);
+    }
+
+    fn ctx(auth: AuthMode, unix_trusted: bool) -> BridgeCtx {
+        BridgeCtx {
+            auth,
+            unix_trusted,
+            rate: Mutex::new(RateLimit::new()),
+        }
+    }
+
+    #[test]
+    fn authorization_rules() {
+        let required = || AuthMode::Required("secret".into());
+        let mut r = req_with_origin(None);
+        // TCP: トークン無しは拒否、正しいトークンは許可
+        assert!(!ctx(required(), true).authorized(&r, false));
+        r.headers.insert("x-nexus-token".into(), "secret".into());
+        assert!(ctx(required(), true).authorized(&r, false));
+        // unix: 信頼できるディレクトリならトークン不要
+        assert!(ctx(required(), true).authorized(&r, true));
+        let no_token = req_with_origin(None);
+        assert!(ctx(required(), true).authorized(&no_token, true));
+        // unixでも共有ディレクトリならトークン必須
+        assert!(!ctx(required(), false).authorized(&no_token, true));
+        // INSECUREは常に許可、Unavailableはトークン経路を拒否
+        assert!(ctx(AuthMode::Insecure, false).authorized(&no_token, false));
+        assert!(!ctx(AuthMode::Unavailable, false).authorized(&r, false));
     }
 }

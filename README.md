@@ -39,8 +39,8 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | `NEXUS_NO_FULLSCREEN` | `1` で起動時フルスクリーン要求を無効化 |
 | `NEXUS_NO_XWAYLAND` | `1` でXWayland起動を無効化 (既定は `Xwayland` がPATHにあれば有効) |
 | `NEXUS_SCALE` | 出力のフラクショナルスケール (既定 `1.0`、0.5〜4.0)。入力座標も自動変換 |
-| `NEXUS_REFRESH` | 出力リフレッシュレートHz (既定 `60`)。フレームペーシングの基準 |
-| `NEXUS_BACKEND` | `drm` で実機DRMバックエンドを要求 (既定 `winit`。`--features drm` 時のみ。現状は足場) |
+| `NEXUS_REFRESH` | winit: 出力リフレッシュレートHz (既定 `60`)。DRM: 優先するモードのHz (無ければ実モード) |
+| `NEXUS_BACKEND` | `drm` で実機DRMバックエンドを要求 (既定 `winit`。`--features drm` 時のみ。単一出力) |
 | `NEXUS_TILES_ONLY` | Atlas: `1` でタイル追加を空タイルのみにする (タイリング確認用) |
 | `NEXUS_TILE_TERM` | Atlas: タイルに載せる端末コマンド (既定 `foot`) |
 | `NEXUS_SUPER` | Atlas: `1` でキーバインドを Ctrl+Alt から Super(logo) に切替 (実機用) |
@@ -203,27 +203,67 @@ Ctrl+Alt+Shift+Enter)。詳細設計は
 ## HTTPブリッジ
 
 compositorは `http://127.0.0.1:3939/` でローカルHTTPブリッジを出す。
-ブラウザをNexusのクライアントとしてキオスク起動できる:
+**`/api/*` と `/events` は読み取りも含めてトークン必須** (loopbackは他ユーザからも
+到達できるため)。トークンは起動時に生成され
+`$XDG_RUNTIME_DIR/nexus-bridge-token` (0600) に書かれる。ブラウザをキオスク起動
+するときはURLフラグメントで渡す (フラグメントはサーバへ送信されない):
 
 ```bash
+TOKEN=$(cat "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/nexus-bridge-token")
 env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
   --kiosk --no-remote --profile /tmp/nexus-ui \
-  http://127.0.0.1:3939/ui/taskbar/taskbar.html
+  "http://127.0.0.1:3939/ui/taskbar/taskbar.html#token=$TOKEN"
 ```
 
 - `GET`: `/api/windows /api/output /api/outputs /api/version /api/capabilities
   /api/apps /api/theme /api/stats/cpu /api/stats/memory /api/stats/frame
   /api/state /api/config /api/errors /api/debug /api/ime /api/layers
   /api/marks /events(SSE) /ui/<path>`
-- `POST` (既定トークン必須): `/api/spawn /api/focus /api/close /api/relayout
+- `POST`: `/api/spawn /api/focus /api/close /api/relayout
   /api/launch /api/keybinds /api/overlay /api/configure /api/marks /api/input
   /api/hit-test /api/emit /api/eval /api/config/validate /api/errors/clear
   /api/window/flags /api/window/rules /api/workspace`
 - 127.0.0.1のみバインド。外部Originは403。CORSはローカルOriginのみエコー。
-  同時64接続＋レート制限。トークンはヘッダ (`X-Nexus-Token` /
-  `Authorization: Bearer`) のみ (`?token=` は不可)。ヘッダ各行8KiB・合計64KiB、
+  同時64接続＋レート制限 (認証通過後のみ課金)。トークンはヘッダ
+  (`X-Nexus-Token` / `Authorization: Bearer`) で渡す (`?token=` は不可)。
+  読み取り系GETと`/events`はCookie (`nexus_token`) も許容 (EventSource用)。
+  `/ui/<path>` の静的配信はトークン不要。ヘッダ各行8KiB・合計64KiB、
   本文1MiB (超過は413)。SSEは同時16接続まで (超過は503)。
-  `$XDG_RUNTIME_DIR/nexus-bridge.sock` (unix, 0600) も提供
+  `$XDG_RUNTIME_DIR/nexus-bridge.sock` (unix, 0600) も提供。親ディレクトリが
+  本人専用 (0700相当) ならunix接続はトークン省略で信頼する。
+  `NEXUS_BRIDGE_INSECURE=1` でトークン不要 (開発専用)。トークンを生成できない
+  場合 (乱数源異常) はTCPを起動しない。
+
+## 実機DRMバックエンド (単一出力)
+
+`--features drm` で libseat + udev + GBM/GLES + libinput の実機バックエンドを
+ビルドできる。**TTYから起動すること** (Waylandセッション上で起動するとGPUの
+DRM masterを奪い合うため動かない)。既定ビルド (winit) には影響しない。
+
+```bash
+# ビルド
+nix develop --command cargo build --release --features drm
+
+# TTY (Ctrl+Alt+F3等) に切り替えてから
+NEXUS_BACKEND=drm ./target/release/nexus-compositor
+# 実機では Super 運用 + 高リフレッシュレートの例
+NEXUS_BACKEND=drm NEXUS_SUPER=1 NEXUS_REFRESH=120 ./target/release/nexus-compositor
+```
+
+前提:
+
+- libseat が使えること (seatd または systemd-logind)。seatd の例:
+  `sudo systemctl enable --now seatd`。ユーザーは `video` グループに所属。
+- 最初の接続済みコネクタ1つだけを駆動する (ホットプラグ・複数出力は未対応)。
+- XWayland を使う場合は TTY 側でも `Xwayland` が PATH にあること。
+
+現時点の制限:
+
+- 単一出力・単一GPU。出力の抜き差し (ホットプラグ) は未対応。
+- HWカーソルプレーンは使わず、カーソルはソフトウェア描画。
+- direct scanout / dmabuf feedback / explicit sync / screencopy は未対応。
+- VT切替は pause/activate のみ (セッション復帰時の出力再構成は最小限)。
+- CIではコンパイル/lintのみ検証し、実機描画は検証しない。
 
 ## 動作確認
 
@@ -334,7 +374,7 @@ swapが暗黙同期を提供)。
 | 11 | explicit-sync (linux-dmabuf feedback) | 高 | 未着手 |
 | 12 | `xwayland` | 高 (環境依存) | 完了 (X11窓統合＋クリップボード/Primary双方向ブリッジ) |
 | 13 | `main.rs` 分割 / `NexusState` サブステート化 | 高 | 完了 |
-| 14 | マルチ出力 / DRMバックエンド実機 | 高 (要crate) | 一部 (`--features drm` 足場と `NEXUS_BACKEND=drm`。描画ループ未実装・実機検証不可) |
+| 14 | マルチ出力 / DRMバックエンド実機 | 高 (要crate) | 一部 (`--features drm` で単一出力のDRM描画ループ。複数出力/ホットプラグ/HWカーソル/scanout未対応・実機検証はTTYで別途) |
 | 15 | 描画最適化 (シーン要素キャッシュ / 変化時のみ再構築) | 中 | 完了 |
 | 16 | ピクセル回帰テスト (CPU描画＋実フレームのgolden差分) | 中 | 完了 |
 | 17 | ウィンドウ管理 (フロート/最小化/常に前面/WS毎窓集合) | 中 | 完了 |
@@ -356,6 +396,8 @@ swapが暗黙同期を提供)。
 | `NEXUS_SOCKET` | `wayland-nexus-0` | コンポジタのWaylandソケット名 (e2eの並列実行用) |
 | `NEXUS_BRIDGE_PORT` | `3939` | HTTPブリッジのポート |
 | `NEXUS_BRIDGE_SOCK` | `$XDG_RUNTIME_DIR/nexus-bridge.sock` | HTTPブリッジのunix socket |
+| `NEXUS_BRIDGE_TOKEN` | 自動生成 | ブリッジ認証トークン (未指定なら自動生成) |
+| `NEXUS_BRIDGE_INSECURE` | 無効 | `1` でトークン認証を無効化 (開発専用) |
 | `NEXUS_CONFIG` | 自動探索 | 設定JSのパス |
 | `NEXUS_CONFIG_WATCH` | `1` | 設定ファイルの自動リロード (`0`で無効) |
 | `NEXUS_SESSION_RESTORE` | 無効 | `1` でセッション保存・復元を有効化 |
@@ -365,9 +407,10 @@ swapが暗黙同期を提供)。
 DRM/libinput/session バックエンドは `--features drm` で Smithay の
 `backend_drm`/`backend_gbm`/`backend_libinput`/`backend_udev`/
 `backend_session_libseat` を有効化できる (`Cargo.toml` の `[features] drm`)。
-`NEXUS_BACKEND=drm` で選択するが、現状は前提チェックのみの足場で描画ループは
-未実装。実DRM seat/出力が無い環境では実機検証できないため、#24/#25 は
-「実装は可能・検証は別途」の状態。
+`NEXUS_BACKEND=drm` で単一出力の描画ループを起動できる (libseat + udev +
+GBM/GLES + libinput)。複数出力・ホットプラグ・HWカーソル・direct scanout・
+screencopyは未対応。実DRM seat/出力が無いCIではコンパイル/lintのみ検証する
+ため、実機での最終確認はTTYで別途行う。
 
 ## 開発ロードマップ (自由度・開発體驗)
 
@@ -454,14 +497,34 @@ DRM/libinput/session バックエンドは `--features drm` で Smithay の
   デバウンス自動保存 (`src/session.rs`)、キーバインドの `when` 条件
   (`src/keybinds.rs`)、capabilities に `touch`/`multi-output`/`output-focus`/
   `keybind-conditions`/`session-restore` を追加。
+- 起動したクライアントがゾンビ化していた (`Child` を放置)。`Nexus.spawn` /
+  `apps.launch` / セッション復元の子を保持し、メインループで `try_wait` 回収
+  (`src/main.rs`)。
+- layer-shell が常に先頭出力を `arrange`/集計していた。面が載っている出力だけを
+  操作し、`count`/`/api/layers` は全出力を集計するよう修正 (`src/layer_shell.rs`)。
+- `.desktop` の `Exec` でクォート内の連続空白が潰れていた。フィールドコード除去後の
+  空白正規化をクォート対応にし、クォート内は保持 (`src/js.rs`)。
+- ブリッジの読み取り系GETがloopback TCPで無認証だった。`/api/*` と `/events` を
+  トークン必須にし、`/ui/*` のみ公開。unix socketは親ディレクトリが本人専用
+  (0700相当) のときだけ信頼し、レート制限は認証後に課金。乱数源異常時はTCPを
+  起動しない (fail closed)。Cookie (`nexus_token`) を読み取りGETとSSEに限り許容
+  (`src/bridge.rs`)。
+- セッション保存を0600 (ディレクトリ0700) で書き、他ユーザから読めないように
+  した (`src/session.rs`)。
+- 内蔵HTMLレンダラの再帰走査に深さ上限 (256) を設け、深いネストでのスタック
+  オーバーフローを防止 (`src/webui.rs`)。
+- `/api/ime`・`/api/layers` のスナップショットを毎ループ生成していた。
+  他スナップショットと同じく適用時+最大250ms間隔へ (`src/main.rs`)。
+- winit のリサイズ時モードが refresh=60Hz 固定だった。`NEXUS_REFRESH` の設定値を
+  反映 (`src/input.rs`)。
 
 **未対応の改善候補**
 
 - `render()` は毎フレーム全画面 damage で submit する (`src/render.rs`)。
   winit はスワップチェーンを保持しないため部分再描画はDRM移行後。
-- 疑似ジェスチャは `PointerHandle` へ流すが、実入力 (libinput) はDRMバックエンド待ち。
+- 疑似ジェスチャは `PointerHandle` へ流す。実入力は libinput (DRMバックエンド) で処理する。
 - 既知のバックエンドギャップ: dmabuf screencopy / Linux-dmabuf feedback・
-  explicit-sync / DRM実機描画ループ / GPUテキスト (ロードマップ参照)。
+  explicit-sync / 複数出力・ホットプラグ / GPUテキスト (ロードマップ参照)。
 
 ## 現時点では不要
 

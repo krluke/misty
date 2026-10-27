@@ -747,10 +747,14 @@ struct NexusState {
     /// 方眼グリッド設定 (`Nexus.configure({grid})`)
     grid_config: GridConfig,
     running: Arc<AtomicBool>,
+    /// 出力リフレッシュレート (Hz)。frame pacingとresize時のmode更新に使う。
+    refresh_hz: i32,
     #[allow(dead_code)]
     socket_name: OsString,
     /// 実行中XWaylandの情報 (DISPLAY/XAUTHORITY を子プロセスへ渡す)。
     xwayland: Option<xwayland::XWaylandInfo>,
+    /// 起動したクライアント。終了したものを毎ループ回収する (ゾンビ防止)。
+    children: Vec<std::process::Child>,
 }
 
 /// ルール/モーダル用の既定フロート矩形。現在サイズが分かれば尊重し、
@@ -1271,9 +1275,21 @@ impl NexusState {
             marks: Vec::new(),
             grid_config: GridConfig::default(),
             running: Arc::new(AtomicBool::new(true)),
+            refresh_hz: 60,
             socket_name: OsString::new(),
             xwayland: None,
+            children: Vec::new(),
         }
+    }
+
+    /// 終了した子プロセスを回収する (waitせずに放置するとゾンビになる)。
+    /// メインループから定期的に呼ぶ。Xwaylandはsmithay側が管理するため対象外。
+    pub(crate) fn reap_children(&mut self) {
+        self.children.retain_mut(|child| match child.try_wait() {
+            Ok(Some(_)) => false,
+            Ok(None) => true,
+            Err(_) => false,
+        });
     }
 }
 
@@ -2202,7 +2218,7 @@ fn current_jst_hhmm() -> String {
 /// WAYLAND_DISPLAYを差してクライアントを起動する (Super+T / Super+Enter用)。
 /// `Nexus.spawn` / `spawn:`キーバインド用。引数付き (`"foot -e sh"`) に対応するため
 /// シェルを経由せず`split_argv`で分割して起動する。
-fn spawn_client(state: &NexusState, cmd: &str) {
+fn spawn_client(state: &mut NexusState, cmd: &str) {
     let argv = crate::js::split_argv(cmd);
     if argv.is_empty() {
         tracing::warn!("spawn: empty command");
@@ -2212,7 +2228,7 @@ fn spawn_client(state: &NexusState, cmd: &str) {
 }
 
 /// argv指定で起動する (apps.launch用シェル不経由)。
-fn spawn_argv(state: &NexusState, argv: &[String]) {
+fn spawn_argv(state: &mut NexusState, argv: &[String]) {
     let Some((prog, args)) = argv.split_first() else {
         tracing::warn!("launch: empty argv");
         return;
@@ -2232,7 +2248,11 @@ fn spawn_argv(state: &NexusState, argv: &[String]) {
         }
     }
     match command.spawn() {
-        Ok(_) => tracing::info!("launched {prog}"),
+        Ok(child) => {
+            tracing::info!("launched {prog}");
+            // 終了時に回収する (放置するとゾンビになる)。
+            state.children.push(child);
+        }
         Err(e) => tracing::warn!("launch {prog} failed: {e}"),
     }
 }
@@ -2647,6 +2667,7 @@ fn main() -> anyhow::Result<()> {
 
     let mut state = NexusState::new(display_handle.clone(), event_loop.handle());
     state.socket_name = socket_name.clone();
+    state.refresh_hz = refresh_hz;
     state.space.map_output(&output, (0, 0));
 
     // GPUクライアント (alacritty等) のため、EGLをWayland displayにbindし、
@@ -2746,7 +2767,7 @@ fn main() -> anyhow::Result<()> {
             launches.len()
         );
         for argv in launches {
-            spawn_argv(&state, &argv);
+            spawn_argv(&mut state, &argv);
         }
         state.layout_dirty = true;
     }
@@ -2800,6 +2821,7 @@ fn main() -> anyhow::Result<()> {
         display.flush_clients()?;
         state.space.refresh();
         state.protocols.popups.cleanup();
+        state.reap_children();
 
         // ホットキーの自前repeat: 長押し中なら間隔ごとに再実行する (P0-4)
         let repeat_due = state.held_hotkey.as_ref().and_then(|h| {
@@ -2834,115 +2856,7 @@ fn main() -> anyhow::Result<()> {
 
         // Phase 2: JSブリッジの駆動 (JS→Rust要求の適用 + Rust→JSイベント配送)
         // ReloadConfigはpump内部で処理されるが、戻り値で適用有無を受け取る
-        let applied_this_iter = js.pump(|requests| {
-            for req in requests {
-                match req {
-                    js::JsRequest::Spawn(cmd) => spawn_client(&state, &cmd),
-                    js::JsRequest::Launch(id) => match js::resolve_app(&id) {
-                        Some(argv) => spawn_argv(&state, &argv),
-                        None => tracing::warn!("launch: unknown app id={id}"),
-                    },
-                    js::JsRequest::CloseActive => close_active(&mut state),
-                    js::JsRequest::Close(id) => close_window_by_id(&mut state, id),
-                    // Evalはpumpが直接処理する (ここには来ない)
-                    js::JsRequest::Eval(..) => {}
-                    js::JsRequest::Focus(id) => focus_window_by_id(&mut state, id),
-                    js::JsRequest::Blur => deactivate_all(&mut state),
-                    js::JsRequest::Configure(json) => apply_render_config(&mut state, &json),
-                    js::JsRequest::Keybinds(json) => {
-                        state.keybinds = parse_keybinds(&json);
-                        tracing::info!("keybinds registered: {}", state.keybinds.len());
-                    }
-                    js::JsRequest::InputPolicy(json) => apply_input_policy(&mut state, &json),
-                    js::JsRequest::InputCapture(json) => apply_input_capture(&mut state, &json),
-                    js::JsRequest::WindowRules(json) => match rules::parse_rules(&json) {
-                        Ok(rules) => {
-                            tracing::info!("window rules registered: {}", rules.len());
-                            state.window_rules = rules;
-                            state.apply_window_rules_to_all();
-                            state.layout_dirty = true;
-                            state.redraw_dirty = true;
-                        }
-                        Err(e) => tracing::warn!("window rules rejected: {e}"),
-                    },
-                    js::JsRequest::WindowFlags(json) => match state.wm.patch(&json) {
-                        Ok(id) => {
-                            tracing::info!("wm: flags updated id={id}");
-                            restore_wm_visible(&mut state);
-                            state.layout_dirty = true;
-                            state.redraw_dirty = true;
-                            state.session_dirty = true;
-                        }
-                        Err(e) => tracing::warn!("wm: invalid window flags: {e}"),
-                    },
-                    js::JsRequest::Workspace(index) => {
-                        state.wm.set_workspace(index);
-                        tracing::info!("wm: workspace -> {index}");
-                        restore_wm_visible(&mut state);
-                        state.layout_dirty = true;
-                        state.redraw_dirty = true;
-                        state.session_dirty = true;
-                    }
-                    js::JsRequest::SyntheticInput(json) => state.pending_inputs.push_back(json),
-                    js::JsRequest::ResetAppliedState => reset_applied_state(&mut state),
-                    js::JsRequest::Overlay(html) => {
-                        if html.is_empty() {
-                            state.overlay.custom = None;
-                            tracing::info!("overlay source: built-in default");
-                        } else {
-                            tracing::info!("overlay source: custom HTML ({} bytes)", html.len());
-                            state.overlay.custom = Some(html);
-                        }
-                        state.overlay.dirty = true;
-                        state.redraw_dirty = true;
-                    }
-                    js::JsRequest::ReloadConfig => {}
-                    js::JsRequest::RequestLayout => {
-                        state.layout_dirty = true;
-                    }
-                    js::JsRequest::Marks(json) => {
-                        let (new_marks, affine) = parse_marks_message(&json);
-                        // カメラ移動なら全Marksを同じ変換でまとめて補間する。
-                        // 品質Lowは補間せず即時。変換なし (構造編集・同一カメラ) も即時。
-                        let affine = if state.anim_config.marks == anim::MarkQuality::Low {
-                            None
-                        } else {
-                            affine
-                        };
-                        let targets: Vec<(String, anim::Rect)> = new_marks
-                            .iter()
-                            .filter_map(|m| {
-                                m.name.as_ref().map(|n| {
-                                    (
-                                        n.clone(),
-                                        anim::Rect {
-                                            x: m.x,
-                                            y: m.y,
-                                            w: m.w,
-                                            h: m.h,
-                                        },
-                                    )
-                                })
-                            })
-                            .collect();
-                        state.mark_anim.set(
-                            &targets,
-                            affine,
-                            &state.anim_config,
-                            std::time::Instant::now(),
-                        );
-                        state.marks = new_marks;
-                        update_hit_scene(&state);
-                        js::set_marks_snapshot(
-                            serde_json::to_string(&state.marks_debug())
-                                .unwrap_or_else(|_| "[]".into()),
-                        );
-                        tracing::info!("marks registered: {}", state.marks.len());
-                        state.redraw_dirty = true;
-                    }
-                }
-            }
-        });
+        let applied_this_iter = pump_js(&mut state, &mut js);
 
         // /api/input の疑似入力をJSフックへ流す (テスト・自動化用)
         while let Some(raw) = state.pending_inputs.pop_front() {
@@ -2968,12 +2882,11 @@ fn main() -> anyhow::Result<()> {
             let cfg_path = cfg_sig.as_ref().map(|(p, _)| p.display().to_string());
             js::set_state_status(state_status_json(&state, config_watch, cfg_path.clone()));
             js::set_config_status(config_snapshot_json(&state, cfg_path));
+            // IME状態を /api/ime 用に公開する (候補ウィンドウ/グラブ/フォーカス)
+            js::set_ime_status(ime::status_json(&state).to_string());
+            // layer-shell面を /api/layers 用に公開する
+            js::set_layers_status(layer_shell::status_json(&state));
         }
-
-        // IME状態を /api/ime 用に公開する (候補ウィンドウ/グラブ/フォーカス)
-        js::set_ime_status(ime::status_json(&state).to_string());
-        // layer-shell面を /api/layers 用に公開する
-        js::set_layers_status(layer_shell::status_json(&state));
 
         let Some(output) = active_output(&state) else {
             // 出力未確定: 次回dispatchで50ms待つ (sleepしない)
@@ -3093,6 +3006,119 @@ fn main() -> anyhow::Result<()> {
     session::save(&state);
     tracing::info!("Nexus Compositor 終了");
     Ok(())
+}
+
+/// JS→Rustの要求 (spawn/config/keybinds等) を1回分適用する。
+/// 戻り値は設定が適用されたか (appliedSeqを進める判定に使う)。
+fn pump_js(state: &mut NexusState, js: &mut js::NexusJs) -> bool {
+    js.pump(|requests| {
+        for req in requests {
+            match req {
+                js::JsRequest::Spawn(cmd) => spawn_client(state, &cmd),
+                js::JsRequest::Launch(id) => match js::resolve_app(&id) {
+                    Some(argv) => spawn_argv(state, &argv),
+                    None => tracing::warn!("launch: unknown app id={id}"),
+                },
+                js::JsRequest::CloseActive => close_active(state),
+                js::JsRequest::Close(id) => close_window_by_id(state, id),
+                // Evalはpumpが直接処理する (ここには来ない)
+                js::JsRequest::Eval(..) => {}
+                js::JsRequest::Focus(id) => focus_window_by_id(state, id),
+                js::JsRequest::Blur => deactivate_all(state),
+                js::JsRequest::Configure(json) => apply_render_config(state, &json),
+                js::JsRequest::Keybinds(json) => {
+                    state.keybinds = parse_keybinds(&json);
+                    tracing::info!("keybinds registered: {}", state.keybinds.len());
+                }
+                js::JsRequest::InputPolicy(json) => apply_input_policy(state, &json),
+                js::JsRequest::InputCapture(json) => apply_input_capture(state, &json),
+                js::JsRequest::WindowRules(json) => match rules::parse_rules(&json) {
+                    Ok(rules) => {
+                        tracing::info!("window rules registered: {}", rules.len());
+                        state.window_rules = rules;
+                        state.apply_window_rules_to_all();
+                        state.layout_dirty = true;
+                        state.redraw_dirty = true;
+                    }
+                    Err(e) => tracing::warn!("window rules rejected: {e}"),
+                },
+                js::JsRequest::WindowFlags(json) => match state.wm.patch(&json) {
+                    Ok(id) => {
+                        tracing::info!("wm: flags updated id={id}");
+                        restore_wm_visible(state);
+                        state.layout_dirty = true;
+                        state.redraw_dirty = true;
+                        state.session_dirty = true;
+                    }
+                    Err(e) => tracing::warn!("wm: invalid window flags: {e}"),
+                },
+                js::JsRequest::Workspace(index) => {
+                    state.wm.set_workspace(index);
+                    tracing::info!("wm: workspace -> {index}");
+                    restore_wm_visible(state);
+                    state.layout_dirty = true;
+                    state.redraw_dirty = true;
+                    state.session_dirty = true;
+                }
+                js::JsRequest::SyntheticInput(json) => state.pending_inputs.push_back(json),
+                js::JsRequest::ResetAppliedState => reset_applied_state(state),
+                js::JsRequest::Overlay(html) => {
+                    if html.is_empty() {
+                        state.overlay.custom = None;
+                        tracing::info!("overlay source: built-in default");
+                    } else {
+                        tracing::info!("overlay source: custom HTML ({} bytes)", html.len());
+                        state.overlay.custom = Some(html);
+                    }
+                    state.overlay.dirty = true;
+                    state.redraw_dirty = true;
+                }
+                js::JsRequest::ReloadConfig => {}
+                js::JsRequest::RequestLayout => {
+                    state.layout_dirty = true;
+                }
+                js::JsRequest::Marks(json) => {
+                    let (new_marks, affine) = parse_marks_message(&json);
+                    // カメラ移動なら全Marksを同じ変換でまとめて補間する。
+                    // 品質Lowは補間せず即時。変換なし (構造編集・同一カメラ) も即時。
+                    let affine = if state.anim_config.marks == anim::MarkQuality::Low {
+                        None
+                    } else {
+                        affine
+                    };
+                    let targets: Vec<(String, anim::Rect)> = new_marks
+                        .iter()
+                        .filter_map(|m| {
+                            m.name.as_ref().map(|n| {
+                                (
+                                    n.clone(),
+                                    anim::Rect {
+                                        x: m.x,
+                                        y: m.y,
+                                        w: m.w,
+                                        h: m.h,
+                                    },
+                                )
+                            })
+                        })
+                        .collect();
+                    state.mark_anim.set(
+                        &targets,
+                        affine,
+                        &state.anim_config,
+                        std::time::Instant::now(),
+                    );
+                    state.marks = new_marks;
+                    update_hit_scene(state);
+                    js::set_marks_snapshot(
+                        serde_json::to_string(&state.marks_debug()).unwrap_or_else(|_| "[]".into()),
+                    );
+                    tracing::info!("marks registered: {}", state.marks.len());
+                    state.redraw_dirty = true;
+                }
+            }
+        }
+    })
 }
 
 #[cfg(test)]

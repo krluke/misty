@@ -21,13 +21,17 @@ unset NEXUS_SESSION_RESTORE NEXUS_SESSION_FILE
 PASS=0
 FAIL=0
 
+# /api/* と /events は読み取りも含めてトークン必須。e2eの全curlへトークンを付与し、
+# 認証無しの挙動を検証する箇所だけ `command curl` を直接使う。
+curl() { command curl -H "X-Nexus-Token: $TOKEN" "$@"; }
+
 pass() { PASS=$((PASS + 1)); echo "PASS: $1"; }
 fail() { FAIL=$((FAIL + 1)); echo "FAIL: $1"; }
 # 認証付きPOST (状態変更系)
 post() { curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
     -H "X-Nexus-Token: $TOKEN" "$@"; }
 # 認証なしPOST (拒否されることを検証する用)
-post_anon() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST \
+post_anon() { command curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST \
     -H 'Content-Type: text/plain' "$@" 2>/dev/null; }
 need() {
     command -v "$1" >/dev/null 2>&1 || {
@@ -118,10 +122,17 @@ echo "== bridge auth =="
 # 状態変更系(POST /api/*)はトークン必須 (P0-2)
 code=$(post_anon -d '{}' "$BASE/api/close")
 if [ "$code" = "403" ]; then pass "mutation without token rejected (403)"; else fail "mutation without token rejected (got $code)"; fi
-# 読み取り系(GET)はトークン不要
-if curl -sf --max-time 2 "$BASE/api/version" >/dev/null 2>&1; then pass "read without token allowed"; else fail "read without token allowed"; fi
+# 読み取り系(GET /api/*)もトークン必須 (loopbackは他ユーザからも到達できるため)
+code=$(command curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$BASE/api/version" 2>/dev/null)
+if [ "$code" = "403" ]; then pass "read without token rejected (403)"; else fail "read without token rejected (got $code)"; fi
+# トークン付きGETは許可
+if curl -sf --max-time 2 "$BASE/api/version" >/dev/null 2>&1; then pass "read with token allowed"; else fail "read with token allowed"; fi
+# 読み取り系GETはCookie (nexus_token) も許容 (EventSource用)
+code=$(command curl -s -o /dev/null -w '%{http_code}' --max-time 2 \
+    -H "Cookie: nexus_token=$TOKEN" "$BASE/api/version" 2>/dev/null)
+if [ "$code" = "200" ]; then pass "read via cookie allowed"; else fail "read via cookie allowed (got $code)"; fi
 # トークンはヘッダのみ。クエリ (?token=) は受け付けない (ログ漏えい対策)
-code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST \
+code=$(command curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST \
     "$BASE/api/close?token=$TOKEN" 2>/dev/null)
 if [ "$code" = "403" ]; then pass "query token rejected (403)"; else fail "query token rejected (got $code)"; fi
 # unix socketは0600で作られる (既定のローカル経路)

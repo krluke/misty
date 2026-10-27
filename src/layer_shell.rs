@@ -80,7 +80,8 @@ impl WlrLayerShellHandler for NexusState {
         if !surface.alive() {
             return;
         }
-        if let Some(output) = self.space.outputs().next().cloned() {
+        // 面が載っている出力だけをarrangeする (マルチ出力で先頭出力を誤操作しない)。
+        if let Some(output) = output_for_surface(self, &surface) {
             layer_map_for_output(&output).arrange();
         }
         self.redraw_dirty = true;
@@ -105,20 +106,27 @@ pub fn usable_area(output: &Output) -> Rectangle<i32, Logical> {
     layer_map_for_output(output).non_exclusive_zone()
 }
 
+/// レイヤー面を載せている出力を返す。
+fn output_for_surface(state: &NexusState, surface: &WlSurface) -> Option<Output> {
+    state
+        .space
+        .outputs()
+        .find(|o| {
+            layer_map_for_output(o)
+                .layers()
+                .any(|l| l.wl_surface() == surface)
+        })
+        .cloned()
+}
+
 /// レイヤー面のコミット後に配置を更新する。`arrange` はサイズ変化時に
 /// configure を自動送信する (初期configure送信後)。
 pub fn on_commit(state: &mut NexusState, surface: &WlSurface) {
-    let Some(output) = state.space.outputs().next().cloned() else {
+    let Some(output) = output_for_surface(state, surface) else {
         return;
     };
-    let mut map = layer_map_for_output(&output);
-    if map.layers().next().is_none() {
-        return;
-    }
     state.redraw_dirty = true;
-    if map.layers().any(|l| l.wl_surface() == surface) {
-        map.arrange();
-    }
+    layer_map_for_output(&output).arrange();
 }
 
 /// 指定レイヤーの描画要素を出力座標で返す。
@@ -206,29 +214,29 @@ pub fn send_frames<T: Into<Duration>>(output: &Output, time: T) {
     }
 }
 
-/// 現在アクティブ出力に載っているレイヤー面の数。
+/// 現在の全出力に載っているレイヤー面の数。
 pub fn count(state: &NexusState) -> usize {
-    let Some(output) = state.space.outputs().next().cloned() else {
-        return 0;
-    };
-    let map = layer_map_for_output(&output);
-    map.layers().count()
+    state
+        .space
+        .outputs()
+        .map(|o| layer_map_for_output(o).layers().count())
+        .sum()
 }
 
-/// `/api/layers` 用のレイヤー面一覧。
+/// `/api/layers` 用のレイヤー面一覧 (全出力)。
 pub fn status_json(state: &NexusState) -> String {
-    let Some(output) = state.space.outputs().next().cloned() else {
-        return "[]".into();
-    };
-    let map = layer_map_for_output(&output);
-    let layers: Vec<_> = map
-        .layers()
-        .filter_map(|surface| {
-            let geo = map.layer_geometry(surface)?;
+    let mut layers = Vec::new();
+    for output in state.space.outputs() {
+        let map = layer_map_for_output(output);
+        for surface in map.layers() {
+            let Some(geo) = map.layer_geometry(surface) else {
+                continue;
+            };
             let cached = surface.cached_state();
             let anchor = cached.anchor;
             let margin = cached.margin;
-            Some(serde_json::json!({
+            layers.push(serde_json::json!({
+                "output": output.name(),
                 "namespace": surface.namespace(),
                 "layer": format!("{:?}", surface.layer()).to_lowercase(),
                 "x": geo.loc.x,
@@ -250,8 +258,8 @@ pub fn status_json(state: &NexusState) -> String {
                     "left": margin.left,
                 },
                 "keyboard": format!("{:?}", cached.keyboard_interactivity).to_lowercase(),
-            }))
-        })
-        .collect();
+            }));
+        }
+    }
     serde_json::to_string(&layers).unwrap_or_else(|_| "[]".into())
 }
