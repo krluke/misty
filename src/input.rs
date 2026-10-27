@@ -619,6 +619,9 @@ pub(crate) fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, 
                 };
                 output.change_current_state(Some(mode), None, None, None);
                 output.set_preferred(mode);
+                // LayerMapは出力サイズを生成時にキャッシュするため、リサイズ後に
+                // 再配置して排他ゾーン (usable area) を更新する。
+                crate::layer_shell::arrange_output(&output);
             }
             // 出力サイズが変わったので次回レイアウトし直す
             state.layout_dirty = true;

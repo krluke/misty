@@ -106,6 +106,11 @@ pub fn usable_area(output: &Output) -> Rectangle<i32, Logical> {
     layer_map_for_output(output).non_exclusive_zone()
 }
 
+/// 出力のモード/scale変更後にレイヤー面を再配置し、排他ゾーンを再計算する。
+pub fn arrange_output(output: &Output) {
+    layer_map_for_output(output).arrange();
+}
+
 /// レイヤー面を載せている出力を返す。
 fn output_for_surface(state: &NexusState, surface: &WlSurface) -> Option<Output> {
     state

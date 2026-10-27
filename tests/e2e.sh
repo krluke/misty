@@ -1742,6 +1742,18 @@ wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
 
 echo "== fractional scale =="
+# 親コンポジタの出力サイズを取得し、fullscreen後の物理サイズから期待する
+# 論理サイズを計算する (CIのwestonは1920x1080、ローカルは1920x1200等)。
+parent_dims=$(wayland-info 2>/dev/null | sed -n 's/^[[:space:]]*width: \([0-9]\+\) px, height: \([0-9]\+\) px.*/\1 \2/p' | head -n1)
+read -r parent_w parent_h <<< "$parent_dims"
+if [ -n "${parent_w:-}" ] && [ -n "${parent_h:-}" ]; then
+    expect_w=$((parent_w * 4 / 5))
+    expect_h=$((parent_h * 4 / 5))
+else
+    # wayland-infoが使えない環境向けのフォールバック (1920x1200)。
+    expect_w=1536
+    expect_h=960
+fi
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
 NEXUS_SCALE=1.25 "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
@@ -1752,17 +1764,32 @@ for _ in $(seq 1 60); do
     sleep 0.2
 done
 if [ "$booted" = "1" ]; then pass "scale: boot (1.25)"; else fail "scale: boot (1.25)"; fi
-outs=$(curl -sf --max-time 2 "$BASE/api/outputs" 2>/dev/null)
-if echo "$outs" | python3 -c 'import json,sys; d=json.load(sys.stdin); o=d[0] if d else {}; sys.exit(0 if abs(o.get("scale",0)-1.25)<1e-6 and o.get("w")==1536 and o.get("h")==960 else 1)' 2>/dev/null; then
-    pass "scale: outputs logical size (1536x960 @1.25)"
+# fullscreenのresizeイベントはbridge起動より後に届くことがあるため、
+# 期待サイズになるまで待つ (固定sleepだとCIで競合する)。
+outs=""
+for _ in $(seq 1 50); do
+    outs=$(curl -sf --max-time 2 "$BASE/api/outputs" 2>/dev/null)
+    if echo "$outs" | EXPECT_W="$expect_w" EXPECT_H="$expect_h" python3 -c 'import json,os,sys; d=json.load(sys.stdin); o=d[0] if d else {}; sys.exit(0 if abs(o.get("scale",0)-1.25)<1e-6 and o.get("w")==int(os.environ["EXPECT_W"]) and o.get("h")==int(os.environ["EXPECT_H"]) else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$outs" | EXPECT_W="$expect_w" EXPECT_H="$expect_h" python3 -c 'import json,os,sys; d=json.load(sys.stdin); o=d[0] if d else {}; sys.exit(0 if abs(o.get("scale",0)-1.25)<1e-6 and o.get("w")==int(os.environ["EXPECT_W"]) and o.get("h")==int(os.environ["EXPECT_H"]) else 1)' 2>/dev/null; then
+    pass "scale: outputs logical size (${expect_w}x${expect_h} @1.25)"
 else
-    fail "scale: outputs logical size ($outs)"
+    fail "scale: outputs logical size (expected ${expect_w}x${expect_h}; got $outs)"
 fi
 out=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null)
-if echo "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("w")==1536 and d.get("h")==960 else 1)' 2>/dev/null; then
+if echo "$out" | EXPECT_W="$expect_w" EXPECT_H="$expect_h" python3 -c 'import json,os,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("w")==int(os.environ["EXPECT_W"]) and d.get("h")==int(os.environ["EXPECT_H"]) else 1)' 2>/dev/null; then
     pass "scale: Nexus.output logical size"
 else
-    fail "scale: Nexus.output logical size ($out)"
+    fail "scale: Nexus.output logical size (expected ${expect_w}x${expect_h}; got $out)"
+fi
+# resize後にLayerMapの排他ゾーン (usable area) も出力全体へ追従すること。
+if echo "$outs" | python3 -c 'import json,sys; d=json.load(sys.stdin); o=d[0] if d else {}; sys.exit(0 if o.get("usableW")==o.get("w") and o.get("usableH")==o.get("h") else 1)' 2>/dev/null; then
+    pass "scale: usable area follows resize"
+else
+    fail "scale: usable area follows resize ($outs)"
 fi
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
