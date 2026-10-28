@@ -106,7 +106,15 @@ else
     pass "boot (device=${NEXUS_DRM_DEVICE:-auto})"
 fi
 
-outs=$(curl -sf --max-time 2 "$BASE/api/outputs" 2>/dev/null)
+# outputsはJSの初回レイアウト後に設定されるため、短時間リトライする。
+outs=""
+for _ in $(seq 1 25); do
+    outs=$(curl -sf --max-time 1 "$BASE/api/outputs" 2>/dev/null)
+    if echo "$outs" | python3 -c 'import json,sys; d=json.load(sys.stdin); o=d[0] if d else {}; sys.exit(0 if o.get("w",0)>0 and o.get("h",0)>0 else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.2
+done
 if echo "$outs" | python3 -c 'import json,sys; d=json.load(sys.stdin); o=d[0] if d else {}; sys.exit(0 if o.get("w",0)>0 and o.get("h",0)>0 else 1)' 2>/dev/null; then
     pass "outputs ($outs)"
 else

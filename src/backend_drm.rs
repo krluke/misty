@@ -269,7 +269,13 @@ pub(crate) fn run() -> Result<()> {
     libinput
         .udev_assign_seat(&seat_name)
         .map_err(|_| anyhow::anyhow!("libinput udev_assign_seat({seat_name}) failed"))?;
-    let libinput_backend = LibinputInputBackend::new(libinput);
+    // 既に非アクティブならpaused状態で開始する (後のActivateSessionでresumeされる)。
+    if !session.is_active() {
+        tracing::info!("DRM: session inactive at start, suspending libinput");
+        libinput.suspend();
+    }
+    // suspend/resume用にハンドルを保持する (Cloneは同一コンテキストを共有)。
+    let libinput_backend = LibinputInputBackend::new(libinput.clone());
 
     let pending_input: Rc<RefCell<PendingInput>> = Rc::new(RefCell::new(VecDeque::new()));
     let input_queue = pending_input.clone();
@@ -336,11 +342,20 @@ pub(crate) fn run() -> Result<()> {
             match event {
                 SessionEvent::PauseSession => {
                     tracing::info!("DRM: session paused (VT switch)");
+                    // VT切替中はキー/ボタンの解放が届かない。保持状態を捨てる。
+                    libinput.suspend();
+                    state.held_hotkey = None;
+                    state.drag = None;
+                    state.resize = None;
                     drm_device.pause();
                 }
                 SessionEvent::ActivateSession => {
                     tracing::info!("DRM: session activated");
-                    if let Err(e) = drm_device.activate(true) {
+                    if libinput.resume().is_err() {
+                        tracing::warn!("DRM: libinput resume failed");
+                    }
+                    // anvil/niriと同様、楽観的に再開する (mode再設定は次のqueue_buffer)。
+                    if let Err(e) = drm_device.activate(false) {
                         tracing::warn!("DRM: activate failed: {e:?}");
                     }
                     state.redraw_dirty = true;
