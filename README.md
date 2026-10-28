@@ -337,12 +337,13 @@ DRM起動中はコンポジタがTTYを占有し、スモークの `PASS/FAIL` �
 Lyへ追加する場合 (NixOS):
 
 Lyは `${sessionData.desktops}/share/wayland-sessions` を読むため、
-`services.displayManager.sessionPackages` に `.desktop` を追加するだけでよい
-(`providedSessions` は不要):
+`services.displayManager.sessionPackages` に `.desktop` を追加する
+(NixOSの型検査で `passthru.providedSessions` が必要):
 
 ```nix
 services.displayManager.sessionPackages = [
-  (pkgs.runCommand "nexus-session" { } ''
+  # リスト内の関数適用は丸括弧で囲む (囲まないと2要素に分解される)
+  ((pkgs.runCommand "nexus-session" { } ''
     mkdir -p $out/share/wayland-sessions
     cat > $out/share/wayland-sessions/nexus.desktop <<EOF
     [Desktop Entry]
@@ -356,9 +357,14 @@ services.displayManager.sessionPackages = [
     Type=Application
     DesktopNames=Nexus
     EOF
-  '')
+  '').overrideAttrs (_: {
+    passthru.providedSessions = [ "nexus" ];
+  }))
 ];
 ```
+
+`providedSessions` は必須で、`.desktop` のベース名 (`nexus`) と一致させる
+(`sessionPackages` の型が `passthru.providedSessions` を検査する)。
 
 `sudo nixos-rebuild switch` 後、Lyの一覧に Niri と Nexus が並ぶ。
 `nexus-session.sh` は `NEXUS_BACKEND=drm` を設定して起動する。Super運用に
