@@ -110,6 +110,9 @@
             wayland-utils
             python3
             curl
+            # Phase 1 実機検証用クライアント
+            xeyes       # XWayland (X11) クライアント
+            mesa-demos  # es2gears_wayland 等 (EGL/GLES = dmabuf経路)
           ]);
           shellHook = runtimeHook + ''
             echo "=== Nexus runtime shell (DRM run/smoke) ==="

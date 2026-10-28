@@ -569,14 +569,17 @@ CIではコンパイル/lintのみ検証するため、`scripts/drm-smoke.sh` �
 
 ### フェーズ
 
-| フェーズ | 主眼 | 主な項目 | 完了条件 |
-|---|---|---|---|
-| **1. 単一出力DRM安定化** | 実機の穴を潰す | vm/vkms→virtio-gpu→実機の順で検証、pause/activateのbuffer再構成、XWayland/dmabuf実機検証、seatd/logind差 | `scripts/drm-smoke.sh` と実機チェックリストが緑 |
-| **2. バックエンド抽象化＋ループ統合** | 重複解消・テスト土台 | winit/DRMの共通コアループ抽出、`Backend` trait、headlessバックエンド新設、lib/bin分割 | winit/DRM/headless が同一コアを共有、回帰なし |
-| **3. 描画性能** | 体感品質 | damage追跡→部分再描画、HWカーソル、direct scanout、explicit-sync/linux-dmabuf feedback、GPUテキスト | アイドル低負荷・スクロール滑らか |
-| **4. マルチ出力/ホットプラグ** | daily driverの必須要件 | `DrmOutputManager`/`DrmOutput` へ移行、udev追加/削除、出力別 layout/overlay/scene、`wlr-output-management-v1`、`NEXUS_OUTPUT` | 抜き差し・2画面が安定 |
-| **5. セッション/運用** | 実運用 | systemd unit & NixOS module、DRM lease、`wp-security-context`、suspend/lid/DPMS、CLI | display-manager から起動可 |
-| **6. 自動テスト/リリース** | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkmsが使えるか検証、ファズ、ドキュメント、flake app/package | CI/nightly でDRMスモークが緑 |
+| フェーズ | 状態 | 主眼 | 主な項目 | 完了条件 |
+|---|---|---|---|---|
+| **1. 単一出力DRM安定化** | 進行中 | 実機の穴を潰す | vm/vkms→virtio-gpu→実機の順で検証、pause/activateのbuffer再構成、XWayland/dmabuf実機検証、seatd/logind差 | `scripts/drm-smoke.sh` と実機チェックリストが緑 |
+| **2. バックエンド抽象化＋ループ統合** | 未着手 | 重複解消・テスト土台 | winit/DRMの共通コアループ抽出、`Backend` trait、headlessバックエンド新設、lib/bin分割 | winit/DRM/headless が同一コアを共有、回帰なし |
+| **3. 描画性能** | 未着手 (アイドルスキップ基礎のみ) | 体感品質 | damage追跡→部分再描画、HWカーソル、direct scanout、explicit-sync/linux-dmabuf feedback、GPUテキスト | アイドル低負荷・スクロール滑らか |
+| **4. マルチ出力/ホットプラグ** | 未着手 | daily driverの必須要件 | `DrmOutputManager`/`DrmOutput` へ移行、udev追加/削除、出力別 layout/overlay/scene、`wlr-output-management-v1`、`NEXUS_OUTPUT` | 抜き差し・2画面が安定 |
+| **5. セッション/運用** | 一部完了 (Ly起動/ログアウト確認済み) | 実運用 | systemd unit & NixOS module、DRM lease、`wp-security-context`、suspend/lid/DPMS、CLI | display-manager から起動可 |
+| **6. 自動テスト/リリース** | 未着手 (winit e2e 198件はあり) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkmsが使えるか検証、ファズ、ドキュメント、flake app/package | CI/nightly でDRMスモークが緑 |
+
+> 現況 (2026-10): Phase 0 と Phase 1 の主要部 (DRM起動・入力・VT・Ly起動) は
+> 実機確認済み。Phase 1 の残りは XWayland / dmabuf / screencopy の実機検証。
 
 ### 日常使い (daily driver) への具体ロードマップ
 
@@ -616,12 +619,21 @@ CIではコンパイル/lintのみ検証するため、`scripts/drm-smoke.sh` �
 
 #### Phase 1: 実機ギャップの消化 (残り)
 
-| 項目 | 何を実装するか | どう変わるか | 安定性への効果 |
-|---|---|---|---|
-| XWayland実検証 | X11アプリ (`xeyes`) の起動/表示を実機確認 | 古いアプリ・Wine/Steam等が動く | 対応アプリが一気に増える |
-| dmabuf (linux-dmabuf) | GPUバッファ共有を実機で通す。現状 `bind_wl_display` が失敗 | ブラウザ動画・ゲーム等のGPUアプリが滑らかに | GPUアプリが起動しない問題を解消 |
-| screencopy | `grim` で実機キャプチャを確認 | スクショ/画面共有が使える | 日常機能の欠落を解消 |
-| 権限 (ACL/logind) | `video`グループ無しでもuaccess ACLで動くことを確認 | 設定手順が減る | 環境差での起動失敗を防ぐ |
+| 項目 | 状態 | 何を実装/検証するか | どう変わるか | 安定性への効果 |
+|---|---|---|---|---|
+| 権限 (ACL/logind) | 完了 | `video`グループ無しでもuaccess ACLでDRM/入力に触れることを確認 | 設定手順が減る | 環境差での起動失敗を防ぐ |
+| XWayland実検証 | 進行中 | X11アプリ (`xeyes`) の起動/表示を実機確認 | 古いアプリ・Wine/Steam等が動く | 対応アプリが一気に増える |
+| dmabuf (linux-dmabuf) | 進行中 | GPUバッファ共有を実機で通す (GLクライアント `es2gears_wayland` で確認) | ブラウザ動画・ゲーム等のGPUアプリが滑らかに | GPUアプリが起動しない問題を解消 |
+| screencopy | 進行中 | `grim` で実機キャプチャを確認 | スクショ/画面共有が使える | 日常機能の欠落を解消 |
+
+検証用クライアント `xeyes` (X11) と `mesa-demos` (`es2gears_wayland`, EGL/GLES) を
+`devShells.runtime` に追加した (`grim` は既存)。検証手順は
+「実機ブリングアップ runbook」と `scripts/drm-smoke.sh` を併用する。
+
+> 注: 起動ログの `bind_wl_display failed (EGL_WL_bind_wayland_display)` は
+> 旧 `wl_drm` 経路の警告。現行の `zwp_linux_dmabuf_v1` は
+> `EGL_EXT_image_dma_buf_import` を使うため別経路で、GPUクライアントは動作し得る。
+> 実機で GL クライアントを起動して確認する。
 
 #### Phase 2: バックエンド抽象化＋ループ統合 (土台)
 
