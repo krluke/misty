@@ -390,6 +390,8 @@ services.displayManager.sessionPackages = [
 - `Ctrl+Alt+F1..F12` のVT切替と復帰 (libinput suspend/resume + DRM activate)
 - 終了 (`Ctrl+Alt+Esc`) でTTYコンソールへ復帰
 - `nix develop .#runtime` による実行用closure配布 (rustc/cargoなし)
+- Ly (`services.displayManager.sessionPackages`) の一覧に表示され、
+  起動・ログアウトできる (Niriと併存)
 
 未検証: XWayland実クライアント、dmabufクライアント、screencopy実機、
 サスペンド/蓋、マルチ出力。
@@ -592,8 +594,9 @@ CIではコンパイル/lintのみ検証するため、`scripts/drm-smoke.sh` �
 3. **マルチ出力 (Phase 4, daily driver必須)**
    - `DrmOutputManager`/`DrmOutput` への移行、udev追加/削除、出力別layout
    - `wlr-output-management-v1` で解像度/配置をツールから変更
-4. **運用 (Phase 5)**
-   - NixOS module (`services.nexus` 相当) とflake `app`/`package` を用意
+4. **運用 (Phase 5, display-manager起動は実機確認済み)**
+   - 手動の `sessionPackages` 統合はLy起動/ログアウトまで確認済み。次は
+     NixOS module (`services.nexus` 相当) とflake `app`/`package` にまとめる
    - suspend/lid/DPMS、クラッシュ時の自動再起動、CLI (`--config` 等)
 5. **回帰防止 (Phase 6)**
    - NixOS VMテスト (virtio-gpu) とCIでのヘッドレスDRMスモーク
