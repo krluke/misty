@@ -348,7 +348,11 @@ services.displayManager.sessionPackages = [
     [Desktop Entry]
     Name=Nexus
     Comment=Web-driven Wayland compositor
-    Exec=/home/luke/Compositor/scripts/nexus-session.sh
+    Exec=${pkgs.writeShellScript "nexus-session-exec" ''
+      export PATH=/run/current-system/sw/bin:$PATH
+      export NEXUS_DRM_DEVICE=/dev/dri/card1   # 単一GPU機では省略可 (udev primary)
+      exec /home/luke/Compositor/scripts/nexus-session.sh
+    ''}
     Type=Application
     DesktopNames=Nexus
     EOF
@@ -367,9 +371,22 @@ services.displayManager.sessionPackages = [
 - HWカーソルプレーンは使わず、カーソルはソフトウェア描画。
 - direct scanout / dmabuf feedback / explicit sync は未対応
   (screencopy はDRM経路にも接続済みで `grim` が使える)。
-- VT切替は pause/activate のみ (セッション復帰時の出力再構成は最小限)。
 - CIではコンパイル/lintのみ検証し、実機描画は検証しない
   (VM/vkmsの自動化はロードマップ Phase 6)。
+
+### 実機検証結果 (Fujitsu FMVWE3U27 / i915 / NixOS)
+
+2026-10時点で確認できたこと (commit `626470a`):
+
+- `scripts/drm-smoke.sh` 6/6 (起動・出力・foot spawn・hit-test・疑似入力・frame統計)
+- 目視: 全画面描画・入力・アニメーション (ネストより滑らか)
+- Atlas (既定config) と standard.js の両方で起動
+- `Ctrl+Alt+F1..F12` のVT切替と復帰 (libinput suspend/resume + DRM activate)
+- 終了 (`Ctrl+Alt+Esc`) でTTYコンソールへ復帰
+- `nix develop .#runtime` による実行用closure配布 (rustc/cargoなし)
+
+未検証: XWayland実クライアント、dmabufクライアント、screencopy実機、
+サスペンド/蓋、マルチ出力。
 
 ## 動作確認
 
@@ -538,8 +555,9 @@ CIではコンパイル/lintのみ検証するため、`scripts/drm-smoke.sh` �
 | コネクタ物理サイズ (mm) を `wl_output` へ反映 | 完了 |
 | screencopy をDRM経路へ接続 (`grim` 用) | 完了 (`src/render.rs`) |
 | `NEXUS_BACKEND=auto` (既定) | 完了 |
-| 画面の向き (Transform) | 実機で要確認 (未検証) |
-| VT切替/復帰の出力再構成 | 実機で要確認 (未検証) |
+| 画面の向き (Transform) | 完了 (実機で正立を確認) |
+| VT切替/復帰 (`Ctrl+Alt+F1..F12`) | 完了 (`libinput.suspend/resume` + `activate(false)`) |
+| 実機ブリングアップ (旧ノート) | 完了 (スモーク6/6・目視・VT復帰) |
 
 ### フェーズ
 
@@ -551,6 +569,31 @@ CIではコンパイル/lintのみ検証するため、`scripts/drm-smoke.sh` �
 | **4. マルチ出力/ホットプラグ** | daily driverの必須要件 | `DrmOutputManager`/`DrmOutput` へ移行、udev追加/削除、出力別 layout/overlay/scene、`wlr-output-management-v1`、`NEXUS_OUTPUT` | 抜き差し・2画面が安定 |
 | **5. セッション/運用** | 実運用 | systemd unit & NixOS module、DRM lease、`wp-security-context`、suspend/lid/DPMS、CLI | display-manager から起動可 |
 | **6. 自動テスト/リリース** | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkmsが使えるか検証、ファズ、ドキュメント、flake app/package | CI/nightly でDRMスモークが緑 |
+
+### 次の一手 (daily driver 優先順位)
+
+実機ブリングアップが完了したので、以降は次の順で進める。上から着手し、
+各項目で `./scripts/check.sh` を緑に保つ。
+
+1. **実機ギャップの消化 (Phase 1 の残り)**
+   - XWayland実クライアント (`xeyes`) と dmabufクライアント (GL系) の実機確認
+   - screencopy実機 (`grim`) と present feedback の確認
+   - logind/seatd差、`video`グループ無し環境でのACL挙動
+2. **描画性能 (Phase 3, 体感に直結)**
+   - damage追跡による部分再描画 (現状は毎フレーム全画面damage)
+   - アイドル時の描画スキップ (既に基礎は実装済み) とDPMS
+   - HWカーソルプレーン、direct scanout、explicit-sync、dmabuf feedback
+3. **マルチ出力 (Phase 4, daily driver必須)**
+   - `DrmOutputManager`/`DrmOutput` への移行、udev追加/削除、出力別layout
+   - `wlr-output-management-v1` で解像度/配置をツールから変更
+4. **運用 (Phase 5)**
+   - NixOS module (`services.nexus` 相当) とflake `app`/`package` を用意
+   - suspend/lid/DPMS、クラッシュ時の自動再起動、CLI (`--config` 等)
+5. **回帰防止 (Phase 6)**
+   - NixOS VMテスト (virtio-gpu) とCIでのヘッドレスDRMスモーク
+   - 実機チェックリストのスクリプト化 (`scripts/report-spec.sh` 拡張)
+
+設計は引き続き「JS/HTTP駆動・Compositorは最小」を維持する。
 
 ### 実機ブリングアップ runbook (Phase 1)
 
