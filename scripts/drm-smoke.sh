@@ -9,13 +9,14 @@
 # virtio-gpu、実機TTYで使う。
 #
 # 環境変数:
-#   NEXUS_DRM_DEVICE       使用する /dev/dri/cardN (未指定なら最初の card)
+#   NEXUS_DRM_DEVICE       使用する /dev/dri/cardN (未指定なら udev primary)
+#   NEXUS_DRM_SMOKE_BIN    既存バイナリを使う (cargo build を省略)
 #   NEXUS_DRM_REQUIRE=1    DRM不可でも失敗扱い (既定は SKIP)
 #   NEXUS_DRM_SMOKE_FORCE=1 親Wayland上でも強制実行 (既定は誤爆防止で拒否)
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="$ROOT/target/debug/nexus-compositor"
+BIN="${NEXUS_DRM_SMOKE_BIN:-$ROOT/target/debug/nexus-compositor}"
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 PORT="${NEXUS_E2E_PORT:-3939}"
 BASE="http://127.0.0.1:$PORT"
@@ -53,22 +54,36 @@ fi
 
 DEV="${NEXUS_DRM_DEVICE:-}"
 if [ -z "$DEV" ]; then
+    # 表示/存在確認用。実際のデバイス選択は compositor 側の udev primary に
+    # 任せる (simpledrm の card0 を掴まないため)。
     for c in /dev/dri/card*; do [ -e "$c" ] && DEV="$c" && break; done
 fi
 if [ -z "$DEV" ] || [ ! -e "$DEV" ]; then
     if [ "${NEXUS_DRM_REQUIRE:-0}" = "1" ]; then fail "no DRM card device"; else skip "no DRM card device"; fi
 fi
 
-echo "== build (drm) =="
-if ! (cd "$ROOT" && cargo build --bin nexus-compositor --features drm --quiet); then
-    if [ "${NEXUS_DRM_REQUIRE:-0}" = "1" ]; then fail "cargo build --features drm"; else skip "build failed"; fi
+if [ -n "${NEXUS_DRM_SMOKE_BIN:-}" ]; then
+    if [ ! -x "$BIN" ]; then
+        if [ "${NEXUS_DRM_REQUIRE:-0}" = "1" ]; then fail "not executable: $BIN"; else skip "not executable: $BIN"; fi
+    fi
+else
+    echo "== build (drm) =="
+    if ! (cd "$ROOT" && cargo build --bin nexus-compositor --features drm --quiet); then
+        if [ "${NEXUS_DRM_REQUIRE:-0}" = "1" ]; then fail "cargo build --features drm"; else skip "build failed"; fi
+    fi
 fi
 
-echo "== start (device=$DEV) =="
+echo "== start (device=${NEXUS_DRM_DEVICE:-auto}) =="
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
-NEXUS_BACKEND=drm NEXUS_DRM_DEVICE="$DEV" NEXUS_SOCKET="$SOCK" \
-    NEXUS_BRIDGE_PORT="$PORT" NEXUS_BRIDGE_SOCK="$BRIDGE_SOCK" \
-    "$BIN" >"$LOG" 2>&1 &
+if [ -n "${NEXUS_DRM_DEVICE:-}" ]; then
+    NEXUS_BACKEND=drm NEXUS_DRM_DEVICE="$NEXUS_DRM_DEVICE" NEXUS_SOCKET="$SOCK" \
+        NEXUS_BRIDGE_PORT="$PORT" NEXUS_BRIDGE_SOCK="$BRIDGE_SOCK" \
+        "$BIN" >"$LOG" 2>&1 &
+else
+    NEXUS_BACKEND=drm NEXUS_SOCKET="$SOCK" \
+        NEXUS_BRIDGE_PORT="$PORT" NEXUS_BRIDGE_SOCK="$BRIDGE_SOCK" \
+        "$BIN" >"$LOG" 2>&1 &
+fi
 NEXUS_PID=$!
 
 booted=0
@@ -79,9 +94,9 @@ for _ in $(seq 1 100); do
 done
 if [ "$booted" != "1" ]; then
     echo "compositor log (tail):"; tail -n 40 "$LOG"
-    if [ "${NEXUS_DRM_REQUIRE:-0}" = "1" ]; then fail "boot on $DEV"; else skip "boot on $DEV (no seat/master?)"; fi
+    if [ "${NEXUS_DRM_REQUIRE:-0}" = "1" ]; then fail "boot (device=${NEXUS_DRM_DEVICE:-auto})"; else skip "boot (device=${NEXUS_DRM_DEVICE:-auto}; no seat/master?)"; fi
 else
-    pass "boot on $DEV"
+    pass "boot (device=${NEXUS_DRM_DEVICE:-auto})"
 fi
 
 outs=$(curl -sf --max-time 2 "$BASE/api/outputs" 2>/dev/null)

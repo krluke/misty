@@ -280,6 +280,57 @@ NEXUS_DRM_REQUIRE=1 ./scripts/drm-smoke.sh
 - `scripts/drm-smoke.sh` は親Wayland上での誤爆を防ぐため、TTY外では
   `NEXUS_DRM_DEVICE` 未指定だと実行を拒否する。
 
+### 旧ノート実機テスト (Tiger Lake / iris の例)
+
+検証機の例: Fujitsu FMVWE3U27 (i3-1115G4 / Intel UHD Graphics / 4GB RAM /
+1920x1080 / UEFI)。Tiger Lake は Mesa `iris` で GLES 3.2 に対応するため、
+DRM/GBM/EGL の実機検証に適している。
+
+1. 既存NixOSを再利用する場合も、SSH・`video`グループ・flakesを有効化する。
+2. 現機で release ビルドし、同一commitのリポジトリへバイナリを配置する。
+3. 旧機では `nix develop .#runtime` で実行用closureのみ取得する
+   (rustc/cargoを含まない)。
+4. Ly等のDMを止め、物理TTYでスモークを実行する。SSHはログ閲覧と
+   ブリッジAPI専用 (logindはSSHセッションにseatを割り当てない)。
+5. 安定後、Lyのログイン画面にNexusを追加する (下記)。
+
+```bash
+# 現機
+nix develop --command cargo build --release --locked --features drm
+scp target/release/nexus-compositor luke@192.168.3.3:~/Compositor/target/release/
+
+# 旧機 (物理TTY)
+sudo systemctl stop display-manager
+cd ~/Compositor
+nix develop .#runtime --command env \
+  NEXUS_DRM_SMOKE_BIN=$PWD/target/release/nexus-compositor \
+  NEXUS_DRM_REQUIRE=1 ./scripts/drm-smoke.sh
+./scripts/nexus-session.sh
+```
+
+`card0` が simpledrm、`card1` が i915 の構成では
+`NEXUS_DRM_DEVICE=/dev/dri/card1` を明示する。`scripts/report-spec.sh` で
+モデル/GPU/コネクタ/render nodeを確認できる。
+
+Lyへ追加する場合 (NixOS):
+
+```nix
+services.displayManager.sessionPackages = [
+  (pkgs.runCommand "nexus-session" { } ''
+    mkdir -p $out/share/wayland-sessions
+    cat > $out/share/wayland-sessions/nexus.desktop <<EOF
+    [Desktop Entry]
+    Name=Nexus
+    Comment=Web-driven Wayland compositor
+    Exec=/home/luke/Compositor/scripts/nexus-session.sh
+    Type=Application
+    EOF
+  '' // { providedSessions = [ "nexus" ]; })
+];
+```
+
+`sudo nixos-rebuild switch` 後、Lyの一覧に Niri と Nexus が並ぶ。
+
 現時点の制限:
 
 - 単一出力・単一GPU。出力の抜き差し (ホットプラグ) は未対応。

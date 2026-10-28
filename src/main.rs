@@ -2602,7 +2602,8 @@ enum BackendKind {
 }
 
 /// `NEXUS_BACKEND` (`winit`/`drm`/`auto`、既定 `auto`) からバックエンドを決める。
-/// `auto` は親Wayland/X11が無く `/dev/dri/card*` があればDRM、それ以外はwinit。
+/// `auto` は親Wayland/X11が無く `/dev/dri` に card と render node があればDRM、
+/// それ以外はwinit。
 fn select_backend() -> BackendKind {
     let requested = std::env::var("NEXUS_BACKEND")
         .map(|v| v.trim().to_ascii_lowercase())
@@ -2630,20 +2631,34 @@ fn auto_backend() -> BackendKind {
     BackendKind::Winit
 }
 
+/// `/dev/dri` に card と render node の両方があるか。
+/// simpledrm のみ (render node 無し) の環境で auto が DRM を選ばないようにする。
 #[cfg(feature = "drm")]
 fn has_drm_card() -> bool {
-    std::fs::read_dir("/dev/dri")
-        .map(|entries| {
-            entries.flatten().any(|entry| {
-                entry
-                    .file_name()
-                    .to_str()
-                    .and_then(|name| name.strip_prefix("card"))
-                    .map(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
-                    .unwrap_or(false)
-            })
-        })
-        .unwrap_or(false)
+    let Ok(entries) = std::fs::read_dir("/dev/dri") else {
+        return false;
+    };
+    let mut has_card = false;
+    let mut has_render = false;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name
+            .strip_prefix("card")
+            .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+        {
+            has_card = true;
+        }
+        if name
+            .strip_prefix("renderD")
+            .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+        {
+            has_render = true;
+        }
+    }
+    has_card && has_render
 }
 
 // --- main ---

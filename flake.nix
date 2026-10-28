@@ -10,6 +10,32 @@
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = import nixpkgs { inherit system; };
+        # 実行に必要なライブラリのみ。rustc/cargoを含めないため、
+        # 旧機への配布 (nix develop .#runtime) が軽量になる。
+        runtimeLibs = with pkgs; [
+          wayland
+          libxkbcommon
+          fontconfig
+          libGL
+          libglvnd
+          mesa
+          libgbm
+          libdrm
+          seatd
+          systemd
+          libinput
+          pixman
+          vulkan-loader
+        ];
+        # libglvnd/mesa の EGL vendor と DRI ドライバの探索パスを明示する。
+        # NixOS では /run/opengl-driver があるため不要だが、非NixOS (CIの
+        # Ubuntu runner等) ではこれが無いと libEGL がベンダを発見できず、
+        # EGL 初期化に失敗し、winit バックエンドが起動できない。
+        runtimeHook = ''
+          export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:${pkgs.lib.makeLibraryPath runtimeLibs}"
+          export __EGL_VENDOR_LIBRARY_DIRS="${pkgs.mesa}/share/glvnd/egl_vendor.d''${__EGL_VENDOR_LIBRARY_DIRS:+:$__EGL_VENDOR_LIBRARY_DIRS}"
+          export LIBGL_DRIVERS_PATH="${pkgs.mesa}/lib/dri''${LIBGL_DRIVERS_PATH:+:$LIBGL_DRIVERS_PATH}"
+        '';
       in {
         devShells.default = pkgs.mkShell {
           name = "nexus-compositor";
@@ -65,32 +91,28 @@
             curl
           ];
 
-          shellHook = ''
-            export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:${pkgs.lib.makeLibraryPath [
-              pkgs.wayland
-              pkgs.libxkbcommon
-              pkgs.libGL
-              pkgs.mesa
-              pkgs.libgbm
-              pkgs.libdrm
-              pkgs.systemd
-              pkgs.seatd
-              pkgs.libinput
-              pkgs.pixman
-              pkgs.vulkan-loader
-              pkgs.fontconfig
-            ]}"
-            # libglvnd/mesa の EGL vendor と DRI ドライバの探索パスを明示する。
-            # NixOS では /run/opengl-driver があるため不要だが、非NixOS (CIの
-            # Ubuntu runner等) ではこれが無いと libEGL がベンダを発見できず
-            # EGL 初期化に失敗し、winit バックエンドが起動できない。
-            export __EGL_VENDOR_LIBRARY_DIRS="${pkgs.mesa}/share/glvnd/egl_vendor.d''${__EGL_VENDOR_LIBRARY_DIRS:+:$__EGL_VENDOR_LIBRARY_DIRS}"
-            export LIBGL_DRIVERS_PATH="${pkgs.mesa}/lib/dri''${LIBGL_DRIVERS_PATH:+:$LIBGL_DRIVERS_PATH}"
+          shellHook = runtimeHook + ''
             echo "=== Nexus Compositor devShell ==="
             echo "  rustc $(rustc --version 2>/dev/null || echo missing)"
             echo "  cargo $(cargo --version 2>/dev/null || echo missing)"
             echo "  Nested test: cargo run  (親Wayland上でwinitウィンドウが開きます)"
             echo "  WAYLAND_DISPLAY=$WAYLAND_DISPLAY  DISPLAY=$DISPLAY"
+          '';
+        };
+
+        devShells.runtime = pkgs.mkShell {
+          name = "nexus-compositor-runtime";
+          buildInputs = runtimeLibs ++ (with pkgs; [
+            xwayland
+            xauth
+            foot
+            grim
+            wayland-utils
+            python3
+            curl
+          ]);
+          shellHook = runtimeHook + ''
+            echo "=== Nexus runtime shell (DRM run/smoke) ==="
           '';
         };
       });
