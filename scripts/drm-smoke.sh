@@ -17,12 +17,18 @@ set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${NEXUS_DRM_SMOKE_BIN:-$ROOT/target/debug/nexus-compositor}"
+# 既定configは単純グリッド。Atlas (既定config) はメニュー画面で窓を隠すため
+# 「spawn foot が可視」を期待するこのスモークには向かない。上書き可。
+CONFIG="${NEXUS_CONFIG:-$ROOT/samples/configs/grid.js}"
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 PORT="${NEXUS_E2E_PORT:-3939}"
 BASE="http://127.0.0.1:$PORT"
 SOCK="wayland-nexus-drm-$$-$RANDOM"
 BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-drm-$$.sock"
 LOG="$(mktemp /tmp/nexus-drm-smoke.XXXXXX.log)"
+# DRM起動中はコンポジタがTTYを占有してPASS/FAILが見えない。teeでファイルにも残す。
+RESULT_LOG="$(mktemp /tmp/nexus-drm-smoke-result.XXXXXX.log)"
+exec > >(tee "$RESULT_LOG") 2>&1
 export NEXUS_BRIDGE_TOKEN="drm-smoke-$$-$RANDOM"
 TOKEN="$NEXUS_BRIDGE_TOKEN"
 PASS=0
@@ -76,11 +82,12 @@ fi
 echo "== start (device=${NEXUS_DRM_DEVICE:-auto}) =="
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
 if [ -n "${NEXUS_DRM_DEVICE:-}" ]; then
-    NEXUS_BACKEND=drm NEXUS_DRM_DEVICE="$NEXUS_DRM_DEVICE" NEXUS_SOCKET="$SOCK" \
+    NEXUS_BACKEND=drm NEXUS_DRM_DEVICE="$NEXUS_DRM_DEVICE" NEXUS_CONFIG="$CONFIG" \
+        NEXUS_SOCKET="$SOCK" \
         NEXUS_BRIDGE_PORT="$PORT" NEXUS_BRIDGE_SOCK="$BRIDGE_SOCK" \
         "$BIN" >"$LOG" 2>&1 &
 else
-    NEXUS_BACKEND=drm NEXUS_SOCKET="$SOCK" \
+    NEXUS_BACKEND=drm NEXUS_CONFIG="$CONFIG" NEXUS_SOCKET="$SOCK" \
         NEXUS_BRIDGE_PORT="$PORT" NEXUS_BRIDGE_SOCK="$BRIDGE_SOCK" \
         "$BIN" >"$LOG" 2>&1 &
 fi
@@ -149,6 +156,7 @@ else
 fi
 
 echo "== result: $PASS passed, $FAIL failed =="
+echo "result log: $RESULT_LOG"
 if [ "$FAIL" -gt 0 ]; then
     echo "log kept: $LOG"
     trap - EXIT

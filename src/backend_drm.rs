@@ -198,6 +198,7 @@ pub(crate) fn run() -> Result<()> {
     output.set_preferred(mode);
 
     let mut state = NexusState::new(display_handle.clone(), event_loop.handle());
+    state.drm_session = Some(session.clone());
     state.socket_name = socket_name.clone();
     state.refresh_hz = refresh_hz;
     state.space.map_output(&output, (0, 0));

@@ -74,6 +74,12 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 アクションは `spawn:<cmd>` / `close` / `focus-next` / `focus-prev` / `reload` /
 `quit` / `emit:<name>`。XKBコードは押下時の `hotkey candidate: code=N` ログで実測できる。
 
+> 既定の `samples/configs/atlas.js` は上表を独自表で**置き換える**
+> (Ctrl+Alt+矢印でフォーカス、`Ctrl+Alt+Enter`=端末タイル追加、`Ctrl+Alt+M`=メニュー、
+> `Ctrl+Alt+T`=foot起動 など)。上の表は「JSがキーバインドを設定しない場合」の
+> Rust内蔵既定。Atlasを実機でSuper運用するには `NEXUS_SUPER=1` を設定する。
+> DRMバックエンドでは `Ctrl+Alt+F1..F12` でVT切替できる。
+
 ## JS設定の要点
 
 ```js
@@ -303,8 +309,10 @@ scp target/release/nexus-compositor luke@192.168.3.3:~/Compositor/target/release
 sudo systemctl stop display-manager
 cd ~/Compositor
 nix develop .#runtime --command env \
+  NEXUS_DRM_DEVICE=/dev/dri/card1 \
   NEXUS_DRM_SMOKE_BIN=$PWD/target/release/nexus-compositor \
-  NEXUS_DRM_REQUIRE=1 ./scripts/drm-smoke.sh
+  NEXUS_DRM_REQUIRE=1 ./scripts/drm-smoke.sh > /tmp/nexus-smoke.out 2>&1
+cat /tmp/nexus-smoke.out
 ./scripts/nexus-session.sh
 ```
 
@@ -312,7 +320,25 @@ nix develop .#runtime --command env \
 `NEXUS_DRM_DEVICE=/dev/dri/card1` を明示する。`scripts/report-spec.sh` で
 モデル/GPU/コネクタ/render nodeを確認できる。
 
+DRM起動中はコンポジタがTTYを占有し、スモークの `PASS/FAIL` が見えなくなる。
+上記のように `> /tmp/nexus-smoke.out 2>&1` でファイルへ逃がし、終了後に `cat` する
+(`scripts/drm-smoke.sh` 自身も `/tmp/nexus-drm-smoke-result.*.log` に同内容を残す)。
+スモークは既定で `samples/configs/grid.js` を使う (既定configのAtlasはメニュー画面で
+窓を隠すため「spawn foot が可視」を検証できない)。上書きは `NEXUS_CONFIG` で。
+
+`fish` では `VAR=値 cmd` が使えないため `env VAR=値 cmd` か
+`set -x VAR 値` を使う。`nix develop` 内はNix storeの `systemctl` がPATH先頭に
+来ることがある。DM操作はシェルを抜けるか `/run/current-system/sw/bin/systemctl` を使う。
+
+`WARN Unable to become drm master, assuming unprivileged mode` が出る場合は、
+停止したDMの旧セッションが残っている。`loginctl list-sessions` で確認し
+`loginctl terminate-session <ID>` で終了してから再実行する。
+
 Lyへ追加する場合 (NixOS):
+
+Lyは `${sessionData.desktops}/share/wayland-sessions` を読むため、
+`services.displayManager.sessionPackages` に `.desktop` を追加するだけでよい
+(`providedSessions` は不要):
 
 ```nix
 services.displayManager.sessionPackages = [
@@ -324,12 +350,16 @@ services.displayManager.sessionPackages = [
     Comment=Web-driven Wayland compositor
     Exec=/home/luke/Compositor/scripts/nexus-session.sh
     Type=Application
+    DesktopNames=Nexus
     EOF
-  '' // { providedSessions = [ "nexus" ]; })
+  '')
 ];
 ```
 
 `sudo nixos-rebuild switch` 後、Lyの一覧に Niri と Nexus が並ぶ。
+`nexus-session.sh` は `NEXUS_BACKEND=drm` を設定して起動する。Super運用に
+する場合は `Exec` を `env NEXUS_SUPER=1 /home/luke/Compositor/scripts/nexus-session.sh`
+のようにする。
 
 現時点の制限:
 

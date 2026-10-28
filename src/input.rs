@@ -5,6 +5,16 @@
 
 use super::*;
 
+#[cfg(feature = "drm")]
+use smithay::backend::session::Session;
+
+/// XKBコード (evdev+8) の F1..F12 をVT番号 (1..12) へ写す。DRMバックエンドの
+/// Ctrl+Alt+F<n> によるVT切替に使う。
+#[cfg(feature = "drm")]
+fn vt_for_key(code: u32) -> Option<i32> {
+    (67..=78).contains(&code).then(|| (code - 67 + 1) as i32)
+}
+
 /// winitの物理座標を論理座標へ変換する係数 (フォーカス出力のscale)。
 fn winit_logical_scale(state: &NexusState) -> f64 {
     active_output(state)
@@ -194,6 +204,20 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
                 num: mods.num_lock,
                 altgr: mods.iso_level3_shift,
             };
+            // DRM: Ctrl+Alt+F1..F12 でVT切替。libseatセッションに委譲する。
+            // クライアントのキーボードグラブ中でも効くよう capture/grab より先に処理する。
+            #[cfg(feature = "drm")]
+            if is_press && mods.ctrl && mods.alt {
+                if let Some(vt) = vt_for_key(code) {
+                    if let Some(session) = state.drm_session.as_mut() {
+                        match session.change_vt(vt) {
+                            Ok(()) => tracing::info!("VT switch to {vt}"),
+                            Err(e) => tracing::warn!("VT switch to {vt} failed: {e:?}"),
+                        }
+                    }
+                    return;
+                }
+            }
             // ホットキーの解放: 長押し状態を解除しクライアントへは流さない
             if !is_press && state.held_hotkey.as_ref().map(|h| h.code) == Some(code) {
                 state.held_hotkey = None;
@@ -897,5 +921,24 @@ pub(crate) fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJ
     if ty == "pointer-button" && ev["pressed"].as_bool().unwrap_or(false) {
         pointer_click_focus(state, state.pointer_pos);
         update_hit_scene(state);
+    }
+}
+
+#[cfg(all(test, feature = "drm"))]
+mod vt_tests {
+    use super::vt_for_key;
+
+    #[test]
+    fn f_keys_map_to_vts() {
+        assert_eq!(vt_for_key(67), Some(1), "F1");
+        assert_eq!(vt_for_key(70), Some(4), "F4");
+        assert_eq!(vt_for_key(78), Some(12), "F12");
+    }
+
+    #[test]
+    fn non_function_keys_ignored() {
+        assert_eq!(vt_for_key(66), None, "before F1");
+        assert_eq!(vt_for_key(79), None, "after F12");
+        assert_eq!(vt_for_key(28), None, "T");
     }
 }
