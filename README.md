@@ -392,9 +392,13 @@ services.displayManager.sessionPackages = [
 - `nix develop .#runtime` による実行用closure配布 (rustc/cargoなし)
 - Ly (`services.displayManager.sessionPackages`) の一覧に表示され、
   起動・ログアウトできる (Niriと併存)
+- XWayland: `xeyes` が `x11:true` / `XEyes` としてマップ・描画
+- dmabuf: GLクライアント `es2gears_wayland` がdmabuf経由で描画
+- screencopy: `grim` で1920x1080 PNGを取得 (xeyes/gearsが写る)
+- 権限: `video`グループ無しでも `/dev/dri/card1` に `user:luke:rw-` (uaccess ACL)
 
-未検証: XWayland実クライアント、dmabufクライアント、screencopy実機、
-サスペンド/蓋、マルチ出力。
+未検証: サスペンド/蓋、マルチ出力、明示的なexplicit-sync/dmabuf feedbackの
+ネゴシエーション (描画自体はGLクライアントで確認済み)。
 
 ## 動作確認
 
@@ -571,7 +575,7 @@ CIではコンパイル/lintのみ検証するため、`scripts/drm-smoke.sh` �
 
 | フェーズ | 状態 | 主眼 | 主な項目 | 完了条件 |
 |---|---|---|---|---|
-| **1. 単一出力DRM安定化** | 進行中 | 実機の穴を潰す | vm/vkms→virtio-gpu→実機の順で検証、pause/activateのbuffer再構成、XWayland/dmabuf実機検証、seatd/logind差 | `scripts/drm-smoke.sh` と実機チェックリストが緑 |
+| **1. 単一出力DRM安定化** | 完了 | 実機の穴を潰す | pause/activateのbuffer再構成、XWayland/dmabuf/screencopy実機検証、seatd/logind差 | `scripts/drm-smoke.sh` と実機チェックリストが緑 |
 | **2. バックエンド抽象化＋ループ統合** | 未着手 | 重複解消・テスト土台 | winit/DRMの共通コアループ抽出、`Backend` trait、headlessバックエンド新設、lib/bin分割 | winit/DRM/headless が同一コアを共有、回帰なし |
 | **3. 描画性能** | 未着手 (アイドルスキップ基礎のみ) | 体感品質 | damage追跡→部分再描画、HWカーソル、direct scanout、explicit-sync/linux-dmabuf feedback、GPUテキスト | アイドル低負荷・スクロール滑らか |
 | **4. マルチ出力/ホットプラグ** | 未着手 | daily driverの必須要件 | `DrmOutputManager`/`DrmOutput` へ移行、udev追加/削除、出力別 layout/overlay/scene、`wlr-output-management-v1`、`NEXUS_OUTPUT` | 抜き差し・2画面が安定 |
@@ -617,23 +621,21 @@ CIではコンパイル/lintのみ検証するため、`scripts/drm-smoke.sh` �
 - [ ] クラッシュしても再ログインで復帰でき、設定が壊れない
 - [ ] `services.nexus.enable = true;` のように入れて更新できる (再現性)
 
-#### Phase 1: 実機ギャップの消化 (残り)
+#### Phase 1: 実機ギャップの消化 (完了)
 
 | 項目 | 状態 | 何を実装/検証するか | どう変わるか | 安定性への効果 |
 |---|---|---|---|---|
 | 権限 (ACL/logind) | 完了 | `video`グループ無しでもuaccess ACLでDRM/入力に触れることを確認 | 設定手順が減る | 環境差での起動失敗を防ぐ |
-| XWayland実検証 | 進行中 | X11アプリ (`xeyes`) の起動/表示を実機確認 | 古いアプリ・Wine/Steam等が動く | 対応アプリが一気に増える |
-| dmabuf (linux-dmabuf) | 進行中 | GPUバッファ共有を実機で通す (GLクライアント `es2gears_wayland` で確認) | ブラウザ動画・ゲーム等のGPUアプリが滑らかに | GPUアプリが起動しない問題を解消 |
-| screencopy | 進行中 | `grim` で実機キャプチャを確認 | スクショ/画面共有が使える | 日常機能の欠落を解消 |
+| XWayland実検証 | 完了 | X11アプリ (`xeyes`) が起動・描画 (`x11:true`, `XEyes`) | 古いアプリ・Wine/Steam等が動く | 対応アプリが一気に増える |
+| dmabuf (linux-dmabuf) | 完了 | GLクライアント (`es2gears_wayland`) がdmabuf経由で描画 | ブラウザ動画・ゲーム等のGPUアプリが滑らかに | GPUアプリが起動しない問題を解消 |
+| screencopy | 完了 | `grim` で1920x1080 PNGを取得 (xeyes/gearsの内容一致) | スクショ/画面共有が使える | 日常機能の欠落を解消 |
 
 検証用クライアント `xeyes` (X11) と `mesa-demos` (`es2gears_wayland`, EGL/GLES) を
-`devShells.runtime` に追加した (`grim` は既存)。検証手順は
-「実機ブリングアップ runbook」と `scripts/drm-smoke.sh` を併用する。
+`devShells.runtime` に追加した (`grim` は既存)。
 
-> 注: 起動ログの `bind_wl_display failed (EGL_WL_bind_wayland_display)` は
-> 旧 `wl_drm` 経路の警告。現行の `zwp_linux_dmabuf_v1` は
-> `EGL_EXT_image_dma_buf_import` を使うため別経路で、GPUクライアントは動作し得る。
-> 実機で GL クライアントを起動して確認する。
+> `bind_wl_display failed (EGL_WL_bind_wayland_display)` は旧 `wl_drm` 経路の
+> 警告で実害なし。現行の `zwp_linux_dmabuf_v1` は `EGL_EXT_image_dma_buf_import`
+> (+modifiers) 経由で、GLクライアントが実機で正しく描画されることを確認した。
 
 #### Phase 2: バックエンド抽象化＋ループ統合 (土台)
 
@@ -686,7 +688,7 @@ CIではコンパイル/lintのみ検証するため、`scripts/drm-smoke.sh` �
 
 #### マイルストーン (目安)
 
-- **短期 (まず動くもの)**: Phase 1 の残り (XWayland/dmabuf/screencopy) を実機確認。
+- **短期 (まず動くもの)**: 完了 (Phase 1: XWayland/dmabuf/screencopyを実機確認)。
 - **中期 (毎日使える)**: Phase 3 の damage/部分再描画とアイドル/DPMS で省電力・体感を改善。
 - **中期 (環境が広がる)**: Phase 4 のマルチ出力/ホットプラグで外部モニタ運用。
 - **長期 (安心して使える)**: Phase 5 のNixOS module・自動再起動・suspend、Phase 6 のCI/VMテスト。
