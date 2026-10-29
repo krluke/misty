@@ -658,9 +658,9 @@ CIではコンパイル/lintのみ検証するため、`scripts/drm-smoke.sh` �
 | GPUテキスト | 文字描画をGPUで | 端末/UIの文字が軽く大量表示でも滑らか | CPU負荷を削減 |
 
 > 進捗: 変化が無いフレームのスキップ (既存)、DRM の DPMS 消灯/入力復帰
-> (`NEXUS_DPMS_TIMEOUT`)、ポインタ移動時のカーソル矩形のみの部分再描画
-> (バッファageに応じたdamage履歴union付き) を実装。ウィンドウ内容のcommitは
-> まだ全画面再描画。HWカーソル・direct scanout は未着手。
+> (`NEXUS_DPMS_TIMEOUT`、実入力/疑似入力ベース)、ポインタ移動時のカーソル矩形と
+> クライアント内容 (commit) のサーフェス単位部分再描画 (バッファageに応じた
+> damage履歴union付き) を実装。HWカーソル・direct scanout は未着手。
 
 #### Phase 4: マルチ出力/ホットプラグ (必須要件)
 

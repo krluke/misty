@@ -163,6 +163,8 @@ struct Prepared {
     mark_draws: Vec<(GlesTexture, i32, i32)>,
     cursor_elements: Vec<NexusRenderElement>,
     needs_capture: bool,
+    /// DRMバックエンドの部分再描画判定で使う (winitは全描画のため未使用)。
+    #[allow(dead_code)]
     overlay_changed: bool,
     cursor_visible: bool,
     frame_windows: Vec<Window>,
