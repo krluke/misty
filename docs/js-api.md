@@ -154,6 +154,18 @@ compositorのログに出力する (`[js]` 付き)。
 非同期タイマ。`await Nexus.sleep(100)` の形で使う。
 compositorは2ms予算でイベントループを駆動するため、compositorを止めない。
 
+## Nexus.setInterval(fn, ms) -> () => void
+
+`fn` を約 `ms` ミリ秒ごとに実行する。戻り値は停止関数。
+設定リロード時には登録済みの全タイマが**自動停止**されるため、旧設定の
+ループが残り続けることはない (`for(;;){await Nexus.sleep(...)}` を手書きしない)。
+
+```js
+Nexus.setInterval(() => updateOverlay(), 20000);
+const stop = Nexus.setInterval(tick, 1000);
+stop(); // 個別停止
+```
+
 ## Nexus.configure(obj)
 
 描画機能トグル。省略時は現状維持、未知キーは無視 (将来互換)。
@@ -257,8 +269,10 @@ Nexus.on("mark", (e) => { /* e.name === "ws:0" */ });
 | `fill_alpha` | 塗り濃度 (既定0.25、上限1.0)。全窓の背後に描画 (窓を覆わない) |
 | `radius` | 角丸半径px (上限64)。指定時は塗り・縁を窓と同じ角丸形状にする (省略で塗りは四角、縁は半径8) |
 | `name` | クリック時に `mark` イベント (`{type:"mark", name}`) を配送。省略時は表示のみでクリック素通し |
+| `passthrough` | `true` なら名前付きでもクリックを消費せずクライアントへ転送する。窓を覆う装飾マーク (Atlasのタイル枠等) 用 |
 
-名前付き領域のクリックは窓フォーカス・ポインタ転送を行わず消費する。
+名前付き領域のクリックは、`passthrough: true` を除き、窓フォーカス・ポインタ転送を
+行わず消費する (`mark` イベントを配送)。
 
 `setMarks(marks, opts)`: `opts.camera` に前フレーム→今回のカメラ変換
 (`{sx,sy,tx,ty,tw,th}`) を渡すと、名前付きMarksを全体的にまとめて補間する
@@ -807,6 +821,6 @@ screencopy も同じ理由で、ウィンドウサーフェスから直接読み
 ## 制約事項
 
 - DOMなし (`document` は存在しない。サンプルJSはガード付き)
-- `fetch`/`setTimeout` なし (V8単体のdeno_core。`Nexus.sleep` を使う)
+- `fetch`/`setTimeout`/`setInterval` なし (V8単体のdeno_core。`Nexus.sleep` / `Nexus.setInterval` を使う)
 - `Nexus.*` の操作系はPromise、参照系 (`windows()`/`output()`) は同期スナップショット
   (stale-while-revalidate)

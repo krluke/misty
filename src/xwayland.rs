@@ -282,10 +282,13 @@ impl NexusState {
 
 impl XwmHandler for NexusState {
     fn xwm_state(&mut self, _xwm: XwmId) -> &mut X11Wm {
-        self.protocols
-            .xwm
-            .as_mut()
-            .expect("XwmHandler called without X11Wm")
+        // 生成後は `disconnected` でも X11Wm を保持するためここは None にならない
+        // (生成前はハンドラが登録されておらず呼ばれない)。
+        self.protocols.xwm.as_mut().unwrap_or_else(|| {
+            // 万一 None でも abort させず、recoverable に失敗させる手段が無いため
+            // ここは論理的に到達不能。到達したらバグとして明示する。
+            unreachable!("XwmHandler invoked before X11Wm initialization")
+        })
     }
 
     fn new_window(&mut self, _xwm: XwmId, _window: X11Surface) {}
@@ -525,7 +528,9 @@ impl XwmHandler for NexusState {
 
     fn disconnected(&mut self, _xwm: XwmId) {
         warn!("xwayland: WM disconnected");
-        self.protocols.xwm = None;
+        // X11Wm は破棄せず保持する。`XwmHandler::xwm_state` は `&mut X11Wm` を
+        // 返す必要があり、ここで None に戻すと遅延コールバックで panic し得るため。
+        // XWayland は1セッションに1回のみで再接続しないので実害はない。
     }
 }
 

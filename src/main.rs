@@ -521,6 +521,9 @@ struct Mark {
     name: Option<String>,
     /// 角丸半径。指定時は塗り・縁を窓と同じ角丸形状にする (未指定は従来=塗り四角/縁8)。
     radius: Option<i32>,
+    /// true なら名前付きでも押下を消費せずクライアントへ転送する (窓を覆う
+    /// 装飾マーク用。Atlasのタイル枠など)。
+    passthrough: bool,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -538,6 +541,8 @@ struct MarkJson {
     name: Option<String>,
     #[serde(default)]
     radius: Option<i32>,
+    #[serde(default)]
+    passthrough: bool,
 }
 
 /// `setMarks` のカメラ変換 (`{camera:{sx,sy,tx,ty,tw,th}}`)。
@@ -630,6 +635,7 @@ fn build_marks(v: &serde_json::Value) -> Vec<Mark> {
             fill,
             name,
             radius: m.radius.map(|v| v.clamp(0, 64)),
+            passthrough: m.passthrough,
         });
     }
     out

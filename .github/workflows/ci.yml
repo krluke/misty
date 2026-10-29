@@ -30,6 +30,11 @@ jobs:
       - name: cargo test
         run: nix develop --command cargo test --locked
 
+      - name: cargo test (drm feature)
+        # DRMゲートのユニットテスト (damage履歴/VTマッピング) を実行する。
+        # 純粋なロジックのみでハードウェアは不要。
+        run: nix develop --command cargo test --locked --features drm
+
       - name: e2e (headless weston)
         run: |
           nix develop --command bash -euo pipefail -c '

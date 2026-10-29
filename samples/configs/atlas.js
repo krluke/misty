@@ -784,6 +784,9 @@
         return;
       }
       const m = { x, y, w, h, radius: WIN_RADIUS, name: "tile:" + ti };
+      // 窓を載せたタイルはクリックをアプリへ通す (枠の描画のみ。選択/フォーカスは
+      // クリック時の click-to-focus と window-focused イベントで同期される)。
+      if (t.win != null) m.passthrough = true;
       if (TILE_ONLY) {
         const covered = Object.entries(spots).some(([id, sp]) => {
           // 非表示 (メニュー等) の窓は無視する
@@ -907,12 +910,8 @@
   };
 
   // 時刻の生更新 (20秒毎。内容不変時はcompositor側で再描画スキップ)
-  (async () => {
-    for (;;) {
-      await Nexus.sleep(20000);
-      updateOverlay();
-    }
-  })();
+  // setInterval はリロード時に自動停止される (旧設定のループ蓄積を防ぐ)。
+  Nexus.setInterval(() => updateOverlay(), 20000);
 
   // ネスト時はCtrl+Alt (実機では ["logo"] 置換でSuper運用)。
   // XKBコード: T=28 Enter=36 Q=24 M=58 N=57 W=25 D=40 O=32 G=42

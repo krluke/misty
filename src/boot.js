@@ -6,6 +6,8 @@
 // - on() は解除関数を返す
 (function () {
   const handlers = {};
+  // setInterval で登録したタイマ。リロード時に全て停止する。
+  const timers = new Set();
 
   const ops = Deno.core.ops;
   const immediate = (v) => Promise.resolve().then(() => v);
@@ -66,6 +68,31 @@
     },
     sleep(ms) {
       return ops.op_nexus_sleep(ms | 0);
+    },
+    // 定期実行。解除関数を返す。設定リロード時には全て自動停止する
+    // (旧設定のループが残り続けるのを防ぐ)。0以下は無効。
+    setInterval(fn, ms) {
+      if (typeof fn !== "function") {
+        throw new TypeError("callback must be a function");
+      }
+      const period = Math.max(1, ms | 0);
+      const h = { cancelled: false };
+      timers.add(h);
+      (async () => {
+        for (;;) {
+          await ops.op_nexus_sleep(period);
+          if (h.cancelled) break;
+          try {
+            fn();
+          } catch (err) {
+            Nexus.log("interval error: " + err);
+          }
+        }
+      })();
+      return () => {
+        h.cancelled = true;
+        timers.delete(h);
+      };
     },
     setKeybinds(table) {
       return immediate(ops.op_nexus_keybinds(JSON.stringify(table ?? [])));
@@ -181,6 +208,9 @@
   // フック関数 (`__nexus_on_*`) も削除し、旧設定の残留を防ぐ
   // (未定義時はRust既定にフォールバックする)
   globalThis.__nexus_reset_handlers = () => {
+    // setInterval のループを確実に停止する (旧設定のタイマ残りを防ぐ)。
+    for (const h of timers) h.cancelled = true;
+    timers.clear();
     for (const k of Object.keys(handlers)) delete handlers[k];
     for (const k of Object.keys(globalThis)) {
       if (k.startsWith("__nexus_on_")) {

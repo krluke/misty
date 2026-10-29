@@ -467,7 +467,8 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
                     .iter()
                     .rev()
                     .filter(|m| {
-                        pos.x >= m.x as f64
+                        !m.passthrough
+                            && pos.x >= m.x as f64
                             && pos.x < (m.x + m.w) as f64
                             && pos.y >= m.y as f64
                             && pos.y < (m.y + m.h) as f64
