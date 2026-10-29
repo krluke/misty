@@ -42,6 +42,7 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | `NEXUS_REFRESH` | winit: 出力リフレッシュレートHz (既定 `60`)。DRM: 優先するモードのHz (無ければ実モード) |
 | `NEXUS_BACKEND` | `winit` / `drm` / `auto` (既定 `auto`)。`auto`は親ディスプレイ無し+`/dev/dri/card*`でDRM (単一出力) |
 | `NEXUS_DRM_DEVICE` | DRMバックエンドで使う `/dev/dri/cardN` を明示 (既定: udevのprimary GPU) |
+| `NEXUS_DPMS_TIMEOUT` | DRM: 無操作で画面を消すまでの秒数 (既定 `300`、`0`で無効)。入力で復帰 |
 | `NEXUS_TILES_ONLY` | Atlas: `1` でタイル追加を空タイルのみにする (タイリング確認用) |
 | `NEXUS_TILE_TERM` | Atlas: タイルに載せる端末コマンド (既定 `foot`) |
 | `NEXUS_SUPER` | Atlas: `1` でキーバインドを Ctrl+Alt から Super(logo) に切替 (実機用) |

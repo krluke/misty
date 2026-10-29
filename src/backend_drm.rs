@@ -324,6 +324,14 @@ pub(crate) fn run() -> Result<()> {
     let mut consecutive_render_errors: u32 = 0;
     let mut render_suspended_until = Instant::now();
     let mut last_render_error_log = Instant::now() - Duration::from_secs(2);
+    // アイドル時にDPMSで画面を消す。NEXUS_DPMS_TIMEOUT秒 (0で無効)。既定5分。
+    let dpms_timeout = std::env::var("NEXUS_DPMS_TIMEOUT")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(Duration::from_secs)
+        .unwrap_or(Duration::from_secs(300));
+    let mut dpms_off = false;
+    let mut last_activity = Instant::now();
 
     while state.running.load(Ordering::SeqCst) && !crate::signals::interrupted() {
         let timeout = if idle_frames > 60 {
@@ -457,9 +465,35 @@ pub(crate) fn run() -> Result<()> {
             }
         }
 
+        // 何か変化があれば活動とみなし、DPMS中なら復帰させる
+        // (次のpage flipでsurfaceが再度有効化される)。
+        if needs_redraw {
+            last_activity = Instant::now();
+            if dpms_off {
+                dpms_off = false;
+                tracing::info!("DRM: display on (activity)");
+            }
+        }
+
         let now = Instant::now();
+        // 一定時間変化が無ければDPMSで画面を消す。
+        if !dpms_off
+            && dpms_timeout > Duration::ZERO
+            && last_activity.elapsed() >= dpms_timeout
+            && drm_device.is_active()
+        {
+            match surface.surface().clear() {
+                Ok(()) => {
+                    dpms_off = true;
+                    tracing::info!("DRM: display off (idle {:?})", last_activity.elapsed());
+                }
+                Err(e) => tracing::warn!("DRM: dpms off failed: {e:?}"),
+            }
+        }
+
         let mut rendered = false;
         if needs_redraw
+            && !dpms_off
             && now >= render_suspended_until
             && now >= next_frame_deadline
             && drm_device.is_active()
