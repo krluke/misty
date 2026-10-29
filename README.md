@@ -108,7 +108,7 @@ Nexus.setWindowRules([
 
 - 同期スナップショット: `Nexus.windows()` / `Nexus.output()` / `Nexus.outputs()`
 - Promise操作: `spawn`/`focus`/`closeActive`/`configure`/`setKeybinds`/`setOverlay`/
-  `relayout`/`setMarks`/`sleep`/`apps.launch` ほか
+  `relayout`/`setMarks`/`sleep`/`setInterval`/`apps.launch` ほか
 - イベント: `window-opened`/`window-updated`/`window-closed`/`key`/`mark`/`window-drag-drop`
 - 生入力: `Nexus.setInputCapture({pointer,keyboard,axis,grabPointer,grabKeyboard})`
   ＋ `__nexus_on_input(ev)` (`{handled:true}` で消費 / `{pass:true}` で通常処理)、
@@ -479,19 +479,121 @@ swapが暗黙同期を提供)。
 
 ## 現状評価 (2026-10)
 
-実測 (コード量・プロトコル面・テスト・実行ログ) に基づく自己評価。
-**位置づけ: 実験的Alpha。設計は堅実だが、実運用 (入力・描画ループ・構造) が課題。**
+実測 (コード量・プロトコル面・テスト・実行ログ) とコード/設定レビューに基づく自己評価。
+**位置づけ: 実験的Alpha。設計思想は堅実でプロトコル面は広いが、daily driver には
+マルチ出力・入力設定・電源/運用・セキュリティ既定値の穴が残る。**
 
 | 観点 | 評価 | 根拠 |
 |---|---|---|
-| アーキテクチャ | ◎ | JS駆動設定＋HTTPブリッジで挙動を1ファイルに記述できる |
-| プロトコル実装量 | ○ | 35+委譲。IME/layer-shell/pointer-constraints/ショートカット抑止/data-control/session-lock/tearing-control/screencopy/XWayland 対応。 |
+| アーキテクチャ思想 | ◎ | JS/HTTP駆動設定＋HTTPブリッジで挙動を1ファイルに記述。ホットリロード＋失敗時フォールバック |
+| プロトコル実装量 | ○ | 35+委譲。IME/layer-shell/pointer-constraints/ショートカット抑止/data-control/session-lock/tearing-control/screencopy/XWayland 対応 |
 | ウィンドウ管理 | ○ | 配置はJS委託＋排他ゾーン反映。フロート (移動/リサイズ)/最小化/常に前面/WS毎表示集合をネイティブ指定可 |
-| 入力 | ○ | 生入力フック・IME・layer-shell・光学ズーム・拘束/抑止/ロック・touch (winit転送)・疑似ジェスチャAPI 対応。実ジェスチャはDRM後 |
-| 描画性能 | △ | 無変化スキップ＋FPS観測＋シーン要素再利用＋refresh基準frame pacing。要素damage・GPUテキスト未対応、pixmapはCPU生成 |
-| 安定性/防御 | ○ | 非テストコードの panic 無し。ブリッジは unix socket＋トークン+Origin検査 |
-| テスト | ○ | 単体 (golden画像差分含む)＋e2e (198項目)＋CI (fmt/clippy/test/e2e) |
-| 構造 | ○ | 描画/入力/キーバインド/配置/設定/台帳/プロトコル/統計/WM/XWayland/出力をモジュール分割 (全体~15k行、`main.rs` 3.3k行) |
+| 描画性能 | △→○ | 無変化スキップ＋FPS観測＋シーン再利用＋refresh基準frame pacing。**DRMでDPMSと部分再描画 (ポインタ/commit) を実機検証済み**。occlusion短絡/HWカーソル/direct scanout/GPUテキストは未 |
+| 入力 | △ | 生入力フック・IME・拘束/抑止/ロック・touch・疑似ジェスチャAPI対応。**XKBレイアウトが既定固定 (US配列以外は実質不可)・libinputデバイス設定なし・実ジェスチャ未配線・tabletはスタブ** |
+| 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。ただし潜在panic 1件 (`xwayland`) |
+| セキュリティ | △ | ブリッジは unix socket＋トークン+Origin検査で堅牢。一方で `/api/eval`(debug既定有効)・`spawn`・CWD自動読込・session-lock の既定が危険側 |
+| テスト | ○ | 単体91 (golden画像差分含む)＋e2e (198項目)＋CI (fmt/clippy/test/e2e)。**DRMゲートのテストはCI未実行** |
+| 構造 | △ | `main.rs` 3.5k行モノリス＋約52フィールドの god state、winit/DRMループが約150–200行重複 |
+
+詳細な課題・セキュリティ所見・Atlas評価・改善計画は
+「[総合レビューと改善計画 (2026-10)](#総合レビューと改善計画-2026-10)」を参照。
+
+## 総合レビューと改善計画 (2026-10)
+
+コードベース全体と既定設定 Atlas をレビューした結果と、着手順の提案。
+
+### A. アーキテクチャ / コード健全性
+
+**良い点**
+
+- 描画と入力はバックエンド非依存に共有済み (`prepare_scene`/`draw_main_scene`、
+  `input::process_input_event`)。今回のDRM部分再描画もこの共有経路に載った。
+- エラー処理は良好: 本番コードの `unwrap()` は0、`expect()` は3のみ。レンダ失敗は
+  連続カウント＋backoffで回復 (`backend_drm.rs` の render backoff)。
+- `unsafe` は8箇所のみ (signal/getrandom/liveness/EGL/screencopy) で境界が明確。
+- ブリッジ隔離が良い: HTTPスレッドは `NexusState` に触れず `JsBridge` 経由で
+  キュー投入のみ。ポイズン回復も実装。
+
+**改善すべき点 (優先度順)**
+
+1. **`main.rs` モノリス** (`main.rs`: ハンドラ群 / ポインタ・ヒットテスト /
+   バックエンド選択・ループが同居、`NexusState` 約52フィールド)。全モジュールが
+   `use super::*` で密結合。→ `state.rs` / `handlers/` / `loop.rs` へ分割。
+2. **winit/DRMループの重複 (~150–200行)**: session復元・hotkey repeat・config watch・
+   snapshot・damage判定・エラーbackoff が両方に存在しドリフト中 (damage/DPMSはDRMのみ)。
+   → Phase 2 の「共通コアループ抽出」を先に実施。
+3. **潜在panic**: `xwayland.rs` の `expect("XwmHandler called without X11Wm")`。
+   切断後コールバックで abort し得る唯一の現実的クラッシュ。→ 修正済 (下記「すぐ効く改善」)。
+4. **DRMゲートのテストがCI未実行**: `render.rs` のdamageテストと `input.rs` のVTテストは
+   `#[cfg(all(test, feature = "drm"))]` だがCIは feature 無しで `cargo test`。
+5. **`/api/eval` がデバッグビルドで既定有効**: 任意JSをメインループ上で最大2秒実行。
+   `spawn` は任意コマンド実行。トークン必須だが既定値の危険性を明示する。
+
+### B. セキュリティ所見
+
+**堅牢な点**: トークンは `getrandom`＋定数時間比較、TCPは `127.0.0.1` のみ、Origin厳格一致、
+CORSは `*` にしない、接続上限 (64/16)、変更系の監査ログ、乱数源異常時はTCPを起動しない。
+
+**注意点 (リスク順)**
+
+| 重要度 | 事項 | 内容 |
+|---|---|---|
+| 高 (設計上) | `POST /api/spawn` | 認証済みなら任意プログラム実行。トークン漏洩＝セッション掌握 |
+| 高 (debug) | `POST /api/eval` | 任意JS実行。debug既定有効、releaseは `NEXUS_ALLOW_EVAL=1` |
+| 中 | CWDの `./nexus.js` 自動実行 | 信頼できないディレクトリで起動すると任意コード実行 |
+| 中 | data-control述語が `\|_| true` | クリップボードが全クライアントに開放 |
+| 低-中 | session-lock | 任意クライアントがロック可能 (DoS / フィッシング)。タイムアウト無し |
+| 低-中 | 資源枯渇 | screencopy pendingが無制限・クライアント数上限無し |
+| 低 | レート制限 | プロセス全体で1バケット (per-peerでない)。読み取りは対象外 |
+
+### C. 機能・プロトコルの欠落 (daily driverを阻む順)
+
+- **マルチ出力が根本未対応**: DRMは起動時に先頭connector+CRTCを1つだけ確保。
+  `DrmOutputManager`・udevホットプラグ・`wlr-output-management-v1`・`NEXUS_OUTPUT` が無い。
+- **explicit-sync / linux-dmabuf feedback 無し**: GPUアプリのカクつき/tearing。
+- **XWaylandスケーリング無し** (HiDPIでX11アプリが小さい/ぼやける)、X11の
+  interactive move/resizeも空実装。
+- **入力設定が皆無**: XKBは既定固定 (US配列以外は実質使えない)、libinputの
+  タップ/自然スクロール/加速/パーム検出も設定不可。
+- **suspend/蓋/logind inhibitor 無し**、**自動再起動/NixOS module 無し**。
+- P1: 実タッチパッドジェスチャが捨てられている (`_ => {}`、疑似APIのみ) /
+  screencopyはshmのみ / foreign-toplevelはtitle・app_idのみ / tabletはスタブ。
+
+### D. Atlas (既定設定) の評価
+
+Atlas は `include_str!` で**バイナリ内蔵の既定設定**であり、リポジトリ既定の
+フォールバックでもある。役割は「ゲームメニュー風ワークスペース＝タイル群」を
+JSだけで構築し、本コンポジタのAPI力を示すショーケース。
+
+**強み**: 設定1ファイルで menu→workspace→tile のモデル、カメラズーム/オーバービュー、
+marksによる枠とアフィン補間アニメ、HTMLオーバーレイを実装。失敗時はRustの
+内蔵グリッド＋既定キーへ静かにフォールバック。
+
+**課題 (優先度順)**
+
+| 重要度 | 課題 | 内容 / 対応 |
+|---|---|---|
+| P0 | タイルのマークがクリックを奪う | 窓を持つタイル全面に `name:"tile:N"` のマークが張られ、`input.rs` が名前付きマーク上の押下を消費してクライアントへ転送しない。→ マークに `passthrough` を追加し、窓ありタイルは透過させる (下記「すぐ効く改善」で対応) |
+| P0 | リロードで時計ループが漏れる | 20秒 `for(;;)` がリセットで停止されずリロード毎に増殖。→ `Nexus.setInterval` を追加しリセットで全停止 (対応) |
+| P1 | マルチ出力非対応 | `Nexus.output()` のみ使用、drag-dropも出力ローカル前提。2台目で配置が破綻 |
+| P1 | ポインタ操作がほぼ無い | 追加/削除/分割/ズーム/WS切替にUIが無く、README記載のスクロールズームも未実装 |
+| P1 | 排他ゾーン (`usable`) 無視 | パネルと重なる |
+| P2 | JS状態の永続化無し | WS/タイル/カメラは揮発。リロードで `home` に戻る |
+| P2 | Super運用の不整合 | `NEXUS_SUPER=1` でも `setInputPolicy` 未使用でドラッグは Ctrl+Alt のまま |
+| P2 | 発見性/エラー表示/a11y | キー凡例なし、エラーは `/api/errors` のみ、`reduceMotion` 無視、a11yツリー無し |
+
+### E. すぐ効く改善 (実装済み)
+
+1. `xwayland.rs` の潜在panic (`expect`) を除去。
+2. CI に `cargo test --features drm` を追加 (DRMゲートのdamage/VTテストを実行)。
+3. Atlas: マークの `passthrough` でタイル内アプリへクリックを届ける。
+4. Atlas/JS: `Nexus.setInterval` を追加し、リロードでタイマを確実に停止。
+
+### F. ロードマップ補正
+
+Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く。理由: winit/DRM
+の重複を解消するとドリフトが止まり、headless バックエンドでDRMロジックを CI 検証
+できるようになるため。以降は Phase 4 (マルチ出力) → Phase 5 (運用) → Phase 6 (CI/VM)。
 
 ## 残作業 (優先順)
 
@@ -504,12 +606,12 @@ swapが暗黙同期を提供)。
 | 5 | `zwlr-data-control-v1` (クリップボード管理) | 中 | 完了 |
 | 6 | `ext-session-lock-v1` | 中 | 完了 |
 | 7 | `wp-tearing-control-v1` | 中 | 完了 |
-| 8 | damage tracking (変化領域推定。部分再描画はDRM後) | 中〜高 | 完了 |
+| 8 | damage tracking / 部分再描画 (DRM: ポインタ移動＋クライアントcommit、age履歴union付き) | 中〜高 | 完了 |
 | 9 | `wlr-screencopy` (画面キャプチャ) | 高 | 完了 |
 | 10 | touch / pointer-gestures | 中 | 一部 (winit touch転送＋疑似ジェスチャAPIは完了。実ジェスチャはDRM後) |
 | 11 | explicit-sync (linux-dmabuf feedback) | 高 | 未着手 |
 | 12 | `xwayland` | 高 (環境依存) | 完了 (X11窓統合＋クリップボード/Primary双方向ブリッジ) |
-| 13 | `main.rs` 分割 / `NexusState` サブステート化 | 高 | 完了 |
+| 13 | `main.rs` 分割 / `NexusState` サブステート化 | 高 | 一部 (stats/windows/caches/protocols 等を抽出。ハンドラ/ループ/state本体は未分割) |
 | 14 | マルチ出力 / DRMバックエンド実機 | 高 (要crate) | 一部 (`--features drm` で単一出力のDRM描画ループ。複数出力/ホットプラグ/HWカーソル/scanout未対応・実機検証はTTYで別途) |
 | 15 | 描画最適化 (シーン要素キャッシュ / 変化時のみ再構築) | 中 | 完了 |
 | 16 | ピクセル回帰テスト (CPU描画＋実フレームのgolden差分) | 中 | 完了 |
@@ -521,7 +623,7 @@ swapが暗黙同期を提供)。
 | 22 | レイアウト契約v2 (差分パッチ / 制約 / ネイティブプリセット) | 高 | 完了 |
 | 23 | 入力バインド拡張 (任意JSアクション / 条件 / ジェスチャ) | 中 | 一部 (`when` 条件＋疑似ジェスチャAPIは完了。実ジェスチャはDRM後) |
 | 24 | 出力ごとの状態へ分割 (マルチ出力/DRMの前提) | 高 | 一部 (フォーカス出力・出力別グリッドは完了。DRM実機はブロック) |
-| 25 | frame pacing / GPUテキスト / 部分再描画 | 高 | 一部 (refresh基準frame pacing完了。GPUテキスト/部分再描画は未着手) |
+| 25 | frame pacing / GPUテキスト / 部分再描画 | 高 | 一部 (frame pacing＋DRM部分再描画 (ポインタ/commit)＋DPMS完了。GPUテキスト・occlusion短絡・HWカーソル・direct scanoutは未着手) |
 | 26 | テスト分離 (動的ポート/ソケット、分割、並列) | 中 | 完了 |
 | 27 | アクセシビリティ / フラクショナルスケール | 高 | 一部 (フラクショナルスケール (`NEXUS_SCALE`) 完了。アクセシビリティは未着手) |
 
@@ -578,13 +680,15 @@ CIではコンパイル/lintのみ検証するため、`scripts/drm-smoke.sh` �
 |---|---|---|---|---|
 | **1. 単一出力DRM安定化** | 完了 | 実機の穴を潰す | pause/activateのbuffer再構成、XWayland/dmabuf/screencopy実機検証、seatd/logind差 | `scripts/drm-smoke.sh` と実機チェックリストが緑 |
 | **2. バックエンド抽象化＋ループ統合** | 未着手 | 重複解消・テスト土台 | winit/DRMの共通コアループ抽出、`Backend` trait、headlessバックエンド新設、lib/bin分割 | winit/DRM/headless が同一コアを共有、回帰なし |
-| **3. 描画性能** | 未着手 (アイドルスキップ基礎のみ) | 体感品質 | damage追跡→部分再描画、HWカーソル、direct scanout、explicit-sync/linux-dmabuf feedback、GPUテキスト | アイドル低負荷・スクロール滑らか |
+| **3. 描画性能** | 一部完了 (DPMS・部分再描画・アイドルスキップ) | 体感品質 | damage追跡→部分再描画、HWカーソル、direct scanout、explicit-sync/linux-dmabuf feedback、GPUテキスト | アイドル低負荷・スクロール滑らか |
 | **4. マルチ出力/ホットプラグ** | 未着手 | daily driverの必須要件 | `DrmOutputManager`/`DrmOutput` へ移行、udev追加/削除、出力別 layout/overlay/scene、`wlr-output-management-v1`、`NEXUS_OUTPUT` | 抜き差し・2画面が安定 |
 | **5. セッション/運用** | 一部完了 (Ly起動/ログアウト確認済み) | 実運用 | systemd unit & NixOS module、DRM lease、`wp-security-context`、suspend/lid/DPMS、CLI | display-manager から起動可 |
 | **6. 自動テスト/リリース** | 未着手 (winit e2e 198件はあり) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkmsが使えるか検証、ファズ、ドキュメント、flake app/package | CI/nightly でDRMスモークが緑 |
 
-> 現況 (2026-10): Phase 0 と Phase 1 の主要部 (DRM起動・入力・VT・Ly起動) は
-> 実機確認済み。Phase 1 の残りは XWayland / dmabuf / screencopy の実機検証。
+> 現況 (2026-10): Phase 0/1 完了 (DRM起動・入力・VT・Ly起動・XWayland/dmabuf/
+> screencopy を実機確認)。Phase 3 の DPMS と部分再描画 (ポインタ/commit) も実機確認済み。
+> 次は Phase 2 (ループ共通化＋headless) を先に行い、その後 Phase 4 (マルチ出力) へ。
+> 詳細は「総合レビューと改善計画 (2026-10)」。
 
 ### 日常使い (daily driver) への具体ロードマップ
 
@@ -803,14 +907,25 @@ CIではコンパイル/lintのみ検証するため、`scripts/drm-smoke.sh` �
   他スナップショットと同じく適用時+最大250ms間隔へ (`src/main.rs`)。
 - winit のリサイズ時モードが refresh=60Hz 固定だった。`NEXUS_REFRESH` の設定値を
   反映 (`src/input.rs`)。
+- `XwmHandler::xwm_state` が `disconnected` 後の遅延コールバックで panic し得た。
+  `disconnected` で `X11Wm` を破棄せず保持し panic 経路をなくした (`src/xwayland.rs`)。
+- CI に `cargo test --features drm` を追加し、DRMゲートの damage/VT テストを実行
+  (`.github/workflows/ci.yml`)。
+- Atlas: 窓を載せたタイルの装飾マークがクリックを奪い、アプリへ入力が届かなかった。
+  `setMarks` に `passthrough` を追加し、当該マークはクリックを消費しない
+  (`src/main.rs`, `src/input.rs`, `samples/configs/atlas.js`)。
+- Atlas: 20秒の時計ループが設定リロードで停止せず蓄積していた。
+  `Nexus.setInterval` を追加し、リロード時に全タイマを停止
+  (`src/boot.js`, `samples/configs/atlas.js`, `docs/js-api.md`)。
 
 **未対応の改善候補**
 
-- `render()` は毎フレーム全画面 damage で submit する (`src/render.rs`)。
-  winit はスワップチェーンを保持しないため部分再描画はDRM移行後。
-- 疑似ジェスチャは `PointerHandle` へ流す。実入力は libinput (DRMバックエンド) で処理する。
+- winit の `render()` は毎フレーム全画面 damage で submit する (`src/render.rs`)。
+  winit はスワップチェーンを保持しないため部分再描画はDRMのみ対応 (実装済み)。
+- 疑似ジェスチャは `PointerHandle` へ流す。実入力 (libinput) のジェスチャは未配線。
 - 既知のバックエンドギャップ: dmabuf screencopy / Linux-dmabuf feedback・
-  explicit-sync / 複数出力・ホットプラグ / GPUテキスト (ロードマップ参照)。
+  explicit-sync / 複数出力・ホットプラグ / HWカーソル / direct scanout / GPUテキスト
+  (ロードマップ参照)。
 
 ## 現時点では不要
 
