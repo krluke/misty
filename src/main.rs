@@ -247,21 +247,21 @@ impl NexusRenderElement {
     fn draw(
         &self,
         frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
-        region: Rectangle<i32, smithay::utils::Physical>,
+        damage: &[Rectangle<i32, smithay::utils::Physical>],
     ) -> Result<(), smithay::backend::renderer::gles::GlesError> {
         let scale = Scale::from(1.0_f64);
         match self {
             Self::Surface(e) => {
                 let geom = e.geometry(scale);
-                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, &[region], &[])
+                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, damage, &[])
             }
             Self::ScaledSurface(e, origin, fx, fy) => {
                 let geom = scale_rect_about(*origin, e.geometry(scale), *fx, *fy);
-                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, &[region], &[])
+                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, damage, &[])
             }
             Self::Cursor(e) => {
                 let geom = e.geometry(scale);
-                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, &[region], &[])
+                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, damage, &[])
             }
         }
     }

@@ -50,7 +50,7 @@ fn render_locked(
             .clear([0.0, 0.0, 0.0, 1.0].into(), &[full])
             .map_err(|e| RenderError::Other(anyhow::anyhow!("clear: {e:?}")))?;
         for elem in elems.iter() {
-            elem.draw(&mut frame, full)
+            elem.draw(&mut frame, &[full])
                 .map_err(|e| RenderError::Other(anyhow::anyhow!("locked draw: {e:?}")))?;
         }
         let _syncpoint = frame
@@ -76,7 +76,7 @@ fn render_locked(
 #[allow(clippy::too_many_arguments)]
 fn draw_main_scene(
     frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
-    full: Rectangle<i32, Physical>,
+    damage: &[Rectangle<i32, Physical>],
     scale: Scale<f64>,
     grid_draw: Option<&(GlesTexture, f32)>,
     elements: &[NexusRenderElement],
@@ -87,7 +87,7 @@ fn draw_main_scene(
     use smithay::backend::renderer::Frame;
 
     frame
-        .clear([0.05, 0.06, 0.12, 1.0].into(), &[full])
+        .clear([0.05, 0.06, 0.12, 1.0].into(), damage)
         .map_err(|e| RenderError::Other(anyhow::anyhow!("clear: {e:?}")))?;
 
     // 方眼グリッド (背景。Marks・窓より背面に敷く)
@@ -99,7 +99,7 @@ fn draw_main_scene(
                 1,
                 scale,
                 Transform::Normal,
-                &[full],
+                damage,
                 &[],
                 *alpha,
             )
@@ -107,7 +107,7 @@ fn draw_main_scene(
     }
 
     for elem in elements.iter() {
-        elem.draw(frame, full)
+        elem.draw(frame, damage)
             .map_err(|e| RenderError::Other(anyhow::anyhow!("draw: {e:?}")))?;
     }
 
@@ -120,7 +120,7 @@ fn draw_main_scene(
                 1,
                 scale,
                 Transform::Normal,
-                &[full],
+                damage,
                 &[],
                 1.0,
             )
@@ -136,7 +136,7 @@ fn draw_main_scene(
                 1,
                 scale,
                 Transform::Normal,
-                &[full],
+                damage,
                 &[],
                 1.0,
             )
@@ -145,7 +145,7 @@ fn draw_main_scene(
 
     // カーソル (全レイヤーの最前面。何にも隠れない)
     for elem in cursor_elements.iter() {
-        elem.draw(frame, full)
+        elem.draw(frame, damage)
             .map_err(|e| RenderError::Other(anyhow::anyhow!("cursor draw: {e:?}")))?;
     }
 
@@ -163,6 +163,7 @@ struct Prepared {
     mark_draws: Vec<(GlesTexture, i32, i32)>,
     cursor_elements: Vec<NexusRenderElement>,
     needs_capture: bool,
+    overlay_changed: bool,
     cursor_visible: bool,
     frame_windows: Vec<Window>,
 }
@@ -645,6 +646,7 @@ fn prepare_scene(
     }
 
     // 内蔵HTMLオーバーレイのテクスチャ化 (frame生成前にimportを済ませる)
+    let overlay_changed = new_overlay.is_some();
     if let Some(pixmap) = new_overlay {
         let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
         match renderer.import_memory(pixmap.data(), Fourcc::Abgr8888, (pw, ph).into(), false) {
@@ -810,21 +812,80 @@ fn prepare_scene(
         mark_draws,
         cursor_elements,
         needs_capture,
+        overlay_changed,
         cursor_visible: cursor_draw.is_none(),
         frame_windows,
     }
 }
 
+/// 2つの矩形の外接矩形を返す。
+#[cfg(feature = "drm")]
+fn union_rect(
+    a: Rectangle<i32, Physical>,
+    b: Rectangle<i32, Physical>,
+) -> Rectangle<i32, Physical> {
+    let x0 = a.loc.x.min(b.loc.x);
+    let y0 = a.loc.y.min(b.loc.y);
+    let x1 = (a.loc.x + a.size.w).max(b.loc.x + b.size.w);
+    let y1 = (a.loc.y + a.size.h).max(b.loc.y + b.size.h);
+    Rectangle::new((x0, y0).into(), ((x1 - x0).max(1), (y1 - y0).max(1)).into())
+}
+
+/// このフレームで実際に書き込む領域を、バッファageに応じた履歴のunionで求める。
+/// 返り値は (書き込み領域, 現在フレームの変化領域)。
+#[cfg(feature = "drm")]
+fn age_damage(
+    current: Vec<Rectangle<i32, Physical>>,
+    age: u8,
+    history: &mut std::collections::VecDeque<Rectangle<i32, Physical>>,
+    full: Rectangle<i32, Physical>,
+) -> (Vec<Rectangle<i32, Physical>>, Rectangle<i32, Physical>) {
+    let current_bbox = current
+        .iter()
+        .copied()
+        .fold(None, |acc, r| Some(acc.map_or(r, |a| union_rect(a, r))))
+        .unwrap_or(full);
+    history.push_back(current_bbox);
+    while history.len() > 8 {
+        history.pop_front();
+    }
+    // age=0 は未使用バッファ、履歴不足時は安全側で全画面。
+    if age == 0 || age as usize > history.len() {
+        return (vec![full], current_bbox);
+    }
+    let draw = history
+        .iter()
+        .rev()
+        .take(age as usize)
+        .copied()
+        .fold(None, |acc, r| Some(acc.map_or(r, |a| union_rect(a, r))))
+        .unwrap_or(full);
+    (vec![draw], current_bbox)
+}
+
 /// DRM/GBMのdmabufへ1フレーム描画する。
 /// winit版と同じシーン構築・描画経路を共有し、終了時のSyncPointを返す。
+/// `age`/`structural`/`pointer_moved` から部分再描画の領域を決める。
 #[cfg(feature = "drm")]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_drm_frame(
     state: &mut NexusState,
     renderer: &mut GlesRenderer,
     output: &Output,
     dmabuf: &mut Dmabuf,
     size: Size<i32, Physical>,
-) -> Result<smithay::backend::renderer::sync::SyncPoint, RenderError> {
+    age: u8,
+    structural: bool,
+    pointer_moved: bool,
+    last_pointer: Point<f64, Logical>,
+    damage_history: &mut std::collections::VecDeque<Rectangle<i32, Physical>>,
+) -> Result<
+    (
+        smithay::backend::renderer::sync::SyncPoint,
+        Vec<Rectangle<i32, Physical>>,
+    ),
+    RenderError,
+> {
     use smithay::backend::renderer::{Bind, Frame, Renderer};
 
     let scale = Scale::from(output.current_scale().fractional_scale());
@@ -840,31 +901,60 @@ pub(crate) fn render_drm_frame(
             .into_iter()
             .map(NexusRenderElement::Surface)
             .collect();
+        let (damage, _) = age_damage(vec![full], age, damage_history, full);
         let mut frame = renderer
             .render(&mut target, size, transform)
             .map_err(|e| RenderError::Other(anyhow::anyhow!("drm render: {e:?}")))?;
         frame
-            .clear([0.0, 0.0, 0.0, 1.0].into(), &[full])
+            .clear([0.0, 0.0, 0.0, 1.0].into(), &damage)
             .map_err(|e| RenderError::Other(anyhow::anyhow!("drm clear: {e:?}")))?;
         for elem in elems.iter() {
-            elem.draw(&mut frame, full)
+            elem.draw(&mut frame, &damage)
                 .map_err(|e| RenderError::Other(anyhow::anyhow!("drm locked draw: {e:?}")))?;
         }
         let sync = frame
             .finish()
             .map_err(|e| RenderError::Other(anyhow::anyhow!("drm finish: {e:?}")))?;
         session_lock::send_frames(state, output, state.clock.now());
-        return Ok(sync);
+        return Ok((sync, damage));
     }
 
     let prepared = prepare_scene(state, renderer, output, size);
+
+    // 部分再描画の変化領域。局所化できない変化は全画面にする。
+    let mut current: Vec<Rectangle<i32, Physical>> =
+        if structural || prepared.needs_capture || prepared.overlay_changed {
+            vec![full]
+        } else if pointer_moved {
+            // 旧位置と新位置のカーソル周辺だけ。ホットスポット差を吸収する余裕を取る。
+            let s = output.current_scale().fractional_scale();
+            let box_size = ((256.0 * s).round() as i32).max(16);
+            let half = box_size / 2;
+            let at = |p: Point<f64, Logical>| {
+                let p: Point<i32, Physical> = p.to_physical_precise_round(scale);
+                Rectangle::new((p.x - half, p.y - half).into(), (box_size, box_size).into())
+            };
+            vec![at(state.pointer_pos), at(last_pointer)]
+        } else {
+            // needs_redraw の理由が無いフレームは通常来ない。安全側で全画面。
+            vec![full]
+        };
+    current.retain_mut(|r| match r.intersection(full) {
+        Some(i) => {
+            *r = i;
+            true
+        }
+        None => false,
+    });
+    let (damage, _) = age_damage(current, age, damage_history, full);
+
     let scene_elements = &state.scene.elements;
     let mut frame = renderer
         .render(&mut target, size, transform)
         .map_err(|e| RenderError::Other(anyhow::anyhow!("drm render: {e:?}")))?;
     draw_main_scene(
         &mut frame,
-        full,
+        &damage,
         scale,
         prepared.grid_draw.as_ref(),
         scene_elements,
@@ -921,7 +1011,7 @@ pub(crate) fn render_drm_frame(
     }
     state.stats.presentation_seq += 1;
 
-    Ok(sync)
+    Ok((sync, damage))
 }
 
 pub(crate) fn render(
@@ -971,7 +1061,7 @@ pub(crate) fn render(
                     })?;
                     draw_main_scene(
                         &mut frame,
-                        full,
+                        &[full],
                         scale,
                         prepared.grid_draw.as_ref(),
                         scene_elements,
@@ -1012,7 +1102,7 @@ pub(crate) fn render(
                 .map_err(|e| RenderError::Other(anyhow::anyhow!("render start: {e:?}")))?;
             draw_main_scene(
                 &mut frame,
-                full,
+                &[full],
                 scale,
                 prepared.grid_draw.as_ref(),
                 scene_elements,
@@ -1086,4 +1176,46 @@ pub(crate) fn render(
     backend.window().set_cursor_visible(prepared.cursor_visible);
 
     Ok(())
+}
+
+#[cfg(all(test, feature = "drm"))]
+mod damage_tests {
+    use super::*;
+
+    fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Physical> {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    #[test]
+    fn age_one_uses_current_only() {
+        let full = rect(0, 0, 100, 100);
+        let mut history = std::collections::VecDeque::new();
+        let (damage, _) = age_damage(vec![rect(10, 10, 20, 20)], 1, &mut history, full);
+        assert_eq!(damage, vec![rect(10, 10, 20, 20)]);
+    }
+
+    #[test]
+    fn age_two_unions_previous_frame() {
+        let full = rect(0, 0, 100, 100);
+        let mut history = std::collections::VecDeque::new();
+        let _ = age_damage(vec![rect(10, 10, 20, 20)], 1, &mut history, full);
+        let (damage, _) = age_damage(vec![rect(50, 50, 10, 10)], 2, &mut history, full);
+        assert_eq!(damage, vec![rect(10, 10, 50, 50)]);
+    }
+
+    #[test]
+    fn age_zero_is_full() {
+        let full = rect(0, 0, 100, 100);
+        let mut history = std::collections::VecDeque::new();
+        let (damage, _) = age_damage(vec![rect(10, 10, 20, 20)], 0, &mut history, full);
+        assert_eq!(damage, vec![full]);
+    }
+
+    #[test]
+    fn missing_history_is_full() {
+        let full = rect(0, 0, 100, 100);
+        let mut history = std::collections::VecDeque::new();
+        let (damage, _) = age_damage(vec![rect(10, 10, 20, 20)], 3, &mut history, full);
+        assert_eq!(damage, vec![full]);
+    }
 }

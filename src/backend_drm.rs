@@ -308,6 +308,8 @@ pub(crate) fn run() -> Result<()> {
     let mut last_commits_seen = 0u64;
     let mut last_pointer_seen = Point::<f64, Logical>::from((0.0, 0.0));
     let mut last_windows_seen = 0usize;
+    // バッファageに応じた部分再描画のため、直近フレームの変化領域を保持する。
+    let mut damage_history: VecDeque<Rectangle<i32, Physical>> = VecDeque::new();
     let mut idle_frames: u32 = 0;
     let mut was_busy = true;
     let frame_interval = Duration::from_micros(1_000_000 / refresh_hz.max(1) as u64);
@@ -448,21 +450,20 @@ pub(crate) fn run() -> Result<()> {
             || time_busy
             || was_busy;
 
+        let structural = state.redraw_dirty
+            || state.stats.commits != last_commits_seen
+            || windows_now != last_windows_seen
+            || time_busy
+            || was_busy;
+        let pointer_moved = state.pointer_pos != last_pointer_seen;
+
         // 変化領域を /api/stats 用に記録する (winitループと同様)。
-        {
-            let structural = state.redraw_dirty
-                || state.stats.commits != last_commits_seen
-                || windows_now != last_windows_seen
-                || time_busy
-                || was_busy;
-            let pointer_moved = state.pointer_pos != last_pointer_seen;
-            if structural {
-                state.note_damage(true, 1, size.w as u64 * size.h as u64);
-            } else if pointer_moved {
-                state.note_damage(false, 2, 32 * 32 * 2);
-            } else {
-                state.note_damage(false, 0, 0);
-            }
+        if structural {
+            state.note_damage(true, 1, size.w as u64 * size.h as u64);
+        } else if pointer_moved {
+            state.note_damage(false, 2, 256 * 256 * 2);
+        } else {
+            state.note_damage(false, 0, 0);
         }
 
         // 何か変化があれば活動とみなし、DPMS中なら復帰させる
@@ -500,17 +501,21 @@ pub(crate) fn run() -> Result<()> {
         {
             next_frame_deadline = advance_frame_deadline(next_frame_deadline, now, frame_interval);
             match surface.next_buffer() {
-                Ok((mut dmabuf, _age)) => {
+                Ok((mut dmabuf, age)) => {
                     match render::render_drm_frame(
                         &mut state,
                         &mut renderer,
                         &output,
                         &mut dmabuf,
                         size,
+                        age,
+                        structural,
+                        pointer_moved,
+                        last_pointer_seen,
+                        &mut damage_history,
                     ) {
-                        Ok(sync) => {
-                            let damage = Some(vec![Rectangle::from_size(size)]);
-                            match surface.queue_buffer(Some(sync), damage, ()) {
+                        Ok((sync, damage)) => {
+                            match surface.queue_buffer(Some(sync), Some(damage), ()) {
                                 Ok(()) => {
                                     rendered = true;
                                     state.redraw_dirty = false;
