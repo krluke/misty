@@ -310,6 +310,12 @@ pub(crate) fn run() -> Result<()> {
     let mut last_windows_seen = 0usize;
     // バッファageに応じた部分再描画のため、直近フレームの変化領域を保持する。
     let mut damage_history: VecDeque<Rectangle<i32, Physical>> = VecDeque::new();
+    // サーフェス要素のId→直前描画commit (commit単位の部分再描画用)。
+    #[allow(clippy::mutable_key_type)]
+    let mut surface_commits: std::collections::HashMap<
+        smithay::backend::renderer::element::Id,
+        smithay::backend::renderer::utils::CommitCounter,
+    > = std::collections::HashMap::new();
     let mut idle_frames: u32 = 0;
     let mut was_busy = true;
     let frame_interval = Duration::from_micros(1_000_000 / refresh_hz.max(1) as u64);
@@ -454,28 +460,13 @@ pub(crate) fn run() -> Result<()> {
             || state.mark_anim.has_active()
             || !state.windows.closing.is_empty()
             || state.held_hotkey.is_some();
-        let needs_redraw = state.redraw_dirty
-            || state.stats.commits != last_commits_seen
-            || state.pointer_pos != last_pointer_seen
-            || windows_now != last_windows_seen
-            || time_busy
-            || was_busy;
-
-        let structural = state.redraw_dirty
-            || state.stats.commits != last_commits_seen
-            || windows_now != last_windows_seen
-            || time_busy
-            || was_busy;
+        // commit (クライアント内容) はサーフェス単位の部分再描画で扱う。
+        // 全画面damageが要るのは redraw_dirty/窓数/アニメ等の構造的変化のみ。
+        let commits_changed = state.stats.commits != last_commits_seen;
         let pointer_moved = state.pointer_pos != last_pointer_seen;
-
-        // 変化領域を /api/stats 用に記録する (winitループと同様)。
-        if structural {
-            state.note_damage(true, 1, size.w as u64 * size.h as u64);
-        } else if pointer_moved {
-            state.note_damage(false, 2, 256 * 256 * 2);
-        } else {
-            state.note_damage(false, 0, 0);
-        }
+        let structural =
+            state.redraw_dirty || windows_now != last_windows_seen || time_busy || was_busy;
+        let needs_redraw = structural || commits_changed || pointer_moved;
 
         // 入力があればDPMSから復帰する (次のpage flipでsurfaceが再有効化される)。
         // 内部再描画 (設定時計の更新等) だけでは復帰しない。
@@ -524,11 +515,20 @@ pub(crate) fn run() -> Result<()> {
                         pointer_moved,
                         last_pointer_seen,
                         &mut damage_history,
+                        &mut surface_commits,
                     ) {
                         Ok((sync, damage)) => {
+                            let dmg_rects = damage.len() as u32;
+                            let dmg_area: u64 = damage
+                                .iter()
+                                .map(|r| r.size.w.max(0) as u64 * r.size.h.max(0) as u64)
+                                .sum();
+                            let dmg_full =
+                                damage.len() == 1 && damage[0] == Rectangle::from_size(size);
                             match surface.queue_buffer(Some(sync), Some(damage), ()) {
                                 Ok(()) => {
                                     rendered = true;
+                                    state.note_damage(dmg_full, dmg_rects, dmg_area);
                                     state.redraw_dirty = false;
                                     state.record_frame(now.elapsed());
                                     if consecutive_render_errors > 0 {
@@ -571,6 +571,7 @@ pub(crate) fn run() -> Result<()> {
         } else {
             idle_frames = idle_frames.saturating_add(1);
             state.stats.frames_skipped = state.stats.frames_skipped.saturating_add(1);
+            state.note_damage(false, 0, 0);
             js::set_frame_stats(state.frame_stats_json());
         }
         was_busy = time_busy;

@@ -863,11 +863,63 @@ fn age_damage(
     (vec![draw], current_bbox)
 }
 
+/// サーフェス要素のId→直前描画commitの対応 (部分再描画用)。
+/// Id は内部に Atomic を持つが Eq/Hash は安定なのでキーとして使える。
+#[cfg(feature = "drm")]
+#[allow(clippy::mutable_key_type)]
+type SurfaceCommitMap = std::collections::HashMap<
+    smithay::backend::renderer::element::Id,
+    smithay::backend::renderer::utils::CommitCounter,
+>;
+
+/// クライアントサーフェス要素 (Surface/ScaledSurface) のcommit由来damageを
+/// 出力座標で集める。合成テクスチャ (Cursor) はIdが毎フレーム変わるため対象外。
+/// `commits` は全描画フレームで更新し、次フレームの damage_since が正しく出るようにする。
+#[cfg(feature = "drm")]
+#[allow(clippy::mutable_key_type)]
+fn collect_surface_damage(
+    elements: &[NexusRenderElement],
+    scale: Scale<f64>,
+    commits: &mut SurfaceCommitMap,
+) -> Vec<Rectangle<i32, Physical>> {
+    use smithay::backend::renderer::element::Element;
+    let mut out: Vec<Rectangle<i32, Physical>> = Vec::new();
+    for e in elements {
+        match e {
+            NexusRenderElement::Surface(el) => {
+                let id = el.id().clone();
+                let last = commits.get(&id).copied();
+                let cur = el.current_commit();
+                let loc = el.geometry(scale).loc;
+                for mut d in el.damage_since(scale, last) {
+                    // 端の丸め差で1px残らないよう左右上下を1px広げる。
+                    d.loc += loc;
+                    d.loc.x -= 1;
+                    d.loc.y -= 1;
+                    d.size.w += 2;
+                    d.size.h += 2;
+                    out.push(d);
+                }
+                commits.insert(id, cur);
+            }
+            NexusRenderElement::ScaledSurface(el, origin, fx, fy) => {
+                let id = el.id().clone();
+                let cur = el.current_commit();
+                // アニメ中 (構造的全画面) 以外では現れない。安全側で窓全体を返す。
+                out.push(scale_rect_about(*origin, el.geometry(scale), *fx, *fy));
+                commits.insert(id, cur);
+            }
+            NexusRenderElement::Cursor(_) => {}
+        }
+    }
+    out
+}
+
 /// DRM/GBMのdmabufへ1フレーム描画する。
 /// winit版と同じシーン構築・描画経路を共有し、終了時のSyncPointを返す。
 /// `age`/`structural`/`pointer_moved` から部分再描画の領域を決める。
 #[cfg(feature = "drm")]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::mutable_key_type)]
 pub(crate) fn render_drm_frame(
     state: &mut NexusState,
     renderer: &mut GlesRenderer,
@@ -879,6 +931,7 @@ pub(crate) fn render_drm_frame(
     pointer_moved: bool,
     last_pointer: Point<f64, Logical>,
     damage_history: &mut std::collections::VecDeque<Rectangle<i32, Physical>>,
+    surface_commits: &mut SurfaceCommitMap,
 ) -> Result<
     (
         smithay::backend::renderer::sync::SyncPoint,
@@ -921,23 +974,39 @@ pub(crate) fn render_drm_frame(
 
     let prepared = prepare_scene(state, renderer, output, size);
 
+    // サーフェス内容の変化 (commit) を要素単位で集める。全描画フレームで
+    // commitマップを更新し、次フレームの damage_since が正しく出るようにする。
+    let mut content_damage = collect_surface_damage(&state.scene.elements, scale, surface_commits);
+    content_damage.extend(collect_surface_damage(
+        &prepared.cursor_elements,
+        scale,
+        surface_commits,
+    ));
+
     // 部分再描画の変化領域。局所化できない変化は全画面にする。
     let mut current: Vec<Rectangle<i32, Physical>> =
         if structural || prepared.needs_capture || prepared.overlay_changed {
             vec![full]
-        } else if pointer_moved {
-            // 旧位置と新位置のカーソル周辺だけ。ホットスポット差を吸収する余裕を取る。
-            let s = output.current_scale().fractional_scale();
-            let box_size = ((256.0 * s).round() as i32).max(16);
-            let half = box_size / 2;
-            let at = |p: Point<f64, Logical>| {
-                let p: Point<i32, Physical> = p.to_physical_precise_round(scale);
-                Rectangle::new((p.x - half, p.y - half).into(), (box_size, box_size).into())
-            };
-            vec![at(state.pointer_pos), at(last_pointer)]
         } else {
-            // needs_redraw の理由が無いフレームは通常来ない。安全側で全画面。
-            vec![full]
+            let mut d = content_damage;
+            if pointer_moved {
+                // 旧位置と新位置のカーソル周辺だけ。ホットスポット差を吸収する余裕を取る。
+                let s = output.current_scale().fractional_scale();
+                let box_size = ((256.0 * s).round() as i32).max(16);
+                let half = box_size / 2;
+                let at = |p: Point<f64, Logical>| {
+                    let p: Point<i32, Physical> = p.to_physical_precise_round(scale);
+                    Rectangle::new((p.x - half, p.y - half).into(), (box_size, box_size).into())
+                };
+                d.push(at(state.pointer_pos));
+                d.push(at(last_pointer));
+            }
+            // commit/ポインタ由来の変化が無いのに再描画する場合は安全側で全画面。
+            if d.is_empty() {
+                vec![full]
+            } else {
+                d
+            }
         };
     current.retain_mut(|r| match r.intersection(full) {
         Some(i) => {
