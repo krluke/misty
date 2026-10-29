@@ -333,10 +333,15 @@ pub(crate) fn run() -> Result<()> {
         .map(Duration::from_secs)
         .unwrap_or(Duration::from_secs(300));
     let mut dpms_off = false;
-    let mut last_activity = Instant::now();
+    // DPMSのアイドル判定は「実入力/疑似入力」を基準にする。
+    // 内部の再描画 (設定時計の更新等) では復帰・リセットしない。
+    let mut last_input = Instant::now();
 
     while state.running.load(Ordering::SeqCst) && !crate::signals::interrupted() {
-        let timeout = if idle_frames > 60 {
+        let timeout = if dpms_off {
+            // 画面オフ中は入力待ち中心。イベントfdで起床するので長めでよい。
+            Duration::from_millis(250)
+        } else if idle_frames > 60 {
             Duration::from_millis(50)
         } else {
             frame_interval
@@ -347,6 +352,9 @@ pub(crate) fn run() -> Result<()> {
         state.space.refresh();
         state.protocols.popups.cleanup();
         state.reap_children();
+
+        // この周回で入力 (実/疑似) があったか。DPMSの復帰判定に使う。
+        let mut had_input = false;
 
         while let Ok(event) = session_rx.try_recv() {
             match event {
@@ -369,11 +377,13 @@ pub(crate) fn run() -> Result<()> {
                         tracing::warn!("DRM: activate failed: {e:?}");
                     }
                     state.redraw_dirty = true;
+                    had_input = true;
                 }
             }
         }
 
         while let Some(event) = pending_input.borrow_mut().pop_front() {
+            had_input = true;
             input::process_input_event(&mut state, &mut js, event, output_scale, Some(size));
         }
 
@@ -409,6 +419,7 @@ pub(crate) fn run() -> Result<()> {
         let applied_this_iter = pump_js(&mut state, &mut js);
 
         while let Some(raw) = state.pending_inputs.pop_front() {
+            had_input = true;
             input::handle_synthetic_input(&mut state, &mut js, &raw);
         }
 
@@ -466,27 +477,27 @@ pub(crate) fn run() -> Result<()> {
             state.note_damage(false, 0, 0);
         }
 
-        // 何か変化があれば活動とみなし、DPMS中なら復帰させる
-        // (次のpage flipでsurfaceが再度有効化される)。
-        if needs_redraw {
-            last_activity = Instant::now();
+        // 入力があればDPMSから復帰する (次のpage flipでsurfaceが再有効化される)。
+        // 内部再描画 (設定時計の更新等) だけでは復帰しない。
+        if had_input {
+            last_input = Instant::now();
             if dpms_off {
                 dpms_off = false;
-                tracing::info!("DRM: display on (activity)");
+                tracing::info!("DRM: display on (input)");
             }
         }
 
         let now = Instant::now();
-        // 一定時間変化が無ければDPMSで画面を消す。
+        // 無入力が一定時間続けばDPMSで画面を消す。
         if !dpms_off
             && dpms_timeout > Duration::ZERO
-            && last_activity.elapsed() >= dpms_timeout
+            && last_input.elapsed() >= dpms_timeout
             && drm_device.is_active()
         {
             match surface.surface().clear() {
                 Ok(()) => {
                     dpms_off = true;
-                    tracing::info!("DRM: display off (idle {:?})", last_activity.elapsed());
+                    tracing::info!("DRM: display off (idle {:?})", last_input.elapsed());
                 }
                 Err(e) => tracing::warn!("DRM: dpms off failed: {e:?}"),
             }
