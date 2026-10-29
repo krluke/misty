@@ -657,6 +657,9 @@ CIではコンパイル/lintのみ検証するため、`scripts/drm-smoke.sh` �
 | explicit-sync / dmabuf feedback | GPU同期とバッファ形式を正確に取決め | カクつき/tearingが減る | ドライバ差の不具合を回避 |
 | GPUテキスト | 文字描画をGPUで | 端末/UIの文字が軽く大量表示でも滑らか | CPU負荷を削減 |
 
+> 進捗: 変化が無いフレームのスキップ (既存) と DRM の DPMS 消灯/入力復帰を実装
+> (`NEXUS_DPMS_TIMEOUT`)。damage追跡/部分再描画・HWカーソル・direct scanout は未着手。
+
 #### Phase 4: マルチ出力/ホットプラグ (必須要件)
 
 | 項目 | 何を実装するか | どう変わるか | 安定性への効果 |
