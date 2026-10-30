@@ -6,6 +6,12 @@ Web-Driven, Visual-Art Wayland Compositor powered by Rust & Web Technologies
 操作感やデザイン自体をプログラミングできるWaylandコンポジタ。
 JS単一言語で配置・アニメ・装飾・UIを即時リロードし、失敗時は内蔵フォールバックで安全に動く。
 
+## ドキュメント
+
+- [Atlas (既定設定)](docs/atlas/README.md) — メニュー/ワークスペース/タイルの操作
+- [JS API リファレンス](docs/js-api.md)
+- [Atlas タイルウィンドウ設計](docs/atlas-tile-window.md)
+
 ## 起動方法
 
 ```bash
@@ -13,7 +19,7 @@ JS単一言語で配置・アニメ・装飾・UIを即時リロードし、失�
 nix develop
 
 # 起動 (親Wayland上に実画面大で開く。ソケット: wayland-nexus-0)
-# 既定は Atlas 標準モード (端末＝タイル・方眼・フォーカス枠)。設定が無くても内蔵。
+# 既定は Atlas (docs/atlas/README.md)。設定が無くても内蔵。
 cargo run
 
 # 明示指定の例
@@ -33,25 +39,29 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | 変数 | 用途 |
 |---|---|
 | `NEXUS_CONFIG` | JS設定ファイルのパス (既定の解決順より優先) |
+| `NEXUS_CONFIG_WATCH` | `1` で設定ファイルを自動リロード (既定 `1`) |
+| `NEXUS_SOCKET` | Waylandソケット名 (既定 `wayland-nexus-0`。e2eの並列実行用) |
 | `NEXUS_BRIDGE_PORT` | HTTPブリッジのポート (既定3939) |
+| `NEXUS_BRIDGE_SOCK` | HTTPブリッジのunix socket (既定 `$XDG_RUNTIME_DIR/nexus-bridge.sock`) |
 | `NEXUS_BRIDGE_TOKEN` | 設定時は状態変更系APIに `X-Nexus-Token` / `Authorization: Bearer` 必須 |
 | `NEXUS_BRIDGE_INSECURE` | `1` で認証を無効化 (テスト専用) |
 | `NEXUS_NO_FULLSCREEN` | `1` で起動時フルスクリーン要求を無効化 |
 | `NEXUS_NO_XWAYLAND` | `1` でXWayland起動を無効化 (既定は `Xwayland` がPATHにあれば有効) |
 | `NEXUS_SCALE` | 出力のフラクショナルスケール (既定 `1.0`、0.5〜4.0)。入力座標も自動変換 |
-| `NEXUS_REFRESH` | winit: 出力リフレッシュレートHz (既定 `60`)。DRM: 優先するモードのHz (無ければ実モード) |
-| `NEXUS_BACKEND` | `winit` / `drm` / `auto` (既定 `auto`)。`auto`は親ディスプレイ無し+`/dev/dri/card*`でDRM (単一出力) |
+| `NEXUS_REFRESH` | winit: 出力リフレッシュレートHz (既定 `60`)。DRM: 優先するモードのHz |
+| `NEXUS_BACKEND` | `winit` / `drm` / `auto` (既定 `auto`)。`auto`は親ディスプレイ無し+`/dev/dri/card*`でDRM |
 | `NEXUS_DRM_DEVICE` | DRMバックエンドで使う `/dev/dri/cardN` を明示 (既定: udevのprimary GPU) |
 | `NEXUS_DPMS_TIMEOUT` | DRM: 無操作で画面を消すまでの秒数 (既定 `300`、`0`で無効)。入力で復帰 |
-| `NEXUS_TILES_ONLY` | Atlas: `1` でタイル追加を空タイルのみにする (タイリング確認用) |
-| `NEXUS_TILE_TERM` | Atlas: タイルに載せる端末コマンド (既定 `foot`) |
-| `NEXUS_SUPER` | Atlas: `1` でキーバインドを Ctrl+Alt から Super(logo) に切替 (実機用) |
+| `NEXUS_ALLOW_EVAL` | リリースビルドで `/api/eval` を許可 (デバッグビルドは既定で有効) |
 | `NEXUS_JS_TEST` | `1` でJS→foot起動の非同期往復テスト |
 | `NEXUS_SESSION_RESTORE` | `1` でセッション復元を有効化 (起動argv/フラグを自動保存、次回起動時に再実行) |
 | `NEXUS_SESSION_FILE` | セッションJSONの保存先 (既定 `$XDG_STATE_HOME/nexus/session.json`) |
 | `NEXUS_UI_TEST` / `NEXUS_UI_TEST_HTML` | 内蔵HTMLレンダラのPNG出力テスト |
 | `RUST_LOG` | ログレベル (例: `RUST_LOG=warn cargo run`) |
 | `XCURSOR_THEME` / `XCURSOR_SIZE` | 名前付きカーソルのテーマ・サイズ |
+
+Atlas固有 (`NEXUS_TILES_ONLY` / `NEXUS_TILE_TERM` / `NEXUS_SUPER`) は
+[Atlas README](docs/atlas/README.md) を参照。
 
 ### 設定ファイルの解決順
 
@@ -75,10 +85,8 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 アクションは `spawn:<cmd>` / `close` / `focus-next` / `focus-prev` / `reload` /
 `quit` / `emit:<name>`。XKBコードは押下時の `hotkey candidate: code=N` ログで実測できる。
 
-> 既定の `samples/configs/atlas.js` は上表を独自表で**置き換える**
-> (Ctrl+Alt+矢印でフォーカス、`Ctrl+Alt+Enter`=端末タイル追加、`Ctrl+Alt+M`=メニュー、
-> `Ctrl+Alt+T`=foot起動 など)。上の表は「JSがキーバインドを設定しない場合」の
-> Rust内蔵既定。Atlasを実機でSuper運用するには `NEXUS_SUPER=1` を設定する。
+> Atlas は独自のキーバインド表で置き換える。詳細は
+> [Atlas README](docs/atlas/README.md#キーバインド) を参照。
 > DRMバックエンドでは `Ctrl+Alt+F1..F12` でVT切替できる。
 
 ## JS設定の要点
@@ -152,7 +160,7 @@ await Nexus.setMarks([{ x: 100, y: 200, w: 300, h: 200, border: "#00cc66", name:
 
 任意の最小構成 (`NEXUS_CONFIG=samples/configs/standard.js`)。**Compositorは最小限**で、
 ランチャー等は外部クライアントに委譲する (バーは搭載しない)。開いた窓は正方形に
-近い格子へ自動タイル配置される。既定は Atlas 標準モード (`atlas.js`)。
+近い格子へ自動タイル配置される。既定は Atlas (`atlas.js`)。
 
 | キー (実機Super) | 動作 |
 |---|---|
@@ -169,37 +177,6 @@ await Nexus.setMarks([{ x: 100, y: 200, w: 300, h: 200, border: "#00cc66", name:
   Compositorの設定とは独立。
 - `~/.config/nexus/compositor.js` に置けば、任意のディレクトリからでも既定になる。
 
-## Atlas試作 (`samples/configs/atlas.js`)
-
-起動直後はセンタータイル (メニュー画面)。入室後に2次元グリッド内で自由配置。
-全キーCtrl+Alt (ネスト対策)。**実機は `NEXUS_SUPER=1` で Super 運用に切替**。
-
-| キー | 動作 |
-|---|---|
-| Ctrl+Alt+A | アプリランチャー (外部 wofi `--show drun`) |
-| Ctrl+Alt+M | メニュー⇔作業空間 |
-| Ctrl+Alt+N / D | (メニュー) ワークスペース作成 / 削除 |
-| Ctrl+Alt+1..4 | ワークスペース選択 |
-| Ctrl+Alt+-/+ / スクロール | ズーム (全体→1/2→1/3→1/4→単一セル) |
-| Ctrl+Alt+O / G | 単一セル⇔グリッド全体 |
-| Ctrl+Alt+Enter | 端末タイル追加 (foot。`NEXUS_TILE_TERM` で変更) |
-| Ctrl+Alt+Shift+Enter | 空タイル追加 (タイリング確認用) |
-| Ctrl+Alt+←→↑↓ | タイルのフォーカス移動 (可視端で無限キャンバスをパン) |
-| Ctrl+Alt+`\` / `[` / `]` | 長辺分割 / 縦合成 / 横合成 |
-| Ctrl+Alt+Shift+hjkl | 窓サイズ (±1セル) |
-| Ctrl+Alt+左ドラッグ | 窓を掴んで移動、離した位置のセルへスナップ |
-
-標準では**タイルは端末そのもの**で、`Ctrl+Alt+Enter` が端末を起動してその
-区画へ載せる。分割すると両区画に端末が載り、`Ctrl+Alt+Q` で端末ごと区画を削除。
-方眼は表示し、フォーカス中の端末は青枠で示す (空きタイルの基盤塗りはしない)。
-出現は即時、移動/レイアウトはタイル同様にアニメーション、全体表示 (`Ctrl+Alt+O`)
-は端末をミニチュア表示 (文字ごと縮小)。合成 (`Ctrl+Alt+[`/`]`) はフォーカス中の
-端末が残り、相手側の端末は閉じる。**フロート窓 (ダイアログ等) はタイルに載せず**、
-**全画面/最大化は出力全体を専有**する。タイリングそのものを確認したいときは
-`NEXUS_TILES_ONLY=1` で起動すると空タイル＋基盤の従来モードになる (個別には
-Ctrl+Alt+Shift+Enter)。詳細設計は
-[`docs/atlas-tile-window.md`](docs/atlas-tile-window.md)。
-
 ## Web UIサンプル (`samples/`)
 
 - `samples/taskbar/`・`samples/launcher/`: ブラウザプレビュー用
@@ -207,6 +184,218 @@ Ctrl+Alt+Shift+Enter)。詳細設計は
 - `samples/configs/`: `standard`/`grid`/`stack`/`cascade`/`keybinds-example`/
   `transition-example`/`effects-example`/`input-example`/`atlas`
 - `samples/nexus-bridge.js`: 実機ブリッジ実装 (127.0.0.1で実データ接続)
+
+## 表現力の拡張計画 (Web UI / Canvas / アニメーション)
+
+> 状態: **計画のみ (未実装)**。段階的に実装し、各段階で既存設定の後方互換を保つ。
+
+### 目的
+
+- メニュー・バー・装飾・背景・カスタムタイルを、設定JSから**HTML/CSS/Canvas**で
+  自由に表現する。
+- 動的なアニメーションと、静かで落ち着いたデザインの両方を同じ基盤で実現する。
+- Rustを再ビルドせず、ユーザー（開発者）が設定とJSだけで拡張できるようにする。
+- 「コンポジタは最小・UIはJS」という既存方針を維持する。
+
+### 設計方針
+
+1. **二層の描画API**
+   - 宣言的: HTMLサブセット + CSS (レイアウト・装飾・画像・グラデーション)
+   - 命令的: Canvas 2D (図形・パス・テキスト・画像合成・毎フレーム描画)
+2. **3つのアンカー**
+   - `overlay`: 画面全体 (既存 `Nexus.setOverlay`)
+   - `layer`: 出力ごとのバー/パネル (新規)
+   - `window`/`tile`: 窓・タイルに追従する装飾・背景・カスタムタイル (新規)
+3. **静的UIは再描画しない、動的UIはフレーム駆動**
+   - 内容ハッシュ + dirty矩形。アニメ中だけ `Nexus.on("frame")` で更新する。
+4. **安全側のデフォルト**
+   - 外部URL・ネットワーク読込は既定で禁止 (明示許可制)。
+   - HTML深さ・画像サイズ・Canvasサイズ・1フレームの描画命令数に上限。
+   - 解析/描画失敗時はそのレイヤだけスキップし、コンポジタは落とさない。
+5. **段階的進化**
+   - CPUサブセット (tiny-skia) → GPU (vello/wgpu) → フルWebエンジンは任意。
+   - フルWebエンジンはコアに埋め込まず、feature か外部クライアントを推奨。
+
+### 現状のベースライン (2026-10)
+
+| 項目 | 現状 |
+|---|---|
+| オーバーレイHTML | `Nexus.setOverlay(html)`。タグは div/span/p/button/h1-h4/b/strong |
+| CSS | display/flex, gap, padding/margin, width/height(px/%), background(-color), color, font-size, border-radius, flex-grow, font-weight |
+| Canvas | 無し |
+| 画像/SVG/動画 | 無し |
+| グラデ/影/opacity/border/transform | 無し |
+| アニメーション | Rust側の窓/マーク補間のみ。HTML/CSSアニメは無し |
+| 入力 | Marks経由のみ。HTML要素のクリック/フォーカスは無し |
+| 配置 | 全画面1枚のみ。出力別/窓別は無し |
+
+### アーキテクチャ
+
+```
+設定JS (Nexus.*)
+   │  JsRequest
+   ▼
+UiScene: HTML/CSS + Canvas 2D 命令
+   │
+   ├─ html5ever  → DOM
+   ├─ taffy      → レイアウト
+   ├─ tiny-skia  → 背景/枠/図形
+   ├─ cosmic-text→ テキスト
+   └─ image/svg  → 画像デコード + キャッシュ
+   │
+   ▼
+Pixmap (dirty矩形) ──> GLテクスチャ
+   │
+   ▼
+render.rs: background → decoration → window → layer → overlay → IME/cursor
+```
+
+追加/拡張するモジュール (予定):
+
+| モジュール | 役割 |
+|---|---|
+| `src/webui.rs` | CSS拡張、`<img>`、複数シーン対応 |
+| `src/canvas.rs` (新規) | Canvas 2Dサブセット、パス/グラデ/テキスト/画像 |
+| `src/image_cache.rs` (新規) | PNG/JPEG/WebP/SVGのデコードとLRU |
+| `src/ui_scene.rs` (新規) | overlay/layer/window のシーン管理とz順・入力 |
+| `src/render.rs` | レイヤ合成、dirty矩形、テクスチャ再利用 |
+| `src/boot.js` | 新API、`frame` イベント、Canvasラッパ |
+| `docs/js-api.md` | APIリファレンス |
+
+### 対象要素とAPI草案
+
+```js
+// 1) 全画面オーバーレイ (既存の拡張)
+await Nexus.setOverlay(`<div style="...">...</div>`);
+
+// 2) 出力バー/パネル (新規)
+await Nexus.setLayer("bar", {
+  output: "eDP-1", anchor: "top", height: 34,
+  html: `<div style="...">...</div>`,
+  input: true,          // HTML要素へクリックを渡す
+});
+
+// 3) 窓・タイル装飾 (新規)
+globalThis.__nexus_on_decoration = (win) => ({
+  html: `<div class="frame" style="...">...</div>`,
+  inset: 6,
+});
+await Nexus.setTileOverlay(tileId, { html: `...`, input: false });
+
+// 4) 背景 (新規)
+await Nexus.setBackground({ type: "gradient", angle: 135, colors: ["#0d1122", "#1a2138"] });
+await Nexus.setBackground({ type: "image", src: "file:///home/me/wall.png", fit: "cover" });
+
+// 5) Canvas 2D (新規)
+const c = Nexus.canvas({ id: "clock", w: 320, h: 120 });
+const g = c.getContext("2d");
+g.fillStyle = "#0d1122"; g.fillRect(0, 0, 320, 120);
+g.fillStyle = "#9fe6a0"; g.font = "28px sans-serif";
+g.fillText("12:34", 24, 72);
+await c.commit();
+
+// 6) フレーム駆動アニメーション (新規)
+Nexus.on("frame", (e) => {           // {t, dt, output}
+  const a = (e.t / 1000) % 1;
+  g.clearRect(0, 0, 320, 120);
+  g.globalAlpha = 0.5 + 0.5 * Math.sin(a * Math.PI * 2);
+  g.fillRect(0, 0, 320, 120);
+  c.commit();
+});
+```
+
+- `input: true` のレイヤは HTML ヒットテストを行い、`Nexus.on("html-click")` /
+  `html-hover` / `html-focus` を配送する (Marksの代替ではなく併用)。
+- Canvasは `id` 単位でテクスチャを保持し、`commit()` 時のみ転送する。
+- `__nexus_on_decoration` は窓ごとに呼ばれ、結果をキャッシュする。
+
+### 実装フェーズ
+
+| フェーズ | 内容 | 主なAPI | 優先度 |
+|---|---|---|---|
+| A | CSS表現力 + dirty矩形 | 既存 `setOverlay`/`setLayer` | P0 |
+| B | 画像・SVG・背景 | `<img>`, `setBackground` | P1 |
+| C | Canvas 2D + 入力 | `Nexus.canvas`, `on("frame")`, `on("html-*")` | P1 |
+| D | レイヤ/アンカー | `setLayer`, `__nexus_on_decoration`, `setTileOverlay` | P1 |
+| E | GPU描画 + アニメ基盤 | `vello/wgpu`, easing/timeline | P2 |
+| F | フルWebエンジン (任意) | WebKitGTK feature / 外部クライアント | P3 |
+
+#### Phase A: CSS表現力と再描画効率
+
+- `linear-gradient`/`radial-gradient`, `box-shadow`, `opacity`, `border`,
+  `transform` (translate/scale/rotate), `overflow:hidden`, `position:absolute`,
+  `z-index`, `background-image`, `letter-spacing`, `line-height`, `text-align`。
+- オーバーレイを**dirty矩形のみ**再描画し、内容ハッシュで静的UIの再生成を抑える。
+- 目標: 静的メニュー/バーで毎フレーム再描画しない。
+
+#### Phase B: 画像・SVG・背景
+
+- `<img src>` と `background-image`。`file://` と `data:` を許可、`http(s)` は
+  明示許可制。PNG/JPEG/WebPは `image` crate、SVGは `resvg`。
+- デコード結果をLRUキャッシュ (サイズ上限付き)。背景は `cover/contain/tile`。
+- 目標: 壁紙・アイコン・ロゴを設定だけで表示。
+
+#### Phase C: Canvas 2Dとインタラクション
+
+- `fillRect`/`strokeRect`/`clearRect`/`beginPath`/`moveTo`/`lineTo`/`arc`/
+  `closePath`/`fill`/`stroke`/`fillText`/`drawImage`/`globalAlpha`/`save`/`restore`/
+  `translate`/`scale`/`rotate`/グラデーション。
+- `Nexus.on("frame")` (t, dt, output) と `requestAnimationFrame` 相当。
+- HTML要素のヒットテストと `html-click`/`html-hover`/`html-focus`。
+- 目標: 時計・メーター・簡易グラフ・アニメ背景をJSだけで描く。
+
+#### Phase D: レイヤ/アンカー
+
+- `overlay` (全画面) に加え、`layer` (出力別バー) と `window/tile` (装飾・タイル) を
+  シーンとして管理。z順は background → decoration → window → layer → overlay。
+- 出力ごとの排他ゾーン (`usable`) と連動し、バーが窓を隠さない。
+- 目標: 出力別バー、窓枠/影/ラベル、カスタムタイル (HTML/Canvas) を実現。
+
+#### Phase E: GPU描画とアニメーション基盤
+
+- `vello`/`wgpu` によるベクタ・文字・影・ブラーのGPU描画 (CPUフォールバック維持)。
+- easing/タイムライン、`reduceMotion` 連動、フレーム予算 (例: 8ms) と
+  動的品質 (アニメ中は影を簡略化)。
+- 目標: 60fpsの滑らかなアニメと大画面での軽量描画。
+
+#### Phase F: フルWebエンジン (任意・非コア)
+
+- WebKitGTK等をfeature化、またはlayer-shellクライアントとして外部実行。
+- フルHTML5/動画/フォームが必要な場合の逃げ道。コアの依存は増やさない。
+
+### 性能目標
+
+- 静的UI: アイドル時にオーバーレイ再描画0回/秒。
+- アニメ: 1920x1080で60fps、1フレーム8ms以内 (CPUは30fps目標)。
+- 変更時のみテクスチャ転送。Canvasは `commit()` 単位。
+
+### セキュリティと安定性
+
+- 外部リソースは許可リスト制。`data:`/`file://` はサイズ上限。
+- HTML深さ (既存256)、画像/Canvasの最大辺・総ピクセル、命令数/フレームに上限。
+- 失敗はレイヤ単位で隔離 (パース/デコード/描画エラーで全体を落とさない)。
+- `Nexus.setOverlay` 等は信頼済み設定からのみ呼ばれる前提を維持。
+
+### テスト計画
+
+- 単体: CSSパーサ/レイアウト、Canvas命令、画像デコード、ヒットテスト。
+- ピクセル: 既存 `NEXUS_UI_TEST` を拡張 (グラデ/影/画像/Canvasのゴールデン)。
+- e2e: レイヤ/装飾/タイルの描画、`html-click`、`frame` アニメ、出力別バー。
+- 性能: `damage_area`/`last_frame_ms` で静的時の再描画0を検証。
+
+### 非目標
+
+- 汎用ブラウザの再実装、任意の `<script>` 実行、3D、ネットワーク既定許可。
+- Rustプラグイン機構 (JS/HTMLで足りる範囲を優先)。
+
+### マイルストーン (目安)
+
+- M1 (Phase A): グラデ/影/opacity/transform + dirty矩形。
+- M2 (Phase B): `<img>`/SVG/背景。
+- M3 (Phase C): Canvas 2D + frame + HTML入力。
+- M4 (Phase D): 出力バー/窓装飾/カスタムタイル。
+- M5 (Phase E): GPU描画とアニメ基盤。
+- M6 (Phase F, 任意): フルWebエンジン連携。
 
 ## HTTPブリッジ
 
@@ -287,45 +476,31 @@ NEXUS_DRM_REQUIRE=1 ./scripts/drm-smoke.sh
 - `scripts/drm-smoke.sh` は親Wayland上での誤爆を防ぐため、TTY外では
   `NEXUS_DRM_DEVICE` 未指定だと実行を拒否する。
 
-### 旧ノート実機テスト (Tiger Lake / iris の例)
+### 実機検証結果 (Fujitsu FMVWE3U27 / i915 / NixOS)
 
-検証機の例: Fujitsu FMVWE3U27 (i3-1115G4 / Intel UHD Graphics / 4GB RAM /
-1920x1080 / UEFI)。Tiger Lake は Mesa `iris` で GLES 3.2 に対応するため、
-DRM/GBM/EGL の実機検証に適している。
+2026-10時点で確認できたこと (commit `626470a`):
 
-1. 既存NixOSを再利用する場合も、SSH・`video`グループ・flakesを有効化する。
-2. 現機で release ビルドし、同一commitのリポジトリへバイナリを配置する。
-3. 旧機では `nix develop .#runtime` で実行用closureのみ取得する
-   (rustc/cargoを含まない)。
-4. Ly等のDMを止め、物理TTYでスモークを実行する。SSHはログ閲覧と
-   ブリッジAPI専用 (logindはSSHセッションにseatを割り当てない)。
-5. 安定後、Lyのログイン画面にNexusを追加する (下記)。
+- `scripts/drm-smoke.sh` 6/6 (起動・出力・foot spawn・hit-test・疑似入力・frame統計)
+- 目視: 全画面描画・入力・アニメーション (ネストより滑らか)
+- Atlas (既定config) と standard.js の両方で起動
+- `Ctrl+Alt+F1..F12` のVT切替と復帰 (libinput suspend/resume + DRM activate)
+- 終了 (`Ctrl+Alt+Esc`) でTTYコンソールへ復帰
+- `nix develop .#runtime` による実行用closure配布 (rustc/cargoなし)
+- Ly (`services.displayManager.sessionPackages`) の一覧に表示され、
+  起動・ログアウトできる (Niriと併存)
+- XWayland: `xeyes` が `x11:true` / `XEyes` としてマップ・描画
+- dmabuf: GLクライアント `es2gears_wayland` がdmabuf経由で描画
+- screencopy: `grim` で1920x1080 PNGを取得 (xeyes/gearsが写る)
+- 権限: `video`グループ無しでも `/dev/dri/card1` に `user:luke:rw-` (uaccess ACL)
 
-```bash
-# 現機
-nix develop --command cargo build --release --locked --features drm
-scp target/release/nexus-compositor luke@192.168.3.3:~/Compositor/target/release/
-
-# 旧機 (物理TTY)
-sudo systemctl stop display-manager
-cd ~/Compositor
-nix develop .#runtime --command env \
-  NEXUS_DRM_DEVICE=/dev/dri/card1 \
-  NEXUS_DRM_SMOKE_BIN=$PWD/target/release/nexus-compositor \
-  NEXUS_DRM_REQUIRE=1 ./scripts/drm-smoke.sh > /tmp/nexus-smoke.out 2>&1
-cat /tmp/nexus-smoke.out
-./scripts/nexus-session.sh
-```
+未検証: サスペンド/蓋、マルチ出力、明示的なexplicit-sync/dmabuf feedbackの
+ネゴシエーション (描画自体はGLクライアントで確認済み)。
 
 `card0` が simpledrm、`card1` が i915 の構成では
 `NEXUS_DRM_DEVICE=/dev/dri/card1` を明示する。`scripts/report-spec.sh` で
-モデル/GPU/コネクタ/render nodeを確認できる。
-
-DRM起動中はコンポジタがTTYを占有し、スモークの `PASS/FAIL` が見えなくなる。
-上記のように `> /tmp/nexus-smoke.out 2>&1` でファイルへ逃がし、終了後に `cat` する
-(`scripts/drm-smoke.sh` 自身も `/tmp/nexus-drm-smoke-result.*.log` に同内容を残す)。
-スモークは既定で `samples/configs/grid.js` を使う (既定configのAtlasはメニュー画面で
-窓を隠すため「spawn foot が可視」を検証できない)。上書きは `NEXUS_CONFIG` で。
+モデル/GPU/コネクタ/render nodeを確認できる。DRM起動中はコンポジタがTTYを占有し、
+スモークの `PASS/FAIL` が見えなくなるため `> /tmp/nexus-smoke.out 2>&1` で
+ファイルへ逃がす。
 
 `fish` では `VAR=値 cmd` が使えないため `env VAR=値 cmd` か
 `set -x VAR 値` を使う。`nix develop` 内はNix storeの `systemctl` がPATH先頭に
@@ -335,7 +510,7 @@ DRM起動中はコンポジタがTTYを占有し、スモークの `PASS/FAIL` �
 停止したDMの旧セッションが残っている。`loginctl list-sessions` で確認し
 `loginctl terminate-session <ID>` で終了してから再実行する。
 
-Lyへ追加する場合 (NixOS):
+### Ly (NixOS) への追加
 
 Lyは `${sessionData.desktops}/share/wayland-sessions` を読むため、
 `services.displayManager.sessionPackages` に `.desktop` を追加する
@@ -364,13 +539,10 @@ services.displayManager.sessionPackages = [
 ];
 ```
 
-`providedSessions` は必須で、`.desktop` のベース名 (`nexus`) と一致させる
-(`sessionPackages` の型が `passthru.providedSessions` を検査する)。
-
+`providedSessions` は必須で、`.desktop` のベース名 (`nexus`) と一致させる。
 `sudo nixos-rebuild switch` 後、Lyの一覧に Niri と Nexus が並ぶ。
-`nexus-session.sh` は `NEXUS_BACKEND=drm` を設定して起動する。Super運用に
-する場合は `Exec` を `env NEXUS_SUPER=1 /home/luke/Compositor/scripts/nexus-session.sh`
-のようにする。
+Super運用にする場合は `Exec` を
+`env NEXUS_SUPER=1 /home/luke/Compositor/scripts/nexus-session.sh` のようにする。
 
 現時点の制限:
 
@@ -380,26 +552,6 @@ services.displayManager.sessionPackages = [
   (screencopy はDRM経路にも接続済みで `grim` が使える)。
 - CIではコンパイル/lintのみ検証し、実機描画は検証しない
   (VM/vkmsの自動化はロードマップ Phase 6)。
-
-### 実機検証結果 (Fujitsu FMVWE3U27 / i915 / NixOS)
-
-2026-10時点で確認できたこと (commit `626470a`):
-
-- `scripts/drm-smoke.sh` 6/6 (起動・出力・foot spawn・hit-test・疑似入力・frame統計)
-- 目視: 全画面描画・入力・アニメーション (ネストより滑らか)
-- Atlas (既定config) と standard.js の両方で起動
-- `Ctrl+Alt+F1..F12` のVT切替と復帰 (libinput suspend/resume + DRM activate)
-- 終了 (`Ctrl+Alt+Esc`) でTTYコンソールへ復帰
-- `nix develop .#runtime` による実行用closure配布 (rustc/cargoなし)
-- Ly (`services.displayManager.sessionPackages`) の一覧に表示され、
-  起動・ログアウトできる (Niriと併存)
-- XWayland: `xeyes` が `x11:true` / `XEyes` としてマップ・描画
-- dmabuf: GLクライアント `es2gears_wayland` がdmabuf経由で描画
-- screencopy: `grim` で1920x1080 PNGを取得 (xeyes/gearsが写る)
-- 権限: `video`グループ無しでも `/dev/dri/card1` に `user:luke:rw-` (uaccess ACL)
-
-未検証: サスペンド/蓋、マルチ出力、明示的なexplicit-sync/dmabuf feedbackの
-ネゴシエーション (描画自体はGLクライアントで確認済み)。
 
 ## 動作確認
 
@@ -421,7 +573,7 @@ session-lock)・フレーム統計・生入力/ヒットテスト・UI PNG・Atl
 カメラアニメ・ウィンドウルール・レイアウト契約v2・セッション復元 (argv含む)・
 XWayland (X11窓のマップ/close)・ログ衛生・golden画像一致 (CPU描画と実フレーム)
 を検証する (現状 198 項目)。CIは `.github/workflows/ci.yml`
-(fmt/clippy/test/e2e)。
+(fmt/clippy/test/e2e、`--features drm` のテスト含む)。
 
 ## トラブルシューティング
 
@@ -470,8 +622,9 @@ swapが暗黙同期を提供)。
   X11の選択をWaylandクライアントへ、XWayland経由で双方向に提供する。
 - **描画**: 変化検出で無変化時は描画スキップ (`/api/stats/frame` で FPS/所要ms/
   キャッシュ数/変化領域推定を観測可)。シャドウ/ディム/角丸/縁/方眼/タイトル/HTML
-  オーバーレイ。ウィンドウ内容は commit で更新。**部分再描画・explicit-sync・
-  GPUテキストは無し** (winit はスワップチェーンを保持しないため全面描画のまま)。
+  オーバーレイ。ウィンドウ内容は commit で更新。**DRMはポインタ移動とクライアント
+  commit の部分再描画に対応** (winit はスワップチェーンを保持しないため全面描画)。
+  explicit-sync・GPUテキストは無し。
 - **WM**: 配置はJS委託＋内蔵グリッド (排他ゾーン反映)。フォーカス巡回・click-to-focus・
   ドラッグ移動・最大化/フルスクリーン。`Nexus.setWindowFlags` でフロート
   (ドラッグ移動/右ドラッグリサイズを保持)/最小化/常に前面/所属ワークスペースを指定でき、
@@ -490,24 +643,24 @@ swapが暗黙同期を提供)。
 | ウィンドウ管理 | ○ | 配置はJS委託＋排他ゾーン反映。フロート (移動/リサイズ)/最小化/常に前面/WS毎表示集合をネイティブ指定可 |
 | 描画性能 | △→○ | 無変化スキップ＋FPS観測＋シーン再利用＋refresh基準frame pacing。**DRMでDPMSと部分再描画 (ポインタ/commit) を実機検証済み**。occlusion短絡/HWカーソル/direct scanout/GPUテキストは未 |
 | 入力 | △ | 生入力フック・IME・拘束/抑止/ロック・touch・疑似ジェスチャAPI対応。**XKBレイアウトが既定固定 (US配列以外は実質不可)・libinputデバイス設定なし・実ジェスチャ未配線・tabletはスタブ** |
-| 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。ただし潜在panic 1件 (`xwayland`) |
+| 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。xwayland の潜在panicも修正済み |
 | セキュリティ | △ | ブリッジは unix socket＋トークン+Origin検査で堅牢。一方で `/api/eval`(debug既定有効)・`spawn`・CWD自動読込・session-lock の既定が危険側 |
-| テスト | ○ | 単体91 (golden画像差分含む)＋e2e (198項目)＋CI (fmt/clippy/test/e2e)。**DRMゲートのテストはCI未実行** |
+| テスト | ○ | 単体91 (golden画像差分含む)＋e2e (198項目)＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
 | 構造 | △ | `main.rs` 3.5k行モノリス＋約52フィールドの god state、winit/DRMループが約150–200行重複 |
 
-詳細な課題・セキュリティ所見・Atlas評価・改善計画は
-「[総合レビューと改善計画 (2026-10)](#総合レビューと改善計画-2026-10)」を参照。
+詳細な課題・セキュリティ所見・改善計画は「[総合レビューと改善計画](#総合レビューと改善計画-2026-10)」を参照。
+Atlas固有の評価は [Atlas README](docs/atlas/README.md#評価-2026-10) を参照。
 
 ## 総合レビューと改善計画 (2026-10)
 
-コードベース全体と既定設定 Atlas をレビューした結果と、着手順の提案。
+コードベース全体をレビューした結果と、着手順の提案。
 
 ### A. アーキテクチャ / コード健全性
 
 **良い点**
 
 - 描画と入力はバックエンド非依存に共有済み (`prepare_scene`/`draw_main_scene`、
-  `input::process_input_event`)。今回のDRM部分再描画もこの共有経路に載った。
+  `input::process_input_event`)。DRM部分再描画もこの共有経路に載った。
 - エラー処理は良好: 本番コードの `unwrap()` は0、`expect()` は3のみ。レンダ失敗は
   連続カウント＋backoffで回復 (`backend_drm.rs` の render backoff)。
 - `unsafe` は8箇所のみ (signal/getrandom/liveness/EGL/screencopy) で境界が明確。
@@ -523,9 +676,9 @@ swapが暗黙同期を提供)。
    snapshot・damage判定・エラーbackoff が両方に存在しドリフト中 (damage/DPMSはDRMのみ)。
    → Phase 2 の「共通コアループ抽出」を先に実施。
 3. **潜在panic**: `xwayland.rs` の `expect("XwmHandler called without X11Wm")`。
-   切断後コールバックで abort し得る唯一の現実的クラッシュ。→ 修正済 (下記「すぐ効く改善」)。
-4. **DRMゲートのテストがCI未実行**: `render.rs` のdamageテストと `input.rs` のVTテストは
-   `#[cfg(all(test, feature = "drm"))]` だがCIは feature 無しで `cargo test`。
+   切断後コールバックで abort し得た。→ 修正済み。
+4. **DRMゲートのテスト**: `render.rs` のdamageテストと `input.rs` のVTテストは
+   `#[cfg(all(test, feature = "drm"))]`。CIに `cargo test --features drm` を追加済み。
 5. **`/api/eval` がデバッグビルドで既定有効**: 任意JSをメインループ上で最大2秒実行。
    `spawn` は任意コマンド実行。トークン必須だが既定値の危険性を明示する。
 
@@ -559,120 +712,39 @@ CORSは `*` にしない、接続上限 (64/16)、変更系の監査ログ、乱
 - P1: 実タッチパッドジェスチャが捨てられている (`_ => {}`、疑似APIのみ) /
   screencopyはshmのみ / foreign-toplevelはtitle・app_idのみ / tabletはスタブ。
 
-### D. Atlas (既定設定) の評価
-
-Atlas は `include_str!` で**バイナリ内蔵の既定設定**であり、リポジトリ既定の
-フォールバックでもある。役割は「ゲームメニュー風ワークスペース＝タイル群」を
-JSだけで構築し、本コンポジタのAPI力を示すショーケース。
-
-**強み**: 設定1ファイルで menu→workspace→tile のモデル、カメラズーム/オーバービュー、
-marksによる枠とアフィン補間アニメ、HTMLオーバーレイを実装。失敗時はRustの
-内蔵グリッド＋既定キーへ静かにフォールバック。
-
-**課題 (優先度順)**
-
-| 重要度 | 課題 | 内容 / 対応 |
-|---|---|---|
-| P0 | タイルのマークがクリックを奪う | 窓を持つタイル全面に `name:"tile:N"` のマークが張られ、`input.rs` が名前付きマーク上の押下を消費してクライアントへ転送しない。→ マークに `passthrough` を追加し、窓ありタイルは透過させる (下記「すぐ効く改善」で対応) |
-| P0 | リロードで時計ループが漏れる | 20秒 `for(;;)` がリセットで停止されずリロード毎に増殖。→ `Nexus.setInterval` を追加しリセットで全停止 (対応) |
-| P1 | マルチ出力非対応 | `Nexus.output()` のみ使用、drag-dropも出力ローカル前提。2台目で配置が破綻 |
-| P1 | ポインタ操作がほぼ無い | 追加/削除/分割/ズーム/WS切替にUIが無く、README記載のスクロールズームも未実装 |
-| P1 | 排他ゾーン (`usable`) 無視 | パネルと重なる |
-| P2 | JS状態の永続化無し | WS/タイル/カメラは揮発。リロードで `home` に戻る |
-| P2 | Super運用の不整合 | `NEXUS_SUPER=1` でも `setInputPolicy` 未使用でドラッグは Ctrl+Alt のまま |
-| P2 | 発見性/エラー表示/a11y | キー凡例なし、エラーは `/api/errors` のみ、`reduceMotion` 無視、a11yツリー無し |
-
-### E. すぐ効く改善 (実装済み)
+### D. すぐ効く改善 (実装済み)
 
 1. `xwayland.rs` の潜在panic (`expect`) を除去。
 2. CI に `cargo test --features drm` を追加 (DRMゲートのdamage/VTテストを実行)。
-3. Atlas: マークの `passthrough` でタイル内アプリへクリックを届ける。
-4. Atlas/JS: `Nexus.setInterval` を追加し、リロードでタイマを確実に停止。
 
-### F. ロードマップ補正
+Atlas固有の改善 (`passthrough` / `Nexus.setInterval`) は
+[Atlas README](docs/atlas/README.md#改善履歴) を参照。
+
+### E. ロードマップ補正
 
 Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く。理由: winit/DRM
 の重複を解消するとドリフトが止まり、headless バックエンドでDRMロジックを CI 検証
 できるようになるため。以降は Phase 4 (マルチ出力) → Phase 5 (運用) → Phase 6 (CI/VM)。
 
-## 残作業 (優先順)
+## 残作業 (未完了)
 
 | # | 項目 | 難度 | 状態 |
 |---|---|---|---|
-| 1 | layer-shell `exclusive_zone` をウィンドウ配置へ反映 | 低 | 完了 |
-| 2 | `pointer-constraints` (locked/confined pointer) | 低 | 完了 |
-| 3 | `keyboard-shortcuts-inhibit` | 低 | 完了 |
-| 4 | `/api/stats/frame` (FPS/frame time/texture数) | 低 | 完了 |
-| 5 | `zwlr-data-control-v1` (クリップボード管理) | 中 | 完了 |
-| 6 | `ext-session-lock-v1` | 中 | 完了 |
-| 7 | `wp-tearing-control-v1` | 中 | 完了 |
-| 8 | damage tracking / 部分再描画 (DRM: ポインタ移動＋クライアントcommit、age履歴union付き) | 中〜高 | 完了 |
-| 9 | `wlr-screencopy` (画面キャプチャ) | 高 | 完了 |
-| 10 | touch / pointer-gestures | 中 | 一部 (winit touch転送＋疑似ジェスチャAPIは完了。実ジェスチャはDRM後) |
-| 11 | explicit-sync (linux-dmabuf feedback) | 高 | 未着手 |
-| 12 | `xwayland` | 高 (環境依存) | 完了 (X11窓統合＋クリップボード/Primary双方向ブリッジ) |
-| 13 | `main.rs` 分割 / `NexusState` サブステート化 | 高 | 一部 (stats/windows/caches/protocols 等を抽出。ハンドラ/ループ/state本体は未分割) |
-| 14 | マルチ出力 / DRMバックエンド実機 | 高 (要crate) | 一部 (`--features drm` で単一出力のDRM描画ループ。複数出力/ホットプラグ/HWカーソル/scanout未対応・実機検証はTTYで別途) |
-| 15 | 描画最適化 (シーン要素キャッシュ / 変化時のみ再構築) | 中 | 完了 |
-| 16 | ピクセル回帰テスト (CPU描画＋実フレームのgolden差分) | 中 | 完了 |
-| 17 | ウィンドウ管理 (フロート/最小化/常に前面/WS毎窓集合) | 中 | 完了 |
-| 18 | 設定ホットリロード / 適用シーケンス / 構造化エラー | 中 | 完了 |
-| 19 | 開発用 `/api/eval` / `/api/config` / `/api/config/validate` | 中 | 完了 |
-| 20 | `close(id)` / spawnオプション / `hiddenBy` / `window-moved` | 低 | 一部 |
-| 21 | ウィンドウルール + モーダルダイアログ自動フロート + セッション復元 | 中 | 完了 |
-| 22 | レイアウト契約v2 (差分パッチ / 制約 / ネイティブプリセット) | 高 | 完了 |
-| 23 | 入力バインド拡張 (任意JSアクション / 条件 / ジェスチャ) | 中 | 一部 (`when` 条件＋疑似ジェスチャAPIは完了。実ジェスチャはDRM後) |
-| 24 | 出力ごとの状態へ分割 (マルチ出力/DRMの前提) | 高 | 一部 (フォーカス出力・出力別グリッドは完了。DRM実機はブロック) |
-| 25 | frame pacing / GPUテキスト / 部分再描画 | 高 | 一部 (frame pacing＋DRM部分再描画 (ポインタ/commit)＋DPMS完了。GPUテキスト・occlusion短絡・HWカーソル・direct scanoutは未着手) |
-| 26 | テスト分離 (動的ポート/ソケット、分割、並列) | 中 | 完了 |
-| 27 | アクセシビリティ / フラクショナルスケール | 高 | 一部 (フラクショナルスケール (`NEXUS_SCALE`) 完了。アクセシビリティは未着手) |
-
-### 実行時の環境変数 (抜粋)
-
-| 変数 | 既定 | 用途 |
-|---|---|---|
-| `NEXUS_SOCKET` | `wayland-nexus-0` | コンポジタのWaylandソケット名 (e2eの並列実行用) |
-| `NEXUS_BRIDGE_PORT` | `3939` | HTTPブリッジのポート |
-| `NEXUS_BRIDGE_SOCK` | `$XDG_RUNTIME_DIR/nexus-bridge.sock` | HTTPブリッジのunix socket |
-| `NEXUS_BRIDGE_TOKEN` | 自動生成 | ブリッジ認証トークン (未指定なら自動生成) |
-| `NEXUS_BRIDGE_INSECURE` | 無効 | `1` でトークン認証を無効化 (開発専用) |
-| `NEXUS_CONFIG` | 自動探索 | 設定JSのパス |
-| `NEXUS_CONFIG_WATCH` | `1` | 設定ファイルの自動リロード (`0`で無効) |
-| `NEXUS_SESSION_RESTORE` | 無効 | `1` でセッション保存・復元を有効化 |
-| `NEXUS_SESSION_FILE` | `$XDG_STATE_HOME/nexus/session.json` | セッションJSONの保存先 |
-| `NEXUS_ALLOW_EVAL` | デバッグビルドのみ有効 | `/api/eval` をリリースでも許可 |
-| `NEXUS_BACKEND` | `auto` | `winit`/`drm`/`auto`。`auto`は親Wayland/X11無し+`/dev/dri/card*`でDRM |
-| `NEXUS_DRM_DEVICE` | udev primary | DRMバックエンドのカードノードを明示 (vkms/第2GPUで便利) |
-
-DRM/libinput/session バックエンドは `--features drm` で Smithay の
-`backend_drm`/`backend_gbm`/`backend_libinput`/`backend_udev`/
-`backend_session_libseat` を有効化できる (`Cargo.toml` の `[features] drm`)。
-`NEXUS_BACKEND=drm` (または `auto`) で単一出力の描画ループを起動できる
-(libseat + udev + GBM/GLES + libinput)。`SIGINT`/`SIGTERM` でセッション保存して
-終了し、screencopy はDRM経路にも接続済み。複数出力・ホットプラグ・HWカーソル・
-direct scanout・dmabuf feedback・explicit sync は未対応。実DRM seat/出力が無い
-CIではコンパイル/lintのみ検証するため、`scripts/drm-smoke.sh` と実機TTYで別途
-確認する (ロードマップ参照)。
+| 1 | explicit-sync (linux-dmabuf feedback) | 高 | 未着手 |
+| 2 | マルチ出力 / DRMバックエンド実機 | 高 (要crate) | 一部 (`--features drm` で単一出力。複数出力/ホットプラグ/HWカーソル/scanout未対応) |
+| 3 | `main.rs` 分割 / `NexusState` サブステート化 | 高 | 一部 (stats/windows/caches/protocols 等を抽出。ハンドラ/ループ/state本体は未分割) |
+| 4 | touch / pointer-gestures | 中 | 一部 (winit touch転送＋疑似ジェスチャAPI。実ジェスチャはDRM後) |
+| 5 | 入力バインド拡張 (任意JSアクション / 条件 / ジェスチャ) | 中 | 一部 (`when` 条件＋疑似ジェスチャAPI。実ジェスチャはDRM後) |
+| 6 | 出力ごとの状態へ分割 (マルチ出力/DRMの前提) | 高 | 一部 (フォーカス出力・出力別グリッド。DRM実機はブロック) |
+| 7 | frame pacing / GPUテキスト / 部分再描画 | 高 | 一部 (frame pacing＋DRM部分再描画＋DPMS。GPUテキスト・occlusion短絡・HWカーソル・direct scanoutは未着手) |
+| 8 | アクセシビリティ | 高 | 未着手 (フラクショナルスケールは完了) |
+| 9 | `close(id)` / spawnオプション / `hiddenBy` / `window-moved` | 低 | 一部 |
 
 ## 開発ロードマップ (実機DRM → daily driver)
 
 方針: winit を開発/CI、DRM を実機の主軸にする。JS/HTTP駆動アーキテクチャは
 不変。各フェーズで `./scripts/check.sh` を緑に保つ。対象は AMD/Intel (Mesa) を
 第一とし、まず単一出力を固め、マルチ出力は後段に回す。
-
-### 実機前チェック (Phase 0 の先行修正)
-
-| 項目 | 状態 |
-|---|---|
-| GBM確保フラグに `SCANOUT` を追加 | 完了 (`src/backend_drm.rs`) |
-| DRMデバイスを明示する `NEXUS_DRM_DEVICE` (vkms/第2GPU) | 完了 |
-| `SIGINT`/`SIGTERM` で安全終了 (セッション保存) | 完了 (`src/main.rs` の `signals`) |
-| コネクタ物理サイズ (mm) を `wl_output` へ反映 | 完了 |
-| screencopy をDRM経路へ接続 (`grim` 用) | 完了 (`src/render.rs`) |
-| `NEXUS_BACKEND=auto` (既定) | 完了 |
-| 画面の向き (Transform) | 完了 (実機で正立を確認) |
-| VT切替/復帰 (`Ctrl+Alt+F1..F12`) | 完了 (`libinput.suspend/resume` + `activate(false)`) |
-| 実機ブリングアップ (旧ノート) | 完了 (スモーク6/6・目視・VT復帰) |
 
 ### フェーズ
 
@@ -685,38 +757,12 @@ CIではコンパイル/lintのみ検証するため、`scripts/drm-smoke.sh` �
 | **5. セッション/運用** | 一部完了 (Ly起動/ログアウト確認済み) | 実運用 | systemd unit & NixOS module、DRM lease、`wp-security-context`、suspend/lid/DPMS、CLI | display-manager から起動可 |
 | **6. 自動テスト/リリース** | 未着手 (winit e2e 198件はあり) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkmsが使えるか検証、ファズ、ドキュメント、flake app/package | CI/nightly でDRMスモークが緑 |
 
-> 現況 (2026-10): Phase 0/1 完了 (DRM起動・入力・VT・Ly起動・XWayland/dmabuf/
+> 現況 (2026-10): Phase 1 完了 (DRM起動・入力・VT・Ly起動・XWayland/dmabuf/
 > screencopy を実機確認)。Phase 3 の DPMS と部分再描画 (ポインタ/commit) も実機確認済み。
 > 次は Phase 2 (ループ共通化＋headless) を先に行い、その後 Phase 4 (マルチ出力) へ。
 > 詳細は「総合レビューと改善計画 (2026-10)」。
 
-### 日常使い (daily driver) への具体ロードマップ
-
-最終目標は「毎日使えて、壊れにくい」コンポジタ。ここでは各項目を
-**何を実装するか / どう変わるか / なぜ安定に効くか** まで書く。
-上から着手し、各項目で `./scripts/check.sh` を緑に保つ。
-
-#### 用語ミニ辞典
-
-- **Compositor (コンポジタ)**: 各アプリの画面を1枚に合成し、画面・入力・
-  ウィンドウ管理を担うソフト。Waylandの世界では「表示サーバー兼WM」。
-- **バックエンド**: 画面の出し方。`winit`=開発用 (既存デスクトップ内の
-  1ウィンドウ)、`DRM`=実機の画面を直接駆動、`headless`=画面なし (テスト)。
-- **Wayland / X11**: アプリとの会話の方式。X11=古い方式。**XWayland** は
-  X11アプリをWayland上で動かす翻訳層。
-- **DRM/KMS**: Linuxカーネルが画面を制御する仕組み。解像度・リフレッシュ・
-  出力の切替を担う。**GBM/EGL/GLES**=GPUで描くためのバッファとAPI。
-- **libinput**: キーボード・マウス・タッチパッドの入力を受け取るライブラリ。
-- **damage (ダメージ)**: 前フレームから「変わった領域」。部分再描画に使う。
-- **scanout (スキャンアウト)**: GPUバッファをディスプレイへ直送すること。
-- **direct scanout**: 全画面アプリのバッファを合成せず直送する最適化。
-- **dmabuf**: GPUメモリをアプリと共有する仕組み (コピーを避ける)。
-- **explicit-sync / dmabuf feedback**: GPUの描画完了タイミングと、
-  使えるバッファ形式をアプリと正確に取り決める仕組み。
-- **ホットプラグ**: モニタを挿し抜きしたときに自動で認識すること。
-- **DPMS**: 一定時間で画面を消す省電力機能。
-
-#### 「日常使いできる」の達成基準
+### 「日常使いできる」の達成基準
 
 - [ ] ブラウザ/ターミナル/エディタ/画像ビューアが普通に動き、固まらない
 - [ ] 音・ネット・クリップボード・スクショ(画面キャプチャ)・画面共有が動く
@@ -726,23 +772,7 @@ CIではコンパイル/lintのみ検証するため、`scripts/drm-smoke.sh` �
 - [ ] クラッシュしても再ログインで復帰でき、設定が壊れない
 - [ ] `services.nexus.enable = true;` のように入れて更新できる (再現性)
 
-#### Phase 1: 実機ギャップの消化 (完了)
-
-| 項目 | 状態 | 何を実装/検証するか | どう変わるか | 安定性への効果 |
-|---|---|---|---|---|
-| 権限 (ACL/logind) | 完了 | `video`グループ無しでもuaccess ACLでDRM/入力に触れることを確認 | 設定手順が減る | 環境差での起動失敗を防ぐ |
-| XWayland実検証 | 完了 | X11アプリ (`xeyes`) が起動・描画 (`x11:true`, `XEyes`) | 古いアプリ・Wine/Steam等が動く | 対応アプリが一気に増える |
-| dmabuf (linux-dmabuf) | 完了 | GLクライアント (`es2gears_wayland`) がdmabuf経由で描画 | ブラウザ動画・ゲーム等のGPUアプリが滑らかに | GPUアプリが起動しない問題を解消 |
-| screencopy | 完了 | `grim` で1920x1080 PNGを取得 (xeyes/gearsの内容一致) | スクショ/画面共有が使える | 日常機能の欠落を解消 |
-
-検証用クライアント `xeyes` (X11) と `mesa-demos` (`es2gears_wayland`, EGL/GLES) を
-`devShells.runtime` に追加した (`grim` は既存)。
-
-> `bind_wl_display failed (EGL_WL_bind_wayland_display)` は旧 `wl_drm` 経路の
-> 警告で実害なし。現行の `zwp_linux_dmabuf_v1` は `EGL_EXT_image_dma_buf_import`
-> (+modifiers) 経由で、GLクライアントが実機で正しく描画されることを確認した。
-
-#### Phase 2: バックエンド抽象化＋ループ統合 (土台)
+### Phase 2: バックエンド抽象化＋ループ統合 (土台)
 
 | 項目 | 何を実装するか | どう変わるか | 安定性への効果 |
 |---|---|---|---|
@@ -750,23 +780,23 @@ CIではコンパイル/lintのみ検証するため、`scripts/drm-smoke.sh` �
 | `Backend` trait | 画面の出し方を差し替え可能に | 将来の新バックエンドが楽 | 変更の影響範囲を限定 |
 | headlessバックエンド | 画面なしで起動するモード | CI/VMテストで自動検証可能 | 回帰を自動で検出 |
 
-#### Phase 3: 描画性能 (体感・省電力)
+### Phase 3: 描画性能 (体感・省電力)
 
 | 項目 | 何を実装するか | どう変わるか | 安定性への効果 |
 |---|---|---|---|
-| damage追跡→部分再描画 | 変わった矩形だけ描く (現状は毎フレーム全画面) | スクロールが滑らか、ファンが静か、電池が持つ | 発熱・電力問題を根本から軽減 |
+| damage追跡→部分再描画 | 変わった矩形だけ描く | スクロールが滑らか、ファンが静か、電池が持つ | 発熱・電力問題を根本から軽減 |
 | アイドル時スキップ/DPMS | 変化が無ければ描かない・画面を消す | 待機時の消費が激減 | バッテリー駆動時間が伸びる |
 | HWカーソル | カーソルをGPUプレーンで描く | カーソルが軽い・遅延が減る | ちらつき/取りこぼしを減らす |
 | direct scanout | 全画面アプリを合成せず直送 | 動画/ゲームが滑らか・低遅延 | 全画面時の負荷を削減 |
 | explicit-sync / dmabuf feedback | GPU同期とバッファ形式を正確に取決め | カクつき/tearingが減る | ドライバ差の不具合を回避 |
 | GPUテキスト | 文字描画をGPUで | 端末/UIの文字が軽く大量表示でも滑らか | CPU負荷を削減 |
 
-> 進捗: 変化が無いフレームのスキップ (既存)、DRM の DPMS 消灯/入力復帰
+> 進捗: 変化が無いフレームのスキップ、DRM の DPMS 消灯/入力復帰
 > (`NEXUS_DPMS_TIMEOUT`、実入力/疑似入力ベース)、ポインタ移動時のカーソル矩形と
 > クライアント内容 (commit) のサーフェス単位部分再描画 (バッファageに応じた
 > damage履歴union付き) を実装。HWカーソル・direct scanout は未着手。
 
-#### Phase 4: マルチ出力/ホットプラグ (必須要件)
+### Phase 4: マルチ出力/ホットプラグ (必須要件)
 
 | 項目 | 何を実装するか | どう変わるか | 安定性への効果 |
 |---|---|---|---|
@@ -776,7 +806,7 @@ CIではコンパイル/lintのみ検証するため、`scripts/drm-smoke.sh` �
 | `wlr-output-management-v1` | `wlr-randr` 等から解像度/配置/回転を変更 | GUIツールで画面設定 | 設定変更で壊れない |
 | `NEXUS_OUTPUT` | 環境変数で使用出力を指定 | テスト/特殊構成が楽 | 誤爆を防ぐ |
 
-#### Phase 5: 運用・セッション (実運用)
+### Phase 5: 運用・セッション (実運用)
 
 | 項目 | 何を実装するか | どう変わるか | 安定性への効果 |
 |---|---|---|---|
@@ -787,7 +817,7 @@ CIではコンパイル/lintのみ検証するため、`scripts/drm-smoke.sh` �
 | CLI | `--config` 等の起動オプション | 起動方法を柔軟に | 設定ミスの切分けが容易 |
 | DRM lease / security-context | 特殊用途 (VR等) / サンドボックス | 高度な用途に対応 | 優先度は低め |
 
-#### Phase 6: 自動テスト/リリース (回帰防止)
+### Phase 6: 自動テスト/リリース (回帰防止)
 
 | 項目 | 何を実装するか | どう変わるか | 安定性への効果 |
 |---|---|---|---|
@@ -796,7 +826,7 @@ CIではコンパイル/lintのみ検証するため、`scripts/drm-smoke.sh` �
 | 実機チェックリストのスクリプト化 | `scripts/report-spec.sh` を拡張 | 機種ごとの結果を記録 | 環境差の切り分けが速い |
 | fuzz/ドキュメント | 入力パーサ/設定の堅牢化 | 異常入力で落ちにくい | 攻撃・破損への耐性 |
 
-#### マイルストーン (目安)
+### マイルストーン (目安)
 
 - **短期 (まず動くもの)**: 完了 (Phase 1: XWayland/dmabuf/screencopyを実機確認)。
 - **中期 (毎日使える)**: Phase 3 の damage/部分再描画とアイドル/DPMS で省電力・体感を改善。
@@ -824,111 +854,9 @@ CIではコンパイル/lintのみ検証するため、`scripts/drm-smoke.sh` �
   `appliedSeq` を待つことで、固定sleepなしに適用完了を判定できる
   (設定ホットリロード完了時も増える)。
 
-### 改善候補と対応状況
-
-コードレビューで挙げた点の記録。修正済みは取り込み済み、未対応は今後の課題。
-
-**修正済み**
-
-- 設定リロード時に `appliedSeq` が増えず「適用完了」を待てなかった。
-  `NexusJs::pump` が「適用したか」を返すようにし、リロードも変更として
-  数える (`src/js.rs`, `src/main.rs`)。
-- wlr-screencopy が `TextureMapping::flipped()` を無視し、常に領域全体を
-  `Vec` にコピーしていた。マッピングの向きで行順を決め、宛先 `wl_shm` へ
-  直接行コピーするよう変更 (`src/screencopy.rs`)。規約は「上端起点マッピング
-  → 反転して下端起点バッファ + `Flags::YInvert`」(wlrootsと同じ)。
-- `/api/config/validate` がネストした未知キー (例 `configure.grid.shw`) を
-  検出できなかった。`configure`/`inputPolicy`/`inputCapture`/`windowFlags`/
-  `keybinds` の許可キーを検証するようにした (`src/config.rs`)。
-  実行時パースは将来互換のため未知キーを無視する挙動のまま。
-- bridge の unix socket を無条件に削除していた。接続できない stale な
-  socket のみ除去し、稼働中インスタンスの socket や通常ファイルは壊さない
-  (`src/bridge.rs`)。
-- `Nexus.close/focus/setWindowFlags` の id 変換を `>>> 0` に統一
-  (実害は無かったが意図を明確化) (`src/boot.js`)。
-- screencopy の `copy_with_damage` が `damage` イベントを送っていなかった。
-  version 2 以上で `ready` 前に全画面 damage を送る (`src/screencopy.rs`)。
-- `/api/close` が不正な `id` を黙って `CloseActive` に読み替えていた。
-  `id` 省略時のみアクティブ窓、不正値は 400。`focus`/`workspace` も
-  u32 範囲を検査する (`src/bridge.rs`, `src/wm.rs`)。
-- `NEXUS_CONFIG` 明示時に存在しない場合、黙って別の設定へフォールバックし、
-  監視ループが既定設定を再適用していた。明示時はフォールバックせず、
-  一時的な消失 (signature `None`) ではリロードしない (`src/js.rs`,
-  `src/main.rs`)。
-- `percent_decode` が非ASCIIをバイト単位で `char` 化して壊していた。
-  UTF-8 として復元するよう修正 (`src/bridge.rs`)。
-- dmabuf import を無条件に成功扱いしていた。renderer の広告フォーマット集合を
-  保持し、非対応フォーマットは `failed()` で拒否する (`src/main.rs`)。
-- `/api/configure`・`/api/keybinds`・`/api/window/flags` が保存前に検証せず
-  200 を返していた。`/api/config/validate` と同じ規則で検査し、不正は 400
-  (`src/bridge.rs`)。
-- bridge のヘッダ行/合計に上限が無く、本文超過を黙って切り捨てていた。
-  行8KiB・合計64KiB、本文1MiB (超過413)、SSE同時16接続 (超過503) に制限
-  (`src/bridge.rs`)。
-- トークンを定数時間比較し、生成トークンファイルを 0600 に揃えた。
-  stale unix socket は `ECONNREFUSED` のときだけ削除する (`src/bridge.rs`)。
-- `/api/eval` にタイムアウト (2秒) と結果サイズ上限 (1MiB)、`record_error`
-  に1件あたり8KiBの上限を追加 (`src/js.rs`)。
-- `/api/state`・`/api/config` のスナップショットを毎ループ JSON 化していた。
-  適用時と最大250ms間隔に間引く (`src/main.rs`)。
-- 設定監視が mtime+size のみで、同サイズ・同一秒の高速編集を取りこぼしていた。
-  ファイル内容のハッシュ比較へ変更 (`src/js.rs`, `src/main.rs`)。
-- `/api/eval` が無効時も capabilities に `eval` を載せていた。
-  `NEXUS_ALLOW_EVAL`/デバッグ判定に連動して出し分ける (`src/js.rs`)。
-- e2e の close が配列先頭ウィンドウ依存、hotreload に固定 sleep が残っていた。
-  appId指定＋ポーリングへ変更し、内容ハッシュ化で sleep を削除 (`tests/e2e.sh`)。
-- 宣言的ウィンドウルール、モーダル自動フロート、セッション復元を追加
-  (`src/rules.rs`, `src/session.rs`, `src/main.rs`)。
-- レイアウト契約v2として `{placements,remove}`、`minW/minH/maxW/maxH`、
-  内蔵プリセット (`grid`/`columns`/`rows`/`master`) を追加
-  (`src/layout.rs`, `src/config.rs`)。
-- 日常用の強化: フォーカス出力の抽象化と出力別グリッド (`src/outputs.rs`,
-  `src/layout.rs`)、winit touch転送 (`src/main.rs`)、セッションの起動argv保存＋
-  デバウンス自動保存 (`src/session.rs`)、キーバインドの `when` 条件
-  (`src/keybinds.rs`)、capabilities に `touch`/`multi-output`/`output-focus`/
-  `keybind-conditions`/`session-restore` を追加。
-- 起動したクライアントがゾンビ化していた (`Child` を放置)。`Nexus.spawn` /
-  `apps.launch` / セッション復元の子を保持し、メインループで `try_wait` 回収
-  (`src/main.rs`)。
-- layer-shell が常に先頭出力を `arrange`/集計していた。面が載っている出力だけを
-  操作し、`count`/`/api/layers` は全出力を集計するよう修正 (`src/layer_shell.rs`)。
-- `.desktop` の `Exec` でクォート内の連続空白が潰れていた。フィールドコード除去後の
-  空白正規化をクォート対応にし、クォート内は保持 (`src/js.rs`)。
-- ブリッジの読み取り系GETがloopback TCPで無認証だった。`/api/*` と `/events` を
-  トークン必須にし、`/ui/*` のみ公開。unix socketは親ディレクトリが本人専用
-  (0700相当) のときだけ信頼し、レート制限は認証後に課金。乱数源異常時はTCPを
-  起動しない (fail closed)。Cookie (`nexus_token`) を読み取りGETとSSEに限り許容
-  (`src/bridge.rs`)。
-- セッション保存を0600 (ディレクトリ0700) で書き、他ユーザから読めないように
-  した (`src/session.rs`)。
-- 内蔵HTMLレンダラの再帰走査に深さ上限 (256) を設け、深いネストでのスタック
-  オーバーフローを防止 (`src/webui.rs`)。
-- `/api/ime`・`/api/layers` のスナップショットを毎ループ生成していた。
-  他スナップショットと同じく適用時+最大250ms間隔へ (`src/main.rs`)。
-- winit のリサイズ時モードが refresh=60Hz 固定だった。`NEXUS_REFRESH` の設定値を
-  反映 (`src/input.rs`)。
-- `XwmHandler::xwm_state` が `disconnected` 後の遅延コールバックで panic し得た。
-  `disconnected` で `X11Wm` を破棄せず保持し panic 経路をなくした (`src/xwayland.rs`)。
-- CI に `cargo test --features drm` を追加し、DRMゲートの damage/VT テストを実行
-  (`.github/workflows/ci.yml`)。
-- Atlas: 窓を載せたタイルの装飾マークがクリックを奪い、アプリへ入力が届かなかった。
-  `setMarks` に `passthrough` を追加し、当該マークはクリックを消費しない
-  (`src/main.rs`, `src/input.rs`, `samples/configs/atlas.js`)。
-- Atlas: 20秒の時計ループが設定リロードで停止せず蓄積していた。
-  `Nexus.setInterval` を追加し、リロード時に全タイマを停止
-  (`src/boot.js`, `samples/configs/atlas.js`, `docs/js-api.md`)。
-
-**未対応の改善候補**
-
-- winit の `render()` は毎フレーム全画面 damage で submit する (`src/render.rs`)。
-  winit はスワップチェーンを保持しないため部分再描画はDRMのみ対応 (実装済み)。
-- 疑似ジェスチャは `PointerHandle` へ流す。実入力 (libinput) のジェスチャは未配線。
-- 既知のバックエンドギャップ: dmabuf screencopy / Linux-dmabuf feedback・
-  explicit-sync / 複数出力・ホットプラグ / HWカーソル / direct scanout / GPUテキスト
-  (ロードマップ参照)。
-
 ## 現時点では不要
 
-- 3D/美麗エフェクト (blur等): CPU raster がボトルネックのため damage が先
+- 3D/美麗エフェクト (blur等): CPU raster がボトルネックのため damage が先。
+  ブラー/影のGPU描画は「表現力の拡張計画」Phase E で再検討する
 - Rustプラグイン機構: JSで十分
 - 汎用WMの完全再現: niri/Swayと競わず、JS駆動＋空間認知 (Atlas) に特化

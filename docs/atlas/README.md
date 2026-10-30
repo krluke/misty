@@ -1,0 +1,96 @@
+# Atlas (既定設定)
+
+`Atlas` は `samples/configs/atlas.js` に実装された既定設定。バイナリに
+`include_str!` で内蔵され、設定が見つからない場合のフォールバックにもなる。
+
+ゲームメニュー風の「ワークスペース＝タイル群」をJSだけで構築し、本コンポジタの
+API（レイアウト委託・Marks・カメラ・HTMLオーバーレイ・キーバインド）を示す
+ショーケース。
+
+## モデル
+
+- 起動直後はセンターメニュー。入室後は2次元グリッド内で自由配置。
+- タイルは端末そのもの。分割・合成・ズーム・カメラ移動をキーで操作。
+- フロート窓（ダイアログ等）はタイルに載せない。全画面/最大化は出力全体を専有。
+- 空きタイルは基盤色で塗り、フォーカス中は青枠。窓ありタイルは `passthrough`。
+- 失敗時はRust内蔵グリッド＋既定キーへ静かにフォールバックする。
+
+詳細設計は [`docs/atlas-tile-window.md`](../atlas-tile-window.md) を参照。
+
+## 起動
+
+```bash
+cargo run                                        # 既定 (Atlas)
+NEXUS_CONFIG=samples/configs/atlas.js cargo run  # 明示
+NEXUS_SUPER=1 NEXUS_BACKEND=drm ./target/release/nexus-compositor
+```
+
+ネスト実行では親コンポジタがSuperを横取りするため、既定は Ctrl+Alt。
+実機でSuper運用するには `NEXUS_SUPER=1` を設定する。
+
+## キーバインド
+
+| キー | 動作 |
+|---|---|
+| Ctrl+Alt+A | アプリランチャー (外部 wofi `--show drun`) |
+| Ctrl+Alt+M | メニュー⇔作業空間 |
+| Ctrl+Alt+N / D | (メニュー) ワークスペース作成 / 削除 |
+| Ctrl+Alt+1..4 | ワークスペース選択 |
+| Ctrl+Alt+-/+ / スクロール | ズーム (全体→1/2→1/3→1/4→単一セル) |
+| Ctrl+Alt+O / G | 単一セル⇔グリッド全体 |
+| Ctrl+Alt+Enter | 端末タイル追加 (foot。`NEXUS_TILE_TERM` で変更) |
+| Ctrl+Alt+Shift+Enter | 空タイル追加 (タイリング確認用) |
+| Ctrl+Alt+←→↑↓ | タイルのフォーカス移動 (可視端で無限キャンバスをパン) |
+| Ctrl+Alt+`\` / `[` / `]` | 長辺分割 / 縦合成 / 横合成 |
+| Ctrl+Alt+Shift+hjkl | 窓サイズ (±1セル) |
+| Ctrl+Alt+左ドラッグ | 窓を掴んで移動、離した位置のセルへスナップ |
+
+標準では**タイルは端末そのもの**で、`Ctrl+Alt+Enter` が端末を起動してその区画へ
+載せる。分割すると両区画に端末が載り、`Ctrl+Alt+Q` で端末ごと区画を削除する。
+方眼を表示し、フォーカス中の端末は青枠で示す（空きタイルの基盤塗りはしない）。
+出現は即時、移動/レイアウトはタイル同様にアニメーションし、全体表示
+(`Ctrl+Alt+O`) は端末をミニチュア表示（文字ごと縮小）する。合成
+(`Ctrl+Alt+[`/`]`) はフォーカス中の端末が残り、相手側の端末は閉じる。
+
+タイリングそのものを確認したいときは `NEXUS_TILES_ONLY=1` で起動すると
+空タイル＋基盤の従来モードになる（個別には `Ctrl+Alt+Shift+Enter`）。
+
+## 環境変数 (Atlas固有)
+
+| 変数 | 用途 |
+|---|---|
+| `NEXUS_TILES_ONLY` | `1` でタイル追加を空タイルのみにする (タイリング確認用) |
+| `NEXUS_TILE_TERM` | タイルに載せる端末コマンド (既定 `foot`) |
+| `NEXUS_SUPER` | `1` でキーバインドを Ctrl+Alt から Super(logo) に切替 (実機用) |
+
+## 評価 (2026-10)
+
+**強み**: 設定1ファイルで menu→workspace→tile のモデル、カメラズーム/
+オーバービュー、Marksによる枠とアフィン補間アニメ、HTMLオーバーレイを実装。
+失敗時はRustの内蔵グリッド＋既定キーへ静かにフォールバックする。
+
+**課題 (優先度順)**
+
+| 重要度 | 課題 | 内容 / 対応 |
+|---|---|---|
+| P1 | マルチ出力非対応 | `Nexus.output()` のみ使用、drag-dropも出力ローカル前提。2台目で配置が破綻 |
+| P1 | ポインタ操作がほぼ無い | 追加/削除/分割/ズーム/WS切替にUIが無い。スクロールズームも未実装 |
+| P1 | 排他ゾーン (`usable`) 無視 | パネルと重なる |
+| P2 | JS状態の永続化無し | WS/タイル/カメラは揮発。リロードで `home` に戻る |
+| P2 | Super運用の不整合 | `NEXUS_SUPER=1` でも `setInputPolicy` 未使用でドラッグは Ctrl+Alt のまま |
+| P2 | 発見性/エラー表示/a11y | キー凡例なし、エラーは `/api/errors` のみ、`reduceMotion` 無視、a11yツリー無し |
+
+## 改善履歴
+
+- 窓を載せたタイルの装飾マークがクリックを奪い、アプリへ入力が届かなかった。
+  `setMarks` に `passthrough` を追加し、当該マークはクリックを消費しない
+  (`src/main.rs`, `src/input.rs`, `samples/configs/atlas.js`)。
+- 20秒の時計ループが設定リロードで停止せず蓄積していた。`Nexus.setInterval` を
+  追加し、リロード時に全タイマを停止
+  (`src/boot.js`, `samples/configs/atlas.js`, `docs/js-api.md`)。
+
+## テスト
+
+- e2e は Atlas のタイル追加・航行・カメラアニメ・メニューを検証する。
+- `scripts/drm-smoke.sh` は既定で `grid.js` を使う（Atlasはメニュー画面で窓を
+  隠すため「spawn foot が可視」を検証できない）。`NEXUS_CONFIG` で上書きできる。
