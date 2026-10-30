@@ -1,0 +1,138 @@
+//! 画面を持たない headless バックエンド。
+//!
+//! 仮想出力を1つ作り、WaylandソケットとHTTPブリッジを公開するが描画は行わない。
+//! CI/VM や、表示環境の無い場所で JS/API/レイアウトの回帰を確認する用途。
+//! バックエンド非依存の毎周処理は winit/DRM と同じ `CoreLoop` を共有する。
+//!
+//! 有効化: `NEXUS_BACKEND=headless nexus-compositor`
+
+use super::*;
+
+use anyhow::Result;
+
+use smithay::reexports::calloop::EventLoop;
+
+/// 仮想出力のサイズ (`NEXUS_HEADLESS_SIZE=WxH`、既定 `1280x800`)。
+fn headless_size() -> (i32, i32) {
+    std::env::var("NEXUS_HEADLESS_SIZE")
+        .ok()
+        .and_then(|v| {
+            let (w, h) = v.split_once(['x', 'X'])?;
+            let w = w.trim().parse::<i32>().ok()?;
+            let h = h.trim().parse::<i32>().ok()?;
+            Some((w.clamp(1, 16384), h.clamp(1, 16384)))
+        })
+        .unwrap_or((1280, 800))
+}
+
+pub(crate) fn run() -> Result<()> {
+    let mut event_loop: EventLoop<NexusState> =
+        EventLoop::try_new().map_err(|e| anyhow::anyhow!("eventloop: {e:?}"))?;
+    let mut display: Display<NexusState> =
+        Display::new().map_err(|e| anyhow::anyhow!("display: {e:?}"))?;
+    let display_handle = display.handle();
+
+    let socket_name_env =
+        std::env::var("NEXUS_SOCKET").unwrap_or_else(|_| "wayland-nexus-0".to_string());
+    let socket = ListeningSocketSource::with_name(&socket_name_env)
+        .map_err(|e| anyhow::anyhow!("socket: {e:?}"))?;
+    let socket_name = socket.socket_name().to_os_string();
+
+    let output_scale = std::env::var("NEXUS_SCALE")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .map(|s| s.clamp(0.5, 4.0))
+        .unwrap_or(1.0);
+    let refresh_hz = std::env::var("NEXUS_REFRESH")
+        .ok()
+        .and_then(|v| v.parse::<i32>().ok())
+        .map(|r| r.clamp(24, 360))
+        .unwrap_or(60);
+    let (w, h) = headless_size();
+    let mode = Mode {
+        size: (w, h).into(),
+        refresh: refresh_hz * 1000,
+    };
+    let output = Output::new(
+        "nexus-headless-0".to_string(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Nexus".into(),
+            model: "Headless".into(),
+        },
+    );
+    let _global = output.create_global::<NexusState>(&display_handle);
+    output.change_current_state(
+        Some(mode),
+        Some(Transform::Normal),
+        Some(OutputScale::Fractional(output_scale)),
+        Some((0, 0).into()),
+    );
+    output.set_preferred(mode);
+
+    let mut state = NexusState::new(display_handle.clone(), event_loop.handle());
+    state.socket_name = socket_name.clone();
+    state.refresh_hz = refresh_hz;
+    state.space.map_output(&output, (0, 0));
+
+    event_loop.handle().insert_source(socket, |stream, _, s| {
+        if let Err(e) = s.display_handle.insert_client(
+            stream,
+            Arc::new(ClientState {
+                compositor_state: CompositorClientState::default(),
+                security_context: None,
+            }),
+        ) {
+            tracing::error!("insert_client failed: {e}");
+        }
+    })?;
+
+    tracing::info!("==============================================");
+    tracing::info!(" Nexus Compositor (headless backend) 起動");
+    tracing::info!(" WAYLAND_DISPLAY={:?}", socket_name);
+    tracing::info!(" 仮想出力: {}x{} @ {}Hz (描画なし)", w, h, refresh_hz);
+    tracing::info!("==============================================");
+
+    let mut js = js::NexusJs::new();
+    if !js.is_enabled() {
+        tracing::warn!("running without JS runtime");
+    }
+    bridge::start();
+
+    // XWaylandは既定で有効 (NEXUS_NO_XWAYLAND=1で無効)。描画はされない。
+    xwayland::init(&mut state);
+    js::set_xwayland_status(state.xwayland_status_json());
+
+    // セッション復元 (オプトイン) は winit/DRM と同様に適用する。
+    if let Some(session) = session::load() {
+        state.wm.set_workspace(session.active_workspace);
+        state.session_rules = session.rules();
+        let launches = session.launches();
+        tracing::info!(
+            "session: restoring workspace {} with {} launch(es)",
+            session.active_workspace,
+            launches.len()
+        );
+        for argv in launches {
+            spawn_argv(&mut state, &argv);
+        }
+        state.layout_dirty = true;
+    }
+
+    let mut core_loop = CoreLoop::new();
+    while state.running.load(Ordering::SeqCst) && !signals::interrupted() {
+        event_loop.dispatch(Some(Duration::from_millis(50)), &mut state)?;
+        display.dispatch_clients(&mut state)?;
+        display.flush_clients()?;
+        state.space.refresh();
+        state.protocols.popups.cleanup();
+        state.reap_children();
+
+        core_loop.step(&mut state, &mut js);
+    }
+
+    session::save(&state);
+    tracing::info!("Nexus Compositor (headless) 終了");
+    Ok(())
+}

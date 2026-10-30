@@ -41,6 +41,7 @@ mod signals {
 mod anim;
 #[cfg(feature = "drm")]
 mod backend_drm;
+mod backend_headless;
 mod bridge;
 mod caches;
 mod config;
@@ -2783,9 +2784,10 @@ const HOTKEY_REPEAT_INTERVAL: std::time::Duration = std::time::Duration::from_mi
 enum BackendKind {
     Winit,
     Drm,
+    Headless,
 }
 
-/// `NEXUS_BACKEND` (`winit`/`drm`/`auto`、既定 `auto`) からバックエンドを決める。
+/// `NEXUS_BACKEND` (`winit`/`drm`/`headless`/`auto`、既定 `auto`) から決める。
 /// `auto` は親Wayland/X11が無く `/dev/dri` に card と render node があればDRM、
 /// それ以外はwinit。
 fn select_backend() -> BackendKind {
@@ -2795,6 +2797,7 @@ fn select_backend() -> BackendKind {
     match requested.as_str() {
         "winit" => BackendKind::Winit,
         "drm" => BackendKind::Drm,
+        "headless" => BackendKind::Headless,
         "auto" | "" => auto_backend(),
         other => {
             tracing::warn!("unknown NEXUS_BACKEND={other:?}; using auto");
@@ -2869,6 +2872,10 @@ fn main() -> anyhow::Result<()> {
                     "NEXUS_BACKEND=drm but built without `--features drm`; falling back to winit"
                 );
             }
+        }
+        BackendKind::Headless => {
+            tracing::info!("backend: headless (NEXUS_BACKEND)");
+            return backend_headless::run();
         }
         BackendKind::Winit => {}
     }

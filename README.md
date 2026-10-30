@@ -49,7 +49,8 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | `NEXUS_NO_XWAYLAND` | `1` でXWayland起動を無効化 (既定は `Xwayland` がPATHにあれば有効) |
 | `NEXUS_SCALE` | 出力のフラクショナルスケール (既定 `1.0`、0.5〜4.0)。入力座標も自動変換 |
 | `NEXUS_REFRESH` | winit: 出力リフレッシュレートHz (既定 `60`)。DRM: 優先するモードのHz |
-| `NEXUS_BACKEND` | `winit` / `drm` / `auto` (既定 `auto`)。`auto`は親ディスプレイ無し+`/dev/dri/card*`でDRM |
+| `NEXUS_BACKEND` | `winit` / `drm` / `headless` / `auto` (既定 `auto`)。`auto`は親ディスプレイ無し+`/dev/dri/card*`でDRM |
+| `NEXUS_HEADLESS_SIZE` | `headless`: 仮想出力サイズ `WxH` (既定 `1280x800`)。描画は行わない |
 | `NEXUS_DRM_DEVICE` | DRMバックエンドで使う `/dev/dri/cardN` を明示 (既定: udevのprimary GPU) |
 | `NEXUS_DPMS_TIMEOUT` | DRM: 無操作で画面を消すまでの秒数 (既定 `300`、`0`で無効)。入力で復帰 |
 | `NEXUS_XKB_LAYOUT` / `_VARIANT` / `_OPTIONS` / `_MODEL` / `_RULES` | 起動時のXKB設定。未設定は `XKB_DEFAULT_*` に委ねる |
@@ -797,7 +798,9 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 
 > 進捗: winit/DRM で重複していたバックエンド非依存の毎周処理 (ホットキーrepeat・
 > 設定監視・JS駆動・擬似入力・レイアウト/スタイル解決・スナップショット公開・
-> セッション保存) を `CoreLoop` に共通化。`Backend` trait と headless は未着手。
+> セッション保存) を `CoreLoop` に共通化し、headless バックエンド
+> (`NEXUS_BACKEND=headless`、仮想出力・描画なし) と `scripts/headless-smoke.sh`
+> (CI実行) を追加。`Backend` trait による抽象化は未着手。
 
 ### Phase 3: 描画性能 (体感・省電力)
 

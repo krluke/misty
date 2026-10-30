@@ -27,6 +27,10 @@ jobs:
         # libgbm等のリンクまで確認する (clippyはリンクしない)。
         run: nix develop --command cargo build --locked --features drm
 
+      - name: headless smoke
+        # 表示環境不要。headlessバックエンドとCoreLoop共有を検証する。
+        run: nix develop --command bash -euo pipefail -c './scripts/headless-smoke.sh'
+
       - name: cargo test
         run: nix develop --command cargo test --locked
 
