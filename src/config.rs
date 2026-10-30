@@ -47,6 +47,12 @@ pub(crate) fn apply_render_config(state: &mut NexusState, json: &str) {
                     state.window_config.titlebar = t;
                 }
             }
+            if let Some(kb) = cfg.keyboard {
+                apply_keyboard_config(state, kb);
+            }
+            if let Some(input) = cfg.input {
+                apply_input_device_config(state, input);
+            }
             if let Some(grid) = cfg.grid {
                 if let Some(v) = grid.show {
                     state.grid_config.show = v;
@@ -103,6 +109,117 @@ pub(crate) fn apply_render_config(state: &mut NexusState, json: &str) {
             );
         }
         Err(e) => tracing::warn!("render config: invalid JSON, ignored: {e}"),
+    }
+}
+
+/// `Nexus.configure({keyboard})` をXKB/リピート設定へ反映する。省略キーは現状維持。
+/// 失敗時は現在の設定を維持する (壊れたキーマップへ切り替えない)。
+fn apply_keyboard_config(state: &mut NexusState, j: KeyboardJson) {
+    let mut next = state.keyboard_config.clone();
+    let mut xkb_changed = false;
+    if let Some(v) = j.rules {
+        xkb_changed |= next.rules != v;
+        next.rules = v;
+    }
+    if let Some(v) = j.model {
+        xkb_changed |= next.model != v;
+        next.model = v;
+    }
+    if let Some(v) = j.layout {
+        xkb_changed |= next.layout != v;
+        next.layout = v;
+    }
+    if let Some(v) = j.variant {
+        xkb_changed |= next.variant != v;
+        next.variant = v;
+    }
+    if let Some(v) = j.options {
+        xkb_changed |= next.options != v;
+        next.options = v;
+    }
+    if let Some(v) = j.repeat_delay {
+        next.repeat_delay = v.clamp(1, 2000);
+    }
+    if let Some(v) = j.repeat_rate {
+        next.repeat_rate = v.clamp(1, 200);
+    }
+    let repeat_changed = next.repeat_delay != state.keyboard_config.repeat_delay
+        || next.repeat_rate != state.keyboard_config.repeat_rate;
+    if !xkb_changed && !repeat_changed {
+        return;
+    }
+    let Some(kb) = state.seat.get_keyboard() else {
+        tracing::warn!("keyboard: no keyboard handle; config stored for next start");
+        state.keyboard_config = next;
+        return;
+    };
+    if xkb_changed {
+        if let Err(e) = kb.set_xkb_config(state, next.to_xkb()) {
+            tracing::warn!("keyboard: invalid XKB config, keeping previous: {e:?}");
+            return;
+        }
+    }
+    if repeat_changed {
+        kb.change_repeat_info(next.repeat_rate, next.repeat_delay);
+    }
+    tracing::info!(
+        "keyboard config applied: layout='{}' variant='{}' options='{}' repeat={}ms/{}Hz",
+        next.layout,
+        next.variant,
+        next.options,
+        next.repeat_delay,
+        next.repeat_rate
+    );
+    state.keyboard_config = next;
+}
+
+/// `Nexus.configure({input})` をlibinputデバイス設定へ反映する。
+/// winit (ネスト) では保持のみで、DRMで次回のデバイス追加/設定変更時に適用する。
+fn apply_input_device_config(state: &mut NexusState, j: InputDeviceJson) {
+    let c = &mut state.input_device_config;
+    if let Some(v) = j.tap_to_click {
+        c.tap_to_click = Some(v);
+    }
+    if let Some(v) = j.tap_drag {
+        c.tap_drag = Some(v);
+    }
+    if let Some(v) = j.tap_drag_lock {
+        c.tap_drag_lock = Some(v);
+    }
+    if let Some(v) = j.natural_scroll {
+        c.natural_scroll = Some(v);
+    }
+    if let Some(v) = j.accel_speed {
+        c.accel_speed = Some(v.clamp(-1.0, 1.0));
+    }
+    if let Some(s) = j.accel_profile {
+        match AccelProfileKind::parse(&s) {
+            Some(p) => c.accel_profile = Some(p),
+            None => tracing::warn!("input: unknown accelProfile '{s}' (adaptive|flat)"),
+        }
+    }
+    if let Some(v) = j.left_handed {
+        c.left_handed = Some(v);
+    }
+    if let Some(v) = j.middle_emulation {
+        c.middle_emulation = Some(v);
+    }
+    tracing::info!(
+        "input device config applied: tapToClick={:?} tapDrag={:?} naturalScroll={:?} accelSpeed={:?} accelProfile={:?} leftHanded={:?} middleEmulation={:?}",
+        state.input_device_config.tap_to_click,
+        state.input_device_config.tap_drag,
+        state.input_device_config.natural_scroll,
+        state.input_device_config.accel_speed,
+        state.input_device_config.accel_profile.map(AccelProfileKind::as_str),
+        state.input_device_config.left_handed,
+        state.input_device_config.middle_emulation,
+    );
+    #[cfg(feature = "drm")]
+    {
+        let cfg = state.input_device_config.clone();
+        for device in &mut state.input_devices {
+            backend_drm::apply_device_config(device, &cfg);
+        }
     }
 }
 
@@ -324,9 +441,58 @@ pub(crate) fn validate_config_json(raw: &str) -> serde_json::Value {
         for key in cfg.keys() {
             if !matches!(
                 key.as_str(),
-                "cursor" | "overlay" | "animations" | "effects" | "layout" | "grid" | "window"
+                "cursor"
+                    | "overlay"
+                    | "animations"
+                    | "effects"
+                    | "layout"
+                    | "grid"
+                    | "window"
+                    | "keyboard"
+                    | "input"
             ) {
                 errors.push(format!("configure.{key}: unknown key"));
+            }
+        }
+        if let Some(v) = cfg.get("keyboard") {
+            check_unknown_keys(
+                v,
+                &[
+                    "rules",
+                    "model",
+                    "layout",
+                    "variant",
+                    "options",
+                    "repeatDelay",
+                    "repeatRate",
+                ],
+                "configure.keyboard",
+                &mut errors,
+            );
+        }
+        if let Some(v) = cfg.get("input") {
+            check_unknown_keys(
+                v,
+                &[
+                    "tapToClick",
+                    "tapDrag",
+                    "tapDragLock",
+                    "naturalScroll",
+                    "accelSpeed",
+                    "accelProfile",
+                    "leftHanded",
+                    "middleEmulation",
+                ],
+                "configure.input",
+                &mut errors,
+            );
+            if let Some(p) = v.get("accelProfile") {
+                match p.as_str() {
+                    Some(s) if AccelProfileKind::parse(s).is_some() => {}
+                    _ => errors.push(
+                        "configure.input.accelProfile: must be \"adaptive\" or \"flat\"".into(),
+                    ),
+                }
             }
         }
         if let Some(v) = cfg.get("layout") {
@@ -504,6 +670,33 @@ mod tests {
         assert!(
             errs.iter()
                 .any(|e| e.as_str().unwrap().contains("configure.grid.shw")),
+            "{v}"
+        );
+    }
+
+    #[test]
+    fn validate_accepts_keyboard_and_input() {
+        let v = validate_config_json(
+            r#"{"configure":{"keyboard":{"layout":"jp","variant":"kana","repeatDelay":250,"repeatRate":30},"input":{"tapToClick":true,"naturalScroll":true,"accelProfile":"flat","accelSpeed":0.2}}}"#,
+        );
+        assert_eq!(v["ok"], true, "{v}");
+    }
+
+    #[test]
+    fn validate_rejects_keyboard_and_input_typos() {
+        let v = validate_config_json(
+            r#"{"configure":{"keyboard":{"layot":"jp"},"input":{"accelProfile":"turbo"}}}"#,
+        );
+        assert_eq!(v["ok"], false, "{v}");
+        let errs = v["errors"].as_array().unwrap();
+        assert!(
+            errs.iter()
+                .any(|e| e.as_str().unwrap().contains("configure.keyboard.layot")),
+            "{v}"
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.as_str().unwrap().contains("accelProfile")),
             "{v}"
         );
     }

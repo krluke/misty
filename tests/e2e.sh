@@ -167,6 +167,19 @@ v=$(post -d '{"configure":{"layout":{"gap":11}}}' "$BASE/api/config/validate" 2>
 if echo "$v" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("ok") is True else 1)' 2>/dev/null; then pass "api/config/validate valid"; else fail "api/config/validate valid ($v)"; fi
 v=$(post -d '{"configure":{"grid":{"show":"yes","shw":1}},"typo":1}' "$BASE/api/config/validate" 2>/dev/null)
 if echo "$v" | python3 -c 'import json,sys; d=json.load(sys.stdin); errs=d.get("errors",[]); sys.exit(0 if d.get("ok") is False and len(errs) >= 3 and any("configure.grid.shw" in e for e in errs) else 1)' 2>/dev/null; then pass "api/config/validate reports errors (incl. nested)"; else fail "api/config/validate errors ($v)"; fi
+# キーボード/libinput設定: validate → configure適用 → api/state/api/configに公開
+v=$(post -d '{"configure":{"keyboard":{"layout":"us","repeatDelay":250},"input":{"tapToClick":true,"accelProfile":"flat"}}}' "$BASE/api/config/validate" 2>/dev/null)
+if echo "$v" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("ok") is True else 1)' 2>/dev/null; then pass "api/config/validate keyboard/input"; else fail "api/config/validate keyboard/input ($v)"; fi
+post -d '{"keyboard":{"layout":"us","repeatDelay":250},"input":{"tapToClick":true,"accelProfile":"flat"}}' "$BASE/api/configure" >/dev/null 2>&1
+kb=""
+for _ in $(seq 1 40); do
+    kb=$(curl -sf --max-time 2 "$BASE/api/state" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("keyboard",{}).get("layout",""))' 2>/dev/null)
+    [ "$kb" = "us" ] && break
+    sleep 0.1
+done
+if [ "$kb" = "us" ]; then pass "keyboard layout applied (us)"; else fail "keyboard layout applied (got '$kb')"; fi
+cfg=$(curl -sf --max-time 2 "$BASE/api/config" 2>/dev/null)
+if echo "$cfg" | python3 -c 'import json,sys; d=json.load(sys.stdin); k=d.get("keyboard",{}); i=d.get("inputDevices",{}); sys.exit(0 if k.get("layout")=="us" and k.get("repeatDelay")==250 and i.get("tapToClick") is True and i.get("accelProfile")=="flat" else 1)' 2>/dev/null; then pass "api/config keyboard/input snapshot"; else fail "api/config keyboard/input snapshot ($cfg)"; fi
 # 不正なidはCloseActiveへフォールバックせず400
 code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST \
     -H "X-Nexus-Token: $TOKEN" -d '{"id":"not-a-number"}' "$BASE/api/close" 2>/dev/null)

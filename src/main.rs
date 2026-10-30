@@ -295,6 +295,137 @@ struct RenderConfigJson {
     layout: Option<LayoutPolicyJson>,
     grid: Option<GridConfigJson>,
     window: Option<WindowConfigJson>,
+    keyboard: Option<KeyboardJson>,
+    input: Option<InputDeviceJson>,
+}
+
+/// キーボードのXKB設定とリピート。空文字は `XKB_DEFAULT_*` 環境変数へ委ねる。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KeyboardConfig {
+    rules: String,
+    model: String,
+    layout: String,
+    variant: String,
+    options: String,
+    repeat_delay: i32,
+    repeat_rate: i32,
+}
+
+impl Default for KeyboardConfig {
+    fn default() -> Self {
+        Self {
+            rules: String::new(),
+            model: String::new(),
+            layout: String::new(),
+            variant: String::new(),
+            options: String::new(),
+            repeat_delay: 200,
+            repeat_rate: 25,
+        }
+    }
+}
+
+impl KeyboardConfig {
+    /// `NEXUS_XKB_*` / `NEXUS_KEY_REPEAT_*` から起動時設定を作る。
+    /// 未設定なら空文字のまま (xkbcommonが `XKB_DEFAULT_*` を使う)。
+    fn from_env() -> Self {
+        let env = |key: &str| std::env::var(key).ok().filter(|s| !s.is_empty());
+        let number = |key: &str, default: i32| {
+            env(key)
+                .and_then(|s| s.parse::<i32>().ok())
+                .unwrap_or(default)
+        };
+        Self {
+            rules: env("NEXUS_XKB_RULES").unwrap_or_default(),
+            model: env("NEXUS_XKB_MODEL").unwrap_or_default(),
+            layout: env("NEXUS_XKB_LAYOUT").unwrap_or_default(),
+            variant: env("NEXUS_XKB_VARIANT").unwrap_or_default(),
+            options: env("NEXUS_XKB_OPTIONS").unwrap_or_default(),
+            repeat_delay: number("NEXUS_KEY_REPEAT_DELAY", 200).clamp(1, 2000),
+            repeat_rate: number("NEXUS_KEY_REPEAT_RATE", 25).clamp(1, 200),
+        }
+    }
+
+    fn to_xkb(&self) -> XkbConfig<'_> {
+        XkbConfig {
+            rules: &self.rules,
+            model: &self.model,
+            layout: &self.layout,
+            variant: &self.variant,
+            options: (!self.options.is_empty()).then(|| self.options.clone()),
+        }
+    }
+}
+
+/// `Nexus.configure({keyboard})` が受け付けるJSON。省略キーは現状維持。
+#[derive(Debug, Default, serde::Deserialize)]
+struct KeyboardJson {
+    rules: Option<String>,
+    model: Option<String>,
+    layout: Option<String>,
+    variant: Option<String>,
+    options: Option<String>,
+    #[serde(rename = "repeatDelay")]
+    repeat_delay: Option<i32>,
+    #[serde(rename = "repeatRate")]
+    repeat_rate: Option<i32>,
+}
+
+/// libinputデバイス設定 (DRMのみ)。未設定キーはデバイス既定のまま。
+#[derive(Debug, Clone, PartialEq, Default)]
+struct InputDeviceConfig {
+    tap_to_click: Option<bool>,
+    tap_drag: Option<bool>,
+    tap_drag_lock: Option<bool>,
+    natural_scroll: Option<bool>,
+    accel_speed: Option<f64>,
+    accel_profile: Option<AccelProfileKind>,
+    left_handed: Option<bool>,
+    middle_emulation: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AccelProfileKind {
+    Adaptive,
+    Flat,
+}
+
+impl AccelProfileKind {
+    fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "adaptive" => Some(Self::Adaptive),
+            "flat" => Some(Self::Flat),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Adaptive => "adaptive",
+            Self::Flat => "flat",
+        }
+    }
+}
+
+/// `Nexus.configure({input})` が受け付けるlibinputデバイス設定。
+#[derive(Debug, Default, serde::Deserialize)]
+struct InputDeviceJson {
+    #[serde(rename = "tapToClick")]
+    tap_to_click: Option<bool>,
+    #[serde(rename = "tapDrag")]
+    tap_drag: Option<bool>,
+    #[serde(rename = "tapDragLock")]
+    tap_drag_lock: Option<bool>,
+    #[serde(rename = "naturalScroll")]
+    natural_scroll: Option<bool>,
+    #[serde(rename = "accelSpeed")]
+    accel_speed: Option<f64>,
+    #[serde(rename = "accelProfile")]
+    accel_profile: Option<String>,
+    #[serde(rename = "leftHanded")]
+    left_handed: Option<bool>,
+    #[serde(rename = "middleEmulation")]
+    middle_emulation: Option<bool>,
 }
 
 /// 内蔵 (Rustフォールバック) レイアウトのプリセット。
@@ -769,6 +900,13 @@ struct NexusState {
     session_dirty: bool,
     /// 生入力の購読/グラブ (`Nexus.setInputCapture`)
     input_capture: InputCapture,
+    /// キーボードのXKB設定 (`Nexus.configure({keyboard})`)
+    keyboard_config: KeyboardConfig,
+    /// libinputデバイス設定 (`Nexus.configure({input})`。DRMのみ反映)
+    input_device_config: InputDeviceConfig,
+    /// 設定適用済みのlibinputデバイス (DRMのみ)
+    #[cfg(feature = "drm")]
+    input_devices: Vec<smithay::reexports::input::Device>,
     /// `/api/input` の疑似入力キュー (テスト・自動化用)
     pending_inputs: std::collections::VecDeque<String>,
     /// per-windowスタイルを再解決すべきか (焦点/タイトル/レイアウト変化で立てる)
@@ -1151,7 +1289,12 @@ impl NexusState {
         // new_wl_seat = Seat作成 + wl_seatグローバル広告 (new_seatだけだとglobalが出ない)
         let mut seat = seat_state.new_wl_seat(&display_handle, "nexus-seat-0");
         // キーボード初期化失敗でもコンポジタを落とさない (入力のみ退化)
-        let _keyboard = match seat.add_keyboard(XkbConfig::default(), 200, 25) {
+        let keyboard_config = KeyboardConfig::from_env();
+        let _keyboard = match seat.add_keyboard(
+            keyboard_config.to_xkb(),
+            keyboard_config.repeat_delay,
+            keyboard_config.repeat_rate,
+        ) {
             Ok(k) => Some(k),
             Err(e) => {
                 tracing::error!("keyboard init failed; keyboard input disabled: {e}");
@@ -1303,6 +1446,10 @@ impl NexusState {
             session_rules: Vec::new(),
             session_dirty: false,
             input_capture: InputCapture::default(),
+            keyboard_config,
+            input_device_config: InputDeviceConfig::default(),
+            #[cfg(feature = "drm")]
+            input_devices: Vec::new(),
             pending_inputs: std::collections::VecDeque::new(),
             style_dirty: true,
             marks: Vec::new(),
@@ -2335,6 +2482,13 @@ fn state_status_json(
         "windows": state.space.elements().count(),
         "hiddenWindows": state.windows.hidden_windows.len(),
         "keybinds": state.keybinds.len(),
+        "keyboard": {
+            "layout": state.keyboard_config.layout,
+            "variant": state.keyboard_config.variant,
+            "options": state.keyboard_config.options,
+            "repeatDelay": state.keyboard_config.repeat_delay,
+            "repeatRate": state.keyboard_config.repeat_rate,
+        },
         "activeWindow": state.windows.window_ids.iter().find_map(|(s, id)| {
             (state.active_window.as_ref().and_then(window_wl_surface).as_ref() == Some(s)).then_some(*id)
         }),
@@ -2378,6 +2532,25 @@ fn config_snapshot_json(state: &NexusState, config_path: Option<String>) -> Stri
             "focusNewWindows": state.input_policy.focus_new_windows,
             "dragButton": state.input_policy.drag_button,
             "resizeButton": state.input_policy.resize_button,
+        },
+        "keyboard": {
+            "rules": state.keyboard_config.rules,
+            "model": state.keyboard_config.model,
+            "layout": state.keyboard_config.layout,
+            "variant": state.keyboard_config.variant,
+            "options": state.keyboard_config.options,
+            "repeatDelay": state.keyboard_config.repeat_delay,
+            "repeatRate": state.keyboard_config.repeat_rate,
+        },
+        "inputDevices": {
+            "tapToClick": state.input_device_config.tap_to_click,
+            "tapDrag": state.input_device_config.tap_drag,
+            "tapDragLock": state.input_device_config.tap_drag_lock,
+            "naturalScroll": state.input_device_config.natural_scroll,
+            "accelSpeed": state.input_device_config.accel_speed,
+            "accelProfile": state.input_device_config.accel_profile.map(AccelProfileKind::as_str),
+            "leftHanded": state.input_device_config.left_handed,
+            "middleEmulation": state.input_device_config.middle_emulation,
         },
         "wm": state.wm.snapshot_json(),
         "keybinds": state.keybinds.len(),

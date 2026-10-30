@@ -38,6 +38,70 @@ use smithay::{
 
 type PendingInput = VecDeque<smithay::backend::input::InputEvent<LibinputInputBackend>>;
 
+/// libinputデバイスへ設定を適用する。未対応項目は無視して残りを続ける。
+pub(crate) fn apply_device_config(
+    device: &mut smithay::reexports::input::Device,
+    cfg: &InputDeviceConfig,
+) {
+    use smithay::reexports::input::{AccelProfile, DeviceConfigError, DeviceConfigResult};
+
+    fn report(name: &str, sysname: &str, result: DeviceConfigResult) {
+        match result {
+            Ok(()) => tracing::debug!("libinput: {name} applied on {sysname}"),
+            Err(DeviceConfigError::Unsupported) => {
+                tracing::debug!("libinput: {name} unsupported on {sysname}")
+            }
+            Err(e) => tracing::warn!("libinput: {name} failed on {sysname}: {e:?}"),
+        }
+    }
+
+    let sysname = device.sysname().to_string();
+    if let Some(v) = cfg.tap_to_click {
+        report("tapToClick", &sysname, device.config_tap_set_enabled(v));
+    }
+    if let Some(v) = cfg.tap_drag {
+        report("tapDrag", &sysname, device.config_tap_set_drag_enabled(v));
+    }
+    if let Some(v) = cfg.tap_drag_lock {
+        report(
+            "tapDragLock",
+            &sysname,
+            device.config_tap_set_drag_lock_enabled(v),
+        );
+    }
+    if let Some(v) = cfg.natural_scroll {
+        report(
+            "naturalScroll",
+            &sysname,
+            device.config_scroll_set_natural_scroll_enabled(v),
+        );
+    }
+    if let Some(v) = cfg.accel_speed {
+        report("accelSpeed", &sysname, device.config_accel_set_speed(v));
+    }
+    if let Some(p) = cfg.accel_profile {
+        let profile = match p {
+            AccelProfileKind::Adaptive => AccelProfile::Adaptive,
+            AccelProfileKind::Flat => AccelProfile::Flat,
+        };
+        report(
+            "accelProfile",
+            &sysname,
+            device.config_accel_set_profile(profile),
+        );
+    }
+    if let Some(v) = cfg.left_handed {
+        report("leftHanded", &sysname, device.config_left_handed_set(v));
+    }
+    if let Some(v) = cfg.middle_emulation {
+        report(
+            "middleEmulation",
+            &sysname,
+            device.config_middle_emulation_set_enabled(v),
+        );
+    }
+}
+
 fn pick_output(
     drm: &DrmDevice,
     desired_refresh: Option<i32>,
@@ -287,6 +351,35 @@ pub(crate) fn run() -> Result<()> {
         })
         .map_err(|e| anyhow::anyhow!("insert_source: {e:?}"))?;
 
+    // libinputはseat割当直後のDeviceAddedを明示的にdispatchしないと配送しない。
+    // これが無いと最初の入力まで既存デバイスが把握できず、起動時の
+    // `Nexus.configure({input})` が既存タッチパッド等へ適用されない。
+    libinput
+        .dispatch()
+        .map_err(|e| anyhow::anyhow!("libinput dispatch: {e}"))?;
+    {
+        use smithay::reexports::input::{event::EventTrait, Event as LibinputEvent};
+        let mut added = Vec::new();
+        for event in libinput.by_ref() {
+            if let LibinputEvent::Device(smithay::reexports::input::event::DeviceEvent::Added(e)) =
+                event
+            {
+                added.push(e.device());
+            }
+        }
+        for mut device in added {
+            let cfg = state.input_device_config.clone();
+            apply_device_config(&mut device, &cfg);
+            if !state.input_devices.contains(&device) {
+                state.input_devices.push(device);
+            }
+        }
+        tracing::info!(
+            "DRM: {} input device(s) tracked at startup",
+            state.input_devices.len()
+        );
+    }
+
     let vblank = Rc::new(Cell::new(false));
     let vblank_flag = vblank.clone();
     event_loop
@@ -390,7 +483,27 @@ pub(crate) fn run() -> Result<()> {
 
         while let Some(event) = pending_input.borrow_mut().pop_front() {
             had_input = true;
-            input::process_input_event(&mut state, &mut js, event, output_scale, Some(size));
+            match event {
+                smithay::backend::input::InputEvent::DeviceAdded { mut device } => {
+                    let cfg = state.input_device_config.clone();
+                    apply_device_config(&mut device, &cfg);
+                    if !state.input_devices.contains(&device) {
+                        state.input_devices.push(device);
+                    }
+                }
+                smithay::backend::input::InputEvent::DeviceRemoved { device } => {
+                    state.input_devices.retain(|d| d != &device);
+                }
+                event => {
+                    input::process_input_event(
+                        &mut state,
+                        &mut js,
+                        event,
+                        output_scale,
+                        Some(size),
+                    );
+                }
+            }
         }
 
         let repeat_due = state.held_hotkey.as_ref().and_then(|h| {

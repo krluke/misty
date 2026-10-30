@@ -52,6 +52,8 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | `NEXUS_BACKEND` | `winit` / `drm` / `auto` (既定 `auto`)。`auto`は親ディスプレイ無し+`/dev/dri/card*`でDRM |
 | `NEXUS_DRM_DEVICE` | DRMバックエンドで使う `/dev/dri/cardN` を明示 (既定: udevのprimary GPU) |
 | `NEXUS_DPMS_TIMEOUT` | DRM: 無操作で画面を消すまでの秒数 (既定 `300`、`0`で無効)。入力で復帰 |
+| `NEXUS_XKB_LAYOUT` / `_VARIANT` / `_OPTIONS` / `_MODEL` / `_RULES` | 起動時のXKB設定。未設定は `XKB_DEFAULT_*` に委ねる |
+| `NEXUS_KEY_REPEAT_DELAY` / `_RATE` | キーリピートの開始ms (既定200) と周波数Hz (既定25) |
 | `NEXUS_ALLOW_EVAL` | リリースビルドで `/api/eval` を許可 (デバッグビルドは既定で有効) |
 | `NEXUS_JS_TEST` | `1` でJS→foot起動の非同期往復テスト |
 | `NEXUS_SESSION_RESTORE` | `1` でセッション復元を有効化 (起動argv/フラグを自動保存、次回起動時に再実行) |
@@ -493,6 +495,19 @@ NEXUS_DRM_REQUIRE=1 ./scripts/drm-smoke.sh
 - screencopy: `grim` で1920x1080 PNGを取得 (xeyes/gearsが写る)
 - 権限: `video`グループ無しでも `/dev/dri/card1` に `user:luke:rw-` (uaccess ACL)
 
+2026-10-30 追加で確認 (入力設定):
+
+- `Nexus.configure({keyboard:{layout:"jp",variant:"kana",repeatDelay,repeatRate}})`
+  で実行時にXKB切替・リピート変更が反映される (`/api/state` の `keyboard` で確認)。
+- `Nexus.configure({input:{...}})` でタッチパッド (`06CB:CE2B`, `event7`) へ
+  タップ/タップドラッグ/自然スクロール/加速/加速プロファイルが適用される。
+  非対応デバイス (キーボード等) は警告のみで継続する。
+- 起動時点で既存デバイスを把握できるよう、libinput の初回 `dispatch` を追加
+  (これが無いと最初の入力までデバイス設定が適用されなかった)。
+- 修正: i915 で `gbm surface: AsDmabufError(UnsupportedBuffer)` となっていた
+  問題を、smithay の `backend_gbm_has_fd_for_plane` 有効化で解消 (tiled/CCSの
+  マルチプレーンdmabuf exportに対応)。
+
 未検証: サスペンド/蓋、マルチ出力、明示的なexplicit-sync/dmabuf feedbackの
 ネゴシエーション (描画自体はGLクライアントで確認済み)。
 
@@ -634,7 +649,7 @@ swapが暗黙同期を提供)。
 
 実測 (コード量・プロトコル面・テスト・実行ログ) とコード/設定レビューに基づく自己評価。
 **位置づけ: 実験的Alpha。設計思想は堅実でプロトコル面は広いが、daily driver には
-マルチ出力・入力設定・電源/運用・セキュリティ既定値の穴が残る。**
+マルチ出力・実ジェスチャ・電源/運用・セキュリティ既定値の穴が残る。**
 
 | 観点 | 評価 | 根拠 |
 |---|---|---|
@@ -642,10 +657,10 @@ swapが暗黙同期を提供)。
 | プロトコル実装量 | ○ | 35+委譲。IME/layer-shell/pointer-constraints/ショートカット抑止/data-control/session-lock/tearing-control/screencopy/XWayland 対応 |
 | ウィンドウ管理 | ○ | 配置はJS委託＋排他ゾーン反映。フロート (移動/リサイズ)/最小化/常に前面/WS毎表示集合をネイティブ指定可 |
 | 描画性能 | △→○ | 無変化スキップ＋FPS観測＋シーン再利用＋refresh基準frame pacing。**DRMでDPMSと部分再描画 (ポインタ/commit) を実機検証済み**。occlusion短絡/HWカーソル/direct scanout/GPUテキストは未 |
-| 入力 | △ | 生入力フック・IME・拘束/抑止/ロック・touch・疑似ジェスチャAPI対応。**XKBレイアウトが既定固定 (US配列以外は実質不可)・libinputデバイス設定なし・実ジェスチャ未配線・tabletはスタブ** |
+| 入力 | ○ | 生入力フック・IME・拘束/抑止/ロック・touch・疑似ジェスチャAPI対応。**XKBレイアウト/リピートを実行時設定可 (`Nexus.configure({keyboard})`)、libinputデバイス設定 (タップ/自然スクロール/加速/左右入替) 対応**。実ジェスチャ未配線・tabletはスタブ |
 | 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。xwayland の潜在panicも修正済み |
 | セキュリティ | △ | ブリッジは unix socket＋トークン+Origin検査で堅牢。一方で `/api/eval`(debug既定有効)・`spawn`・CWD自動読込・session-lock の既定が危険側 |
-| テスト | ○ | 単体91 (golden画像差分含む)＋e2e (198項目)＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
+| テスト | ○ | 単体87/DRM93 (golden画像差分含む)＋e2e (201項目)＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
 | 構造 | △ | `main.rs` 3.5k行モノリス＋約52フィールドの god state、winit/DRMループが約150–200行重複 |
 
 詳細な課題・セキュリティ所見・改善計画は「[総合レビューと改善計画](#総合レビューと改善計画-2026-10)」を参照。
@@ -706,8 +721,8 @@ CORSは `*` にしない、接続上限 (64/16)、変更系の監査ログ、乱
 - **explicit-sync / linux-dmabuf feedback 無し**: GPUアプリのカクつき/tearing。
 - **XWaylandスケーリング無し** (HiDPIでX11アプリが小さい/ぼやける)、X11の
   interactive move/resizeも空実装。
-- **入力設定が皆無**: XKBは既定固定 (US配列以外は実質使えない)、libinputの
-  タップ/自然スクロール/加速/パーム検出も設定不可。
+- **パーム検出・感度カーブの細かい調整は未対応** (XKBレイアウト/リピートと
+  libinputのタップ/自然スクロール/加速/左右入替は `Nexus.configure` で設定可)。
 - **suspend/蓋/logind inhibitor 無し**、**自動再起動/NixOS module 無し**。
 - P1: 実タッチパッドジェスチャが捨てられている (`_ => {}`、疑似APIのみ) /
   screencopyはshmのみ / foreign-toplevelはtitle・app_idのみ / tabletはスタブ。
@@ -755,7 +770,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | **3. 描画性能** | 一部完了 (DPMS・部分再描画・アイドルスキップ) | 体感品質 | damage追跡→部分再描画、HWカーソル、direct scanout、explicit-sync/linux-dmabuf feedback、GPUテキスト | アイドル低負荷・スクロール滑らか |
 | **4. マルチ出力/ホットプラグ** | 未着手 | daily driverの必須要件 | `DrmOutputManager`/`DrmOutput` へ移行、udev追加/削除、出力別 layout/overlay/scene、`wlr-output-management-v1`、`NEXUS_OUTPUT` | 抜き差し・2画面が安定 |
 | **5. セッション/運用** | 一部完了 (Ly起動/ログアウト確認済み) | 実運用 | systemd unit & NixOS module、DRM lease、`wp-security-context`、suspend/lid/DPMS、CLI | display-manager から起動可 |
-| **6. 自動テスト/リリース** | 未着手 (winit e2e 198件はあり) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkmsが使えるか検証、ファズ、ドキュメント、flake app/package | CI/nightly でDRMスモークが緑 |
+| **6. 自動テスト/リリース** | 未着手 (winit e2e 201件はあり) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkmsが使えるか検証、ファズ、ドキュメント、flake app/package | CI/nightly でDRMスモークが緑 |
 
 > 現況 (2026-10): Phase 1 完了 (DRM起動・入力・VT・Ly起動・XWayland/dmabuf/
 > screencopy を実機確認)。Phase 3 の DPMS と部分再描画 (ポインタ/commit) も実機確認済み。

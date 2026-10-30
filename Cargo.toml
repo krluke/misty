@@ -19,6 +19,9 @@ drm = [
   "smithay/backend_udev",
   "smithay/backend_libinput",
   "smithay/backend_session_libseat",
+  # マルチプレーン (tiled/CCS) バッファのdmabuf exportに必要。
+  # 無いと i915 等で gbm surface: AsDmabufError(UnsupportedBuffer) になる。
+  "smithay/backend_gbm_has_fd_for_plane",
 ]
 
 [dependencies]

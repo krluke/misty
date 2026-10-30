@@ -239,6 +239,56 @@ Nexus.configure({ window: { margin: 8, titlebar: false } });
 真の窓角丸クリップ・背景ブラーはカスタムシェーダが必要なため将来拡張。
 シャドウは多層角丸テクスチャの重ね描画による簡易実装。
 
+## Nexus.configure({keyboard})
+
+キーボードのXKBレイアウトとリピート。省略キーは現状維持。XKB適用に
+失敗した場合は直前の設定を維持する (壊れたキーマップへ切り替えない)。
+起動時の既定は `NEXUS_XKB_*` / `NEXUS_KEY_REPEAT_*` 環境変数、未設定なら
+xkbcommon の `XKB_DEFAULT_*` に委ねる。
+
+```js
+Nexus.configure({ keyboard: { layout: "jp", variant: "kana" } });
+Nexus.configure({ keyboard: { layout: "us,ru", options: "grp:alt_shift_toggle" } });
+Nexus.configure({ keyboard: { repeatDelay: 250, repeatRate: 30 } });
+```
+
+| キー | 既定 | 説明 |
+|---|---|---|
+| `rules` | 空 | XKBルール (`XKB_DEFAULT_RULES`) |
+| `model` | 空 | XKBモデル (`XKB_DEFAULT_MODEL`) |
+| `layout` | 空 | カンマ区切りのレイアウト (`XKB_DEFAULT_LAYOUT`) |
+| `variant` | 空 | レイアウトごとのvariant (`XKB_DEFAULT_VARIANT`) |
+| `options` | 空 | カンマ区切りのオプション (`XKB_DEFAULT_OPTIONS`) |
+| `repeatDelay` | 200 | リピート開始までのms (1〜2000) |
+| `repeatRate` | 25 | リピートHz (1〜200) |
+
+## Nexus.configure({input})
+
+libinputデバイス設定 (タッチパッド/マウス)。**DRMバックエンドでのみ反映**され、
+ネスト (winit) では値の保持のみ。設定後のデバイス追加/変更にも自動適用される。
+デバイスが項目をサポートしない場合はその項目だけ無視される。
+
+```js
+Nexus.configure({ input: {
+  tapToClick: true, naturalScroll: true, accelSpeed: 0.2, accelProfile: "adaptive",
+} });
+Nexus.configure({ input: { leftHanded: true, middleEmulation: true } });
+```
+
+| キー | 説明 |
+|---|---|
+| `tapToClick` | タップでクリック |
+| `tapDrag` | タップ&ドラッグ |
+| `tapDragLock` | タップ&ドラッグのロック |
+| `naturalScroll` | ナチュラルスクロール |
+| `accelSpeed` | ポインタ加速量 (-1.0〜1.0、0が既定) |
+| `accelProfile` | `"adaptive"` / `"flat"` |
+| `leftHanded` | 左右ボタン入替 |
+| `middleEmulation` | 中ボタンエミュレーション |
+
+現在値は `GET /api/config` の `keyboard` / `inputDevices`、
+適用レイアウトは `GET /api/state` の `keyboard` で確認できる。
+
 ## Nexus.relayout() -> Promise<bool>
 
 レイアウト再計算を要求する。カメラ移動・割当変更など、JS側の状態変化を
