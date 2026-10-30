@@ -3059,19 +3059,8 @@ fn main() -> anyhow::Result<()> {
     // フレームペーシング: refresh基準で最大1描画/間隔に制限する。
     let frame_interval = Duration::from_micros(1_000_000 / refresh_hz.max(1) as u64);
     let mut next_frame_deadline = std::time::Instant::now();
-    // 設定ファイルの監視。atomic rename中の空読みを避けるため、
-    // 同じシグネチャを2回連続で観測してからリロードする (約400msデバウンス)。
-    let config_watch = std::env::var("NEXUS_CONFIG_WATCH")
-        .map(|v| v != "0")
-        .unwrap_or(true);
-    let mut cfg_sig = js::config_signature();
-    let mut cfg_pending = cfg_sig.clone();
-    let mut last_cfg_check = std::time::Instant::now() - Duration::from_secs(1);
-    // /api/state・/api/config 用スナップショットの生成は変更時+最大250ms間隔に間引く。
-    let mut last_snapshot_at = std::time::Instant::now() - Duration::from_secs(1);
-    let mut last_snapshot_seq = state.applied_seq;
-    // セッションのクラッシュ耐性のためのデバウンス自動保存。
-    let mut last_session_save = std::time::Instant::now();
+    // バックエンド非依存の毎周処理 (JS駆動・レイアウト・スナップショット等)。
+    let mut core_loop = CoreLoop::new();
 
     while state.running.load(Ordering::SeqCst) && !signals::interrupted() {
         winit_events.dispatch_new_events(|event| match event {
@@ -3096,70 +3085,8 @@ fn main() -> anyhow::Result<()> {
         state.protocols.popups.cleanup();
         state.reap_children();
 
-        // ホットキーの自前repeat: 長押し中なら間隔ごとに再実行する (P0-4)
-        let repeat_due = state.held_hotkey.as_ref().and_then(|h| {
-            if h.repeat && std::time::Instant::now() >= h.next {
-                Some(h.action.clone())
-            } else {
-                None
-            }
-        });
-        if let Some(action) = repeat_due {
-            run_key_action(&mut state, &action);
-            if let Some(h) = state.held_hotkey.as_mut() {
-                h.next = std::time::Instant::now() + HOTKEY_REPEAT_INTERVAL;
-            }
-        }
-
-        if config_watch && last_cfg_check.elapsed() >= Duration::from_millis(400) {
-            last_cfg_check = std::time::Instant::now();
-            // 一時的な消失 (None) ではリロードしない。前回の設定を維持する。
-            if let Some(sig) = js::config_signature() {
-                if cfg_sig.as_ref() == Some(&sig) {
-                    cfg_pending = cfg_sig.clone();
-                } else if cfg_pending.as_ref() == Some(&sig) {
-                    tracing::info!("config changed on disk, reloading");
-                    cfg_sig = Some(sig);
-                    js::request_reload();
-                } else {
-                    cfg_pending = Some(sig);
-                }
-            }
-        }
-
-        // Phase 2: JSブリッジの駆動 (JS→Rust要求の適用 + Rust→JSイベント配送)
-        // ReloadConfigはpump内部で処理されるが、戻り値で適用有無を受け取る
-        let applied_this_iter = pump_js(&mut state, &mut js);
-
-        // /api/input の疑似入力をJSフックへ流す (テスト・自動化用)
-        while let Some(raw) = state.pending_inputs.pop_front() {
-            input::handle_synthetic_input(&mut state, &mut js, &raw);
-        }
-
-        // Phase 2.2: レイアウトが必要ならJS (なければ内蔵グリッド) で配置する
-        layout_step(&mut state, &mut js);
-
-        // Phase 2.3: per-windowスタイル (見た目) を変化時のみJSで解決する
-        style_step(&mut state, &mut js);
-
-        // 変更要求の適用が完了したのでシーケンスを進め、/api/state に公開する。
-        if applied_this_iter {
-            state.applied_seq = state.applied_seq.wrapping_add(1);
-        }
-        let snapshot_due = applied_this_iter
-            || state.applied_seq != last_snapshot_seq
-            || last_snapshot_at.elapsed() >= Duration::from_millis(250);
-        if snapshot_due {
-            last_snapshot_at = std::time::Instant::now();
-            last_snapshot_seq = state.applied_seq;
-            let cfg_path = cfg_sig.as_ref().map(|(p, _)| p.display().to_string());
-            js::set_state_status(state_status_json(&state, config_watch, cfg_path.clone()));
-            js::set_config_status(config_snapshot_json(&state, cfg_path));
-            // IME状態を /api/ime 用に公開する (候補ウィンドウ/グラブ/フォーカス)
-            js::set_ime_status(ime::status_json(&state).to_string());
-            // layer-shell面を /api/layers 用に公開する
-            js::set_layers_status(layer_shell::status_json(&state));
-        }
+        // バックエンド非依存の毎周処理を一括実行する。
+        let core = core_loop.step(&mut state, &mut js);
 
         let Some(output) = active_output(&state) else {
             // 出力未確定: 次回dispatchで50ms待つ (sleepしない)
@@ -3169,17 +3096,11 @@ fn main() -> anyhow::Result<()> {
         // 視覚変化の有無を判定し、無変化なら描画をスキップする (P2: 無駄な全面再描画の抑制)。
         // 変化検出はcommit数・ポインタ位置・ウィンドウ数・明示dirtyフラグ。
         // アニメ/フェード/長押しrepeat中は時間依存で毎フレーム描画する。
-        let windows_now = state.space.elements().count();
-        state.mark_anim.tick(std::time::Instant::now());
-        let time_busy = state.anim.has_active()
-            || state.mark_anim.has_active()
-            || !state.windows.closing.is_empty()
-            || state.held_hotkey.is_some();
         let needs_redraw = state.redraw_dirty
             || state.stats.commits != last_commits_seen
             || state.pointer_pos != last_pointer_seen
-            || windows_now != last_windows_seen
-            || time_busy
+            || core.windows_now != last_windows_seen
+            || core.time_busy
             || was_busy;
         // 変化領域の推定。winit のスワップチェーンは内容を保持しないため
         // 実際の描画は常に全面 clear + 全面 draw + 全面 submit のまま
@@ -3187,8 +3108,8 @@ fn main() -> anyhow::Result<()> {
         {
             let structural = state.redraw_dirty
                 || state.stats.commits != last_commits_seen
-                || windows_now != last_windows_seen
-                || time_busy
+                || core.windows_now != last_windows_seen
+                || core.time_busy
                 || was_busy;
             let pointer_moved = state.pointer_pos != last_pointer_seen;
             if structural {
@@ -3259,19 +3180,13 @@ fn main() -> anyhow::Result<()> {
             state.stats.frames_skipped = state.stats.frames_skipped.saturating_add(1);
             js::set_frame_stats(state.frame_stats_json());
         }
-        was_busy = time_busy;
+        was_busy = core.time_busy;
         // frame pacingで描画を見送った場合は「見た」ことにしない。
         // (次ループで同じ変化を再検出して確実に描画するため)
         if rendered || !needs_redraw {
             last_commits_seen = state.stats.commits;
             last_pointer_seen = state.pointer_pos;
-            last_windows_seen = windows_now;
-        }
-        // 窓の増減・フラグ変更をデバウンスして保存する (クラッシュ耐性)。
-        if state.session_dirty && last_session_save.elapsed() >= Duration::from_secs(1) {
-            session::save(&state);
-            state.session_dirty = false;
-            last_session_save = std::time::Instant::now();
+            last_windows_seen = core.windows_now;
         }
         // 待機は次回ループ先頭のdispatchタイムアウトが担う (P0-5)
     }
@@ -3279,6 +3194,140 @@ fn main() -> anyhow::Result<()> {
     session::save(&state);
     tracing::info!("Nexus Compositor 終了");
     Ok(())
+}
+
+/// `CoreLoop::step` が返す、描画判定に使うバックエンド非依存の値。
+pub(crate) struct CoreStep {
+    /// `/api/input` の擬似入力があったか (実入力はバックエンド側でORする)。
+    /// winitはDPMSが無いため未使用。
+    #[cfg_attr(not(feature = "drm"), allow(dead_code))]
+    pub(crate) synthetic_input: bool,
+    /// アニメ/破棄フェード/長押しrepeat中で時間依存の描画が必要か。
+    pub(crate) time_busy: bool,
+    /// 現在のウィンドウ数。
+    pub(crate) windows_now: usize,
+}
+
+/// winit/DRMで重複していたバックエンド非依存の毎周処理を1か所にまとめる。
+/// これにより片方のバックエンドだけ挙動がずれる事故を防ぐ。
+pub(crate) struct CoreLoop {
+    config_watch: bool,
+    cfg_sig: Option<(std::path::PathBuf, u64)>,
+    cfg_pending: Option<(std::path::PathBuf, u64)>,
+    last_cfg_check: std::time::Instant,
+    last_snapshot_at: std::time::Instant,
+    last_snapshot_seq: u64,
+    last_session_save: std::time::Instant,
+}
+
+impl CoreLoop {
+    pub(crate) fn new() -> Self {
+        let config_watch = std::env::var("NEXUS_CONFIG_WATCH")
+            .map(|v| v != "0")
+            .unwrap_or(true);
+        let cfg_sig = js::config_signature();
+        let now = std::time::Instant::now();
+        Self {
+            config_watch,
+            cfg_pending: cfg_sig.clone(),
+            cfg_sig,
+            last_cfg_check: now - Duration::from_secs(1),
+            last_snapshot_at: now - Duration::from_secs(1),
+            last_snapshot_seq: 0,
+            last_session_save: now,
+        }
+    }
+
+    /// ホットキーrepeat・設定監視・JS駆動・擬似入力・レイアウト/スタイル解決・
+    /// スナップショット公開・セッション保存を1周分処理する。
+    pub(crate) fn step(&mut self, state: &mut NexusState, js: &mut js::NexusJs) -> CoreStep {
+        // ホットキーの自前repeat: 長押し中なら間隔ごとに再実行する。
+        let repeat_due = state.held_hotkey.as_ref().and_then(|h| {
+            if h.repeat && std::time::Instant::now() >= h.next {
+                Some(h.action.clone())
+            } else {
+                None
+            }
+        });
+        if let Some(action) = repeat_due {
+            run_key_action(state, &action);
+            if let Some(h) = state.held_hotkey.as_mut() {
+                h.next = std::time::Instant::now() + HOTKEY_REPEAT_INTERVAL;
+            }
+        }
+
+        // 設定ファイル監視。atomic rename中の空読みを避けるため、同じシグネチャを
+        // 2回連続で観測してからリロードする (約400msデバウンス)。
+        if self.config_watch && self.last_cfg_check.elapsed() >= Duration::from_millis(400) {
+            self.last_cfg_check = std::time::Instant::now();
+            if let Some(sig) = js::config_signature() {
+                if self.cfg_sig.as_ref() == Some(&sig) {
+                    self.cfg_pending = self.cfg_sig.clone();
+                } else if self.cfg_pending.as_ref() == Some(&sig) {
+                    tracing::info!("config changed on disk, reloading");
+                    self.cfg_sig = Some(sig);
+                    js::request_reload();
+                } else {
+                    self.cfg_pending = Some(sig);
+                }
+            }
+        }
+
+        // JSブリッジの駆動 (JS→Rust要求の適用 + Rust→JSイベント配送)。
+        let applied_this_iter = pump_js(state, js);
+
+        // /api/input の疑似入力をJSフックへ流す (テスト・自動化用)。
+        let mut synthetic_input = false;
+        while let Some(raw) = state.pending_inputs.pop_front() {
+            synthetic_input = true;
+            input::handle_synthetic_input(state, js, &raw);
+        }
+
+        // レイアウト (JSまたは内蔵グリッド) とper-windowスタイルを必要な時だけ解決する。
+        layout_step(state, js);
+        style_step(state, js);
+
+        if applied_this_iter {
+            state.applied_seq = state.applied_seq.wrapping_add(1);
+        }
+        // /api/state・/api/config 用スナップショットは変更時+最大250ms間隔で更新する。
+        let snapshot_due = applied_this_iter
+            || state.applied_seq != self.last_snapshot_seq
+            || self.last_snapshot_at.elapsed() >= Duration::from_millis(250);
+        if snapshot_due {
+            self.last_snapshot_at = std::time::Instant::now();
+            self.last_snapshot_seq = state.applied_seq;
+            let cfg_path = self.cfg_sig.as_ref().map(|(p, _)| p.display().to_string());
+            js::set_state_status(state_status_json(
+                state,
+                self.config_watch,
+                cfg_path.clone(),
+            ));
+            js::set_config_status(config_snapshot_json(state, cfg_path));
+            js::set_ime_status(ime::status_json(state).to_string());
+            js::set_layers_status(layer_shell::status_json(state));
+        }
+
+        let windows_now = state.space.elements().count();
+        state.mark_anim.tick(std::time::Instant::now());
+        let time_busy = state.anim.has_active()
+            || state.mark_anim.has_active()
+            || !state.windows.closing.is_empty()
+            || state.held_hotkey.is_some();
+
+        // 窓の増減・フラグ変更をデバウンスして保存する (クラッシュ耐性)。
+        if state.session_dirty && self.last_session_save.elapsed() >= Duration::from_secs(1) {
+            session::save(state);
+            state.session_dirty = false;
+            self.last_session_save = std::time::Instant::now();
+        }
+
+        CoreStep {
+            synthetic_input,
+            time_busy,
+            windows_now,
+        }
+    }
 }
 
 /// JS→Rustの要求 (spawn/config/keybinds等) を1回分適用する。

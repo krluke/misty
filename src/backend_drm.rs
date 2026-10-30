@@ -413,15 +413,8 @@ pub(crate) fn run() -> Result<()> {
     let mut was_busy = true;
     let frame_interval = Duration::from_micros(1_000_000 / refresh_hz.max(1) as u64);
     let mut next_frame_deadline = Instant::now();
-    let config_watch = std::env::var("NEXUS_CONFIG_WATCH")
-        .map(|v| v != "0")
-        .unwrap_or(true);
-    let mut cfg_sig = js::config_signature();
-    let mut cfg_pending = cfg_sig.clone();
-    let mut last_cfg_check = Instant::now() - Duration::from_secs(1);
-    let mut last_snapshot_at = Instant::now() - Duration::from_secs(1);
-    let mut last_snapshot_seq = state.applied_seq;
-    let mut last_session_save = Instant::now();
+    // バックエンド非依存の毎周処理 (JS駆動・レイアウト・スナップショット等)。
+    let mut core_loop = CoreLoop::new();
     let mut consecutive_render_errors: u32 = 0;
     let mut render_suspended_until = Instant::now();
     let mut last_render_error_log = Instant::now() - Duration::from_secs(2);
@@ -506,60 +499,9 @@ pub(crate) fn run() -> Result<()> {
             }
         }
 
-        let repeat_due = state.held_hotkey.as_ref().and_then(|h| {
-            if h.repeat && Instant::now() >= h.next {
-                Some(h.action.clone())
-            } else {
-                None
-            }
-        });
-        if let Some(action) = repeat_due {
-            run_key_action(&mut state, &action);
-            if let Some(h) = state.held_hotkey.as_mut() {
-                h.next = Instant::now() + HOTKEY_REPEAT_INTERVAL;
-            }
-        }
-
-        if config_watch && last_cfg_check.elapsed() >= Duration::from_millis(400) {
-            last_cfg_check = Instant::now();
-            if let Some(sig) = js::config_signature() {
-                if cfg_sig.as_ref() == Some(&sig) {
-                    cfg_pending = cfg_sig.clone();
-                } else if cfg_pending.as_ref() == Some(&sig) {
-                    tracing::info!("config changed on disk, reloading");
-                    cfg_sig = Some(sig);
-                    js::request_reload();
-                } else {
-                    cfg_pending = Some(sig);
-                }
-            }
-        }
-
-        let applied_this_iter = pump_js(&mut state, &mut js);
-
-        while let Some(raw) = state.pending_inputs.pop_front() {
-            had_input = true;
-            input::handle_synthetic_input(&mut state, &mut js, &raw);
-        }
-
-        layout_step(&mut state, &mut js);
-        style_step(&mut state, &mut js);
-
-        if applied_this_iter {
-            state.applied_seq = state.applied_seq.wrapping_add(1);
-        }
-        let snapshot_due = applied_this_iter
-            || state.applied_seq != last_snapshot_seq
-            || last_snapshot_at.elapsed() >= Duration::from_millis(250);
-        if snapshot_due {
-            last_snapshot_at = Instant::now();
-            last_snapshot_seq = state.applied_seq;
-            let cfg_path = cfg_sig.as_ref().map(|(p, _)| p.display().to_string());
-            js::set_state_status(state_status_json(&state, config_watch, cfg_path.clone()));
-            js::set_config_status(config_snapshot_json(&state, cfg_path));
-            js::set_ime_status(ime::status_json(&state).to_string());
-            js::set_layers_status(layer_shell::status_json(&state));
-        }
+        // バックエンド非依存の毎周処理を一括実行する (擬似入力もDPMS復帰に数える)。
+        let core = core_loop.step(&mut state, &mut js);
+        had_input |= core.synthetic_input;
 
         if drm_device.is_active() && vblank.replace(false) {
             if let Err(e) = surface.frame_submitted() {
@@ -567,18 +509,14 @@ pub(crate) fn run() -> Result<()> {
             }
         }
 
-        let windows_now = state.space.elements().count();
-        state.mark_anim.tick(Instant::now());
-        let time_busy = state.anim.has_active()
-            || state.mark_anim.has_active()
-            || !state.windows.closing.is_empty()
-            || state.held_hotkey.is_some();
         // commit (クライアント内容) はサーフェス単位の部分再描画で扱う。
         // 全画面damageが要るのは redraw_dirty/窓数/アニメ等の構造的変化のみ。
         let commits_changed = state.stats.commits != last_commits_seen;
         let pointer_moved = state.pointer_pos != last_pointer_seen;
-        let structural =
-            state.redraw_dirty || windows_now != last_windows_seen || time_busy || was_busy;
+        let structural = state.redraw_dirty
+            || core.windows_now != last_windows_seen
+            || core.time_busy
+            || was_busy;
         let needs_redraw = structural || commits_changed || pointer_moved;
 
         // 入力があればDPMSから復帰する (次のpage flipでsurfaceが再有効化される)。
@@ -687,16 +625,11 @@ pub(crate) fn run() -> Result<()> {
             state.note_damage(false, 0, 0);
             js::set_frame_stats(state.frame_stats_json());
         }
-        was_busy = time_busy;
+        was_busy = core.time_busy;
         if rendered || !needs_redraw {
             last_commits_seen = state.stats.commits;
             last_pointer_seen = state.pointer_pos;
-            last_windows_seen = windows_now;
-        }
-        if state.session_dirty && last_session_save.elapsed() >= Duration::from_secs(1) {
-            session::save(&state);
-            state.session_dirty = false;
-            last_session_save = Instant::now();
+            last_windows_seen = core.windows_now;
         }
     }
 
