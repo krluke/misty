@@ -1722,7 +1722,14 @@ for _ in $(seq 1 60); do
     sleep 0.1
 done
 if grep -aq '\[standard\] ready' "$LOG"; then pass "standard: config loaded"; else fail "standard: config loaded"; fi
-kb=$(curl -sf --max-time 2 "$BASE/api/state" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("keybinds",-1))' 2>/dev/null)
+# keybinds はJS設定のopがRustで適用されてから /api/state に出る。
+# `[standard] ready` のログはop適用より先に出得るため、反映までポーリングする。
+kb=""
+for _ in $(seq 1 50); do
+    kb=$(curl -sf --max-time 2 "$BASE/api/state" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("keybinds",-1))' 2>/dev/null)
+    [ "$kb" = "9" ] && break
+    sleep 0.1
+done
 if [ "$kb" = "9" ]; then pass "standard: keybinds (9)"; else fail "standard: keybinds ($kb)"; fi
 wcount() { curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null; }
 post -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
