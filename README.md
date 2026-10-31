@@ -818,7 +818,13 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 > 進捗: 変化が無いフレームのスキップ、DRM の DPMS 消灯/入力復帰
 > (`NEXUS_DPMS_TIMEOUT`、実入力/疑似入力ベース)、ポインタ移動時のカーソル矩形と
 > クライアント内容 (commit) のサーフェス単位部分再描画 (バッファageに応じた
-> damage履歴union付き) を実装。HWカーソル・direct scanout は未着手。
+> damage履歴union付き)、linux-dmabuf v4 feedback (DRM、レンダーノードと対応
+> フォーマットを広告。失敗時はv3へフォールバック) を実装。
+>
+> HWカーソル・direct scanout は未着手。smithay 0.7 の低レベル `DrmSurface` は
+> cursor/overlayプレーンの割当を公開しないため、実装には `DrmCompositor` への
+> 描画経路の移行が必要 (部分再描画・複数出力・セッションロックを含む大規模変更)。
+> 単一画面の実機でしか検証できないため、回帰リスクを避けて後段に回している。
 
 ### Phase 4: マルチ出力/ホットプラグ (必須要件)
 

@@ -647,10 +647,44 @@ pub(crate) fn run() -> Result<()> {
         Err(e) => tracing::warn!("DRM: bind_wl_display failed, GPU clients may not work: {e:?}"),
     }
     let dmabuf_formats = renderer.dmabuf_formats();
-    let dmabuf_global = state
-        .protocols
-        .dmabuf_state
-        .create_global::<NexusState>(&display_handle, dmabuf_formats.iter().copied());
+    // linux-dmabuf v4 feedback: レンダーノードと対応フォーマットをクライアントへ
+    // 伝え、GPUクライアントが最適なバッファを確保できるようにする。
+    // feedback構築に失敗した場合は従来のv3広告へフォールバックする。
+    let dmabuf_global = match drm_fd.dev_id() {
+        Ok(dev_id) => {
+            match smithay::wayland::dmabuf::DmabufFeedbackBuilder::new(
+                dev_id,
+                dmabuf_formats.iter().copied(),
+            )
+            .build()
+            {
+                Ok(feedback) => {
+                    tracing::info!("zwp_linux_dmabuf_v1 advertised (v4 feedback, dev {dev_id})");
+                    state
+                        .protocols
+                        .dmabuf_state
+                        .create_global_with_default_feedback::<NexusState>(
+                            &display_handle,
+                            &feedback,
+                        )
+                }
+                Err(e) => {
+                    tracing::warn!("dmabuf feedback build failed, using v3: {e}");
+                    state.protocols.dmabuf_state.create_global::<NexusState>(
+                        &display_handle,
+                        dmabuf_formats.iter().copied(),
+                    )
+                }
+            }
+        }
+        Err(e) => {
+            tracing::warn!("drm dev_id unavailable, using dmabuf v3: {e}");
+            state
+                .protocols
+                .dmabuf_state
+                .create_global::<NexusState>(&display_handle, dmabuf_formats.iter().copied())
+        }
+    };
     state.dmabuf_formats = dmabuf_formats;
     state.protocols.dmabuf_global = Some(dmabuf_global);
 
