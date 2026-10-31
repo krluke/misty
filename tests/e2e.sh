@@ -18,6 +18,8 @@ export NEXUS_BRIDGE_TOKEN="e2e-token-$$-$RANDOM"
 TOKEN="$NEXUS_BRIDGE_TOKEN"
 # 開発環境のセッション設定がe2e起動へ漏れないようにする
 unset NEXUS_SESSION_RESTORE NEXUS_SESSION_FILE
+# /api/eval は既定で無効。e2eは明示的に有効化する。
+export NEXUS_ALLOW_EVAL=1
 PASS=0
 FAIL=0
 

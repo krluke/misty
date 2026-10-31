@@ -1217,6 +1217,7 @@ pub fn config_path() -> Option<PathBuf> {
     }
     let cwd = PathBuf::from("./nexus.js");
     if cwd.is_file() {
+        warn_once_cwd_config(Some(&cwd));
         return Some(cwd);
     }
     if let Some(home) = std::env::var_os("HOME") {
@@ -1229,9 +1230,21 @@ pub fn config_path() -> Option<PathBuf> {
     // 存在しなければ内蔵デフォルト設定 (同じAtlas) にフォールバックする。
     let atlas = PathBuf::from("./samples/configs/atlas.js");
     if atlas.is_file() {
+        warn_once_cwd_config(Some(&atlas));
         return Some(atlas);
     }
     None
+}
+
+/// CWD相対の設定を読み込む際の注意喚起 (信頼できないディレクトリでの実行対策)。
+fn warn_once_cwd_config(path: Option<&std::path::Path>) {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        tracing::warn!(
+            "loading CWD-relative config {:?}; run from a trusted directory",
+            path.unwrap_or(std::path::Path::new("./nexus.js"))
+        );
+    });
 }
 
 /// 設定ファイルの変更検出用シグネチャ (path, 内容ハッシュ)。

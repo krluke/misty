@@ -9,6 +9,9 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// 保留中のキャプチャ要求の上限。描画前に無制限に溜まると資源枯渇するため。
+const MAX_SCREENCOPY_PENDING: usize = 64;
+
 use smithay::{
     backend::renderer::{
         gles::{GlesRenderer, GlesTarget},
@@ -114,6 +117,10 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for NexusState {
                     frame.failed();
                     return;
                 };
+                if state.screencopy_frames.len() >= MAX_SCREENCOPY_PENDING {
+                    frame.failed();
+                    return;
+                }
                 send_buffer_info(&frame, width, height);
                 state.screencopy_frames.push(PendingFrame {
                     frame,
@@ -142,6 +149,10 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for NexusState {
                 };
                 let region = clamp_region(x, y, width, height, out_w, out_h);
                 if region.size.w <= 0 || region.size.h <= 0 {
+                    frame.failed();
+                    return;
+                }
+                if state.screencopy_frames.len() >= MAX_SCREENCOPY_PENDING {
                     frame.failed();
                     return;
                 }

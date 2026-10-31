@@ -171,6 +171,11 @@ pub fn start() {
             "bridge unix socket directory is not private; token required for unix connections"
         );
     }
+    if eval_allowed() {
+        tracing::warn!(
+            "/api/eval is enabled (NEXUS_ALLOW_EVAL=1): arbitrary JS can run on the main loop"
+        );
+    }
     let tcp_allowed = !matches!(auth, AuthMode::Unavailable);
     let ctx = Arc::new(BridgeCtx {
         auth,
@@ -632,12 +637,14 @@ fn too_many<W: Write>(stream: &mut W, cors: Option<&str>) {
     );
 }
 
-/// `/api/eval` の可否。デバッグビルドか、明示的にNEXUS_ALLOW_EVAL=1のときのみ。
+/// `/api/eval` の可否。明示的に `NEXUS_ALLOW_EVAL=1` のときのみ。
+///
+/// 任意JSをメインループ上で実行できるため、ビルド種別に関わらず既定で無効。
+/// 開発時は `NEXUS_ALLOW_EVAL=1 cargo run` のように明示的に有効化する。
 pub(crate) fn eval_allowed() -> bool {
-    cfg!(debug_assertions)
-        || std::env::var("NEXUS_ALLOW_EVAL")
-            .map(|v| v == "1")
-            .unwrap_or(false)
+    std::env::var("NEXUS_ALLOW_EVAL")
+        .map(|v| v == "1")
+        .unwrap_or(false)
 }
 
 fn body_json(body: &[u8]) -> serde_json::Value {
