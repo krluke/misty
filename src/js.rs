@@ -1215,10 +1215,17 @@ pub fn config_path() -> Option<PathBuf> {
         });
         return None;
     }
-    let cwd = PathBuf::from("./nexus.js");
-    if cwd.is_file() {
-        warn_once_cwd_config(Some(&cwd));
-        return Some(cwd);
+    // CWD相対の設定は、信頼できるディレクトリでの実行を明示した場合のみ読む
+    // (`NEXUS_TRUST_CWD=1`)。信頼できないCWDでの任意コード実行を防ぐ。
+    let trust_cwd = std::env::var("NEXUS_TRUST_CWD")
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    if trust_cwd {
+        let cwd = PathBuf::from("./nexus.js");
+        if cwd.is_file() {
+            tracing::info!("loading CWD-relative config (NEXUS_TRUST_CWD=1): {cwd:?}");
+            return Some(cwd);
+        }
     }
     if let Some(home) = std::env::var_os("HOME") {
         let p = PathBuf::from(home).join(".config/nexus/compositor.js");
@@ -1226,25 +1233,15 @@ pub fn config_path() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    // リポジトリ直下での実行は既定環境 (Atlas = 端末タイル) を読み込む。
-    // 存在しなければ内蔵デフォルト設定 (同じAtlas) にフォールバックする。
-    let atlas = PathBuf::from("./samples/configs/atlas.js");
-    if atlas.is_file() {
-        warn_once_cwd_config(Some(&atlas));
-        return Some(atlas);
+    // リポジトリ直下での開発時は `NEXUS_TRUST_CWD=1` で
+    // `./samples/configs/atlas.js` を読む。無ければ内蔵デフォルト (同じAtlas)。
+    if trust_cwd {
+        let atlas = PathBuf::from("./samples/configs/atlas.js");
+        if atlas.is_file() {
+            return Some(atlas);
+        }
     }
     None
-}
-
-/// CWD相対の設定を読み込む際の注意喚起 (信頼できないディレクトリでの実行対策)。
-fn warn_once_cwd_config(path: Option<&std::path::Path>) {
-    static WARNED: std::sync::Once = std::sync::Once::new();
-    WARNED.call_once(|| {
-        tracing::warn!(
-            "loading CWD-relative config {:?}; run from a trusted directory",
-            path.unwrap_or(std::path::Path::new("./nexus.js"))
-        );
-    });
 }
 
 /// 設定ファイルの変更検出用シグネチャ (path, 内容ハッシュ)。

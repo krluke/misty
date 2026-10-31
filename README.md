@@ -56,7 +56,8 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | `NEXUS_DPMS_TIMEOUT` | DRM: 無操作で画面を消すまでの秒数 (既定 `300`、`0`で無効)。入力で復帰 |
 | `NEXUS_XKB_LAYOUT` / `_VARIANT` / `_OPTIONS` / `_MODEL` / `_RULES` | 起動時のXKB設定。未設定は `XKB_DEFAULT_*` に委ねる |
 | `NEXUS_KEY_REPEAT_DELAY` / `_RATE` | キーリピートの開始ms (既定200) と周波数Hz (既定25) |
-| `NEXUS_ALLOW_EVAL` | リリースビルドで `/api/eval` を許可 (デバッグビルドは既定で有効) |
+| `NEXUS_ALLOW_EVAL` | `1` で `/api/eval` を許可 (既定は無効。任意JS実行のため本番では有効化しない) |
+| `NEXUS_TRUST_CWD` | `1` で作業ディレクトリ相対の設定 (`./nexus.js` 等) を読込 (既定は無効。XDG→内蔵へ) |
 | `NEXUS_JS_TEST` | `1` でJS→foot起動の非同期往復テスト |
 | `NEXUS_SESSION_RESTORE` | `1` でセッション復元を有効化 (起動argv/フラグを自動保存、次回起動時に再実行) |
 | `NEXUS_SESSION_FILE` | セッションJSONの保存先 (既定 `$XDG_STATE_HOME/nexus/session.json`) |
@@ -458,8 +459,8 @@ NEXUS_BACKEND=drm NEXUS_DRM_DEVICE=/dev/dri/card1 NEXUS_REFRESH=120 \
 
 - libseat が使えること (seatd または systemd-logind)。seatd の例:
   `sudo systemctl enable --now seatd`。ユーザーは `video` グループに所属。
-- 接続済みコネクタをすべて駆動し、左から右へ並べる。2秒間隔で挿抜を再走査する
-  (udevイベントではなくポーリング)。`NEXUS_OUTPUT` で使用出力を絞れる。
+- 接続済みコネクタをすべて駆動し、左から右へ並べる。挿抜は udev イベントで即時、
+  加えて2秒間隔でも再走査する。`NEXUS_OUTPUT` で使用出力を絞れる。
 - XWayland を使う場合は TTY 側でも `Xwayland` が PATH にあること。
 
 ### VM / vkms で先に試す (推奨)
@@ -528,43 +529,49 @@ NEXUS_DRM_REQUIRE=1 ./scripts/drm-smoke.sh
 停止したDMの旧セッションが残っている。`loginctl list-sessions` で確認し
 `loginctl terminate-session <ID>` で終了してから再実行する。
 
-### Ly (NixOS) への追加
+### NixOS (`programs.nexus`)
 
-Lyは `${sessionData.desktops}/share/wayland-sessions` を読むため、
-`services.displayManager.sessionPackages` に `.desktop` を追加する
-(NixOSの型検査で `passthru.providedSessions` が必要):
+flake は `packages` / `apps` / `overlays` / `nixosModules` を同梱する。
+モジュール名は既存の Sonatype Nexus (`services.nexus`) と衝突するため
+`programs.nexus` にしている。
 
 ```nix
-services.displayManager.sessionPackages = [
-  # リスト内の関数適用は丸括弧で囲む (囲まないと2要素に分解される)
-  ((pkgs.runCommand "nexus-session" { } ''
-    mkdir -p $out/share/wayland-sessions
-    cat > $out/share/wayland-sessions/nexus.desktop <<EOF
-    [Desktop Entry]
-    Name=Nexus
-    Comment=Web-driven Wayland compositor
-    Exec=${pkgs.writeShellScript "nexus-session-exec" ''
-      export PATH=/run/current-system/sw/bin:$PATH
-      export NEXUS_DRM_DEVICE=/dev/dri/card1   # 単一GPU機では省略可 (udev primary)
-      exec /home/luke/Compositor/scripts/nexus-session.sh
-    ''}
-    Type=Application
-    DesktopNames=Nexus
-    EOF
-  '').overrideAttrs (_: {
-    passthru.providedSessions = [ "nexus" ];
-  }))
-];
+# flake 入力
+inputs.nexus.url = "github:krluke/Compositor";
+inputs.nexus.inputs.nixpkgs.follows = "nixpkgs";
+
+# configuration.nix
+{ inputs, ... }: {
+  imports = [ inputs.nexus.nixosModules.default ];
+  programs.nexus = {
+    enable = true;
+    user = "luke";                 # 既存ユーザー。DRM/input は logind 経由。
+    # configFile = "/home/luke/nexus.js";
+    # settings.NEXUS_DPMS_TIMEOUT = "600";
+    # autoStart = false;           # Ly/greetd から起動する場合は false
+  };
+}
 ```
 
-`providedSessions` は必須で、`.desktop` のベース名 (`nexus`) と一致させる。
-`sudo nixos-rebuild switch` 後、Lyの一覧に Niri と Nexus が並ぶ。
-Super運用にする場合は `Exec` を
-`env NEXUS_SUPER=1 /home/luke/Compositor/scripts/nexus-session.sh` のようにする。
+- `enable = true` は tty1 上に systemd サービスとして起動し、終了/クラッシュ時に
+  `Restart=always` で自動再起動する (`programs.nexus.autoRestart`)。
+- display-manager から起動する場合は `autoStart = false;` にすると、
+  `services.displayManager.sessionPackages` に `.desktop` を提供する
+  (`passthru.providedSessions = [ "nexus" ]` 付き)。Ly の一覧に並ぶ。
+- suspend/蓋閉じは logind がセッションを pause → libseat 経由で DRM/input を
+  解放し、復帰時に再取得する。lid の挙動は
+  `services.logind.settings.Login.HandleLidSwitch = "suspend";` 等で設定する。
+
+`nix run github:krluke/Compositor` でもDRMセッションとして起動できる。CLI:
+
+```sh
+nexus-compositor --backend drm --config ./nexus.js --scale 1.5
+# --output / --refresh / --drm-device / --socket も同様 (NEXUS_* を上書き)
+```
 
 現時点の制限:
 
-- 単一GPU。出力は2秒間隔の再走査で挿抜に追従する。
+- 単一GPU。出力の挿抜は udev イベント＋2秒ポーリングで追従する。
 - 描画は `DrmCompositor` 経由。シーンをオフスクリーンテクスチャに焼いて
   主面へ合成し、カーソルは **HWカーソルプレーン** へ載せる
   (名前付きカーソルはメモリ裏付け要素、クライアントのshmカーソルも対応)。
@@ -654,23 +661,25 @@ swapが暗黙同期を提供)。
   (ドラッグ移動/右ドラッグリサイズを保持)/最小化/常に前面/所属ワークスペースを指定でき、
   `Nexus.setWorkspace` で表示集合を切り替える。
 
-## 現状評価 (2026-10)
+## 現状評価 (2026-10-31)
 
 実測 (コード量・プロトコル面・テスト・実行ログ) とコード/設定レビューに基づく自己評価。
-**位置づけ: 実験的Alpha。設計思想は堅実でプロトコル面は広いが、daily driver には
-マルチ出力・実ジェスチャ・電源/運用・セキュリティ既定値の穴が残る。**
+**位置づけ: Beta相当。Phase 2/5 完了、Phase 3 は HWカーソルまで、Phase 4 は
+マルチ出力＋udevホットプラグまで実装済み。残る穴は direct scanout・
+`wlr-output-management-v1`・explicit-sync・2画面実機検証・Phase 6 のDRM自動テスト、
+および `main.rs` モノリス分割。**
 
 | 観点 | 評価 | 根拠 |
 |---|---|---|
 | アーキテクチャ思想 | ◎ | JS/HTTP駆動設定＋HTTPブリッジで挙動を1ファイルに記述。ホットリロード＋失敗時フォールバック |
 | プロトコル実装量 | ○ | 35+委譲。IME/layer-shell/pointer-constraints/ショートカット抑止/data-control/session-lock/tearing-control/screencopy/XWayland 対応 |
 | ウィンドウ管理 | ○ | 配置はJS委託＋排他ゾーン反映。フロート (移動/リサイズ)/最小化/常に前面/WS毎表示集合をネイティブ指定可 |
-| 描画性能 | △→○ | 無変化スキップ＋FPS観測＋シーン再利用＋refresh基準frame pacing。**DRMでDPMSと部分再描画 (ポインタ/commit) を実機検証済み**。occlusion短絡/direct scanout/GPUテキストは未 (HWカーソルはDRMで対応) |
+| 描画性能 | ○ | 無変化スキップ＋FPS観測＋シーン再利用＋refresh基準frame pacing。**DRMでDPMS・部分再描画・HWカーソルを実機検証済み**。dmabuf v4 feedbackも実装。occlusion短絡・direct scanout (事前合成のため)・explicit-sync・GPUテキストは未 |
 | 入力 | ○ | 生入力フック・IME・拘束/抑止/ロック・touch・疑似ジェスチャAPI対応。**XKBレイアウト/リピートを実行時設定可 (`Nexus.configure({keyboard})`)、libinputデバイス設定 (タップ/自然スクロール/加速/左右入替) 対応**。実ジェスチャ未配線・tabletはスタブ |
 | 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。xwayland の潜在panicも修正済み |
-| セキュリティ | △ | ブリッジは unix socket＋トークン+Origin検査で堅牢。一方で `/api/eval`(debug既定有効)・`spawn`・CWD自動読込・session-lock の既定が危険側 |
-| テスト | ○ | 単体87/DRM93 (golden画像差分含む)＋e2e (201項目)＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
-| 構造 | △ | `main.rs` 3.5k行モノリス＋約52フィールドの god state、winit/DRMループが約150–200行重複 |
+| セキュリティ | ○− | ブリッジは unix socket＋トークン+Origin検査で堅牢。`/api/eval` は既定無効 (`NEXUS_ALLOW_EVAL=1`)、CWD設定読込は `NEXUS_TRUST_CWD=1` 限定、screencopy保留は64件上限。残: `spawn`・data-control述語・session-lock既定 |
+| テスト | ○ | 単体91 (golden画像差分含む)/DRM100＋e2e (201項目)＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
+| 構造 | △ | `main.rs` 3.8k行モノリス＋約52フィールドの god state。共通コアループ (`backend::run_loop`) は抽出済み |
 
 詳細な課題・セキュリティ所見・改善計画は「[総合レビューと改善計画](#総合レビューと改善計画-2026-10)」を参照。
 Atlas固有の評価は [Atlas README](docs/atlas/README.md#評価-2026-10) を参照。
@@ -716,30 +725,40 @@ CORSは `*` にしない、接続上限 (64/16)、変更系の監査ログ、乱
 | 重要度 | 事項 | 内容 |
 |---|---|---|
 | 高 (設計上) | `POST /api/spawn` | 認証済みなら任意プログラム実行。トークン漏洩＝セッション掌握 |
-| 高 (debug) | `POST /api/eval` | 任意JS実行。debug既定有効、releaseは `NEXUS_ALLOW_EVAL=1` |
-| 中 | CWDの `./nexus.js` 自動実行 | 信頼できないディレクトリで起動すると任意コード実行 |
+| ~~高~~ 低 | `POST /api/eval` | **既定無効**。`NEXUS_ALLOW_EVAL=1` のときのみ任意JS実行 (起動時に警告ログ) |
+| ~~中~~ 低 | CWDの設定読込 | **既定無効**。`NEXUS_TRUST_CWD=1` のときのみ `./nexus.js` 等を読込 |
 | 中 | data-control述語が `\|_| true` | クリップボードが全クライアントに開放 |
 | 低-中 | session-lock | 任意クライアントがロック可能 (DoS / フィッシング)。タイムアウト無し |
-| 低-中 | 資源枯渇 | screencopy pendingが無制限・クライアント数上限無し |
+| 低 | 資源枯渇 | screencopy pendingは64件上限にした。クライアント数上限は無し |
 | 低 | レート制限 | プロセス全体で1バケット (per-peerでない)。読み取りは対象外 |
 
 ### C. 機能・プロトコルの欠落 (daily driverを阻む順)
 
-- **マルチ出力は部分対応**: 接続済みconnectorをすべて確保し2秒間隔で挿抜に追従。
-  残: udevイベント、`wlr-output-management-v1`、出力別overlay。
-- **explicit-sync / linux-dmabuf feedback 無し**: GPUアプリのカクつき/tearing。
+- **マルチ出力は部分対応**: 接続済みconnectorをすべて確保し、udevイベント＋
+  2秒ポーリングで挿抜に追従。残: `wlr-output-management-v1`、出力別overlay、
+  2画面での実機検証 (2台目モニタ未所持)。
+- **explicit-sync 無し**: GPUアプリのカクつき/tearing (linux-dmabuf v4 feedback
+  は実装済み)。
 - **XWaylandスケーリング無し** (HiDPIでX11アプリが小さい/ぼやける)、X11の
   interactive move/resizeも空実装。
 - **パーム検出・感度カーブの細かい調整は未対応** (XKBレイアウト/リピートと
   libinputのタップ/自然スクロール/加速/左右入替は `Nexus.configure` で設定可)。
-- **suspend/蓋/logind inhibitor 無し**、**自動再起動/NixOS module 無し**。
+- **suspend/蓋は logind＋libseat で pause/activate に追従**。inhibitor は無し。
+  **自動再起動/NixOS module は対応済み** (`programs.nexus`)。
 - P1: 実タッチパッドジェスチャが捨てられている (`_ => {}`、疑似APIのみ) /
   screencopyはshmのみ / foreign-toplevelはtitle・app_idのみ / tabletはスタブ。
+
+> 2026-10-31 の追加: HWカーソル (DrmCompositor)、linux-dmabuf v4 feedback、
+> udevホットプラグ、flake package/app/overlay、`programs.nexus` NixOS module
+> (自動再起動つき)、CLI、`/api/eval`/CWD設定の既定無効化 を実装。
 
 ### D. すぐ効く改善 (実装済み)
 
 1. `xwayland.rs` の潜在panic (`expect`) を除去。
 2. CI に `cargo test --features drm` を追加 (DRMゲートのdamage/VTテストを実行)。
+3. `/api/eval` をビルド種別に関わらず既定無効化 (`NEXUS_ALLOW_EVAL=1` で有効)。
+4. CWD相対の設定読込を `NEXUS_TRUST_CWD=1` 限定に。
+5. screencopy の保留要求を64件上限に。
 
 Atlas固有の改善 (`passthrough` / `Nexus.setInterval`) は
 [Atlas README](docs/atlas/README.md#改善履歴) を参照。
@@ -754,13 +773,13 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 
 | # | 項目 | 難度 | 状態 |
 |---|---|---|---|
-| 1 | explicit-sync (linux-dmabuf feedback) | 高 | 未着手 |
-| 2 | マルチ出力 / DRMバックエンド実機 | 高 (要crate) | 一部 (`--features drm` でマルチ出力+2秒ポーリングの挿抜追従。direct scanout/udevイベント未対応 (HWカーソルはDRMで対応)) |
+| 1 | explicit-sync | 高 | 未着手 (linux-dmabuf v4 feedback は完了) |
+| 2 | マルチ出力 / DRMバックエンド実機 | 高 | 一部 (`--features drm` でマルチ出力＋udevイベント/2秒ポーリングの挿抜追従、HWカーソル。残: wlr-output-management-v1、出力別overlay、direct scanout、2画面の実機検証) |
 | 3 | `main.rs` 分割 / `NexusState` サブステート化 | 高 | 一部 (stats/windows/caches/protocols 等を抽出。ハンドラ/ループ/state本体は未分割) |
 | 4 | touch / pointer-gestures | 中 | 一部 (winit touch転送＋疑似ジェスチャAPI。実ジェスチャはDRM後) |
 | 5 | 入力バインド拡張 (任意JSアクション / 条件 / ジェスチャ) | 中 | 一部 (`when` 条件＋疑似ジェスチャAPI。実ジェスチャはDRM後) |
 | 6 | 出力ごとの状態へ分割 (マルチ出力/DRMの前提) | 高 | 一部 (フォーカス出力・出力別グリッド。DRM実機はブロック) |
-| 7 | frame pacing / GPUテキスト / 部分再描画 | 高 | 一部 (frame pacing＋DRM部分再描画＋DPMS。GPUテキスト・occlusion短絡・direct scanoutは未着手 (HWカーソルはDRMで実装)) |
+| 7 | frame pacing / GPUテキスト / 部分再描画 | 高 | 一部 (frame pacing＋DRM部分再描画＋DPMS＋HWカーソル＋dmabuf feedback。GPUテキスト・occlusion短絡・direct scanoutは未着手) |
 | 8 | アクセシビリティ | 高 | 未着手 (フラクショナルスケールは完了) |
 | 9 | `close(id)` / spawnオプション / `hiddenBy` / `window-moved` | 低 | 一部 |
 
@@ -775,26 +794,29 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | フェーズ | 状態 | 主眼 | 主な項目 | 完了条件 |
 |---|---|---|---|---|
 | **1. 単一出力DRM安定化** | 完了 | 実機の穴を潰す | pause/activateのbuffer再構成、XWayland/dmabuf/screencopy実機検証、seatd/logind差 | `scripts/drm-smoke.sh` と実機チェックリストが緑 |
-| **2. バックエンド抽象化＋ループ統合** | 未着手 | 重複解消・テスト土台 | winit/DRMの共通コアループ抽出、`Backend` trait、headlessバックエンド新設、lib/bin分割 | winit/DRM/headless が同一コアを共有、回帰なし |
-| **3. 描画性能** | 一部完了 (DPMS・部分再描画・アイドルスキップ) | 体感品質 | 部分再描画、HWカーソル(DRM)、direct scanout、explicit-sync、GPUテキスト | アイドル低負荷・スクロール滑らか |
-| **4. マルチ出力/ホットプラグ** | 一部 | daily driverの必須要件 | 複数connector/CRTCを同時駆動、2秒ポーリングで挿抜追従、`NEXUS_OUTPUT`、出力別 layout。残: udevイベント、`wlr-output-management-v1`、出力別overlay | 抜き差し・2画面が安定 |
-| **5. セッション/運用** | 一部完了 (Ly起動/ログアウト確認済み) | 実運用 | systemd unit & NixOS module、DRM lease、`wp-security-context`、suspend/lid/DPMS、CLI | display-manager から起動可 |
-| **6. 自動テスト/リリース** | 未着手 (winit e2e 201件はあり) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkmsが使えるか検証、ファズ、ドキュメント、flake app/package | CI/nightly でDRMスモークが緑 |
+| **2. バックエンド抽象化＋ループ統合** | 完了 | 重複解消・テスト土台 | winit/DRMの共通コアループ抽出、`Backend` trait、headlessバックエンド新設 | winit/DRM/headless が同一コアを共有、回帰なし |
+| **3. 描画性能** | 大部分完了 (DPMS・部分再描画・HWカーソル・dmabuf feedback) | 体感品質 | 部分再描画、HWカーソル(DRM)、direct scanout、explicit-sync、GPUテキスト | アイドル低負荷・スクロール滑らか |
+| **4. マルチ出力/ホットプラグ** | 一部 | daily driverの必須要件 | 複数connector/CRTC同時駆動、udevイベント＋2秒ポーリングで挿抜追従、`NEXUS_OUTPUT`。残: `wlr-output-management-v1`、出力別overlay、2画面検証 | 抜き差し・2画面が安定 |
+| **5. セッション/運用** | 概ね完了 | 実運用 | NixOS module (`programs.nexus`)・flake app/package・自動再起動・CLI。残: DRM lease、`wp-security-context` | display-manager から起動可 |
+| **6. 自動テスト/リリース** | 一部 (winit e2e 201件、flake app/package あり) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
 
-> 現況 (2026-10): Phase 1 完了 (DRM起動・入力・VT・Ly起動・XWayland/dmabuf/
-> screencopy を実機確認)。Phase 3 の DPMS と部分再描画 (ポインタ/commit) も実機確認済み。
-> 次は Phase 2 (ループ共通化＋headless) を先に行い、その後 Phase 4 (マルチ出力) へ。
-> 詳細は「総合レビューと改善計画 (2026-10)」。
+> 現況 (2026-10-31): Phase 1・2 完了。Phase 3 は DPMS・部分再描画・
+> HWカーソル・linux-dmabuf v4 feedback を実機 (i915) 確認済み。Phase 4 は
+> マルチ出力＋udevホットプラグまで。Phase 5 は `programs.nexus` モジュール・
+> flake package/app・自動再起動・CLI を実装。残る大物は direct scanout
+> (要素ベース合成への移行)、wlr-output-management-v1、explicit-sync、
+> Phase 6 のDRM自動テスト。詳細は「総合レビューと改善計画 (2026-10)」。
 
 ### 「日常使いできる」の達成基準
 
-- [ ] ブラウザ/ターミナル/エディタ/画像ビューアが普通に動き、固まらない
-- [ ] 音・ネット・クリップボード・スクショ(画面キャプチャ)・画面共有が動く
-- [ ] ノートPCとして蓋を閉じてスリープ、開いて復帰できる
-- [ ] 外部モニタを挿し抜きしても安定 (マルチ出力・ホットプラグ)
-- [ ] 2〜3時間使ってもファンが回り続けない/バッテリーが異常に減らない
-- [ ] クラッシュしても再ログインで復帰でき、設定が壊れない
-- [ ] `services.nexus.enable = true;` のように入れて更新できる (再現性)
+- [x] ターミナル/エディタ/X11アプリが動く (実機i915で確認)
+- [~] ネット・クリップボード・スクショ (screencopy→grim) は動く。音は対象外、
+  画面共有は portal/xdg-desktop-portal 未対応
+- [~] 蓋を閉じてスリープ→復帰は logind＋libseat で追従 (inhibitor は無し)
+- [~] 外部モニタの挿抜は udev＋ポーリングで追従。2画面同時駆動は実機未検証
+- [~] 2〜3時間の電池/ファンは部分再描画・DPMS・HWカーソルで改善 (連続計測は未)
+- [x] クラッシュ時は `programs.nexus` の `Restart=always` で自動再起動
+- [x] `programs.nexus.enable = true;` のように入れて更新できる (再現性)
 
 ### Phase 2: バックエンド抽象化＋ループ統合 (土台)
 
@@ -838,26 +860,32 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | 項目 | 何を実装するか | どう変わるか | 安定性への効果 |
 |---|---|---|---|
 | 複数出力構造 | `Vec<DrmOutput>` でconnector/CRTC/サーフェスを保持 | 2画面が使える | 出力まわりの作り直しを一度で済ませる |
-| 挿抜追従 | 2秒間隔の再走査で出力を増減 (udevイベントは未使用) | HDMI/USB-Cモニタを挿すだけで認識 | 抜き差しでクラッシュしない |
+| 挿抜追従 | udevイベント＋2秒間隔の再走査で出力を増減 | HDMI/USB-Cモニタを挿すだけで認識 | 抜き差しでクラッシュしない |
 | 出力別 layout/overlay | 画面ごとに配置・UIを分ける | ノート+外部モニタが自然に使える | 出力ごとの破綻を防ぐ |
 | `wlr-output-management-v1` | `wlr-randr` 等から解像度/配置/回転を変更 | GUIツールで画面設定 | 設定変更で壊れない |
 | `NEXUS_OUTPUT` | 環境変数で使用出力を指定 | テスト/特殊構成が楽 | 誤爆を防ぐ |
 
 > 進捗: DRMを `Vec<DrmOutput>` 構造へ移行し、接続済みconnectorをすべて左から右へ
-> 並べて同時描画する。2秒間隔の再走査で切断出力のunmapと新規出力の追加を行う
-> (udevイベントではなくポーリング)。`NEXUS_OUTPUT` で名前/コネクタid/接続順index
-> により出力を絞れる。`wlr-output-management-v1` と出力別overlayは未着手。
+> 並べて同時描画する。udevのDRMイベントで即時再走査し、2秒ポーリングを保険として
+> 残す。`NEXUS_OUTPUT` で名前/コネクタid/接続順indexにより出力を絞れる。
+> `wlr-output-management-v1` と出力別overlay、2画面の実機検証は未着手。
 
 ### Phase 5: 運用・セッション (実運用)
 
 | 項目 | 何を実装するか | どう変わるか | 安定性への効果 |
 |---|---|---|---|
-| NixOS module | `services.nexus` 相当を提供 | `configuration.nix` 数行で導入/更新 | 手作業ミスと再現性問題を解消 |
-| flake `app`/`package` | `nix run .#nexus` 等 | インストール/起動が簡単 | 配布と更新が安全 |
-| 自動再起動 | クラッシュ時にsystemdで復帰 | 固まっても自動で戻る | 可用性が大きく向上 |
-| suspend/lid/DPMS | 蓋・スリープ・画面オフと復帰 | ノートPCとして普通に使える | 復帰不能の回避 |
-| CLI | `--config` 等の起動オプション | 起動方法を柔軟に | 設定ミスの切分けが容易 |
+| NixOS module | `programs.nexus` を提供 | `configuration.nix` 数行で導入/更新 | 手作業ミスと再現性問題を解消 |
+| flake `app`/`package` | `nix run` / `nix build` と overlay | インストール/起動が簡単 | 配布と更新が安全 |
+| 自動再起動 | クラッシュ時にsystemdで復帰 (`Restart=always`) | 固まっても自動で戻る | 可用性が大きく向上 |
+| suspend/lid/DPMS | logind＋libseat の pause/activate に追従。lidはlogind設定 | ノートPCとして普通に使える | 復帰不能の回避 |
+| CLI | `--config`/`--backend`/`--scale` 等 | 起動方法を柔軟に | 設定ミスの切分けが容易 |
 | DRM lease / security-context | 特殊用途 (VR等) / サンドボックス | 高度な用途に対応 | 優先度は低め |
+
+> 進捗: `programs.nexus` モジュール (tty1 systemdサービス＋`Restart=always`＋PAM
+> ログインセッション、`autoStart=false` で display-manager からも起動可)、
+> flake の `packages`/`apps`/`overlays`/`nixosModules`、CLI を実装。suspend/蓋は
+> logind がセッションを pause → libseat 経由で追従する。DRM lease と
+> `wp-security-context` は未着手。
 
 ### Phase 6: 自動テスト/リリース (回帰防止)
 
@@ -871,9 +899,9 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 ### マイルストーン (目安)
 
 - **短期 (まず動くもの)**: 完了 (Phase 1: XWayland/dmabuf/screencopyを実機確認)。
-- **中期 (毎日使える)**: Phase 3 の damage/部分再描画とアイドル/DPMS で省電力・体感を改善。
-- **中期 (環境が広がる)**: Phase 4 のマルチ出力/ホットプラグで外部モニタ運用。
-- **長期 (安心して使える)**: Phase 5 のNixOS module・自動再起動・suspend、Phase 6 のCI/VMテスト。
+- **中期 (毎日使える)**: ほぼ完了 (Phase 3: 部分再描画・DPMS・HWカーソル・dmabuf feedback)。
+- **中期 (環境が広がる)**: ほぼ完了 (Phase 4: マルチ出力・udevホットプラグ。2画面検証が残)。
+- **長期 (安心して使える)**: 概ね完了 (Phase 5: `programs.nexus`・自動再起動・CLI・suspend追従)。残は Phase 6 のCI/VMテスト。
 
 設計は引き続き「JS/HTTP駆動・Compositorは最小」を維持する。
 
@@ -889,8 +917,8 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 
 ### 開発用APIの位置づけ
 
-- `POST /api/eval` はトークン必須。リリースビルドでは `NEXUS_ALLOW_EVAL=1`
-  が無い限り無効 (デバッグビルドでは既定で有効)。
+- `POST /api/eval` はトークン必須かつ、ビルド種別に関わらず
+  `NEXUS_ALLOW_EVAL=1` が無い限り無効 (開発時のみ有効化する)。
 - 設定ファイルは既定で監視する。無効化は `NEXUS_CONFIG_WATCH=0`。
 - 変更系APIは受付後に `appliedSeq` が増える。自動化は `/api/state` の
   `appliedSeq` を待つことで、固定sleepなしに適用完了を判定できる
