@@ -796,11 +796,11 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | `Backend` trait | 画面の出し方を差し替え可能に | 将来の新バックエンドが楽 | 変更の影響範囲を限定 |
 | headlessバックエンド | 画面なしで起動するモード | CI/VMテストで自動検証可能 | 回帰を自動で検出 |
 
-> 進捗: winit/DRM で重複していたバックエンド非依存の毎周処理 (ホットキーrepeat・
-> 設定監視・JS駆動・擬似入力・レイアウト/スタイル解決・スナップショット公開・
-> セッション保存) を `CoreLoop` に共通化し、headless バックエンド
-> (`NEXUS_BACKEND=headless`、仮想出力・描画なし) と `scripts/headless-smoke.sh`
-> (CI実行) を追加。`Backend` trait による抽象化は未着手。
+> 進捗: winit/DRM/headless の3バックエンドが `backend::Backend` trait を実装し、
+> フレームペーシング・アイドル判定・描画エラー時のバックオフ・セッション保存を
+> 含む毎周処理を `backend::run_loop` に一本化。バックエンド固有の「入力取り込み」と
+> 「1フレーム描画」だけが trait 側に残る。headless (`NEXUS_BACKEND=headless`) は
+> 仮想出力のみで描画せず、`scripts/headless-smoke.sh` をCIで実行する。
 
 ### Phase 3: 描画性能 (体感・省電力)
 

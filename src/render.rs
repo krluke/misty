@@ -869,7 +869,7 @@ fn age_damage(
 /// Id は内部に Atomic を持つが Eq/Hash は安定なのでキーとして使える。
 #[cfg(feature = "drm")]
 #[allow(clippy::mutable_key_type)]
-type SurfaceCommitMap = std::collections::HashMap<
+pub(crate) type SurfaceCommitMap = std::collections::HashMap<
     smithay::backend::renderer::element::Id,
     smithay::backend::renderer::utils::CommitCounter,
 >;

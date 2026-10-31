@@ -38,6 +38,180 @@ use smithay::{
 
 type PendingInput = VecDeque<smithay::backend::input::InputEvent<LibinputInputBackend>>;
 
+/// GBMバッファ付きDRMサーフェスの具体型 (structのフィールドに置くため)。
+type DrmBufferedSurface = GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, ()>;
+
+/// DRMバックエンドの状態。毎周処理は `crate::backend::run_loop` が担い、
+/// ここでは入力の取り込み (libinput/session) と1フレーム描画だけを提供する。
+struct DrmBackend {
+    drm_device: DrmDevice,
+    surface: DrmBufferedSurface,
+    renderer: GlesRenderer,
+    output: Output,
+    size: Size<i32, Physical>,
+    output_scale: f64,
+    refresh_hz: i32,
+    libinput: Libinput,
+    vblank: Rc<Cell<bool>>,
+    session_rx: smithay::reexports::calloop::channel::Channel<SessionEvent>,
+    pending_input: Rc<RefCell<PendingInput>>,
+    damage_history: VecDeque<Rectangle<i32, Physical>>,
+    surface_commits: render::SurfaceCommitMap,
+    dpms_timeout: Duration,
+    dpms_off: bool,
+    last_input: Instant,
+}
+
+impl crate::backend::Backend for DrmBackend {
+    fn refresh_hz(&self) -> i32 {
+        self.refresh_hz
+    }
+
+    fn post_dispatch(&mut self, state: &mut NexusState, js: &mut js::NexusJs) -> bool {
+        // この周回で入力 (実/疑似) があったか。DPMSの復帰判定に使う。
+        let mut had_input = false;
+
+        while let Ok(event) = self.session_rx.try_recv() {
+            match event {
+                SessionEvent::PauseSession => {
+                    tracing::info!("DRM: session paused (VT switch)");
+                    // VT切替中はキー/ボタンの解放が届かない。保持状態を捨てる。
+                    self.libinput.suspend();
+                    state.held_hotkey = None;
+                    state.drag = None;
+                    state.resize = None;
+                    self.drm_device.pause();
+                }
+                SessionEvent::ActivateSession => {
+                    tracing::info!("DRM: session activated");
+                    if self.libinput.resume().is_err() {
+                        tracing::warn!("DRM: libinput resume failed");
+                    }
+                    // anvil/niriと同様、楽観的に再開する (mode再設定は次のqueue_buffer)。
+                    if let Err(e) = self.drm_device.activate(false) {
+                        tracing::warn!("DRM: activate failed: {e:?}");
+                    }
+                    state.redraw_dirty = true;
+                    had_input = true;
+                }
+            }
+        }
+
+        while let Some(event) = self.pending_input.borrow_mut().pop_front() {
+            had_input = true;
+            match event {
+                smithay::backend::input::InputEvent::DeviceAdded { mut device } => {
+                    let cfg = state.input_device_config.clone();
+                    apply_device_config(&mut device, &cfg);
+                    if !state.input_devices.contains(&device) {
+                        state.input_devices.push(device);
+                    }
+                }
+                smithay::backend::input::InputEvent::DeviceRemoved { device } => {
+                    state.input_devices.retain(|d| d != &device);
+                }
+                event => {
+                    input::process_input_event(
+                        state,
+                        js,
+                        event,
+                        self.output_scale,
+                        Some(self.size),
+                    );
+                }
+            }
+        }
+
+        if self.drm_device.is_active() && self.vblank.replace(false) {
+            if let Err(e) = self.surface.frame_submitted() {
+                tracing::warn!("DRM: frame_submitted: {e:?}");
+            }
+        }
+
+        had_input
+    }
+
+    fn update(&mut self, _state: &mut NexusState, had_input: bool, _needs_redraw: bool) -> bool {
+        // 入力があればDPMSから復帰する (次のpage flipでsurfaceが再有効化される)。
+        // 内部再描画 (設定時計の更新等) だけでは復帰しない。
+        if had_input {
+            self.last_input = Instant::now();
+            if self.dpms_off {
+                self.dpms_off = false;
+                tracing::info!("DRM: display on (input)");
+            }
+        }
+        // 無入力が一定時間続けばDPMSで画面を消す。
+        if !self.dpms_off
+            && self.dpms_timeout > Duration::ZERO
+            && self.last_input.elapsed() >= self.dpms_timeout
+            && self.drm_device.is_active()
+        {
+            match self.surface.surface().clear() {
+                Ok(()) => {
+                    self.dpms_off = true;
+                    tracing::info!("DRM: display off (idle {:?})", self.last_input.elapsed());
+                }
+                Err(e) => tracing::warn!("DRM: dpms off failed: {e:?}"),
+            }
+        }
+        self.drm_device.is_active() && !self.dpms_off
+    }
+
+    fn idle_timeout(&self) -> Duration {
+        if self.dpms_off {
+            // 画面オフ中は入力待ち中心。イベントfdで起床するので長めでよい。
+            Duration::from_millis(250)
+        } else {
+            Duration::from_millis(50)
+        }
+    }
+
+    fn render(
+        &mut self,
+        state: &mut NexusState,
+        structural: bool,
+        pointer_moved: bool,
+        last_pointer: Point<f64, Logical>,
+    ) -> Result<crate::backend::RenderOutcome, RenderError> {
+        let (mut dmabuf, age) = match self.surface.next_buffer() {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::debug!("DRM: next_buffer unavailable: {e:?}");
+                return Ok(crate::backend::RenderOutcome::skipped());
+            }
+        };
+        let (sync, damage) = render::render_drm_frame(
+            state,
+            &mut self.renderer,
+            &self.output,
+            &mut dmabuf,
+            self.size,
+            age,
+            structural,
+            pointer_moved,
+            last_pointer,
+            &mut self.damage_history,
+            &mut self.surface_commits,
+        )?;
+        let dmg_rects = damage.len() as u32;
+        let dmg_area: u64 = damage
+            .iter()
+            .map(|r| r.size.w.max(0) as u64 * r.size.h.max(0) as u64)
+            .sum();
+        let dmg_full = damage.len() == 1 && damage[0] == Rectangle::from_size(self.size);
+        self.surface
+            .queue_buffer(Some(sync), Some(damage), ())
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("DRM queue_buffer: {e:?}")))?;
+        Ok(crate::backend::RenderOutcome {
+            queued: true,
+            full: dmg_full,
+            rects: dmg_rects,
+            area: dmg_area,
+        })
+    }
+}
+
 /// libinputデバイスへ設定を適用する。未対応項目は無視して残りを続ける。
 pub(crate) fn apply_device_config(
     device: &mut smithay::reexports::input::Device,
@@ -215,7 +389,7 @@ pub(crate) fn run() -> Result<()> {
     );
     let color_formats = [Fourcc::Xrgb8888, Fourcc::Argb8888];
     let renderer_formats: Vec<_> = renderer.dmabuf_formats().iter().copied().collect();
-    let mut surface: GbmBufferedSurface<_, ()> =
+    let surface: DrmBufferedSurface =
         GbmBufferedSurface::new(drm_surface, allocator, &color_formats, renderer_formats)
             .map_err(|e| anyhow::anyhow!("gbm surface: {e:?}"))?;
 
@@ -398,242 +572,38 @@ pub(crate) fn run() -> Result<()> {
         })
         .map_err(|e| anyhow::anyhow!("insert_source: {e:?}"))?;
 
-    let mut last_commits_seen = 0u64;
-    let mut last_pointer_seen = Point::<f64, Logical>::from((0.0, 0.0));
-    let mut last_windows_seen = 0usize;
-    // バッファageに応じた部分再描画のため、直近フレームの変化領域を保持する。
-    let mut damage_history: VecDeque<Rectangle<i32, Physical>> = VecDeque::new();
-    // サーフェス要素のId→直前描画commit (commit単位の部分再描画用)。
-    #[allow(clippy::mutable_key_type)]
-    let mut surface_commits: std::collections::HashMap<
-        smithay::backend::renderer::element::Id,
-        smithay::backend::renderer::utils::CommitCounter,
-    > = std::collections::HashMap::new();
-    let mut idle_frames: u32 = 0;
-    let mut was_busy = true;
-    let frame_interval = Duration::from_micros(1_000_000 / refresh_hz.max(1) as u64);
-    let mut next_frame_deadline = Instant::now();
-    // バックエンド非依存の毎周処理 (JS駆動・レイアウト・スナップショット等)。
-    let mut core_loop = CoreLoop::new();
-    let mut consecutive_render_errors: u32 = 0;
-    let mut render_suspended_until = Instant::now();
-    let mut last_render_error_log = Instant::now() - Duration::from_secs(2);
     // アイドル時にDPMSで画面を消す。NEXUS_DPMS_TIMEOUT秒 (0で無効)。既定5分。
     let dpms_timeout = std::env::var("NEXUS_DPMS_TIMEOUT")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .map(Duration::from_secs)
         .unwrap_or(Duration::from_secs(300));
-    let mut dpms_off = false;
-    // DPMSのアイドル判定は「実入力/疑似入力」を基準にする。
-    // 内部の再描画 (設定時計の更新等) では復帰・リセットしない。
-    let mut last_input = Instant::now();
+    let mut backend = DrmBackend {
+        drm_device,
+        surface,
+        renderer,
+        output,
+        size,
+        output_scale,
+        refresh_hz,
+        libinput,
+        vblank,
+        session_rx,
+        pending_input,
+        damage_history: VecDeque::new(),
+        surface_commits: std::collections::HashMap::new(),
+        dpms_timeout,
+        dpms_off: false,
+        last_input: Instant::now(),
+    };
+    crate::backend::run_loop(
+        &mut backend,
+        &mut event_loop,
+        &mut display,
+        &mut state,
+        &mut js,
+    )?;
 
-    while state.running.load(Ordering::SeqCst) && !crate::signals::interrupted() {
-        let timeout = if dpms_off {
-            // 画面オフ中は入力待ち中心。イベントfdで起床するので長めでよい。
-            Duration::from_millis(250)
-        } else if idle_frames > 60 {
-            Duration::from_millis(50)
-        } else {
-            frame_interval
-        };
-        event_loop.dispatch(Some(timeout), &mut state)?;
-        display.dispatch_clients(&mut state)?;
-        display.flush_clients()?;
-        state.space.refresh();
-        state.protocols.popups.cleanup();
-        state.reap_children();
-
-        // この周回で入力 (実/疑似) があったか。DPMSの復帰判定に使う。
-        let mut had_input = false;
-
-        while let Ok(event) = session_rx.try_recv() {
-            match event {
-                SessionEvent::PauseSession => {
-                    tracing::info!("DRM: session paused (VT switch)");
-                    // VT切替中はキー/ボタンの解放が届かない。保持状態を捨てる。
-                    libinput.suspend();
-                    state.held_hotkey = None;
-                    state.drag = None;
-                    state.resize = None;
-                    drm_device.pause();
-                }
-                SessionEvent::ActivateSession => {
-                    tracing::info!("DRM: session activated");
-                    if libinput.resume().is_err() {
-                        tracing::warn!("DRM: libinput resume failed");
-                    }
-                    // anvil/niriと同様、楽観的に再開する (mode再設定は次のqueue_buffer)。
-                    if let Err(e) = drm_device.activate(false) {
-                        tracing::warn!("DRM: activate failed: {e:?}");
-                    }
-                    state.redraw_dirty = true;
-                    had_input = true;
-                }
-            }
-        }
-
-        while let Some(event) = pending_input.borrow_mut().pop_front() {
-            had_input = true;
-            match event {
-                smithay::backend::input::InputEvent::DeviceAdded { mut device } => {
-                    let cfg = state.input_device_config.clone();
-                    apply_device_config(&mut device, &cfg);
-                    if !state.input_devices.contains(&device) {
-                        state.input_devices.push(device);
-                    }
-                }
-                smithay::backend::input::InputEvent::DeviceRemoved { device } => {
-                    state.input_devices.retain(|d| d != &device);
-                }
-                event => {
-                    input::process_input_event(
-                        &mut state,
-                        &mut js,
-                        event,
-                        output_scale,
-                        Some(size),
-                    );
-                }
-            }
-        }
-
-        // バックエンド非依存の毎周処理を一括実行する (擬似入力もDPMS復帰に数える)。
-        let core = core_loop.step(&mut state, &mut js);
-        had_input |= core.synthetic_input;
-
-        if drm_device.is_active() && vblank.replace(false) {
-            if let Err(e) = surface.frame_submitted() {
-                tracing::warn!("DRM: frame_submitted: {e:?}");
-            }
-        }
-
-        // commit (クライアント内容) はサーフェス単位の部分再描画で扱う。
-        // 全画面damageが要るのは redraw_dirty/窓数/アニメ等の構造的変化のみ。
-        let commits_changed = state.stats.commits != last_commits_seen;
-        let pointer_moved = state.pointer_pos != last_pointer_seen;
-        let structural = state.redraw_dirty
-            || core.windows_now != last_windows_seen
-            || core.time_busy
-            || was_busy;
-        let needs_redraw = structural || commits_changed || pointer_moved;
-
-        // 入力があればDPMSから復帰する (次のpage flipでsurfaceが再有効化される)。
-        // 内部再描画 (設定時計の更新等) だけでは復帰しない。
-        if had_input {
-            last_input = Instant::now();
-            if dpms_off {
-                dpms_off = false;
-                tracing::info!("DRM: display on (input)");
-            }
-        }
-
-        let now = Instant::now();
-        // 無入力が一定時間続けばDPMSで画面を消す。
-        if !dpms_off
-            && dpms_timeout > Duration::ZERO
-            && last_input.elapsed() >= dpms_timeout
-            && drm_device.is_active()
-        {
-            match surface.surface().clear() {
-                Ok(()) => {
-                    dpms_off = true;
-                    tracing::info!("DRM: display off (idle {:?})", last_input.elapsed());
-                }
-                Err(e) => tracing::warn!("DRM: dpms off failed: {e:?}"),
-            }
-        }
-
-        let mut rendered = false;
-        if needs_redraw
-            && !dpms_off
-            && now >= render_suspended_until
-            && now >= next_frame_deadline
-            && drm_device.is_active()
-        {
-            next_frame_deadline = advance_frame_deadline(next_frame_deadline, now, frame_interval);
-            match surface.next_buffer() {
-                Ok((mut dmabuf, age)) => {
-                    match render::render_drm_frame(
-                        &mut state,
-                        &mut renderer,
-                        &output,
-                        &mut dmabuf,
-                        size,
-                        age,
-                        structural,
-                        pointer_moved,
-                        last_pointer_seen,
-                        &mut damage_history,
-                        &mut surface_commits,
-                    ) {
-                        Ok((sync, damage)) => {
-                            let dmg_rects = damage.len() as u32;
-                            let dmg_area: u64 = damage
-                                .iter()
-                                .map(|r| r.size.w.max(0) as u64 * r.size.h.max(0) as u64)
-                                .sum();
-                            let dmg_full =
-                                damage.len() == 1 && damage[0] == Rectangle::from_size(size);
-                            match surface.queue_buffer(Some(sync), Some(damage), ()) {
-                                Ok(()) => {
-                                    rendered = true;
-                                    state.note_damage(dmg_full, dmg_rects, dmg_area);
-                                    state.redraw_dirty = false;
-                                    state.record_frame(now.elapsed());
-                                    if consecutive_render_errors > 0 {
-                                        tracing::info!(
-                                            "DRM: render recovered after {} failures",
-                                            consecutive_render_errors
-                                        );
-                                        consecutive_render_errors = 0;
-                                    }
-                                }
-                                Err(e) => {
-                                    tracing::warn!("DRM: queue_buffer: {e:?}");
-                                    consecutive_render_errors =
-                                        consecutive_render_errors.saturating_add(1);
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            consecutive_render_errors = consecutive_render_errors.saturating_add(1);
-                            if last_render_error_log.elapsed() >= Duration::from_secs(2) {
-                                tracing::warn!(
-                                    "DRM: render failing ({} consecutive): {e:?}",
-                                    consecutive_render_errors
-                                );
-                                last_render_error_log = Instant::now();
-                            }
-                        }
-                    }
-                }
-                Err(e) => tracing::debug!("DRM: next_buffer unavailable: {e:?}"),
-            }
-            if consecutive_render_errors > 0 {
-                let backoff = (consecutive_render_errors.min(20) * 25) as u64;
-                render_suspended_until = Instant::now() + Duration::from_millis(backoff);
-            }
-        }
-
-        if needs_redraw {
-            idle_frames = 0;
-        } else {
-            idle_frames = idle_frames.saturating_add(1);
-            state.stats.frames_skipped = state.stats.frames_skipped.saturating_add(1);
-            state.note_damage(false, 0, 0);
-            js::set_frame_stats(state.frame_stats_json());
-        }
-        was_busy = core.time_busy;
-        if rendered || !needs_redraw {
-            last_commits_seen = state.stats.commits;
-            last_pointer_seen = state.pointer_pos;
-            last_windows_seen = core.windows_now;
-        }
-    }
-
-    session::save(&state);
     tracing::info!("Nexus Compositor (DRM) 終了");
     Ok(())
 }

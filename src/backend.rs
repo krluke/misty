@@ -1,0 +1,217 @@
+//! バックエンド抽象化 (Phase 2)。
+//!
+//! winit/DRM/headless で異なる「入力の取り込み」と「1フレームの描画」だけを
+//! `Backend` trait に閉じ込め、フレームペーシング・アイドル判定・エラー時の
+//! バックオフ・セッション保存などの毎周処理は `run_loop` に共通化する。
+//! これにより新バックエンド追加時も挙動が揃う。
+
+use super::*;
+
+use std::time::Instant;
+
+/// 1フレーム描画した結果。`queued` が true のとき実際にpresentされた。
+/// `full`/`rects`/`area` は統計用のdamage (DRMは実damage、winitは0)。
+pub(crate) struct RenderOutcome {
+    pub queued: bool,
+    pub full: bool,
+    pub rects: u32,
+    pub area: u64,
+}
+
+impl RenderOutcome {
+    /// presentしなかった (バッファ枯渇等)。エラー扱いにはしない。
+    #[cfg_attr(not(feature = "drm"), allow(dead_code))]
+    pub(crate) fn skipped() -> Self {
+        Self {
+            queued: false,
+            full: false,
+            rects: 0,
+            area: 0,
+        }
+    }
+}
+
+/// バックエンドが提供する描画・入力のプリミティブ。
+pub(crate) trait Backend {
+    fn refresh_hz(&self) -> i32;
+    /// 描画を行うバックエンドか。false (headless) なら毎周の描画判定を省く。
+    fn renders(&self) -> bool {
+        true
+    }
+
+    /// calloopのdispatch前に、別ループ系のイベントを処理する (winit)。
+    fn pre_dispatch(&mut self, _state: &mut NexusState, _js: &mut js::NexusJs) {}
+
+    /// calloopのdispatch後にバックエンド固有イベントを処理する (libinput/session)。
+    /// 戻り値は実入力があったか (DPMS復帰判定に使う)。
+    fn post_dispatch(&mut self, _state: &mut NexusState, _js: &mut js::NexusJs) -> bool {
+        false
+    }
+
+    /// 毎周呼ばれる状態更新 (DRMのDPMS)。描画可能ならtrue。
+    fn update(&mut self, _state: &mut NexusState, _had_input: bool, _needs_redraw: bool) -> bool {
+        true
+    }
+
+    /// winit用の推定damage記録。DRMはrender内で実damageを記録する。
+    fn note_estimated_damage(
+        &mut self,
+        _state: &mut NexusState,
+        _full: bool,
+        _pointer_moved: bool,
+    ) {
+    }
+
+    /// アイドル時のdispatchタイムアウト (既定50ms)。
+    fn idle_timeout(&self) -> Duration {
+        Duration::from_millis(50)
+    }
+
+    /// 1フレーム描画する。`Err` はバックオフ対象の描画失敗。
+    fn render(
+        &mut self,
+        state: &mut NexusState,
+        structural: bool,
+        pointer_moved: bool,
+        last_pointer: Point<f64, Logical>,
+    ) -> Result<RenderOutcome, RenderError>;
+
+    /// 終了時のフック。
+    fn finish(&mut self, _state: &NexusState) {}
+}
+
+/// バックエンド非依存のメインループ。
+///
+/// 入力取り込み (`pre/post_dispatch`) → Waylandクライアント処理 → `CoreLoop` →
+/// 描画判定/ペーシング → 描画、を1周分回す。描画の実体だけが `Backend` に委譲される。
+pub(crate) fn run_loop<B: Backend>(
+    backend: &mut B,
+    event_loop: &mut EventLoop<NexusState>,
+    display: &mut Display<NexusState>,
+    state: &mut NexusState,
+    js: &mut js::NexusJs,
+) -> anyhow::Result<()> {
+    let frame_interval = Duration::from_micros(1_000_000 / backend.refresh_hz().max(1) as u64);
+    let mut core_loop = CoreLoop::new();
+    let mut last_commits_seen = 0u64;
+    let mut last_pointer_seen = Point::<f64, Logical>::from((0.0, 0.0));
+    let mut last_windows_seen = 0usize;
+    let mut idle_frames: u32 = 0;
+    let mut was_busy = true;
+    let mut next_frame_deadline = Instant::now();
+    let mut consecutive_render_errors: u32 = 0;
+    let mut render_suspended_until = Instant::now();
+    let mut last_render_error_log = Instant::now() - Duration::from_secs(2);
+
+    while state.running.load(Ordering::SeqCst) && !signals::interrupted() {
+        backend.pre_dispatch(state, js);
+        if !state.running.load(Ordering::SeqCst) {
+            break;
+        }
+
+        // 待機はsleepではなくdispatchのタイムアウトで行う。
+        // アイドル時は長め、通常時は出力refresh間隔に合わせる。
+        let timeout = if idle_frames > 60 {
+            backend.idle_timeout()
+        } else {
+            frame_interval
+        };
+        event_loop.dispatch(Some(timeout), state)?;
+        display.dispatch_clients(state)?;
+        display.flush_clients()?;
+        state.space.refresh();
+        state.protocols.popups.cleanup();
+        state.reap_children();
+
+        // バックエンド固有入力の取り込み (libinput/session等)。
+        let had_input = backend.post_dispatch(state, js);
+
+        // バックエンド非依存の毎周処理を一括実行する。
+        let core = core_loop.step(state, js);
+        let had_input = had_input || core.synthetic_input;
+
+        let commits_changed = state.stats.commits != last_commits_seen;
+        let pointer_moved = state.pointer_pos != last_pointer_seen;
+        let structural = state.redraw_dirty
+            || core.windows_now != last_windows_seen
+            || core.time_busy
+            || was_busy;
+        let mut needs_redraw = structural || commits_changed || pointer_moved;
+        if !backend.renders() {
+            // headless等: 描画しないのでdirtyを消費してアイドルへ落とす。
+            state.redraw_dirty = false;
+            needs_redraw = false;
+        }
+
+        backend.note_estimated_damage(state, structural || commits_changed, pointer_moved);
+
+        // DPMS等の状態更新は描画の有無に関わらず毎周行う。
+        let can_render = backend.update(state, had_input, needs_redraw);
+
+        let now = Instant::now();
+        let mut rendered = false;
+        if needs_redraw && can_render && now >= render_suspended_until && now >= next_frame_deadline
+        {
+            next_frame_deadline = advance_frame_deadline(next_frame_deadline, now, frame_interval);
+            let frame_started = Instant::now();
+            match backend.render(state, structural, pointer_moved, last_pointer_seen) {
+                Ok(out) => {
+                    if out.queued {
+                        rendered = true;
+                        if out.full || out.rects > 0 {
+                            state.note_damage(out.full, out.rects, out.area);
+                        }
+                        state.redraw_dirty = false;
+                        state.record_frame(frame_started.elapsed());
+                        if consecutive_render_errors > 0 {
+                            tracing::info!(
+                                "render recovered after {} failures",
+                                consecutive_render_errors
+                            );
+                            consecutive_render_errors = 0;
+                        }
+                    }
+                }
+                Err(e) => {
+                    consecutive_render_errors = consecutive_render_errors.saturating_add(1);
+                    if last_render_error_log.elapsed() >= Duration::from_secs(2) {
+                        tracing::warn!(
+                            "render failing ({} consecutive): {e:?} — protocol side keeps running",
+                            consecutive_render_errors
+                        );
+                        last_render_error_log = Instant::now();
+                    }
+                    let _context_lost = matches!(e, RenderError::ContextLost(_));
+                    if consecutive_render_errors >= 10 {
+                        render_suspended_until = Instant::now() + Duration::from_secs(2);
+                    } else {
+                        render_suspended_until = Instant::now()
+                            + Duration::from_millis(
+                                (consecutive_render_errors.min(20) * 25) as u64,
+                            );
+                    }
+                }
+            }
+        }
+
+        // アイドル時は約20fpsまで落としてCPU/GPUを休める。
+        if needs_redraw {
+            idle_frames = 0;
+        } else {
+            idle_frames = idle_frames.saturating_add(1);
+            state.stats.frames_skipped = state.stats.frames_skipped.saturating_add(1);
+            js::set_frame_stats(state.frame_stats_json());
+        }
+        was_busy = core.time_busy;
+        // frame pacingで描画を見送った場合は「見た」ことにしない。
+        if rendered || !needs_redraw {
+            last_commits_seen = state.stats.commits;
+            last_pointer_seen = state.pointer_pos;
+            last_windows_seen = core.windows_now;
+        }
+    }
+
+    session::save(state);
+    backend.finish(state);
+    Ok(())
+}

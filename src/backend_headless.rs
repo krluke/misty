@@ -120,19 +120,41 @@ pub(crate) fn run() -> Result<()> {
         state.layout_dirty = true;
     }
 
-    let mut core_loop = CoreLoop::new();
-    while state.running.load(Ordering::SeqCst) && !signals::interrupted() {
-        event_loop.dispatch(Some(Duration::from_millis(50)), &mut state)?;
-        display.dispatch_clients(&mut state)?;
-        display.flush_clients()?;
-        state.space.refresh();
-        state.protocols.popups.cleanup();
-        state.reap_children();
+    let mut backend = HeadlessBackend { refresh_hz };
+    crate::backend::run_loop(
+        &mut backend,
+        &mut event_loop,
+        &mut display,
+        &mut state,
+        &mut js,
+    )?;
 
-        core_loop.step(&mut state, &mut js);
-    }
-
-    session::save(&state);
     tracing::info!("Nexus Compositor (headless) 終了");
     Ok(())
+}
+
+/// 描画を行わないバックエンド。入力ソースも持たないため、`run_loop` の
+/// 毎周処理 (JS/レイアウト/API) だけが回る。
+struct HeadlessBackend {
+    refresh_hz: i32,
+}
+
+impl crate::backend::Backend for HeadlessBackend {
+    fn refresh_hz(&self) -> i32 {
+        self.refresh_hz
+    }
+
+    fn renders(&self) -> bool {
+        false
+    }
+
+    fn render(
+        &mut self,
+        _state: &mut NexusState,
+        _structural: bool,
+        _pointer_moved: bool,
+        _last_pointer: Point<f64, Logical>,
+    ) -> Result<crate::backend::RenderOutcome, RenderError> {
+        Ok(crate::backend::RenderOutcome::skipped())
+    }
 }

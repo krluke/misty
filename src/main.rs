@@ -39,6 +39,7 @@ mod signals {
 }
 
 mod anim;
+mod backend;
 #[cfg(feature = "drm")]
 mod backend_drm;
 mod backend_headless;
@@ -83,7 +84,7 @@ use layout::{
 };
 use overlay::OverlayState;
 use protocols::Protocols;
-use render::{render, RenderError};
+use render::RenderError;
 use stats::{advance_frame_deadline, FrameStats};
 use windows::{window_send_close, window_title_appid, window_wl_surface, WindowRegistry};
 
@@ -2848,6 +2849,60 @@ fn has_drm_card() -> bool {
     has_card && has_render
 }
 
+// --- winit バックエンド ---
+
+/// winit (親Wayland/X11上のウィンドウ) バックエンド。描画と入力の取り込みだけを
+/// 提供し、毎周処理は `backend::run_loop` が担う。
+struct WinitBackend {
+    backend: winit::WinitGraphicsBackend<GlesRenderer>,
+    events: winit::WinitEventLoop,
+    output: Output,
+    refresh_hz: i32,
+}
+
+impl backend::Backend for WinitBackend {
+    fn refresh_hz(&self) -> i32 {
+        self.refresh_hz
+    }
+
+    fn pre_dispatch(&mut self, state: &mut NexusState, js: &mut js::NexusJs) {
+        self.events.dispatch_new_events(|event| match event {
+            WinitEvent::CloseRequested => {
+                state.running.store(false, Ordering::SeqCst);
+            }
+            other => process_winit_event(state, js, other),
+        });
+    }
+
+    fn note_estimated_damage(&mut self, state: &mut NexusState, full: bool, pointer_moved: bool) {
+        if full {
+            let size = self.backend.window_size();
+            state.note_damage(true, 1, size.w.max(0) as u64 * size.h.max(0) as u64);
+        } else if pointer_moved {
+            // カーソル矩形 (32px) の移動前後を変化とみなす
+            state.note_damage(false, 2, 32u64 * 32 * 2);
+        } else {
+            state.note_damage(false, 0, 0);
+        }
+    }
+
+    fn render(
+        &mut self,
+        state: &mut NexusState,
+        _structural: bool,
+        _pointer_moved: bool,
+        _last_pointer: Point<f64, Logical>,
+    ) -> Result<backend::RenderOutcome, RenderError> {
+        render::render(state, &mut self.backend, &self.output)?;
+        Ok(backend::RenderOutcome {
+            queued: true,
+            full: false,
+            rects: 0,
+            area: 0,
+        })
+    }
+}
+
 // --- main ---
 
 fn main() -> anyhow::Result<()> {
@@ -2892,7 +2947,7 @@ fn main() -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("socket: {e:?}"))?;
     let socket_name = socket.socket_name().to_os_string();
 
-    let (mut backend, mut winit_events) =
+    let (mut backend, winit_events) =
         winit::init::<GlesRenderer>().map_err(|e| anyhow::anyhow!("winit init: {e:?}"))?;
     // 親コンポジタ (niri等) のタイルに埋もれないよう、起動時にボーダーレス
     // フルスクリーンを要求する。親が受諾すれば実画面大で起動する。
@@ -3052,153 +3107,20 @@ fn main() -> anyhow::Result<()> {
         state.layout_dirty = true;
     }
 
-    let mut consecutive_render_errors: u32 = 0;
-    let mut last_render_error_log = std::time::Instant::now() - Duration::from_secs(10);
-    // 連続失敗が続く間は描画リトライを間引く (EGLスパム防止)
-    let mut render_suspended_until = std::time::Instant::now();
-    // アイドル検出用: 変化がなければスリープを延ばしてCPUを休める
-    let mut last_commits_seen = 0u64;
-    let mut last_pointer_seen = Point::<f64, Logical>::from((0.0, 0.0));
-    let mut last_windows_seen = 0usize;
-    let mut idle_frames: u32 = 0;
-    // 前フレームにアニメ等の時間依存描画が動いていたか (終了時の最終フレーム用)
-    let mut was_busy = true;
-    // フレームペーシング: refresh基準で最大1描画/間隔に制限する。
-    let frame_interval = Duration::from_micros(1_000_000 / refresh_hz.max(1) as u64);
-    let mut next_frame_deadline = std::time::Instant::now();
-    // バックエンド非依存の毎周処理 (JS駆動・レイアウト・スナップショット等)。
-    let mut core_loop = CoreLoop::new();
+    let mut backend = WinitBackend {
+        backend,
+        events: winit_events,
+        output,
+        refresh_hz,
+    };
+    backend::run_loop(
+        &mut backend,
+        &mut event_loop,
+        &mut display,
+        &mut state,
+        &mut js,
+    )?;
 
-    while state.running.load(Ordering::SeqCst) && !signals::interrupted() {
-        winit_events.dispatch_new_events(|event| match event {
-            WinitEvent::CloseRequested => {
-                state.running.store(false, Ordering::SeqCst);
-            }
-            other => process_winit_event(&mut state, &mut js, other),
-        });
-
-        // 待機はsleepではなくdispatchのタイムアウトで行う (P0-5)。
-        // イベント到着時は即座にdispatchが返るため入力レイテンシが増えない。
-        // アイドル時は50msまで延ばし、通常時は出力refresh間隔に合わせる。
-        let timeout = if idle_frames > 60 {
-            Duration::from_millis(50)
-        } else {
-            frame_interval
-        };
-        event_loop.dispatch(Some(timeout), &mut state)?;
-        display.dispatch_clients(&mut state)?;
-        display.flush_clients()?;
-        state.space.refresh();
-        state.protocols.popups.cleanup();
-        state.reap_children();
-
-        // バックエンド非依存の毎周処理を一括実行する。
-        let core = core_loop.step(&mut state, &mut js);
-
-        let Some(output) = active_output(&state) else {
-            // 出力未確定: 次回dispatchで50ms待つ (sleepしない)
-            idle_frames = 61;
-            continue;
-        };
-        // 視覚変化の有無を判定し、無変化なら描画をスキップする (P2: 無駄な全面再描画の抑制)。
-        // 変化検出はcommit数・ポインタ位置・ウィンドウ数・明示dirtyフラグ。
-        // アニメ/フェード/長押しrepeat中は時間依存で毎フレーム描画する。
-        let needs_redraw = state.redraw_dirty
-            || state.stats.commits != last_commits_seen
-            || state.pointer_pos != last_pointer_seen
-            || core.windows_now != last_windows_seen
-            || core.time_busy
-            || was_busy;
-        // 変化領域の推定。winit のスワップチェーンは内容を保持しないため
-        // 実際の描画は常に全面 clear + 全面 draw + 全面 submit のまま
-        // (部分再描画はDRMバックエンド移行後)。ここでは観測用に記録する。
-        {
-            let structural = state.redraw_dirty
-                || state.stats.commits != last_commits_seen
-                || core.windows_now != last_windows_seen
-                || core.time_busy
-                || was_busy;
-            let pointer_moved = state.pointer_pos != last_pointer_seen;
-            if structural {
-                let size = backend.window_size();
-                state.note_damage(true, 1, size.w as u64 * size.h as u64);
-            } else if pointer_moved {
-                // カーソル矩形 (32px) の移動前後を変化とみなす
-                let area = 32u64 * 32 * 2;
-                state.note_damage(false, 2, area);
-            } else {
-                state.note_damage(false, 0, 0);
-            }
-        }
-        // 描画サスペンド中はプロトコル処理だけ回してスキップ。
-        // refresh間隔 (frame_interval) より高頻度には描画しない (frame pacing)。
-        let now = std::time::Instant::now();
-        let mut rendered = false;
-        if needs_redraw && now >= render_suspended_until && now >= next_frame_deadline {
-            let frame_started = now;
-            next_frame_deadline =
-                advance_frame_deadline(next_frame_deadline, frame_started, frame_interval);
-            rendered = true;
-            match render(&mut state, &mut backend, &output) {
-                Ok(()) => {
-                    state.redraw_dirty = false;
-                    state.record_frame(frame_started.elapsed());
-                    if consecutive_render_errors > 0 {
-                        tracing::info!(
-                            "render recovered after {} failures",
-                            consecutive_render_errors
-                        );
-                        consecutive_render_errors = 0;
-                    }
-                }
-                Err(e) => {
-                    consecutive_render_errors = consecutive_render_errors.saturating_add(1);
-                    // 同じエラーを毎フレーム出さない (2秒に1回だけ要約)
-                    if last_render_error_log.elapsed() >= Duration::from_secs(2) {
-                        tracing::warn!(
-                            "render failing ({} consecutive): {e:?} — protocol side keeps running",
-                            consecutive_render_errors
-                        );
-                        last_render_error_log = std::time::Instant::now();
-                    }
-                    // ContextLostは復帰不能として扱い、リトライを間引く。
-                    // (winitバックエンドの再作成はwinit 0.30の単一EventLoop制約で
-                    //  同一プロセス内では不可能なため試みない)
-                    let _context_lost = matches!(e, RenderError::ContextLost(_));
-                    if consecutive_render_errors >= 10 {
-                        // 恒常的失敗とみなし、リトライを2秒間隔に間引く
-                        render_suspended_until = std::time::Instant::now() + Duration::from_secs(2);
-                    } else {
-                        // ドライバをビジーループさせないためのバックオフ
-                        // (sleepせず次回描画を遅らせる)
-                        render_suspended_until = std::time::Instant::now()
-                            + Duration::from_millis(
-                                (consecutive_render_errors.min(20) * 25) as u64,
-                            );
-                    }
-                }
-            }
-        }
-        // アイドル時は約20fpsまで落としてCPU/GPUを休める。
-        if needs_redraw {
-            idle_frames = 0;
-        } else {
-            idle_frames = idle_frames.saturating_add(1);
-            state.stats.frames_skipped = state.stats.frames_skipped.saturating_add(1);
-            js::set_frame_stats(state.frame_stats_json());
-        }
-        was_busy = core.time_busy;
-        // frame pacingで描画を見送った場合は「見た」ことにしない。
-        // (次ループで同じ変化を再検出して確実に描画するため)
-        if rendered || !needs_redraw {
-            last_commits_seen = state.stats.commits;
-            last_pointer_seen = state.pointer_pos;
-            last_windows_seen = core.windows_now;
-        }
-        // 待機は次回ループ先頭のdispatchタイムアウトが担う (P0-5)
-    }
-
-    session::save(&state);
     tracing::info!("Nexus Compositor 終了");
     Ok(())
 }
