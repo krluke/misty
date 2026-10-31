@@ -1,0 +1,104 @@
+# Nexus Compositor のビルド。実行時ライブラリをラップし、
+# display-manager から起動できる wayland-sessions .desktop を同梱する。
+{
+  lib,
+  pkgs,
+  ...
+}:
+
+let
+  runtimeLibs = with pkgs; [
+    wayland
+    libxkbcommon
+    fontconfig
+    libGL
+    libglvnd
+    mesa
+    libgbm
+    libdrm
+    seatd
+    systemd
+    libinput
+    pixman
+    vulkan-loader
+  ];
+
+  # v8 (rusty_v8) のプリビルド静的ライブラリ。deno_core が有効化する
+  # feature (simdutf、pointer compression無し) に対応するアーカイブを使う。
+  # build.rs は RUSTY_V8_ARCHIVE に非httpのパスを渡すと展開せずコピーする
+  # ため、ここで gzip を解凍して .a を用意する。
+  v8Archive = pkgs.fetchurl {
+    url = "https://github.com/denoland/rusty_v8/releases/download/v150.4.0/librusty_v8_simdutf_release_x86_64-unknown-linux-gnu.a.gz";
+    hash = "sha256-9IdiyhDR8fxgWkQcWuQw7Izh6egPFNePvELLh4wwtHY=";
+  };
+  v8Lib = pkgs.runCommand "librusty_v8.a" { nativeBuildInputs = [ pkgs.gzip ]; } ''
+    gunzip -c ${v8Archive} > $out
+  '';
+in
+pkgs.rustPlatform.buildRustPackage {
+  pname = "nexus-compositor";
+  version = "0.1.0";
+  # target/ などの生成物を除外する (パスflakeのコピーで巨大化しないため)。
+  src = lib.cleanSourceWith {
+    src = ../.;
+    filter =
+      path: type:
+      !(builtins.elem (baseNameOf (toString path)) [
+        "target"
+        ".git"
+        ".direnv"
+        "result"
+      ]);
+  };
+  cargoLock.lockFile = ../Cargo.lock;
+  # 実機セッション用にDRMバックエンドを有効化する。
+  buildFeatures = [ "drm" ];
+  # オフラインで v8 をリンクする (fetch済みの静的ライブラリを渡す)。
+  RUSTY_V8_ARCHIVE = "${v8Lib}";
+  nativeBuildInputs = with pkgs; [
+    pkg-config
+    python3
+    wayland-scanner
+    makeWrapper
+  ];
+  buildInputs = runtimeLibs ++ (with pkgs; [ wayland-protocols ]);
+
+  # webui のテキスト描画テストはフォントを必要とする。サンドボックスには
+  # 既定フォントが無いため、DejaVu を fontconfig 経由で与える。
+  nativeCheckInputs = with pkgs; [
+    fontconfig
+    dejavu_fonts
+  ];
+  preCheck = ''
+    export FONTCONFIG_FILE=${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}
+  '';
+
+  postFixup = ''
+    wrapProgram $out/bin/nexus-compositor \
+      --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}" \
+      --set __EGL_VENDOR_LIBRARY_DIRS "${pkgs.mesa}/share/glvnd/egl_vendor.d" \
+      --set LIBGL_DRIVERS_PATH "${pkgs.mesa}/lib/dri" \
+      --set NEXUS_BACKEND drm
+  '';
+
+  postInstall = ''
+    mkdir -p $out/share/wayland-sessions
+    cat > $out/share/wayland-sessions/nexus.desktop <<EOF
+    [Desktop Entry]
+    Name=Nexus
+    Comment=Web-Driven Wayland Compositor
+    Exec=$out/bin/nexus-compositor
+    Type=Application
+    DesktopNames=nexus
+    EOF
+  '';
+
+  # display-manager が wayland セッションとして列挙するための識別子。
+  passthru.providedSessions = [ "nexus" ];
+
+  meta = with lib; {
+    description = "Web-Driven Wayland Compositor";
+    license = licenses.mit;
+    mainProgram = "nexus-compositor";
+  };
+}

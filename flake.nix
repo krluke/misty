@@ -1,5 +1,5 @@
 {
-  description = "Nexus Compositor (仮称) - Web-Driven Wayland Compositor dev env";
+  description = "Nexus Compositor (仮称) - Web-Driven Wayland Compositor";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -7,9 +7,13 @@
   };
 
   outputs = { self, nixpkgs, flake-utils }:
-    flake-utils.lib.eachDefaultSystem (system:
+    let
+      # v8 のプリビルド静的ライブラリと実機検証の都合で x86_64-linux に限定する。
+      perSystem = flake-utils.lib.eachSystem [ "x86_64-linux" ] (system:
       let
         pkgs = import nixpkgs { inherit system; };
+        inherit (pkgs) lib;
+
         # 実行に必要なライブラリのみ。rustc/cargoを含めないため、
         # 旧機への配布 (nix develop .#runtime) が軽量になる。
         runtimeLibs = with pkgs; [
@@ -27,6 +31,7 @@
           pixman
           vulkan-loader
         ];
+
         # libglvnd/mesa の EGL vendor と DRI ドライバの探索パスを明示する。
         # NixOS では /run/opengl-driver があるため不要だが、非NixOS (CIの
         # Ubuntu runner等) ではこれが無いと libEGL がベンダを発見できず、
@@ -36,7 +41,23 @@
           export __EGL_VENDOR_LIBRARY_DIRS="${pkgs.mesa}/share/glvnd/egl_vendor.d''${__EGL_VENDOR_LIBRARY_DIRS:+:$__EGL_VENDOR_LIBRARY_DIRS}"
           export LIBGL_DRIVERS_PATH="${pkgs.mesa}/lib/dri''${LIBGL_DRIVERS_PATH:+:$LIBGL_DRIVERS_PATH}"
         '';
+
+        nexus-compositor = pkgs.callPackage ./nix/package.nix { };
+
+        apps = {
+          nexus = {
+            type = "app";
+            program = "${nexus-compositor}/bin/nexus-compositor";
+          };
+        };
       in {
+        packages = {
+          inherit nexus-compositor;
+          default = nexus-compositor;
+        };
+
+        apps = apps // { default = apps.nexus; };
+
         devShells.default = pkgs.mkShell {
           name = "nexus-compositor";
 
@@ -119,4 +140,15 @@
           '';
         };
       });
+      nexusModule = import ./nix/module.nix self;
+    in
+    perSystem // {
+      overlays.default = final: prev: {
+        nexus-compositor = final.callPackage ./nix/package.nix { };
+      };
+      nixosModules = {
+        nexus = nexusModule;
+        default = nexusModule;
+      };
+    };
 }
