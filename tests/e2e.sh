@@ -1817,11 +1817,18 @@ kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 
 echo "== log hygiene =="
-if grep -aE 'panicked|BAD_ALLOC|BAD_SURFACE' "$LOG" >/dev/null 2>&1; then
-    fail "log hygiene (panic/EGL errors found)"
-    grep -aE 'panicked|BAD_ALLOC|BAD_SURFACE' "$LOG" | head -n 5
+# 親(weston headless)がno-opレンダラのとき、smithayのEGL初期化はDRI2プローブに
+# 一度失敗して benign な BAD_ALLOC をERRORログし、その後Wayland platformで成功する。
+# この環境依存のノイズだけを除外し、panic と BAD_SURFACE、および想定外の
+# BAD_ALLOC は失敗として扱う。
+if grep -aE 'panicked|BAD_SURFACE' "$LOG" >/dev/null 2>&1; then
+    fail "log hygiene (panic/fatal EGL errors found)"
+    grep -aE 'panicked|BAD_SURFACE' "$LOG" | head -n 5
+elif grep -a 'BAD_ALLOC' "$LOG" | grep -avE 'eglInitialize|failed to get driver name|failed to setup EGLDevice' | grep -aq 'BAD_ALLOC'; then
+    fail "log hygiene (unexpected BAD_ALLOC)"
+    grep -a 'BAD_ALLOC' "$LOG" | grep -avE 'eglInitialize|failed to get driver name|failed to setup EGLDevice' | head -n 5
 else
-    pass "log hygiene (no panic/EGL errors)"
+    pass "log hygiene (no panic/fatal EGL errors)"
 fi
 
 echo "== result: $PASS passed, $FAIL failed =="
