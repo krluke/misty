@@ -73,6 +73,8 @@ struct DrmBackend {
     libinput: Libinput,
     vblank: Rc<RefCell<Vec<crtc::Handle>>>,
     session_rx: smithay::reexports::calloop::channel::Channel<SessionEvent>,
+    /// udevのDRMイベント (挿抜)。即時スキャンのトリガ。
+    hotplug_rx: smithay::reexports::calloop::channel::Channel<()>,
     pending_input: Rc<RefCell<PendingInput>>,
     dpms_timeout: Duration,
     dpms_off: bool,
@@ -292,10 +294,18 @@ impl crate::backend::Backend for DrmBackend {
             }
         }
 
-        // 出力の挿抜を2秒間隔で確認する (udevを待たない)。
-        if self.drm_device.is_active() && self.next_scan <= Instant::now() {
+        // udevの挿抜イベント、または2秒間隔のポーリングで出力を再走査する。
+        let mut hotplug = false;
+        while self.hotplug_rx.try_recv().is_ok() {
+            hotplug = true;
+        }
+        if self.drm_device.is_active() && (hotplug || self.next_scan <= Instant::now()) {
             self.next_scan = Instant::now() + Duration::from_secs(2);
             self.scan_outputs(state);
+            if hotplug {
+                state.layout_dirty = true;
+                state.redraw_dirty = true;
+            }
         }
 
         self.drm_device.is_active() && !self.dpms_off
@@ -800,6 +810,27 @@ pub(crate) fn run() -> Result<()> {
         })
         .map_err(|e| anyhow::anyhow!("insert_source: {e:?}"))?;
 
+    // 出力のホットプラグをudevイベントで検知する。2秒ポーリングの補助として、
+    // イベントを受けたら即座にスキャンする。専用スレッドで監視しチャネルで通知する。
+    let (hotplug_tx, hotplug_rx) = channel::<()>();
+    std::thread::spawn(move || {
+        let monitor = ::udev::MonitorBuilder::new()
+            .and_then(|b| b.match_subsystem("drm"))
+            .and_then(|b| b.listen());
+        let monitor = match monitor {
+            Ok(m) => m,
+            Err(e) => {
+                tracing::warn!("DRM: udev monitor unavailable, using polling only: {e}");
+                return;
+            }
+        };
+        for _event in monitor.iter() {
+            if hotplug_tx.send(()).is_err() {
+                break;
+            }
+        }
+    });
+
     event_loop
         .handle()
         .insert_source(socket, |stream, _, s| {
@@ -837,6 +868,7 @@ pub(crate) fn run() -> Result<()> {
         libinput,
         vblank,
         session_rx,
+        hotplug_rx,
         pending_input,
         dpms_timeout,
         dpms_off: false,

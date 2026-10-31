@@ -22,6 +22,8 @@ drm = [
   # マルチプレーン (tiled/CCS) バッファのdmabuf exportに必要。
   # 無いと i915 等で gbm surface: AsDmabufError(UnsupportedBuffer) になる。
   "smithay/backend_gbm_has_fd_for_plane",
+  # 出力のホットプラグをudevイベントで検知する。
+  "dep:udev",
 ]
 
 [dependencies]
@@ -48,6 +50,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1"
 # presentation-timeのクロックID用
 libc = "0.2"
+# DRM出力のホットプラグをudevイベントで検知する (drm feature時のみ)。
+udev = { version = "0.9", optional = true }
 # winitウィンドウ操作 (起動時フルスクリーン要求用。smithayと同版)
 winit = "0.30"
 # cursor-shape: 名前付きカーソルのテーマ読み込み用
