@@ -96,9 +96,10 @@ use smithay::{
             element::{
                 surface::WaylandSurfaceRenderElement,
                 texture::{TextureBuffer, TextureRenderElement},
-                AsRenderElements, Element, Kind, RenderElement,
+                AsRenderElements, Element, Kind, RenderElement, UnderlyingStorage,
             },
             gles::{GlesRenderer, GlesTexture},
+            utils::{CommitCounter, DamageSet, OpaqueRegions},
             ImportDma, ImportEgl, ImportMem,
         },
         winit::{self, WinitEvent},
@@ -265,6 +266,121 @@ impl NexusRenderElement {
                 let geom = e.geometry(scale);
                 <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, damage, &[])
             }
+        }
+    }
+}
+
+// DrmCompositor など汎用の描画経路から使うための Element/RenderElement 実装。
+// 既存の描画は固有メソッド `draw` を使っており挙動は変わらない。
+impl Element for NexusRenderElement {
+    fn id(&self) -> &smithay::backend::renderer::element::Id {
+        match self {
+            Self::Surface(e) => e.id(),
+            Self::ScaledSurface(e, ..) => e.id(),
+            Self::Cursor(e) => e.id(),
+        }
+    }
+
+    fn current_commit(&self) -> CommitCounter {
+        match self {
+            Self::Surface(e) => e.current_commit(),
+            Self::ScaledSurface(e, ..) => e.current_commit(),
+            Self::Cursor(e) => e.current_commit(),
+        }
+    }
+
+    fn src(&self) -> Rectangle<f64, smithay::utils::Buffer> {
+        match self {
+            Self::Surface(e) => e.src(),
+            Self::ScaledSurface(e, ..) => e.src(),
+            Self::Cursor(e) => e.src(),
+        }
+    }
+
+    fn transform(&self) -> Transform {
+        match self {
+            Self::Surface(e) => e.transform(),
+            Self::ScaledSurface(e, ..) => e.transform(),
+            Self::Cursor(e) => e.transform(),
+        }
+    }
+
+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        match self {
+            Self::Surface(e) => e.geometry(scale),
+            Self::ScaledSurface(e, origin, fx, fy) => {
+                scale_rect_about(*origin, e.geometry(scale), *fx, *fy)
+            }
+            Self::Cursor(e) => e.geometry(scale),
+        }
+    }
+
+    fn damage_since(
+        &self,
+        scale: Scale<f64>,
+        commit: Option<CommitCounter>,
+    ) -> DamageSet<i32, Physical> {
+        match self {
+            Self::Surface(e) => e.damage_since(scale, commit),
+            Self::ScaledSurface(e, ..) => e.damage_since(scale, commit),
+            Self::Cursor(e) => e.damage_since(scale, commit),
+        }
+    }
+
+    fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        match self {
+            Self::Surface(e) => e.opaque_regions(scale),
+            Self::ScaledSurface(e, ..) => e.opaque_regions(scale),
+            Self::Cursor(e) => e.opaque_regions(scale),
+        }
+    }
+
+    fn alpha(&self) -> f32 {
+        match self {
+            Self::Surface(e) => e.alpha(),
+            Self::ScaledSurface(e, ..) => e.alpha(),
+            Self::Cursor(e) => e.alpha(),
+        }
+    }
+
+    fn kind(&self) -> Kind {
+        match self {
+            // クライアント面のカーソルは一般面として描く (カーソル面はNamedのみ)。
+            Self::Surface(_) | Self::ScaledSurface(..) => Kind::default(),
+            Self::Cursor(e) => e.kind(),
+        }
+    }
+}
+
+impl RenderElement<GlesRenderer> for NexusRenderElement {
+    fn draw(
+        &self,
+        frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
+        src: Rectangle<f64, smithay::utils::Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+    ) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+        match self {
+            Self::Surface(e) => {
+                RenderElement::<GlesRenderer>::draw(e, frame, src, dst, damage, opaque_regions)
+            }
+            Self::ScaledSurface(e, ..) => {
+                RenderElement::<GlesRenderer>::draw(e, frame, src, dst, damage, opaque_regions)
+            }
+            Self::Cursor(e) => {
+                RenderElement::<GlesRenderer>::draw(e, frame, src, dst, damage, opaque_regions)
+            }
+        }
+    }
+
+    fn underlying_storage(&self, renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
+        match self {
+            Self::Surface(e) => e.underlying_storage(renderer),
+            // 光学ズーム中は要素の実geometryと一致しないため直接scanoutさせない。
+            Self::ScaledSurface(..) => None,
+            // カーソルはテクスチャ (クライアント面カーソルは Surface 側)。
+            Self::Cursor(_) => None,
         }
     }
 }
