@@ -454,8 +454,11 @@ fn connector_name(_conn: connector::Handle, info: &connector::Info) -> String {
 /// `NEXUS_OUTPUT` (カンマ区切り: 出力名 / コネクタid / 接続順index) を解析する。
 /// 未設定・空・`all` は全出力。
 fn parse_output_filter() -> Option<Vec<String>> {
-    let v = std::env::var("NEXUS_OUTPUT").ok()?;
-    let v = v.trim();
+    parse_output_filter_value(std::env::var("NEXUS_OUTPUT").ok().as_deref())
+}
+
+fn parse_output_filter_value(value: Option<&str>) -> Option<Vec<String>> {
+    let v = value?.trim();
     if v.is_empty() || v.eq_ignore_ascii_case("all") {
         return None;
     }
@@ -858,4 +861,43 @@ pub(crate) fn run() -> Result<()> {
 
     tracing::info!("Nexus Compositor (DRM) 終了");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn conn(id: u32) -> connector::Handle {
+        connector::Handle::from(std::num::NonZeroU32::new(id).unwrap())
+    }
+
+    #[test]
+    fn output_filter_absent_or_all_selects_everything() {
+        assert_eq!(parse_output_filter_value(None), None);
+        assert_eq!(parse_output_filter_value(Some("")), None);
+        assert_eq!(parse_output_filter_value(Some("   ")), None);
+        assert_eq!(parse_output_filter_value(Some("all")), None);
+        assert_eq!(parse_output_filter_value(Some("ALL")), None);
+    }
+
+    #[test]
+    fn output_filter_splits_and_trims_tokens() {
+        assert_eq!(
+            parse_output_filter_value(Some("HDMI-A-1, 2,,nexus-drm-EmbeddedDisplayPort-1")),
+            Some(vec![
+                "HDMI-A-1".to_string(),
+                "2".to_string(),
+                "nexus-drm-EmbeddedDisplayPort-1".to_string()
+            ])
+        );
+    }
+
+    #[test]
+    fn output_selection_matches_name_id_or_index() {
+        let filter = Some(vec!["HDMI-A-1".to_string(), "2".to_string()]);
+        assert!(output_selected(&filter, "HDMI-A-1", conn(1), 0));
+        assert!(output_selected(&filter, "DP-1", conn(2), 1));
+        assert!(!output_selected(&filter, "DP-2", conn(3), 5));
+        assert!(output_selected(&None, "anything", conn(9), 4));
+    }
 }
