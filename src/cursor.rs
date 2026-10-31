@@ -10,11 +10,7 @@ use std::{collections::HashMap, io::Read};
 use smithay::{
     backend::{
         allocator::Fourcc,
-        renderer::{
-            element::texture::TextureBuffer,
-            gles::{GlesRenderer, GlesTexture},
-            ImportMem,
-        },
+        renderer::{element::memory::MemoryRenderBuffer, gles::GlesRenderer},
     },
     utils::{Buffer as BufferCoord, Physical, Point, Size, Transform},
 };
@@ -44,11 +40,12 @@ fn fallback_cursor() -> (i32, i32, i32, i32, Vec<u8>) {
 }
 
 /// 名前付きカーソルのテーマキャッシュ。
-/// (icon名, scale) -> (texture, hotspot)
-/// rendererと同一コンテキストで再利用する前提。
+/// (icon名, scale) -> (memory buffer, hotspot)
+/// HWカーソル面はメモリ裏付けの要素のみコピー可能なため、GPUテクスチャではなく
+/// `MemoryRenderBuffer` で保持する。
 #[derive(Default)]
 pub struct CursorThemeCache {
-    textures: HashMap<String, (TextureBuffer<GlesTexture>, Point<i32, Physical>)>,
+    buffers: HashMap<String, (MemoryRenderBuffer, Point<i32, Physical>)>,
 }
 
 impl CursorThemeCache {
@@ -56,30 +53,28 @@ impl CursorThemeCache {
         Self::default()
     }
 
-    /// 名前付きカーソルtextureを解決/生成する。
-    /// GPU import失敗時は`None`を返し、呼び出し側はカーソル描画を skip する
-    /// (従来の`expect`panicを避ける)。
+    /// 名前付きカーソルを解決/生成する。
+    /// 失敗時は`None`を返し、呼び出し側はカーソル描画を skip する。
     pub fn get_or_load(
         &mut self,
-        renderer: &mut GlesRenderer,
+        _renderer: &mut GlesRenderer,
         icon: &str,
         scale: u32,
-    ) -> Option<(&TextureBuffer<GlesTexture>, Point<i32, Physical>)> {
+    ) -> Option<(&MemoryRenderBuffer, Point<i32, Physical>)> {
         let key = format!("{icon}:{scale}");
-        if !self.textures.contains_key(&key) {
-            let data = self.load_icon(renderer, icon, scale)?;
-            self.textures.insert(key.clone(), data);
+        if !self.buffers.contains_key(&key) {
+            let data = self.load_icon(icon, scale)?;
+            self.buffers.insert(key.clone(), data);
         }
-        let (buffer, hotspot) = self.textures.get(&key)?;
+        let (buffer, hotspot) = self.buffers.get(&key)?;
         Some((buffer, *hotspot))
     }
 
     fn load_icon(
         &mut self,
-        renderer: &mut GlesRenderer,
         icon: &str,
         scale: u32,
-    ) -> Option<(TextureBuffer<GlesTexture>, Point<i32, Physical>)> {
+    ) -> Option<(MemoryRenderBuffer, Point<i32, Physical>)> {
         let theme =
             CursorTheme::load(&std::env::var("XCURSOR_THEME").unwrap_or_else(|_| "default".into()));
         let size = std::env::var("XCURSOR_SIZE")
@@ -107,22 +102,17 @@ impl CursorThemeCache {
             None => fallback_cursor(),
         };
 
-        // メモリ画像をテクスチャとして取り込む (失敗時は描画skipのためNone)
-        let texture = match renderer.import_memory(
-            &rgba,
-            Fourcc::Abgr8888,
+        // xcursorの画素は RGBA バイト順。DRMカーソル面/BOは ARGB8888
+        // (メモリ上は B,G,R,A) のため R と B を入れ替える。
+        // 値はプリマルチプライドのまま (KMSカーソル面はプリマルチプライド前提)。
+        let mut argb = rgba;
+        for px in argb.chunks_mut(4) {
+            px.swap(0, 2);
+        }
+        let buffer = MemoryRenderBuffer::from_slice(
+            &argb,
+            Fourcc::Argb8888,
             Size::<i32, BufferCoord>::from((w, h)),
-            false,
-        ) {
-            Ok(t) => t,
-            Err(e) => {
-                tracing::warn!("cursor texture import failed, skipping cursor: {e:?}");
-                return None;
-            }
-        };
-        let buffer = TextureBuffer::from_texture(
-            renderer,
-            texture,
             (scale as i32).max(1),
             Transform::Normal,
             None,

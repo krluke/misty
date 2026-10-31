@@ -1,8 +1,10 @@
-//! 実機DRM/GBM/libinput/sessionバックエンド (単一出力の最小構成)。
+//! 実機DRM/GBM/libinput/sessionバックエンド。
 //!
 //! `--features drm` でのみコンパイルされる。既定 (winit) ビルドには含まれない。
-//! libseat + udev + GBM/GLES + libinput で最初の接続済みコネクタ1つを駆動する。
-//! ホットプラグ・複数出力・HWカーソル・direct scanoutは未対応。
+//! libseat + udev + GBM/GLES + libinput で接続済みコネクタを駆動する。
+//! シーンをオフスクリーンテクスチャに焼き、`DrmCompositor` で主面と
+//! HWカーソル面へ合成する。ホットプラグ・複数出力に対応。
+//! direct scanout (クライアントdmabufの直接scanout) は未対応。
 //!
 //! 有効化: `NEXUS_BACKEND=drm cargo run --features drm`
 
@@ -15,12 +17,17 @@ use std::{cell::RefCell, collections::VecDeque, path::PathBuf, rc::Rc, time::Ins
 use smithay::{
     backend::{
         allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
-        drm::{DrmDevice, DrmDeviceFd, DrmEvent, GbmBufferedSurface},
+        drm::{
+            compositor::{DrmCompositor, FrameFlags},
+            exporter::gbm::GbmFramebufferExporter,
+            DrmDevice, DrmDeviceFd, DrmEvent,
+        },
         egl::{EGLContext, EGLDisplay},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         session::{libseat::LibSeatSession, Event as SessionEvent, Session},
         udev,
     },
+    output::OutputModeSource,
     reexports::{
         calloop::channel::channel,
         drm::control::{connector, crtc, Device as ControlDevice},
@@ -32,18 +39,19 @@ use smithay::{
 
 type PendingInput = VecDeque<smithay::backend::input::InputEvent<LibinputInputBackend>>;
 
-/// GBMバッファ付きDRMサーフェスの具体型 (structのフィールドに置くため)。
-type DrmBufferedSurface = GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, ()>;
+/// DrmCompositorの具体型。カーソル面用にGBMデバイスを渡す。
+type DrmCompositorOutput =
+    DrmCompositor<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>;
 
-/// 1つの出力 (connector + CRTC + サーフェス + wl_output)。
+/// 1つの出力 (connector + CRTC + DrmCompositor + wl_output)。
 struct DrmOutput {
     connector: connector::Handle,
     crtc: crtc::Handle,
-    surface: DrmBufferedSurface,
+    compositor: DrmCompositorOutput,
+    scene: render::DrmScene,
     output: Output,
     size: Size<i32, Physical>,
     refresh_hz: i32,
-    damage_history: VecDeque<Rectangle<i32, Physical>>,
     surface_commits: render::SurfaceCommitMap,
     global: smithay::reexports::wayland_server::backend::GlobalId,
 }
@@ -154,6 +162,7 @@ impl DrmBackend {
                 &mut self.drm_device,
                 &self.gbm,
                 &self.display_handle,
+                &mut self.renderer,
                 &self.color_formats,
                 &self.renderer_formats,
                 *conn,
@@ -208,9 +217,12 @@ impl crate::backend::Backend for DrmBackend {
                     if self.libinput.resume().is_err() {
                         tracing::warn!("DRM: libinput resume failed");
                     }
-                    // anvil/niriと同様、楽観的に再開する (mode再設定は次のqueue_buffer)。
+                    // anvil/niriと同様、楽観的に再開する (mode再設定は次のフレーム)。
                     if let Err(e) = self.drm_device.activate(false) {
                         tracing::warn!("DRM: activate failed: {e:?}");
+                    }
+                    for o in &mut self.outputs {
+                        o.compositor.reset_buffers();
                     }
                     state.redraw_dirty = true;
                     had_input = true;
@@ -242,7 +254,7 @@ impl crate::backend::Backend for DrmBackend {
         let crtcs = std::mem::take(&mut *self.vblank.borrow_mut());
         for crtc in crtcs {
             if let Some(o) = self.outputs.iter_mut().find(|o| o.crtc == crtc) {
-                if let Err(e) = o.surface.frame_submitted() {
+                if let Err(e) = o.compositor.frame_submitted() {
                     tracing::warn!("DRM: frame_submitted: {e:?}");
                 }
             }
@@ -269,7 +281,7 @@ impl crate::backend::Backend for DrmBackend {
         {
             let mut cleared = false;
             for o in &mut self.outputs {
-                match o.surface.surface().clear() {
+                match o.compositor.clear() {
                     Ok(()) => cleared = true,
                     Err(e) => tracing::warn!("DRM: dpms off failed ({}): {e:?}", o.output.name()),
                 }
@@ -307,54 +319,68 @@ impl crate::backend::Backend for DrmBackend {
     ) -> Result<crate::backend::RenderOutcome, RenderError> {
         let mut outcome = crate::backend::RenderOutcome::skipped();
         let mut first_err: Option<RenderError> = None;
+        let _ = (pointer_moved, last_pointer); // カーソルはHWカーソル面が扱う
 
         for o in &mut self.outputs {
-            let (mut dmabuf, age) = match o.surface.next_buffer() {
-                Ok(v) => v,
-                Err(e) => {
-                    tracing::debug!("DRM: next_buffer unavailable ({}): {e:?}", o.output.name());
-                    continue;
-                }
-            };
-            match render::render_drm_frame(
+            let (damage, cursor) = match render::render_drm_frame(
                 state,
                 &mut self.renderer,
                 &o.output,
-                &mut dmabuf,
-                o.size,
-                age,
+                &mut o.scene,
                 structural,
-                pointer_moved,
-                last_pointer,
-                &mut o.damage_history,
                 &mut o.surface_commits,
             ) {
-                Ok((sync, damage)) => {
-                    let rects = damage.len() as u32;
-                    let area: u64 = damage
-                        .iter()
-                        .map(|r| r.size.w.max(0) as u64 * r.size.h.max(0) as u64)
-                        .sum();
-                    let full = damage.len() == 1 && damage[0] == Rectangle::from_size(o.size);
-                    match o.surface.queue_buffer(Some(sync), Some(damage), ()) {
-                        Ok(()) => {
-                            outcome.queued = true;
-                            outcome.full |= full;
-                            outcome.rects = outcome.rects.saturating_add(rects);
-                            outcome.area = outcome.area.saturating_add(area);
-                        }
-                        Err(e) => {
-                            first_err.get_or_insert_with(|| {
-                                RenderError::Other(anyhow::anyhow!(
-                                    "DRM queue_buffer ({}): {e:?}",
-                                    o.output.name()
-                                ))
-                            });
+                Ok(v) => v,
+                Err(e) => {
+                    first_err.get_or_insert(e);
+                    continue;
+                }
+            };
+            let rects = damage.len() as u32;
+            let area: u64 = damage
+                .iter()
+                .map(|r| r.size.w.max(0) as u64 * r.size.h.max(0) as u64)
+                .sum();
+            let full = damage.len() == 1 && damage[0] == Rectangle::from_size(o.size);
+
+            // 前面がカーソル、背面がシーンを焼いたテクスチャ。
+            let mut elems: Vec<NexusRenderElement> = cursor;
+            elems.push(NexusRenderElement::Texture(o.scene.element()));
+
+            let clear = [0.05, 0.06, 0.12, 1.0];
+            let result =
+                o.compositor
+                    .render_frame(&mut self.renderer, &elems, clear, FrameFlags::DEFAULT);
+            match result {
+                Ok(result) => {
+                    let queued = !result.is_empty;
+                    drop(result);
+                    if queued {
+                        match o.compositor.queue_frame(()) {
+                            Ok(()) => {
+                                outcome.queued = true;
+                                outcome.full |= full;
+                                outcome.rects = outcome.rects.saturating_add(rects);
+                                outcome.area = outcome.area.saturating_add(area);
+                            }
+                            Err(e) => {
+                                first_err.get_or_insert_with(|| {
+                                    RenderError::Other(anyhow::anyhow!(
+                                        "DRM queue_frame ({}): {e:?}",
+                                        o.output.name()
+                                    ))
+                                });
+                            }
                         }
                     }
                 }
                 Err(e) => {
-                    first_err.get_or_insert(e);
+                    first_err.get_or_insert_with(|| {
+                        RenderError::Other(anyhow::anyhow!(
+                            "DRM render_frame ({}): {e:?}",
+                            o.output.name()
+                        ))
+                    });
                 }
             }
         }
@@ -514,6 +540,7 @@ fn create_output(
     drm: &mut DrmDevice,
     gbm: &GbmDevice<DrmDeviceFd>,
     display_handle: &DisplayHandle,
+    renderer: &mut GlesRenderer,
     color_formats: &[Fourcc],
     renderer_formats: &[smithay::backend::allocator::Format],
     conn: connector::Handle,
@@ -524,21 +551,6 @@ fn create_output(
     output_scale: f64,
     x: i32,
 ) -> Result<DrmOutput> {
-    let drm_surface = drm
-        .create_surface(crtc, mode, &[conn])
-        .map_err(|e| anyhow::anyhow!("drm surface {name}: {e:?}"))?;
-    let allocator = GbmAllocator::new(
-        gbm.clone(),
-        GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
-    );
-    let surface = GbmBufferedSurface::new(
-        drm_surface,
-        allocator,
-        color_formats,
-        renderer_formats.iter().copied(),
-    )
-    .map_err(|e| anyhow::anyhow!("gbm surface {name}: {e:?}"))?;
-
     let (w, h) = mode.size();
     let size = Size::<i32, Physical>::from((w as i32, h as i32));
     let refresh_hz = (mode.vrefresh() as i32).clamp(24, 360);
@@ -555,7 +567,6 @@ fn create_output(
             model: "DRM".into(),
         },
     );
-    let global = output.create_global::<NexusState>(display_handle);
     output.change_current_state(
         Some(wl_mode),
         Some(Transform::Normal),
@@ -563,6 +574,34 @@ fn create_output(
         Some((x, 0).into()),
     );
     output.set_preferred(wl_mode);
+
+    let drm_surface = drm
+        .create_surface(crtc, mode, &[conn])
+        .map_err(|e| anyhow::anyhow!("drm surface {name}: {e:?}"))?;
+    let allocator = GbmAllocator::new(
+        gbm.clone(),
+        GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+    );
+    // import_node に None を渡すと direct scanout は行われない (将来対応)。
+    let exporter = GbmFramebufferExporter::new(gbm.clone(), None);
+    let cursor_size = drm.cursor_size();
+    let compositor = DrmCompositor::new(
+        OutputModeSource::Auto(output.clone()),
+        drm_surface,
+        None,
+        allocator,
+        exporter,
+        color_formats.iter().copied(),
+        renderer_formats.iter().copied(),
+        cursor_size,
+        Some(gbm.clone()),
+    )
+    .map_err(|e| anyhow::anyhow!("drm compositor {name}: {e:?}"))?;
+
+    let scene = render::DrmScene::new(renderer, size)
+        .map_err(|e| anyhow::anyhow!("scene target {name}: {e:?}"))?;
+
+    let global = output.create_global::<NexusState>(display_handle);
     tracing::info!(
         "DRM: output {name} conn {conn:?} crtc {crtc:?} {}x{}@{} at x={x}",
         w,
@@ -572,11 +611,11 @@ fn create_output(
     Ok(DrmOutput {
         connector: conn,
         crtc,
-        surface,
+        compositor,
+        scene,
         output,
         size,
         refresh_hz,
-        damage_history: VecDeque::new(),
         surface_commits: std::collections::HashMap::new(),
         global,
     })

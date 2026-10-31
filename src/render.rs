@@ -83,6 +83,7 @@ fn draw_main_scene(
     overlay: Option<&GlesTexture>,
     mark_draws: &[(GlesTexture, i32, i32)],
     cursor_elements: &[NexusRenderElement],
+    cursor: &[NexusRenderElement],
 ) -> Result<(), RenderError> {
     use smithay::backend::renderer::Frame;
 
@@ -143,8 +144,14 @@ fn draw_main_scene(
             .map_err(|e| RenderError::Other(anyhow::anyhow!("mark draw: {e:?}")))?;
     }
 
-    // カーソル (全レイヤーの最前面。何にも隠れない)
+    // カーソル下の要素 (Top/Overlayレイヤー・IME候補)
     for elem in cursor_elements.iter() {
+        elem.draw(frame, damage)
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("cursor draw: {e:?}")))?;
+    }
+
+    // カーソル (全レイヤーの最前面。何にも隠れない)
+    for elem in cursor.iter() {
         elem.draw(frame, damage)
             .map_err(|e| RenderError::Other(anyhow::anyhow!("cursor draw: {e:?}")))?;
     }
@@ -161,7 +168,10 @@ struct Prepared {
     grid_draw: Option<(GlesTexture, f32)>,
     overlay: Option<GlesTexture>,
     mark_draws: Vec<(GlesTexture, i32, i32)>,
+    /// Top/OverlayレイヤーとIME候補 (カーソルの背面)。
     cursor_elements: Vec<NexusRenderElement>,
+    /// カーソル要素 (最前面)。DRMではHWカーソル面へ渡す。
+    cursor: Vec<NexusRenderElement>,
     needs_capture: bool,
     /// DRMバックエンドの部分再描画判定で使う (winitは全描画のため未使用)。
     #[allow(dead_code)]
@@ -599,13 +609,16 @@ fn prepare_scene(
             .map(NexusRenderElement::Surface)
             .collect();
     cursor_elements.extend(ime::render_popups(state, renderer, scale));
+    // カーソル要素は別配列に集める。DRMバックエンドはHWカーソル面へ渡し、
+    // winit等はシーン最前面へ描画する。
+    let mut cursor: Vec<NexusRenderElement> = Vec::new();
     match &cursor_draw {
         Some(CursorDraw::ClientSurface(surface, pos)) => {
-            cursor_elements.extend(
+            cursor.extend(
                 smithay::desktop::space::SurfaceTree::from_surface(surface)
                     .render_elements(renderer, *pos, scale, 1.0)
                     .into_iter()
-                    .map(NexusRenderElement::Surface),
+                    .map(NexusRenderElement::CursorSurface),
             );
         }
         Some(CursorDraw::Named(icon, pos)) => {
@@ -616,16 +629,18 @@ fn prepare_scene(
                     .get_or_load(renderer, icon.name(), scale_u32)
             {
                 let pos = *pos - hotspot;
-                cursor_elements.push(NexusRenderElement::Cursor(
-                    TextureRenderElement::from_texture_buffer(
-                        pos.to_f64(),
-                        buffer,
-                        None,
-                        None,
-                        None,
-                        Kind::Cursor,
-                    ),
-                ));
+                // メモリ裏付け要素にする。DRMではHWカーソル面へコピーされる。
+                if let Ok(el) = smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement::from_buffer(
+                    renderer,
+                    pos.to_f64(),
+                    buffer,
+                    None,
+                    None,
+                    None,
+                    Kind::Cursor,
+                ) {
+                    cursor.push(NexusRenderElement::Memory(el));
+                }
             }
         }
         None => {}
@@ -813,6 +828,7 @@ fn prepare_scene(
         overlay: overlay_tex,
         mark_draws,
         cursor_elements,
+        cursor,
         needs_capture,
         overlay_changed,
         cursor_visible: cursor_draw.is_none(),
@@ -821,7 +837,7 @@ fn prepare_scene(
 }
 
 /// 2つの矩形の外接矩形を返す。
-#[cfg(feature = "drm")]
+#[cfg(all(test, feature = "drm"))]
 fn union_rect(
     a: Rectangle<i32, Physical>,
     b: Rectangle<i32, Physical>,
@@ -835,7 +851,7 @@ fn union_rect(
 
 /// このフレームで実際に書き込む領域を、バッファageに応じた履歴のunionで求める。
 /// 返り値は (書き込み領域, 現在フレームの変化領域)。
-#[cfg(feature = "drm")]
+#[cfg(all(test, feature = "drm"))]
 fn age_damage(
     current: Vec<Rectangle<i32, Physical>>,
     age: u8,
@@ -911,135 +927,217 @@ fn collect_surface_damage(
                 out.push(scale_rect_about(*origin, el.geometry(scale), *fx, *fy));
                 commits.insert(id, cur);
             }
-            NexusRenderElement::Cursor(_) => {}
+            NexusRenderElement::Cursor(_)
+            | NexusRenderElement::CursorSurface(_)
+            | NexusRenderElement::Texture(_)
+            | NexusRenderElement::Memory(_) => {}
         }
     }
     out
 }
 
-/// DRM/GBMのdmabufへ1フレーム描画する。
-/// winit版と同じシーン構築・描画経路を共有し、終了時のSyncPointを返す。
-/// `age`/`structural`/`pointer_moved` から部分再描画の領域を決める。
+/// DRMフレーム描画の結果: (変化領域, HWカーソル面へ渡すカーソル要素)。
+#[cfg(feature = "drm")]
+pub(crate) type DrmFrameResult = (Vec<Rectangle<i32, Physical>>, Vec<NexusRenderElement>);
+
+/// シーンを焼くオフスクリーンテクスチャとそのdamageトラッカー。
+/// DRMバックエンドがDrmCompositorの主面要素として使う。
+#[cfg(feature = "drm")]
+pub(crate) struct DrmScene {
+    buffer: smithay::backend::renderer::element::texture::TextureRenderBuffer<GlesTexture>,
+    texture: GlesTexture,
+    size: Size<i32, Physical>,
+}
+
+#[cfg(feature = "drm")]
+impl DrmScene {
+    pub(crate) fn new(
+        renderer: &mut GlesRenderer,
+        size: Size<i32, Physical>,
+    ) -> Result<Self, RenderError> {
+        use smithay::backend::renderer::Offscreen;
+        let buf_size: Size<i32, smithay::utils::Buffer> = (size.w, size.h).into();
+        let texture: GlesTexture = renderer
+            .create_buffer(Fourcc::Abgr8888, buf_size)
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("scene create_buffer: {e:?}")))?;
+        let buffer =
+            smithay::backend::renderer::element::texture::TextureRenderBuffer::from_texture(
+                renderer,
+                texture.clone(),
+                1,
+                Transform::Normal,
+                None,
+            );
+        Ok(Self {
+            buffer,
+            texture,
+            size,
+        })
+    }
+
+    pub(crate) fn texture(&self) -> GlesTexture {
+        self.texture.clone()
+    }
+
+    /// DrmCompositorへ渡す主面要素。
+    pub(crate) fn element(&self) -> TextureRenderElement<GlesTexture> {
+        TextureRenderElement::from_texture_render_buffer(
+            (0.0, 0.0),
+            &self.buffer,
+            None,
+            None,
+            None,
+            Kind::default(),
+        )
+    }
+}
+
+/// オフスクリーンのシーンテクスチャへ描画する。`damage` はテクスチャの
+/// damageトラッカーへ記録され、次回の `DrmScene::element` に反映される。
+#[cfg(feature = "drm")]
+fn scene_render<F>(
+    renderer: &mut GlesRenderer,
+    scene: &mut DrmScene,
+    damage: &[Rectangle<i32, Physical>],
+    transform: Transform,
+    draw: F,
+) -> Result<(), RenderError>
+where
+    F: FnOnce(
+        &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
+        &[Rectangle<i32, Physical>],
+    ) -> Result<(), RenderError>,
+{
+    use smithay::backend::renderer::{Bind, Frame, Renderer};
+    let size = scene.size;
+    let damage_buf: Vec<Rectangle<i32, smithay::utils::Buffer>> = damage
+        .iter()
+        .map(|r| Rectangle::new((r.loc.x, r.loc.y).into(), (r.size.w, r.size.h).into()))
+        .collect();
+    scene.buffer.render().draw(|tex| {
+        let mut target = renderer
+            .bind(tex)
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("scene bind: {e:?}")))?;
+        let mut frame = renderer
+            .render(&mut target, size, transform)
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("scene render: {e:?}")))?;
+        draw(&mut frame, damage)?;
+        let _sync = frame
+            .finish()
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("scene finish: {e:?}")))?;
+        Ok(damage_buf)
+    })
+}
+
+/// シーンをオフスクリーンテクスチャへ描画し、変化領域とカーソル要素を返す。
+/// 表示は DrmCompositor (呼び出し側) が行い、HWカーソル面も同コンポジタが扱う。
+/// 出力transformはDrmCompositor側で適用されるため、ここでは Normal で描く。
 #[cfg(feature = "drm")]
 #[allow(clippy::too_many_arguments, clippy::mutable_key_type)]
 pub(crate) fn render_drm_frame(
     state: &mut NexusState,
     renderer: &mut GlesRenderer,
     output: &Output,
-    dmabuf: &mut Dmabuf,
-    size: Size<i32, Physical>,
-    age: u8,
+    scene: &mut DrmScene,
     structural: bool,
-    pointer_moved: bool,
-    last_pointer: Point<f64, Logical>,
-    damage_history: &mut std::collections::VecDeque<Rectangle<i32, Physical>>,
     surface_commits: &mut SurfaceCommitMap,
-) -> Result<
-    (
-        smithay::backend::renderer::sync::SyncPoint,
-        Vec<Rectangle<i32, Physical>>,
-    ),
-    RenderError,
-> {
-    use smithay::backend::renderer::{Bind, Frame, Renderer};
+) -> Result<DrmFrameResult, RenderError> {
+    use smithay::backend::renderer::{Bind, Frame};
 
+    let size = scene.size;
     let scale = Scale::from(output.current_scale().fractional_scale());
-    let transform = output.current_transform();
     let full = Rectangle::from_size(size);
 
-    let mut target = renderer
-        .bind(dmabuf)
-        .map_err(|e| RenderError::Other(anyhow::anyhow!("drm bind: {e:?}")))?;
-
+    // セッションロック中はロック面のみ (カーソルなし)。
     if state.session_lock.locked {
         let elems: Vec<NexusRenderElement> = session_lock::render_surfaces(state, renderer, scale)
             .into_iter()
             .map(NexusRenderElement::Surface)
             .collect();
-        let (damage, _) = age_damage(vec![full], age, damage_history, full);
-        let mut frame = renderer
-            .render(&mut target, size, transform)
-            .map_err(|e| RenderError::Other(anyhow::anyhow!("drm render: {e:?}")))?;
-        frame
-            .clear([0.0, 0.0, 0.0, 1.0].into(), &damage)
-            .map_err(|e| RenderError::Other(anyhow::anyhow!("drm clear: {e:?}")))?;
-        for elem in elems.iter() {
-            elem.draw(&mut frame, &damage)
-                .map_err(|e| RenderError::Other(anyhow::anyhow!("drm locked draw: {e:?}")))?;
-        }
-        let sync = frame
-            .finish()
-            .map_err(|e| RenderError::Other(anyhow::anyhow!("drm finish: {e:?}")))?;
+        let damage = vec![full];
+        scene_render(
+            renderer,
+            scene,
+            &damage,
+            Transform::Normal,
+            |frame, damage| {
+                frame
+                    .clear([0.0, 0.0, 0.0, 1.0].into(), damage)
+                    .map_err(|e| RenderError::Other(anyhow::anyhow!("drm locked clear: {e:?}")))?;
+                for elem in elems.iter() {
+                    elem.draw(frame, damage).map_err(|e| {
+                        RenderError::Other(anyhow::anyhow!("drm locked draw: {e:?}"))
+                    })?;
+                }
+                Ok(())
+            },
+        )?;
         session_lock::send_frames(state, output, state.clock.now());
-        return Ok((sync, damage));
+        return Ok((damage, Vec::new()));
     }
 
     let prepared = prepare_scene(state, renderer, output, size);
 
-    // サーフェス内容の変化 (commit) を要素単位で集める。全描画フレームで
-    // commitマップを更新し、次フレームの damage_since が正しく出るようにする。
+    // サーフェス内容の変化 (commit) を要素単位で集める。
     let mut content_damage = collect_surface_damage(&state.scene.elements, scale, surface_commits);
     content_damage.extend(collect_surface_damage(
         &prepared.cursor_elements,
         scale,
         surface_commits,
     ));
+    // カーソルはHWカーソル面へ渡すため、シーンのdamageには含めない。
 
-    // 部分再描画の変化領域。局所化できない変化は全画面にする。
-    let mut current: Vec<Rectangle<i32, Physical>> =
+    // 変化が局所化できない場合は全画面。シーンテクスチャは内容を保持するため
+    // バッファageによるunionは不要。
+    let mut damage: Vec<Rectangle<i32, Physical>> =
         if structural || prepared.needs_capture || prepared.overlay_changed {
             vec![full]
         } else {
-            let mut d = content_damage;
-            if pointer_moved {
-                // 旧位置と新位置のカーソル周辺だけ。ホットスポット差を吸収する余裕を取る。
-                let s = output.current_scale().fractional_scale();
-                let box_size = ((256.0 * s).round() as i32).max(16);
-                let half = box_size / 2;
-                let at = |p: Point<f64, Logical>| {
-                    let p: Point<i32, Physical> = p.to_physical_precise_round(scale);
-                    Rectangle::new((p.x - half, p.y - half).into(), (box_size, box_size).into())
-                };
-                d.push(at(state.pointer_pos));
-                d.push(at(last_pointer));
-            }
-            // commit/ポインタ由来の変化が無いのに再描画する場合は安全側で全画面。
-            if d.is_empty() {
-                vec![full]
-            } else {
-                d
-            }
+            content_damage
         };
-    current.retain_mut(|r| match r.intersection(full) {
+    damage.retain_mut(|r| match r.intersection(full) {
         Some(i) => {
             *r = i;
             true
         }
         None => false,
     });
-    let (damage, _) = age_damage(current, age, damage_history, full);
 
-    let scene_elements = &state.scene.elements;
-    let mut frame = renderer
-        .render(&mut target, size, transform)
-        .map_err(|e| RenderError::Other(anyhow::anyhow!("drm render: {e:?}")))?;
-    draw_main_scene(
-        &mut frame,
-        &damage,
-        scale,
-        prepared.grid_draw.as_ref(),
-        scene_elements,
-        prepared.overlay.as_ref(),
-        &prepared.mark_draws,
-        &prepared.cursor_elements,
-    )?;
-    let sync = frame
-        .finish()
-        .map_err(|e| RenderError::Other(anyhow::anyhow!("drm finish: {e:?}")))?;
-    if prepared.needs_capture {
-        let _ = screencopy::capture_pending(state, renderer, &target);
+    if !damage.is_empty() {
+        let scene_elements = &state.scene.elements;
+        let grid = prepared.grid_draw.as_ref();
+        let overlay = prepared.overlay.as_ref();
+        let marks = &prepared.mark_draws;
+        let cursor_layer = &prepared.cursor_elements;
+        let cursor = &prepared.cursor;
+        scene_render(
+            renderer,
+            scene,
+            &damage,
+            Transform::Normal,
+            |frame, damage| {
+                draw_main_scene(
+                    frame,
+                    damage,
+                    scale,
+                    grid,
+                    scene_elements,
+                    overlay,
+                    marks,
+                    cursor_layer,
+                    cursor,
+                )
+            },
+        )?;
     }
-    drop(target);
+
+    if prepared.needs_capture {
+        let mut tex = scene.texture();
+        let target = renderer.bind(&mut tex);
+        if let Ok(target) = target {
+            let _ = screencopy::capture_pending(state, renderer, &target);
+        }
+    }
 
     let time = state.clock.now();
     for window in &prepared.frame_windows {
@@ -1082,7 +1180,7 @@ pub(crate) fn render_drm_frame(
     }
     state.stats.presentation_seq += 1;
 
-    Ok((sync, damage))
+    Ok((damage, prepared.cursor))
 }
 
 pub(crate) fn render(
@@ -1139,6 +1237,7 @@ pub(crate) fn render(
                         prepared.overlay.as_ref(),
                         &prepared.mark_draws,
                         &prepared.cursor_elements,
+                        &prepared.cursor,
                     )?;
                     let _ = frame.finish().map_err(|e| {
                         RenderError::Other(anyhow::anyhow!("offscreen finish: {e:?}"))
@@ -1180,6 +1279,7 @@ pub(crate) fn render(
                 prepared.overlay.as_ref(),
                 &prepared.mark_draws,
                 &prepared.cursor_elements,
+                &prepared.cursor,
             )?;
             // finish()の返すSyncPointは単一バックエンドでは不要なので破棄する
             // (swapが暗黙同期を提供する)

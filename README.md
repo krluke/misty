@@ -565,8 +565,14 @@ Super運用にする場合は `Exec` を
 現時点の制限:
 
 - 単一GPU。出力は2秒間隔の再走査で挿抜に追従する。
-- HWカーソルプレーンは使わず、カーソルはソフトウェア描画。
-- direct scanout / dmabuf feedback / explicit sync は未対応
+- 描画は `DrmCompositor` 経由。シーンをオフスクリーンテクスチャに焼いて
+  主面へ合成し、カーソルは **HWカーソルプレーン** へ載せる
+  (名前付きカーソルはメモリ裏付け要素、クライアントのshmカーソルも対応)。
+  カーソル面が使えない場合 (サイズ超過/HiDPI/非対応フォーマット) は
+  主面へのソフトウェア描画へ自動フォールバックする。
+- direct scanout は未対応。シーンを事前合成するため、全画面アプリも
+  クライアントdmabufを直接scanoutせず合成する。
+- explicit sync は未対応。linux-dmabuf feedback はDRMで対応
   (screencopy はDRM経路にも接続済みで `grim` が使える)。
 - CIではコンパイル/lintのみ検証し、実機描画は検証しない
   (VM/vkmsの自動化はロードマップ Phase 6)。
@@ -659,7 +665,7 @@ swapが暗黙同期を提供)。
 | アーキテクチャ思想 | ◎ | JS/HTTP駆動設定＋HTTPブリッジで挙動を1ファイルに記述。ホットリロード＋失敗時フォールバック |
 | プロトコル実装量 | ○ | 35+委譲。IME/layer-shell/pointer-constraints/ショートカット抑止/data-control/session-lock/tearing-control/screencopy/XWayland 対応 |
 | ウィンドウ管理 | ○ | 配置はJS委託＋排他ゾーン反映。フロート (移動/リサイズ)/最小化/常に前面/WS毎表示集合をネイティブ指定可 |
-| 描画性能 | △→○ | 無変化スキップ＋FPS観測＋シーン再利用＋refresh基準frame pacing。**DRMでDPMSと部分再描画 (ポインタ/commit) を実機検証済み**。occlusion短絡/HWカーソル/direct scanout/GPUテキストは未 |
+| 描画性能 | △→○ | 無変化スキップ＋FPS観測＋シーン再利用＋refresh基準frame pacing。**DRMでDPMSと部分再描画 (ポインタ/commit) を実機検証済み**。occlusion短絡/direct scanout/GPUテキストは未 (HWカーソルはDRMで対応) |
 | 入力 | ○ | 生入力フック・IME・拘束/抑止/ロック・touch・疑似ジェスチャAPI対応。**XKBレイアウト/リピートを実行時設定可 (`Nexus.configure({keyboard})`)、libinputデバイス設定 (タップ/自然スクロール/加速/左右入替) 対応**。実ジェスチャ未配線・tabletはスタブ |
 | 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。xwayland の潜在panicも修正済み |
 | セキュリティ | △ | ブリッジは unix socket＋トークン+Origin検査で堅牢。一方で `/api/eval`(debug既定有効)・`spawn`・CWD自動読込・session-lock の既定が危険側 |
@@ -749,12 +755,12 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | # | 項目 | 難度 | 状態 |
 |---|---|---|---|
 | 1 | explicit-sync (linux-dmabuf feedback) | 高 | 未着手 |
-| 2 | マルチ出力 / DRMバックエンド実機 | 高 (要crate) | 一部 (`--features drm` でマルチ出力+2秒ポーリングの挿抜追従。HWカーソル/scanout/udevイベント未対応) |
+| 2 | マルチ出力 / DRMバックエンド実機 | 高 (要crate) | 一部 (`--features drm` でマルチ出力+2秒ポーリングの挿抜追従。direct scanout/udevイベント未対応 (HWカーソルはDRMで対応)) |
 | 3 | `main.rs` 分割 / `NexusState` サブステート化 | 高 | 一部 (stats/windows/caches/protocols 等を抽出。ハンドラ/ループ/state本体は未分割) |
 | 4 | touch / pointer-gestures | 中 | 一部 (winit touch転送＋疑似ジェスチャAPI。実ジェスチャはDRM後) |
 | 5 | 入力バインド拡張 (任意JSアクション / 条件 / ジェスチャ) | 中 | 一部 (`when` 条件＋疑似ジェスチャAPI。実ジェスチャはDRM後) |
 | 6 | 出力ごとの状態へ分割 (マルチ出力/DRMの前提) | 高 | 一部 (フォーカス出力・出力別グリッド。DRM実機はブロック) |
-| 7 | frame pacing / GPUテキスト / 部分再描画 | 高 | 一部 (frame pacing＋DRM部分再描画＋DPMS。GPUテキスト・occlusion短絡・HWカーソル・direct scanoutは未着手) |
+| 7 | frame pacing / GPUテキスト / 部分再描画 | 高 | 一部 (frame pacing＋DRM部分再描画＋DPMS。GPUテキスト・occlusion短絡・direct scanoutは未着手 (HWカーソルはDRMで実装)) |
 | 8 | アクセシビリティ | 高 | 未着手 (フラクショナルスケールは完了) |
 | 9 | `close(id)` / spawnオプション / `hiddenBy` / `window-moved` | 低 | 一部 |
 
@@ -770,7 +776,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 |---|---|---|---|---|
 | **1. 単一出力DRM安定化** | 完了 | 実機の穴を潰す | pause/activateのbuffer再構成、XWayland/dmabuf/screencopy実機検証、seatd/logind差 | `scripts/drm-smoke.sh` と実機チェックリストが緑 |
 | **2. バックエンド抽象化＋ループ統合** | 未着手 | 重複解消・テスト土台 | winit/DRMの共通コアループ抽出、`Backend` trait、headlessバックエンド新設、lib/bin分割 | winit/DRM/headless が同一コアを共有、回帰なし |
-| **3. 描画性能** | 一部完了 (DPMS・部分再描画・アイドルスキップ) | 体感品質 | damage追跡→部分再描画、HWカーソル、direct scanout、explicit-sync/linux-dmabuf feedback、GPUテキスト | アイドル低負荷・スクロール滑らか |
+| **3. 描画性能** | 一部完了 (DPMS・部分再描画・アイドルスキップ) | 体感品質 | 部分再描画、HWカーソル(DRM)、direct scanout、explicit-sync、GPUテキスト | アイドル低負荷・スクロール滑らか |
 | **4. マルチ出力/ホットプラグ** | 一部 | daily driverの必須要件 | 複数connector/CRTCを同時駆動、2秒ポーリングで挿抜追従、`NEXUS_OUTPUT`、出力別 layout。残: udevイベント、`wlr-output-management-v1`、出力別overlay | 抜き差し・2画面が安定 |
 | **5. セッション/運用** | 一部完了 (Ly起動/ログアウト確認済み) | 実運用 | systemd unit & NixOS module、DRM lease、`wp-security-context`、suspend/lid/DPMS、CLI | display-manager から起動可 |
 | **6. 自動テスト/リリース** | 未着手 (winit e2e 201件はあり) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkmsが使えるか検証、ファズ、ドキュメント、flake app/package | CI/nightly でDRMスモークが緑 |
@@ -816,15 +822,16 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | GPUテキスト | 文字描画をGPUで | 端末/UIの文字が軽く大量表示でも滑らか | CPU負荷を削減 |
 
 > 進捗: 変化が無いフレームのスキップ、DRM の DPMS 消灯/入力復帰
-> (`NEXUS_DPMS_TIMEOUT`、実入力/疑似入力ベース)、ポインタ移動時のカーソル矩形と
-> クライアント内容 (commit) のサーフェス単位部分再描画 (バッファageに応じた
-> damage履歴union付き)、linux-dmabuf v4 feedback (DRM、レンダーノードと対応
-> フォーマットを広告。失敗時はv3へフォールバック) を実装。
+> (`NEXUS_DPMS_TIMEOUT`、実入力/疑似入力ベース)、クライアント内容 (commit) の
+> サーフェス単位部分再描画、linux-dmabuf v4 feedback (DRM、レンダーノードと
+> 対応フォーマットを広告。失敗時はv3へフォールバック) を実装。
 >
-> HWカーソル・direct scanout は未着手。smithay 0.7 の低レベル `DrmSurface` は
-> cursor/overlayプレーンの割当を公開しないため、実装には `DrmCompositor` への
-> 描画経路の移行が必要 (部分再描画・複数出力・セッションロックを含む大規模変更)。
-> 単一画面の実機でしか検証できないため、回帰リスクを避けて後段に回している。
+> DRM経路は `DrmCompositor` へ移行し、**HWカーソルプレーン** を実装
+> (名前付きカーソルはメモリ裏付け要素、クライアントshmカーソルも対応。
+> 実機i915でカーソル面割当を確認)。direct scanout は未対応: シーンを
+> オフスクリーンテクスチャへ事前合成する構成のため、クライアントdmabufの
+> 直接scanoutには要素単位の合成 (グリッド/オーバーレイ/Marksの要素化) が
+> 追加で必要。explicit-sync・GPUテキストも未着手。
 
 ### Phase 4: マルチ出力/ホットプラグ (必須要件)
 
