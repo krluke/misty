@@ -48,6 +48,7 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | `NEXUS_NO_FULLSCREEN` | `1` で起動時フルスクリーン要求を無効化 |
 | `NEXUS_NO_XWAYLAND` | `1` でXWayland起動を無効化 (既定は `Xwayland` がPATHにあれば有効) |
 | `NEXUS_SCALE` | 出力のフラクショナルスケール (既定 `1.0`、0.5〜4.0)。入力座標も自動変換 |
+| `NEXUS_OUTPUT` | DRM: 使用する出力 (カンマ区切りの名前/コネクタid/接続順index)。未設定で全出力 |
 | `NEXUS_REFRESH` | winit: 出力リフレッシュレートHz (既定 `60`)。DRM: 優先するモードのHz |
 | `NEXUS_BACKEND` | `winit` / `drm` / `headless` / `auto` (既定 `auto`)。`auto`は親ディスプレイ無し+`/dev/dri/card*`でDRM |
 | `NEXUS_HEADLESS_SIZE` | `headless`: 仮想出力サイズ `WxH` (既定 `1280x800`)。描画は行わない |
@@ -434,7 +435,7 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
   `NEXUS_BRIDGE_INSECURE=1` でトークン不要 (開発専用)。トークンを生成できない
   場合 (乱数源異常) はTCPを起動しない。
 
-## 実機DRMバックエンド (単一出力)
+## 実機DRMバックエンド (マルチ出力)
 
 `--features drm` で libseat + udev + GBM/GLES + libinput の実機バックエンドを
 ビルドできる。**TTYから起動すること** (Waylandセッション上で起動するとGPUの
@@ -457,7 +458,8 @@ NEXUS_BACKEND=drm NEXUS_DRM_DEVICE=/dev/dri/card1 NEXUS_REFRESH=120 \
 
 - libseat が使えること (seatd または systemd-logind)。seatd の例:
   `sudo systemctl enable --now seatd`。ユーザーは `video` グループに所属。
-- 最初の接続済みコネクタ1つだけを駆動する (ホットプラグ・複数出力は未対応)。
+- 接続済みコネクタをすべて駆動し、左から右へ並べる。2秒間隔で挿抜を再走査する
+  (udevイベントではなくポーリング)。`NEXUS_OUTPUT` で使用出力を絞れる。
 - XWayland を使う場合は TTY 側でも `Xwayland` が PATH にあること。
 
 ### VM / vkms で先に試す (推奨)
@@ -509,7 +511,7 @@ NEXUS_DRM_REQUIRE=1 ./scripts/drm-smoke.sh
   問題を、smithay の `backend_gbm_has_fd_for_plane` 有効化で解消 (tiled/CCSの
   マルチプレーンdmabuf exportに対応)。
 
-未検証: サスペンド/蓋、マルチ出力、明示的なexplicit-sync/dmabuf feedbackの
+未検証: サスペンド/蓋、2画面実機、明示的なexplicit-sync/dmabuf feedbackの
 ネゴシエーション (描画自体はGLクライアントで確認済み)。
 
 `card0` が simpledrm、`card1` が i915 の構成では
@@ -562,7 +564,7 @@ Super運用にする場合は `Exec` を
 
 現時点の制限:
 
-- 単一出力・単一GPU。出力の抜き差し (ホットプラグ) は未対応。
+- 単一GPU。出力は2秒間隔の再走査で挿抜に追従する。
 - HWカーソルプレーンは使わず、カーソルはソフトウェア描画。
 - direct scanout / dmabuf feedback / explicit sync は未対応
   (screencopy はDRM経路にも接続済みで `grim` が使える)。
@@ -717,8 +719,8 @@ CORSは `*` にしない、接続上限 (64/16)、変更系の監査ログ、乱
 
 ### C. 機能・プロトコルの欠落 (daily driverを阻む順)
 
-- **マルチ出力が根本未対応**: DRMは起動時に先頭connector+CRTCを1つだけ確保。
-  `DrmOutputManager`・udevホットプラグ・`wlr-output-management-v1`・`NEXUS_OUTPUT` が無い。
+- **マルチ出力は部分対応**: 接続済みconnectorをすべて確保し2秒間隔で挿抜に追従。
+  残: udevイベント、`wlr-output-management-v1`、出力別overlay。
 - **explicit-sync / linux-dmabuf feedback 無し**: GPUアプリのカクつき/tearing。
 - **XWaylandスケーリング無し** (HiDPIでX11アプリが小さい/ぼやける)、X11の
   interactive move/resizeも空実装。
@@ -747,7 +749,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | # | 項目 | 難度 | 状態 |
 |---|---|---|---|
 | 1 | explicit-sync (linux-dmabuf feedback) | 高 | 未着手 |
-| 2 | マルチ出力 / DRMバックエンド実機 | 高 (要crate) | 一部 (`--features drm` で単一出力。複数出力/ホットプラグ/HWカーソル/scanout未対応) |
+| 2 | マルチ出力 / DRMバックエンド実機 | 高 (要crate) | 一部 (`--features drm` でマルチ出力+2秒ポーリングの挿抜追従。HWカーソル/scanout/udevイベント未対応) |
 | 3 | `main.rs` 分割 / `NexusState` サブステート化 | 高 | 一部 (stats/windows/caches/protocols 等を抽出。ハンドラ/ループ/state本体は未分割) |
 | 4 | touch / pointer-gestures | 中 | 一部 (winit touch転送＋疑似ジェスチャAPI。実ジェスチャはDRM後) |
 | 5 | 入力バインド拡張 (任意JSアクション / 条件 / ジェスチャ) | 中 | 一部 (`when` 条件＋疑似ジェスチャAPI。実ジェスチャはDRM後) |
@@ -760,7 +762,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 
 方針: winit を開発/CI、DRM を実機の主軸にする。JS/HTTP駆動アーキテクチャは
 不変。各フェーズで `./scripts/check.sh` を緑に保つ。対象は AMD/Intel (Mesa) を
-第一とし、まず単一出力を固め、マルチ出力は後段に回す。
+第一とし、単一出力を固めたうえでマルチ出力を追加した。
 
 ### フェーズ
 
@@ -769,7 +771,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | **1. 単一出力DRM安定化** | 完了 | 実機の穴を潰す | pause/activateのbuffer再構成、XWayland/dmabuf/screencopy実機検証、seatd/logind差 | `scripts/drm-smoke.sh` と実機チェックリストが緑 |
 | **2. バックエンド抽象化＋ループ統合** | 未着手 | 重複解消・テスト土台 | winit/DRMの共通コアループ抽出、`Backend` trait、headlessバックエンド新設、lib/bin分割 | winit/DRM/headless が同一コアを共有、回帰なし |
 | **3. 描画性能** | 一部完了 (DPMS・部分再描画・アイドルスキップ) | 体感品質 | damage追跡→部分再描画、HWカーソル、direct scanout、explicit-sync/linux-dmabuf feedback、GPUテキスト | アイドル低負荷・スクロール滑らか |
-| **4. マルチ出力/ホットプラグ** | 未着手 | daily driverの必須要件 | `DrmOutputManager`/`DrmOutput` へ移行、udev追加/削除、出力別 layout/overlay/scene、`wlr-output-management-v1`、`NEXUS_OUTPUT` | 抜き差し・2画面が安定 |
+| **4. マルチ出力/ホットプラグ** | 一部 | daily driverの必須要件 | 複数connector/CRTCを同時駆動、2秒ポーリングで挿抜追従、`NEXUS_OUTPUT`、出力別 layout。残: udevイベント、`wlr-output-management-v1`、出力別overlay | 抜き差し・2画面が安定 |
 | **5. セッション/運用** | 一部完了 (Ly起動/ログアウト確認済み) | 実運用 | systemd unit & NixOS module、DRM lease、`wp-security-context`、suspend/lid/DPMS、CLI | display-manager から起動可 |
 | **6. 自動テスト/リリース** | 未着手 (winit e2e 201件はあり) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkmsが使えるか検証、ファズ、ドキュメント、flake app/package | CI/nightly でDRMスモークが緑 |
 
@@ -822,11 +824,16 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 
 | 項目 | 何を実装するか | どう変わるか | 安定性への効果 |
 |---|---|---|---|
-| `DrmOutputManager`移行 | 複数出力を扱う構造へ (現状は最初の1出力決め打ち) | 2画面が使える | 出力まわりの作り直しを一度で済ませる |
-| udev追加/削除 | 挿抜イベントで出力を増減 | HDMI/USB-Cモニタを挿すだけで認識 | 抜き差しでクラッシュしない |
+| 複数出力構造 | `Vec<DrmOutput>` でconnector/CRTC/サーフェスを保持 | 2画面が使える | 出力まわりの作り直しを一度で済ませる |
+| 挿抜追従 | 2秒間隔の再走査で出力を増減 (udevイベントは未使用) | HDMI/USB-Cモニタを挿すだけで認識 | 抜き差しでクラッシュしない |
 | 出力別 layout/overlay | 画面ごとに配置・UIを分ける | ノート+外部モニタが自然に使える | 出力ごとの破綻を防ぐ |
 | `wlr-output-management-v1` | `wlr-randr` 等から解像度/配置/回転を変更 | GUIツールで画面設定 | 設定変更で壊れない |
 | `NEXUS_OUTPUT` | 環境変数で使用出力を指定 | テスト/特殊構成が楽 | 誤爆を防ぐ |
+
+> 進捗: DRMを `Vec<DrmOutput>` 構造へ移行し、接続済みconnectorをすべて左から右へ
+> 並べて同時描画する。2秒間隔の再走査で切断出力のunmapと新規出力の追加を行う
+> (udevイベントではなくポーリング)。`NEXUS_OUTPUT` で名前/コネクタid/接続順index
+> により出力を絞れる。`wlr-output-management-v1` と出力別overlayは未着手。
 
 ### Phase 5: 運用・セッション (実運用)
 

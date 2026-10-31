@@ -10,13 +10,7 @@ use super::*;
 
 use anyhow::Result;
 
-use std::{
-    cell::{Cell, RefCell},
-    collections::VecDeque,
-    path::PathBuf,
-    rc::Rc,
-    time::Instant,
-};
+use std::{cell::RefCell, collections::VecDeque, path::PathBuf, rc::Rc, time::Instant};
 
 use smithay::{
     backend::{
@@ -41,25 +35,152 @@ type PendingInput = VecDeque<smithay::backend::input::InputEvent<LibinputInputBa
 /// GBMバッファ付きDRMサーフェスの具体型 (structのフィールドに置くため)。
 type DrmBufferedSurface = GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, ()>;
 
-/// DRMバックエンドの状態。毎周処理は `crate::backend::run_loop` が担い、
-/// ここでは入力の取り込み (libinput/session) と1フレーム描画だけを提供する。
-struct DrmBackend {
-    drm_device: DrmDevice,
+/// 1つの出力 (connector + CRTC + サーフェス + wl_output)。
+struct DrmOutput {
+    connector: connector::Handle,
+    crtc: crtc::Handle,
     surface: DrmBufferedSurface,
-    renderer: GlesRenderer,
     output: Output,
     size: Size<i32, Physical>,
-    output_scale: f64,
     refresh_hz: i32,
-    libinput: Libinput,
-    vblank: Rc<Cell<bool>>,
-    session_rx: smithay::reexports::calloop::channel::Channel<SessionEvent>,
-    pending_input: Rc<RefCell<PendingInput>>,
     damage_history: VecDeque<Rectangle<i32, Physical>>,
     surface_commits: render::SurfaceCommitMap,
+    global: smithay::reexports::wayland_server::backend::GlobalId,
+}
+
+/// DRMバックエンドの状態。毎周処理は `crate::backend::run_loop` が担い、
+/// ここでは入力の取り込み (libinput/session)・出力の増減・1フレーム描画を提供する。
+struct DrmBackend {
+    drm_device: DrmDevice,
+    gbm: GbmDevice<DrmDeviceFd>,
+    renderer: GlesRenderer,
+    display_handle: DisplayHandle,
+    outputs: Vec<DrmOutput>,
+    output_scale: f64,
+    refresh_hz: i32,
+    color_formats: [Fourcc; 2],
+    renderer_formats: Vec<smithay::backend::allocator::Format>,
+    selected: Option<Vec<String>>,
+    desired_refresh: Option<i32>,
+    libinput: Libinput,
+    vblank: Rc<RefCell<Vec<crtc::Handle>>>,
+    session_rx: smithay::reexports::calloop::channel::Channel<SessionEvent>,
+    pending_input: Rc<RefCell<PendingInput>>,
     dpms_timeout: Duration,
     dpms_off: bool,
     last_input: Instant,
+    next_scan: Instant,
+}
+
+impl DrmBackend {
+    /// 接続済みコネクタを走査し、切断された出力を外し、新規接続を追加する。
+    /// udevを待たず2秒間隔で呼ぶことで、挿抜に追従する。
+    fn scan_outputs(&mut self, state: &mut NexusState) {
+        let connected = match connected_connectors(&self.drm_device) {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::debug!("DRM: connector scan failed: {e}");
+                return;
+            }
+        };
+        let connected_set: std::collections::HashSet<_> =
+            connected.iter().map(|(c, _)| *c).collect();
+
+        // 切断された出力を外す。
+        let mut removed = Vec::new();
+        for (i, o) in self.outputs.iter().enumerate() {
+            if !connected_set.contains(&o.connector) {
+                removed.push(i);
+            }
+        }
+        for i in removed.into_iter().rev() {
+            let o = self.outputs.remove(i);
+            state.space.unmap_output(&o.output);
+            self.display_handle.remove_global::<NexusState>(o.global);
+            tracing::info!("DRM: output {} disconnected", o.output.name());
+            state.layout_dirty = true;
+            state.redraw_dirty = true;
+        }
+
+        let resources = match self.drm_device.resource_handles() {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::debug!("DRM: resource_handles: {e}");
+                return;
+            }
+        };
+        let mut used: std::collections::HashSet<_> = self.outputs.iter().map(|o| o.crtc).collect();
+        let mut next_x: i32 = self
+            .outputs
+            .iter()
+            .map(|o| {
+                let (w, _) = crate::outputs::logical_size(&o.output);
+                state
+                    .space
+                    .output_geometry(&o.output)
+                    .map(|g| g.loc.x + w)
+                    .unwrap_or(0)
+            })
+            .max()
+            .unwrap_or(0);
+
+        for (idx, (conn, info)) in connected.iter().enumerate() {
+            if self.outputs.iter().any(|o| o.connector == *conn) {
+                continue;
+            }
+            let name = connector_name(*conn, info);
+            if !output_selected(&self.selected, &name, *conn, idx) {
+                continue;
+            }
+            let mode = self
+                .desired_refresh
+                .and_then(|hz| {
+                    info.modes()
+                        .iter()
+                        .find(|m| m.vrefresh() as i32 == hz)
+                        .copied()
+                })
+                .or_else(|| info.modes().first().copied());
+            let Some(mode) = mode else {
+                continue;
+            };
+            let Some(crtc) = pick_crtc(&self.drm_device, &resources, info, &used) else {
+                tracing::warn!("DRM: no free CRTC for {name}");
+                continue;
+            };
+            used.insert(crtc);
+            let mm = info.size().unwrap_or((0, 0));
+            match create_output(
+                &mut self.drm_device,
+                &self.gbm,
+                &self.display_handle,
+                &self.color_formats,
+                &self.renderer_formats,
+                *conn,
+                crtc,
+                mode,
+                mm,
+                name,
+                self.output_scale,
+                next_x,
+            ) {
+                Ok(out) => {
+                    let (lw, _) = crate::outputs::logical_size(&out.output);
+                    state.space.map_output(&out.output, (next_x, 0));
+                    next_x += lw;
+                    self.outputs.push(out);
+                    state.layout_dirty = true;
+                    state.redraw_dirty = true;
+                }
+                Err(e) => tracing::warn!("DRM: failed to create output: {e:?}"),
+            }
+        }
+
+        if !self.outputs.is_empty() {
+            self.refresh_hz = self.outputs[0].refresh_hz;
+            state.refresh_hz = self.refresh_hz;
+        }
+    }
 }
 
 impl crate::backend::Backend for DrmBackend {
@@ -97,6 +218,7 @@ impl crate::backend::Backend for DrmBackend {
             }
         }
 
+        let absolute_size = self.outputs.first().map(|o| o.size);
         while let Some(event) = self.pending_input.borrow_mut().pop_front() {
             had_input = true;
             match event {
@@ -111,27 +233,25 @@ impl crate::backend::Backend for DrmBackend {
                     state.input_devices.retain(|d| d != &device);
                 }
                 event => {
-                    input::process_input_event(
-                        state,
-                        js,
-                        event,
-                        self.output_scale,
-                        Some(self.size),
-                    );
+                    input::process_input_event(state, js, event, self.output_scale, absolute_size);
                 }
             }
         }
 
-        if self.drm_device.is_active() && self.vblank.replace(false) {
-            if let Err(e) = self.surface.frame_submitted() {
-                tracing::warn!("DRM: frame_submitted: {e:?}");
+        // vblankはCRTC単位で届く。該当出力のフレーム送信を確定する。
+        let crtcs = std::mem::take(&mut *self.vblank.borrow_mut());
+        for crtc in crtcs {
+            if let Some(o) = self.outputs.iter_mut().find(|o| o.crtc == crtc) {
+                if let Err(e) = o.surface.frame_submitted() {
+                    tracing::warn!("DRM: frame_submitted: {e:?}");
+                }
             }
         }
 
         had_input
     }
 
-    fn update(&mut self, _state: &mut NexusState, had_input: bool, _needs_redraw: bool) -> bool {
+    fn update(&mut self, state: &mut NexusState, had_input: bool, _needs_redraw: bool) -> bool {
         // 入力があればDPMSから復帰する (次のpage flipでsurfaceが再有効化される)。
         // 内部再描画 (設定時計の更新等) だけでは復帰しない。
         if had_input {
@@ -147,14 +267,25 @@ impl crate::backend::Backend for DrmBackend {
             && self.last_input.elapsed() >= self.dpms_timeout
             && self.drm_device.is_active()
         {
-            match self.surface.surface().clear() {
-                Ok(()) => {
-                    self.dpms_off = true;
-                    tracing::info!("DRM: display off (idle {:?})", self.last_input.elapsed());
+            let mut cleared = false;
+            for o in &mut self.outputs {
+                match o.surface.surface().clear() {
+                    Ok(()) => cleared = true,
+                    Err(e) => tracing::warn!("DRM: dpms off failed ({}): {e:?}", o.output.name()),
                 }
-                Err(e) => tracing::warn!("DRM: dpms off failed: {e:?}"),
+            }
+            if cleared {
+                self.dpms_off = true;
+                tracing::info!("DRM: display off (idle {:?})", self.last_input.elapsed());
             }
         }
+
+        // 出力の挿抜を2秒間隔で確認する (udevを待たない)。
+        if self.drm_device.is_active() && self.next_scan <= Instant::now() {
+            self.next_scan = Instant::now() + Duration::from_secs(2);
+            self.scan_outputs(state);
+        }
+
         self.drm_device.is_active() && !self.dpms_off
     }
 
@@ -174,41 +305,64 @@ impl crate::backend::Backend for DrmBackend {
         pointer_moved: bool,
         last_pointer: Point<f64, Logical>,
     ) -> Result<crate::backend::RenderOutcome, RenderError> {
-        let (mut dmabuf, age) = match self.surface.next_buffer() {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::debug!("DRM: next_buffer unavailable: {e:?}");
-                return Ok(crate::backend::RenderOutcome::skipped());
+        let mut outcome = crate::backend::RenderOutcome::skipped();
+        let mut first_err: Option<RenderError> = None;
+
+        for o in &mut self.outputs {
+            let (mut dmabuf, age) = match o.surface.next_buffer() {
+                Ok(v) => v,
+                Err(e) => {
+                    tracing::debug!("DRM: next_buffer unavailable ({}): {e:?}", o.output.name());
+                    continue;
+                }
+            };
+            match render::render_drm_frame(
+                state,
+                &mut self.renderer,
+                &o.output,
+                &mut dmabuf,
+                o.size,
+                age,
+                structural,
+                pointer_moved,
+                last_pointer,
+                &mut o.damage_history,
+                &mut o.surface_commits,
+            ) {
+                Ok((sync, damage)) => {
+                    let rects = damage.len() as u32;
+                    let area: u64 = damage
+                        .iter()
+                        .map(|r| r.size.w.max(0) as u64 * r.size.h.max(0) as u64)
+                        .sum();
+                    let full = damage.len() == 1 && damage[0] == Rectangle::from_size(o.size);
+                    match o.surface.queue_buffer(Some(sync), Some(damage), ()) {
+                        Ok(()) => {
+                            outcome.queued = true;
+                            outcome.full |= full;
+                            outcome.rects = outcome.rects.saturating_add(rects);
+                            outcome.area = outcome.area.saturating_add(area);
+                        }
+                        Err(e) => {
+                            first_err.get_or_insert_with(|| {
+                                RenderError::Other(anyhow::anyhow!(
+                                    "DRM queue_buffer ({}): {e:?}",
+                                    o.output.name()
+                                ))
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    first_err.get_or_insert(e);
+                }
             }
-        };
-        let (sync, damage) = render::render_drm_frame(
-            state,
-            &mut self.renderer,
-            &self.output,
-            &mut dmabuf,
-            self.size,
-            age,
-            structural,
-            pointer_moved,
-            last_pointer,
-            &mut self.damage_history,
-            &mut self.surface_commits,
-        )?;
-        let dmg_rects = damage.len() as u32;
-        let dmg_area: u64 = damage
-            .iter()
-            .map(|r| r.size.w.max(0) as u64 * r.size.h.max(0) as u64)
-            .sum();
-        let dmg_full = damage.len() == 1 && damage[0] == Rectangle::from_size(self.size);
-        self.surface
-            .queue_buffer(Some(sync), Some(damage), ())
-            .map_err(|e| RenderError::Other(anyhow::anyhow!("DRM queue_buffer: {e:?}")))?;
-        Ok(crate::backend::RenderOutcome {
-            queued: true,
-            full: dmg_full,
-            rects: dmg_rects,
-            area: dmg_area,
-        })
+        }
+
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(outcome),
+        }
     }
 }
 
@@ -276,52 +430,153 @@ pub(crate) fn apply_device_config(
     }
 }
 
-fn pick_output(
-    drm: &DrmDevice,
-    desired_refresh: Option<i32>,
-) -> Result<(
-    connector::Handle,
-    crtc::Handle,
-    smithay::reexports::drm::control::Mode,
-    (u32, u32),
-)> {
+/// 接続済みコネクタを列挙する。
+fn connected_connectors(drm: &DrmDevice) -> Result<Vec<(connector::Handle, connector::Info)>> {
     let resources = drm
         .resource_handles()
         .map_err(|e| anyhow::anyhow!("drm resource_handles: {e}"))?;
+    let mut out = Vec::new();
     for &conn in resources.connectors() {
-        let info = match drm.get_connector(conn, false) {
-            Ok(info) => info,
-            Err(e) => {
-                tracing::debug!("DRM: get_connector {conn:?} failed: {e}");
-                continue;
-            }
-        };
-        if info.state() != connector::State::Connected {
-            continue;
-        }
-        let mode = desired_refresh
-            .and_then(|hz| {
-                info.modes()
-                    .iter()
-                    .find(|m| m.vrefresh() as i32 == hz)
-                    .copied()
-            })
-            .or_else(|| info.modes().first().copied());
-        let Some(mode) = mode else {
-            continue;
-        };
-        let crtc = info
-            .current_encoder()
-            .and_then(|enc| drm.get_encoder(enc).ok())
-            .and_then(|enc| enc.crtc())
-            .or_else(|| resources.crtcs().first().copied());
-        if let Some(crtc) = crtc {
-            return Ok((conn, crtc, mode, info.size().unwrap_or((0, 0))));
+        match drm.get_connector(conn, false) {
+            Ok(info) if info.state() == connector::State::Connected => out.push((conn, info)),
+            Ok(_) => {}
+            Err(e) => tracing::debug!("DRM: get_connector {conn:?} failed: {e}"),
         }
     }
-    Err(anyhow::anyhow!(
-        "no connected DRM connector with an available CRTC"
-    ))
+    Ok(out)
+}
+
+/// wl_output名。interface+idで機種内で安定させる (例: nexus-drm-HDMIA-0)。
+fn connector_name(_conn: connector::Handle, info: &connector::Info) -> String {
+    format!("nexus-drm-{:?}-{}", info.interface(), info.interface_id())
+}
+
+/// `NEXUS_OUTPUT` (カンマ区切り: 出力名 / コネクタid / 接続順index) を解析する。
+/// 未設定・空・`all` は全出力。
+fn parse_output_filter() -> Option<Vec<String>> {
+    let v = std::env::var("NEXUS_OUTPUT").ok()?;
+    let v = v.trim();
+    if v.is_empty() || v.eq_ignore_ascii_case("all") {
+        return None;
+    }
+    Some(
+        v.split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+    )
+}
+
+fn output_selected(
+    filter: &Option<Vec<String>>,
+    name: &str,
+    conn: connector::Handle,
+    idx: usize,
+) -> bool {
+    match filter {
+        None => true,
+        Some(tokens) => {
+            let id = u32::from(conn).to_string();
+            tokens
+                .iter()
+                .any(|t| t == name || t == &id || t == &idx.to_string())
+        }
+    }
+}
+
+/// 使用可能なCRTCを1つ選ぶ。connectorの現在CRTCを優先し、次に未使用のCRTC。
+fn pick_crtc(
+    drm: &DrmDevice,
+    resources: &smithay::reexports::drm::control::ResourceHandles,
+    info: &connector::Info,
+    used: &std::collections::HashSet<crtc::Handle>,
+) -> Option<crtc::Handle> {
+    let preferred = info
+        .current_encoder()
+        .and_then(|enc| drm.get_encoder(enc).ok())
+        .and_then(|enc| enc.crtc())
+        .filter(|c| !used.contains(c));
+    preferred.or_else(|| {
+        resources
+            .crtcs()
+            .iter()
+            .copied()
+            .find(|c| !used.contains(c))
+    })
+}
+
+/// connector/CRTC/モードから出力を作り、wl_outputグローバルを広告する。
+#[allow(clippy::too_many_arguments)]
+fn create_output(
+    drm: &mut DrmDevice,
+    gbm: &GbmDevice<DrmDeviceFd>,
+    display_handle: &DisplayHandle,
+    color_formats: &[Fourcc],
+    renderer_formats: &[smithay::backend::allocator::Format],
+    conn: connector::Handle,
+    crtc: crtc::Handle,
+    mode: smithay::reexports::drm::control::Mode,
+    mm: (u32, u32),
+    name: String,
+    output_scale: f64,
+    x: i32,
+) -> Result<DrmOutput> {
+    let drm_surface = drm
+        .create_surface(crtc, mode, &[conn])
+        .map_err(|e| anyhow::anyhow!("drm surface {name}: {e:?}"))?;
+    let allocator = GbmAllocator::new(
+        gbm.clone(),
+        GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+    );
+    let surface = GbmBufferedSurface::new(
+        drm_surface,
+        allocator,
+        color_formats,
+        renderer_formats.iter().copied(),
+    )
+    .map_err(|e| anyhow::anyhow!("gbm surface {name}: {e:?}"))?;
+
+    let (w, h) = mode.size();
+    let size = Size::<i32, Physical>::from((w as i32, h as i32));
+    let refresh_hz = (mode.vrefresh() as i32).clamp(24, 360);
+    let wl_mode = Mode {
+        size,
+        refresh: refresh_hz * 1000,
+    };
+    let output = Output::new(
+        name.clone(),
+        PhysicalProperties {
+            size: (mm.0 as i32, mm.1 as i32).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Nexus".into(),
+            model: "DRM".into(),
+        },
+    );
+    let global = output.create_global::<NexusState>(display_handle);
+    output.change_current_state(
+        Some(wl_mode),
+        Some(Transform::Normal),
+        Some(OutputScale::Fractional(output_scale)),
+        Some((x, 0).into()),
+    );
+    output.set_preferred(wl_mode);
+    tracing::info!(
+        "DRM: output {name} conn {conn:?} crtc {crtc:?} {}x{}@{} at x={x}",
+        w,
+        h,
+        refresh_hz
+    );
+    Ok(DrmOutput {
+        connector: conn,
+        crtc,
+        surface,
+        output,
+        size,
+        refresh_hz,
+        damage_history: VecDeque::new(),
+        surface_commits: std::collections::HashMap::new(),
+        global,
+    })
 }
 
 pub(crate) fn run() -> Result<()> {
@@ -346,7 +601,7 @@ pub(crate) fn run() -> Result<()> {
         .map_err(|e| anyhow::anyhow!("session open {:?}: {e:?}", path))?;
     let drm_fd = DrmDeviceFd::new(DeviceFd::from(fd));
 
-    let (mut drm_device, drm_notifier) =
+    let (drm_device, drm_notifier) =
         DrmDevice::new(drm_fd.clone(), true).map_err(|e| anyhow::anyhow!("drm device: {e:?}"))?;
     let gbm = GbmDevice::new(drm_fd.clone()).map_err(|e| anyhow::anyhow!("gbm device: {e:?}"))?;
 
@@ -354,24 +609,6 @@ pub(crate) fn run() -> Result<()> {
         .ok()
         .and_then(|v| v.parse::<i32>().ok())
         .map(|hz| hz.clamp(24, 360));
-    let (connector, crtc, drm_mode, connector_mm) = pick_output(&drm_device, desired_refresh)?;
-    if let Some(hz) = desired_refresh {
-        if drm_mode.vrefresh() as i32 != hz {
-            tracing::warn!(
-                "DRM: {}Hz mode not available; using {}Hz",
-                hz,
-                drm_mode.vrefresh()
-            );
-        }
-    }
-    tracing::info!(
-        "DRM: connector {:?} crtc {:?} mode {}x{}@{}",
-        connector,
-        crtc,
-        drm_mode.size().0,
-        drm_mode.size().1,
-        drm_mode.vrefresh()
-    );
 
     let egl_display = unsafe { EGLDisplay::new(gbm.clone()) }
         .map_err(|e| anyhow::anyhow!("egl display: {e:?}"))?;
@@ -380,18 +617,8 @@ pub(crate) fn run() -> Result<()> {
     let mut renderer =
         unsafe { GlesRenderer::new(egl_context) }.map_err(|e| anyhow::anyhow!("gles: {e:?}"))?;
 
-    let drm_surface = drm_device
-        .create_surface(crtc, drm_mode, &[connector])
-        .map_err(|e| anyhow::anyhow!("drm surface: {e:?}"))?;
-    let allocator = GbmAllocator::new(
-        gbm.clone(),
-        GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
-    );
     let color_formats = [Fourcc::Xrgb8888, Fourcc::Argb8888];
     let renderer_formats: Vec<_> = renderer.dmabuf_formats().iter().copied().collect();
-    let surface: DrmBufferedSurface =
-        GbmBufferedSurface::new(drm_surface, allocator, &color_formats, renderer_formats)
-            .map_err(|e| anyhow::anyhow!("gbm surface: {e:?}"))?;
 
     let mut event_loop: EventLoop<NexusState> =
         EventLoop::try_new().map_err(|e| anyhow::anyhow!("eventloop: {e:?}"))?;
@@ -405,41 +632,15 @@ pub(crate) fn run() -> Result<()> {
         .map_err(|e| anyhow::anyhow!("socket: {e:?}"))?;
     let socket_name = socket.socket_name().to_os_string();
 
-    let (w, h) = drm_mode.size();
-    let size = Size::<i32, Physical>::from((w as i32, h as i32));
     let output_scale = std::env::var("NEXUS_SCALE")
         .ok()
         .and_then(|v| v.parse::<f64>().ok())
         .map(|s| s.clamp(0.5, 4.0))
         .unwrap_or(1.0);
-    let refresh_hz = (drm_mode.vrefresh() as i32).clamp(24, 360);
-    let mode = Mode {
-        size,
-        refresh: refresh_hz * 1000,
-    };
-    let output = Output::new(
-        "nexus-drm-0".to_string(),
-        PhysicalProperties {
-            size: (connector_mm.0 as i32, connector_mm.1 as i32).into(),
-            subpixel: Subpixel::Unknown,
-            make: "Nexus".into(),
-            model: "DRM".into(),
-        },
-    );
-    let _global = output.create_global::<NexusState>(&display_handle);
-    output.change_current_state(
-        Some(mode),
-        Some(Transform::Normal),
-        Some(OutputScale::Fractional(output_scale)),
-        Some((0, 0).into()),
-    );
-    output.set_preferred(mode);
 
     let mut state = NexusState::new(display_handle.clone(), event_loop.handle());
     state.drm_session = Some(session.clone());
     state.socket_name = socket_name.clone();
-    state.refresh_hz = refresh_hz;
-    state.space.map_output(&output, (0, 0));
 
     match renderer.bind_wl_display(&display_handle) {
         Ok(_) => tracing::info!("DRM: EGL bound to Wayland display (dmabuf enabled)"),
@@ -452,56 +653,6 @@ pub(crate) fn run() -> Result<()> {
         .create_global::<NexusState>(&display_handle, dmabuf_formats.iter().copied());
     state.dmabuf_formats = dmabuf_formats;
     state.protocols.dmabuf_global = Some(dmabuf_global);
-
-    event_loop
-        .handle()
-        .insert_source(socket, |stream, _, s| {
-            if let Err(e) = s.display_handle.insert_client(
-                stream,
-                Arc::new(ClientState {
-                    compositor_state: CompositorClientState::default(),
-                    security_context: None,
-                }),
-            ) {
-                tracing::error!("insert_client failed: {e}");
-            }
-        })
-        .map_err(|e| anyhow::anyhow!("insert_source: {e:?}"))?;
-
-    tracing::info!("==============================================");
-    tracing::info!(" Nexus Compositor (DRM backend) 起動");
-    tracing::info!(" WAYLAND_DISPLAY={:?}", socket_name);
-    tracing::info!(
-        " 出力: {}x{} @ {}Hz scale {}",
-        w,
-        h,
-        refresh_hz,
-        output_scale
-    );
-    tracing::info!("==============================================");
-
-    let mut js = js::NexusJs::new();
-    if !js.is_enabled() {
-        tracing::warn!("running without JS runtime");
-    }
-    bridge::start();
-    xwayland::init(&mut state);
-    js::set_xwayland_status(state.xwayland_status_json());
-
-    if let Some(session) = session::load() {
-        state.wm.set_workspace(session.active_workspace);
-        state.session_rules = session.rules();
-        let launches = session.launches();
-        tracing::info!(
-            "session: restoring workspace {} with {} launch(es)",
-            session.active_workspace,
-            launches.len()
-        );
-        for argv in launches {
-            spawn_argv(&mut state, &argv);
-        }
-        state.layout_dirty = true;
-    }
 
     let mut libinput = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
     libinput
@@ -554,12 +705,13 @@ pub(crate) fn run() -> Result<()> {
         );
     }
 
-    let vblank = Rc::new(Cell::new(false));
+    // vblankはCRTC単位で届く。post_dispatchで該当出力のframe_submittedに使う。
+    let vblank: Rc<RefCell<Vec<crtc::Handle>>> = Rc::new(RefCell::new(Vec::new()));
     let vblank_flag = vblank.clone();
     event_loop
         .handle()
         .insert_source(drm_notifier, move |event, _, _state| match event {
-            DrmEvent::VBlank(_) => vblank_flag.set(true),
+            DrmEvent::VBlank(crtc) => vblank_flag.borrow_mut().push(crtc),
             DrmEvent::Error(e) => tracing::warn!("DRM: event error: {e:?}"),
         })
         .map_err(|e| anyhow::anyhow!("insert_source: {e:?}"))?;
@@ -572,30 +724,96 @@ pub(crate) fn run() -> Result<()> {
         })
         .map_err(|e| anyhow::anyhow!("insert_source: {e:?}"))?;
 
+    event_loop
+        .handle()
+        .insert_source(socket, |stream, _, s| {
+            if let Err(e) = s.display_handle.insert_client(
+                stream,
+                Arc::new(ClientState {
+                    compositor_state: CompositorClientState::default(),
+                    security_context: None,
+                }),
+            ) {
+                tracing::error!("insert_client failed: {e}");
+            }
+        })
+        .map_err(|e| anyhow::anyhow!("insert_source: {e:?}"))?;
+
     // アイドル時にDPMSで画面を消す。NEXUS_DPMS_TIMEOUT秒 (0で無効)。既定5分。
     let dpms_timeout = std::env::var("NEXUS_DPMS_TIMEOUT")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .map(Duration::from_secs)
         .unwrap_or(Duration::from_secs(300));
+    let selected = parse_output_filter();
     let mut backend = DrmBackend {
         drm_device,
-        surface,
+        gbm,
         renderer,
-        output,
-        size,
+        display_handle: display_handle.clone(),
+        outputs: Vec::new(),
         output_scale,
-        refresh_hz,
+        refresh_hz: desired_refresh.unwrap_or(60),
+        color_formats,
+        renderer_formats,
+        selected,
+        desired_refresh,
         libinput,
         vblank,
         session_rx,
         pending_input,
-        damage_history: VecDeque::new(),
-        surface_commits: std::collections::HashMap::new(),
         dpms_timeout,
         dpms_off: false,
         last_input: Instant::now(),
+        next_scan: Instant::now(),
     };
+    backend.scan_outputs(&mut state);
+    if backend.outputs.is_empty() {
+        anyhow::bail!("no connected DRM connector with an available CRTC");
+    }
+    state.refresh_hz = backend.refresh_hz;
+    let (w, h) = backend
+        .outputs
+        .first()
+        .map(|o| (o.size.w, o.size.h))
+        .unwrap_or((0, 0));
+
+    tracing::info!("==============================================");
+    tracing::info!(" Nexus Compositor (DRM backend) 起動");
+    tracing::info!(" WAYLAND_DISPLAY={:?}", socket_name);
+    tracing::info!(
+        " 出力: {} 個 (先頭 {}x{} @ {}Hz scale {})",
+        backend.outputs.len(),
+        w,
+        h,
+        backend.refresh_hz,
+        output_scale
+    );
+    tracing::info!("==============================================");
+
+    let mut js = js::NexusJs::new();
+    if !js.is_enabled() {
+        tracing::warn!("running without JS runtime");
+    }
+    bridge::start();
+    xwayland::init(&mut state);
+    js::set_xwayland_status(state.xwayland_status_json());
+
+    if let Some(session) = session::load() {
+        state.wm.set_workspace(session.active_workspace);
+        state.session_rules = session.rules();
+        let launches = session.launches();
+        tracing::info!(
+            "session: restoring workspace {} with {} launch(es)",
+            session.active_workspace,
+            launches.len()
+        );
+        for argv in launches {
+            spawn_argv(&mut state, &argv);
+        }
+        state.layout_dirty = true;
+    }
+
     crate::backend::run_loop(
         &mut backend,
         &mut event_loop,
