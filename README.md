@@ -57,7 +57,7 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | `NEXUS_XKB_LAYOUT` / `_VARIANT` / `_OPTIONS` / `_MODEL` / `_RULES` | 起動時のXKB設定。未設定は `XKB_DEFAULT_*` に委ねる |
 | `NEXUS_KEY_REPEAT_DELAY` / `_RATE` | キーリピートの開始ms (既定200) と周波数Hz (既定25) |
 | `NEXUS_ALLOW_EVAL` | `1` で `/api/eval` を許可 (既定は無効。任意JS実行のため本番では有効化しない) |
-| `NEXUS_TRUST_CWD` | `1` で作業ディレクトリ相対の設定 (`./nexus.js` 等) を読込 (既定は無効。XDG→内蔵へ) |
+| `NEXUS_TRUST_CWD` | `1` で作業ディレクトリ相対の設定 (`./nexus.js` 等) を無条件に読込 (既定は自分所有かつgroup/other書込不可なら読込、他は無視) |
 | `NEXUS_JS_TEST` | `1` でJS→foot起動の非同期往復テスト |
 | `NEXUS_SESSION_RESTORE` | `1` でセッション復元を有効化 (起動argv/フラグを自動保存、次回起動時に再実行) |
 | `NEXUS_SESSION_FILE` | セッションJSONの保存先 (既定 `$XDG_STATE_HOME/nexus/session.json`) |
@@ -726,7 +726,7 @@ CORSは `*` にしない、接続上限 (64/16)、変更系の監査ログ、乱
 |---|---|---|
 | 高 (設計上) | `POST /api/spawn` | 認証済みなら任意プログラム実行。トークン漏洩＝セッション掌握 |
 | ~~高~~ 低 | `POST /api/eval` | **既定無効**。`NEXUS_ALLOW_EVAL=1` のときのみ任意JS実行 (起動時に警告ログ) |
-| ~~中~~ 低 | CWDの設定読込 | **既定無効**。`NEXUS_TRUST_CWD=1` のときのみ `./nexus.js` 等を読込 |
+| ~~中~~ 低 | CWDの設定読込 | 自分所有かつgroup/other書込不可のときのみ読込。他は無視し警告。`NEXUS_TRUST_CWD=1` で強制可 |
 | 中 | data-control述語が `\|_| true` | クリップボードが全クライアントに開放 |
 | 低-中 | session-lock | 任意クライアントがロック可能 (DoS / フィッシング)。タイムアウト無し |
 | 低 | 資源枯渇 | screencopy pendingは64件上限にした。クライアント数上限は無し |

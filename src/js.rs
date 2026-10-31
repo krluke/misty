@@ -1215,17 +1215,24 @@ pub fn config_path() -> Option<PathBuf> {
         });
         return None;
     }
-    // CWD相対の設定は、信頼できるディレクトリでの実行を明示した場合のみ読む
-    // (`NEXUS_TRUST_CWD=1`)。信頼できないCWDでの任意コード実行を防ぐ。
+    // CWD相対の設定は、他ユーザーが置いたファイルによる任意コード実行を避けるため
+    // 信頼できる場合のみ読む。`NEXUS_TRUST_CWD=1` を明示するか、ファイルが自分所有で
+    // group/other書き込み不可なら読む。
     let trust_cwd = std::env::var("NEXUS_TRUST_CWD")
         .map(|v| v == "1")
         .unwrap_or(false);
-    if trust_cwd {
-        let cwd = PathBuf::from("./nexus.js");
-        if cwd.is_file() {
-            tracing::info!("loading CWD-relative config (NEXUS_TRUST_CWD=1): {cwd:?}");
-            return Some(cwd);
+    let cwd_config = |p: &std::path::Path| -> Option<PathBuf> {
+        if !p.is_file() {
+            return None;
         }
+        if trust_cwd || cwd_config_trusted(p) {
+            return Some(p.to_path_buf());
+        }
+        warn_once_untrusted_cwd(p);
+        None
+    };
+    if let Some(p) = cwd_config(std::path::Path::new("./nexus.js")) {
+        return Some(p);
     }
     if let Some(home) = std::env::var_os("HOME") {
         let p = PathBuf::from(home).join(".config/nexus/compositor.js");
@@ -1233,15 +1240,32 @@ pub fn config_path() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    // リポジトリ直下での開発時は `NEXUS_TRUST_CWD=1` で
-    // `./samples/configs/atlas.js` を読む。無ければ内蔵デフォルト (同じAtlas)。
-    if trust_cwd {
-        let atlas = PathBuf::from("./samples/configs/atlas.js");
-        if atlas.is_file() {
-            return Some(atlas);
-        }
+    // リポジトリ直下での実行は既定環境 (Atlas = 端末タイル) を読み込む。
+    // 無ければ内蔵デフォルト (同じAtlas) にフォールバックする。
+    if let Some(p) = cwd_config(std::path::Path::new("./samples/configs/atlas.js")) {
+        return Some(p);
     }
     None
+}
+
+/// CWD相対の設定ファイルが信頼できるか。自分所有かつ group/other 書き込み不可。
+fn cwd_config_trusted(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    let euid = unsafe { libc::geteuid() } as u32;
+    meta.uid() == euid && (meta.mode() & 0o022) == 0
+}
+
+/// 信頼できないCWD設定を無視したことを一度だけ警告する。
+fn warn_once_untrusted_cwd(path: &std::path::Path) {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        tracing::warn!(
+            "ignoring untrusted CWD-relative config {path:?} (set NEXUS_TRUST_CWD=1 to allow)"
+        );
+    });
 }
 
 /// 設定ファイルの変更検出用シグネチャ (path, 内容ハッシュ)。
