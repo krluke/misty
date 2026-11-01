@@ -3065,6 +3065,7 @@ enum CliAction {
     Set { key: &'static str, value: String },
     Help,
     Version,
+    NewTemplate(String),
 }
 
 const USAGE: &str = "\
@@ -3075,6 +3076,7 @@ Nexus Compositor
 Options:
   -b, --backend <winit|drm|headless|auto>  バックエンド (既定: 自動判定)
   -t, --template <name>                    テンプレート名 (NEXUS_TEMPLATE、既定 atlas)
+      --new-template <name>                 templates/<name>/ を雛形から生成して終了
   -c, --config <path>                      JS設定ファイル (NEXUS_CONFIG)
   -s, --socket <name>                      Waylandソケット名 (NEXUS_SOCKET)
       --output <spec>                      使用出力 (NEXUS_OUTPUT)
@@ -3111,6 +3113,10 @@ fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> Result<Vec<CliActi
                     key: "NEXUS_TEMPLATE",
                     value: v,
                 })
+            }
+            "--new-template" => {
+                let v = take(&arg, &mut it)?;
+                out.push(CliAction::NewTemplate(v))
             }
             "-c" | "--config" => {
                 let v = take(&arg, &mut it)?;
@@ -3184,6 +3190,17 @@ fn apply_cli_args() {
                 // 安全: シングルスレッド起動前 (edition 2021)。
                 std::env::set_var(key, value);
             }
+            CliAction::NewTemplate(name) => match js::scaffold_template(&name) {
+                Ok(path) => {
+                    println!("created template: {}", path.display());
+                    println!("  run: nexus-compositor --template {name}");
+                    std::process::exit(0);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(2);
+                }
+            },
         }
     }
 }

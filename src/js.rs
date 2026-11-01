@@ -1049,8 +1049,9 @@ pub fn ime_json() -> String {
 /// 利用可能なテンプレート一覧と現在のテンプレート。
 pub fn templates_json() -> String {
     let list = list_templates();
+    let items = list_templates_detailed();
     let active = active_template().map(|t| t.name);
-    serde_json::json!({ "templates": list, "active": active }).to_string()
+    serde_json::json!({ "templates": list, "active": active, "items": items }).to_string()
 }
 
 /// 直近のlayer-shell面一覧を更新する。
@@ -1324,6 +1325,136 @@ pub fn list_templates() -> Vec<String> {
     }
     names.sort();
     names
+}
+
+/// テンプレート名の表示名 (例: "my-theme" -> "My Theme")。
+pub fn display_name(name: &str) -> String {
+    let mut out = String::new();
+    for (i, part) in name.split(['-', '_']).filter(|s| !s.is_empty()).enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        let mut chars = part.chars();
+        if let Some(c) = chars.next() {
+            out.extend(c.to_uppercase());
+            out.push_str(chars.as_str());
+        }
+    }
+    if out.is_empty() {
+        name.to_string()
+    } else {
+        out
+    }
+}
+
+/// テンプレートのメタ情報。`template.json` があればその内容で上書きする。
+fn template_meta(dir: &std::path::Path, name: &str) -> serde_json::Value {
+    let mut v = serde_json::json!({
+        "name": name,
+        "displayName": display_name(name),
+        "dir": dir.display().to_string(),
+    });
+    if let Ok(s) = std::fs::read_to_string(dir.join("template.json")) {
+        if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&s) {
+            for (k, val) in map {
+                v[k] = val;
+            }
+            v["name"] = serde_json::json!(name);
+        }
+    }
+    v
+}
+
+/// 利用可能なテンプレートの詳細一覧 (探索ルート順、名前でdedupe)。
+pub fn list_templates_detailed() -> Vec<serde_json::Value> {
+    let mut out: Vec<serde_json::Value> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for root in template_search_roots() {
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                continue;
+            };
+            if name.starts_with('_') || name.starts_with('.') {
+                continue;
+            }
+            if !entry.path().join("config.js").is_file() || seen.iter().any(|n| n == name) {
+                continue;
+            }
+            seen.push(name.to_string());
+            out.push(template_meta(&entry.path(), name));
+        }
+    }
+    out.sort_by(|a, b| {
+        a["name"]
+            .as_str()
+            .unwrap_or("")
+            .cmp(b["name"].as_str().unwrap_or(""))
+    });
+    out
+}
+
+/// `templates/_template` を雛形として `<root>/<name>/` を生成する。
+pub fn scaffold_template(name: &str) -> Result<PathBuf, String> {
+    if !valid_template_name(name) {
+        return Err(format!("invalid template name: {name:?}"));
+    }
+    let scaffold = template_search_roots()
+        .into_iter()
+        .map(|r| r.join("_template"))
+        .find(|p| p.join("config.js").is_file())
+        .ok_or_else(|| "template scaffold not found (templates/_template)".to_string())?;
+    let root = std::env::var("NEXUS_TEMPLATE_DIR")
+        .ok()
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .or_else(|| {
+            let p = PathBuf::from("./templates");
+            p.is_dir().then_some(p)
+        })
+        .ok_or_else(|| {
+            "no templates directory to write to (create ./templates or set NEXUS_TEMPLATE_DIR)"
+                .to_string()
+        })?;
+    let dest = root.join(name);
+    if dest.exists() {
+        return Err(format!("already exists: {}", dest.display()));
+    }
+    copy_template_dir(&scaffold, &dest, name).map_err(|e| e.to_string())?;
+    Ok(dest)
+}
+
+/// 雛形ディレクトリを再帰コピーし、`{{name}}` / `{{displayName}}` を展開する。
+fn copy_template_dir(
+    src: &std::path::Path,
+    dst: &std::path::Path,
+    name: &str,
+) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ft = entry.file_type()?;
+        let to = dst.join(entry.file_name());
+        if ft.is_dir() {
+            copy_template_dir(&entry.path(), &to, name)?;
+        } else {
+            match std::fs::read_to_string(entry.path()) {
+                Ok(text) => {
+                    let filled = text
+                        .replace("{{name}}", name)
+                        .replace("{{displayName}}", &display_name(name));
+                    std::fs::write(&to, filled)?;
+                }
+                Err(_) => {
+                    std::fs::copy(entry.path(), &to)?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 設定ファイルの解決順:
@@ -1856,6 +1987,14 @@ mod tests {
         assert!(!valid_template_name(".."));
         assert!(!valid_template_name("a/b"));
         assert!(!valid_template_name("a\\b"));
+    }
+
+    #[test]
+    fn template_display_names() {
+        use super::display_name;
+        assert_eq!(display_name("atlas"), "Atlas");
+        assert_eq!(display_name("my-theme"), "My Theme");
+        assert_eq!(display_name("a_b-c"), "A B C");
     }
 
     #[test]

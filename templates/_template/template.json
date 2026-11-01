@@ -1,0 +1,7 @@
+{
+  "name": "{{name}}",
+  "displayName": "{{displayName}}",
+  "description": "Nexus Compositor テンプレート (雛形)。",
+  "author": "",
+  "version": "0.1.0"
+}

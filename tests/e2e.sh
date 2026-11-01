@@ -198,7 +198,7 @@ if echo "$e" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 i
 code=$(post -o /dev/null -w '%{http_code}' -d '{"code":"throw new Error(\"boom\")"}' "$BASE/api/eval" 2>/dev/null)
 if [ "$code" = "400" ]; then pass "api/eval exception (400)"; else fail "api/eval exception (got $code)"; fi
 tpl=$(curl -sf --max-time 2 "$BASE/api/templates" 2>/dev/null)
-if echo "$tpl" | python3 -c 'import json,sys; d=json.load(sys.stdin); t=d.get("templates",[]); sys.exit(0 if "atlas" in t and "standard" in t else 1)' 2>/dev/null; then pass "api/templates lists atlas+standard"; else fail "api/templates ($tpl)"; fi
+if echo "$tpl" | python3 -c 'import json,sys; d=json.load(sys.stdin); t=d.get("templates",[]); items=d.get("items",[]); dn={i.get("name"):i.get("displayName") for i in items}; sys.exit(0 if "atlas" in t and "standard" in t and dn.get("atlas")=="Atlas" and dn.get("standard")=="Standard" else 1)' 2>/dev/null; then pass "api/templates lists atlas+standard (+displayName)"; else fail "api/templates ($tpl)"; fi
 # Nexus.onFrame: 毎フレーム配送され、解除できる
 post -d '{"code":"globalThis.__f=0; globalThis.__off=Nexus.onFrame(()=>{globalThis.__f++}); 1"}' "$BASE/api/eval" >/dev/null 2>&1
 sleep 0.5
