@@ -103,6 +103,8 @@ pub(crate) fn run_loop<B: Backend>(
     let mut render_suspended_until = Instant::now();
     let mut last_render_error_log = Instant::now() - Duration::from_secs(2);
 
+    crate::load_template_ui(state);
+
     while state.running.load(Ordering::SeqCst) && !signals::interrupted() {
         backend.pre_dispatch(state, js);
         if !state.running.load(Ordering::SeqCst) {

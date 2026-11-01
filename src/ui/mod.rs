@@ -3,6 +3,7 @@
 //! 現行のバックエンドは Blitz (`blitz.rs`)。
 //! 将来 `webview-wpe` / `webview-webkitgtk` を同じ trait で追加する。
 
+pub mod assets;
 pub mod blitz;
 
 /// エンジンが1フレーム分に描画した結果。RGBA8 (premultiplied)。

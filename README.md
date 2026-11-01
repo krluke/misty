@@ -9,7 +9,7 @@ JS単一言語で配置・アニメ・装飾・UIを即時リロードし、失�
 ## ドキュメント
 
 - [テンプレート](docs/templates.md) — 作品単位の作り方・選び方・探索順
-- [HTML/CSS の使い方](docs/html-css.md) — 内蔵オーバーレイ(サブセット) と 外部ブラウザ(フルHTML/CSS)
+- [HTML/CSS の使い方](docs/html-css.md) — 内蔵(Blitz: 本物CSS) と 外部ブラウザ(フルHTML/CSS/JS)
 - [Atlas (既定テンプレート)](templates/atlas/README.md) — メニュー/ワークスペース/タイルの操作
 - [Standard (最小テンプレート)](templates/standard/README.md)
 - [JS API リファレンス](docs/js-api.md)
@@ -231,17 +231,19 @@ NEXUS_CONFIG=examples/grid.js cargo run  # 単発のサンプルを試す
 Nexus.tween(0, 1, 300, { easing: "cubicOut", onUpdate: v => Nexus.setOverlay(card(v)) });
 ```
 
-### 内蔵HTMLレンダラの拡張
+### 内蔵UIエンジン (Blitz)
 
-`Nexus.setOverlay(html)` のサブセットに以下を追加:
+内蔵オーバーレイは **Blitz** (`src/ui/blitz.rs`) に置き換えました
+(html5ever→Stylo(CSS)→Taffy(layout)→Parley(text)→vello_cpu(CPU描画))。
 
-- `opacity` (0..1)、`font-family`。
-- `transform: translate()/scale()/rotate()` (原点=要素中心)。
-- `transition: 200ms` … オーバーレイ差し替え時に**全体をクロスフェード**。
-- `<img src="/ui/x.png">` … テンプレートの `ui/` / `_shared/` のPNGを読み込み
-  (`data-fit="contain|cover|fill"`、サイズ未指定は実寸)。
-- 修正: 子要素を持たない要素 (例: `<div style="width:16px;height:16px;background:red">`)
-  のサイズが 0 になっていたのを修正 (golden更新済み)。
+- `Nexus.setOverlay(html)` と テンプレートの `templates/<name>/ui/index.html` を
+  **本物のHTML/CSS** で描画 (`<style>`/class/CSS変数/`@media`/grid/絶対配置/
+  グラデ/影/`@keyframes` 等)。
+- 資産は `/ui/` とテンプレートの `ui/` 配下のみ (`<img>`/`<link>`。外部URLは拒否)。
+- `<script>` は実行しない。挙動は `config.js` (deno) の `Nexus.*` で。
+  DOM/要素イベントはロードマップ (M3)、動画/WebGL は外部ブラウザ or 将来のWPE。
+- 旧 `src/webui.rs` (独自サブセット) は削除。失敗時はオーバーレイをスキップし
+  Compositorは継続 (Blitzはbetaのためpanic隔離あり)。
 
 ### 部品集 `Nexus.ui`
 
@@ -265,7 +267,7 @@ nexus-compositor --new-template my-theme   # templates/my-theme/ を生成
 
 ## 表現力の拡張計画 (Web UI / Canvas / アニメーション)
 
-> 状態: **計画のみ (未実装)**。段階的に実装し、各段階で既存設定の後方互換を保つ。
+> 状態: **一部実装済み**。内蔵はBlitzへ移行済み (本物CSS/画像/transform/transition/アニメ)。以下は残りの計画。
 
 ### 目的
 
@@ -291,8 +293,8 @@ nexus-compositor --new-template my-theme   # templates/my-theme/ を生成
    - HTML深さ・画像サイズ・Canvasサイズ・1フレームの描画命令数に上限。
    - 解析/描画失敗時はそのレイヤだけスキップし、コンポジタは落とさない。
 5. **段階的進化**
-   - CPUサブセット (tiny-skia) → GPU (vello/wgpu) → フルWebエンジンは任意。
-   - フルWebエンジンはコアに埋め込まず、feature か外部クライアントを推奨。
+   - CPU (Blitz/vello_cpu) → GPU (anyrender_vello) → フルWeb (WPE/WebKitGTK, 任意feature)。
+   - フルWebエンジンは既定にせず、feature か外部クライアントを推奨。
 
 ### 現状のベースライン (2026-10)
 
@@ -332,7 +334,7 @@ render.rs: background → decoration → window → layer → overlay → IME/cu
 
 | モジュール | 役割 |
 |---|---|
-| `src/webui.rs` | CSS拡張、`<img>`、複数シーン対応 |
+| `src/ui/blitz.rs` | Blitz(本物CSS) UIエンジン、`/ui/`資産ローダ |
 | `src/canvas.rs` (新規) | Canvas 2Dサブセット、パス/グラデ/テキスト/画像 |
 | `src/image_cache.rs` (新規) | PNG/JPEG/WebP/SVGのデコードとLRU |
 | `src/ui_scene.rs` (新規) | overlay/layer/window のシーン管理とz順・入力 |

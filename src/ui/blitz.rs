@@ -9,6 +9,7 @@ use blitz_dom::{BaseDocument, DocumentConfig};
 use blitz_html::HtmlDocument;
 use blitz_traits::shell::{ColorScheme, Viewport};
 
+use super::assets::LocalNet;
 use super::{UiEngine, UiFrame};
 
 pub struct BlitzEngine {
@@ -16,6 +17,8 @@ pub struct BlitzEngine {
     width: u32,
     height: u32,
     scale: f64,
+    /// 相対URLの解決に使う base URI (テンプレートの index.html など)。
+    base_url: Option<String>,
 }
 
 impl Default for BlitzEngine {
@@ -25,6 +28,7 @@ impl Default for BlitzEngine {
             width: 0,
             height: 0,
             scale: 1.0,
+            base_url: None,
         }
     }
 }
@@ -32,6 +36,11 @@ impl Default for BlitzEngine {
 impl BlitzEngine {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 相対資産を解決する base URI を設定する (テンプレート読み込み時に使う)。
+    pub fn set_base_url(&mut self, base: Option<String>) {
+        self.base_url = base;
     }
 
     /// HTML を描画して premultiplied RGBA8 の Pixmap を返す (失敗時 None)。
@@ -83,8 +92,17 @@ impl UiEngine for BlitzEngine {
     fn set_html(&mut self, html: &str, width: u32, height: u32, scale: f64) -> anyhow::Result<()> {
         let (width, height) = (width.max(1), height.max(1));
         // Blitzはbetaのため、パース/解決のpanicを隔離する。
+        let mut roots = crate::js::ui_search_roots();
+        if let Some(t) = crate::js::active_template() {
+            roots.push(t.dir);
+        }
+        let config = DocumentConfig {
+            base_url: self.base_url.clone(),
+            net_provider: Some(LocalNet::new(roots)),
+            ..DocumentConfig::default()
+        };
         let doc = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut doc = HtmlDocument::from_html(html, DocumentConfig::default());
+            let mut doc = HtmlDocument::from_html(html, config);
             {
                 let inner: &mut BaseDocument = &mut doc;
                 inner.set_viewport(Viewport::new(

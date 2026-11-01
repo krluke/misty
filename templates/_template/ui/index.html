@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <style>
+    /* Blitz(Stylo) による本物のCSS。class・変数・@keyframes などが使える。 */
+    :root { --bg: #0b1020; --panel: #151b2e; --text: #e8ecf8; --dim: #9aa3c0; --accent: #4a5fb0; }
+    html, body { margin: 0; height: 100%; }
+    .wrap { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; }
+    .card {
+      display: flex; flex-direction: column; align-items: center; gap: 12px;
+      padding: 36px 48px; background: var(--panel); border-radius: 24px;
+      color: var(--text); box-shadow: 0 0 0 1px #2a3358 inset;
+    }
+    .title { font-size: 40px; font-weight: bold; color: var(--text); }
+    .sub { font-size: 16px; color: var(--dim); }
+    .dot { width: 64px; height: 64px; border-radius: 999px; background: var(--accent);
+           animation: pulse 1.6s ease-in-out infinite; }
+    @keyframes pulse { 0%,100% { opacity: 1.0; } 50% { opacity: 0.35; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <div class="dot"></div>
+      <div class="title">{{displayName}}</div>
+      <div class="sub">Nexus Compositor template (ui/index.html)</div>
+    </div>
+  </div>
+</body>
+</html>

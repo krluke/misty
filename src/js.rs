@@ -1499,7 +1499,7 @@ pub fn config_path() -> Option<PathBuf> {
     let template = template.trim().to_string();
     match resolve_template(&template) {
         Some(cfg) => {
-            tracing::info!("template: {template}");
+            tracing::debug!("template: {template}");
             return Some(cfg);
         }
         None => {

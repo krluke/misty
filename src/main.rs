@@ -3572,6 +3572,28 @@ impl CoreLoop {
     }
 }
 
+/// テンプレートが `ui/index.html` を提供していれば初期オーバーレイとして読み込む。
+/// (config.js の `Nexus.setOverlay` は後段の pump で上書きできる)
+pub(crate) fn load_template_ui(state: &mut NexusState) {
+    if state.overlay.custom.is_some() {
+        return;
+    }
+    let Some(t) = js::active_template() else {
+        return;
+    };
+    let index = t.dir.join("ui").join("index.html");
+    if let Ok(html) = std::fs::read_to_string(&index) {
+        if !html.is_empty() {
+            state
+                .ui_engine
+                .set_base_url(Some(format!("file://{}", index.display())));
+            state.overlay.custom = Some(html);
+            state.overlay.dirty = true;
+            tracing::info!("template ui loaded: {}", index.display());
+        }
+    }
+}
+
 /// JS→Rustの要求 (spawn/config/keybinds等) を1回分適用する。
 /// 戻り値は設定が適用されたか (appliedSeqを進める判定に使う)。
 fn pump_js(state: &mut NexusState, js: &mut js::NexusJs) -> bool {

@@ -19,9 +19,14 @@ templates/
 examples/           # 機能単位のサンプル (テンプレートではない)
 ```
 
-- `config.js` がエントリ。実行時は V8 上でトップレベルから評価されます。
-- `ui/` は `GET /ui/<path>` で配信されます (`_shared/` がフォールバック)。
+- `config.js` がエントリ。V8 上で評価され、**挙動** (配置・キー・`Nexus.*`) を担当。
+- `ui/index.html` があれば **UI本体 (見た目)** として読み込まれ、Blitz
+  (本物のCSS) で描画されます。`ui/` 配下の画像/CSSは `/ui/...` で解決。
+- `template.json` … 名前・説明などのメタ (`GET /api/templates` の `items`)。
 - `README.md` は人間向けの説明 (任意)。
+
+分担の目安: **見た目は `ui/index.html` + CSS**、**挙動は `config.js`**。
+`Nexus.setOverlay(html)` を `config.js` から呼べばUIを上書き/差し替えできます。
 
 ## 選ぶ
 
@@ -66,21 +71,22 @@ nexus-compositor --new-template my-theme
 
 - `template.json` … `{ "name", "displayName", "description", "author", "version" }`。
   `GET /api/templates` の `items` に載り、NixOS module の表示名にも使えます。
-- `ui/` … ブラウザUI用の静的資産 (`/ui/...` で配信)。画像は `<img src="/ui/x.png">`
-  でオーバーレイにも読み込めます。
+- `ui/index.html` … UI本体 (Blitzで描画される本物のHTML/CSS)。`ui/` 配下の
+  画像/CSSは `<img src="/ui/x.png">` / `<link href="/ui/x.css">` で参照できます。
 
 ## HTML/CSS をどこまで使えるか
 
-内蔵オーバーレイは **サブセット + インラインstyle** です。フルHTML/CSS/動画が必要なら
-**外部ブラウザ経路** (`/ui/` + ブリッジAPI) を使ってください。
-対比と具体例は [`docs/html-css.md`](html-css.md) を参照。
+内蔵オーバーレイは **Blitz (Stylo) による本物のHTML/CSS** で描画します
+(`<style>`/class/CSS変数/`@media`/grid/絶対配置/グラデ/影/`@keyframes` 等)。
+`<script>`実行・動画・WebGL は未対応で、それらが要る場合は **外部ブラウザ経路**
+(`/ui/` + ブリッジAPI) を使います。対比と具体例は [`docs/html-css.md`](html-css.md)。
 
 ## 表現のヒント
 
 - アニメーション: `Nexus.onFrame(cb)` (毎フレーム) と `Nexus.tween(from,to,ms,{...})`
   (時間ベース補間)。CSS の `transition` はオーバーレイ差し替え時のクロスフェード。
-- 見た目: 内蔵HTMLサブセットは `opacity` / `font-family` /
-  `transform: translate()/scale()/rotate()` に対応。
+- 見た目: 内蔵は **本物のCSS** (Blitz/Stylo)。`ui/index.html` に `<style>` や
+  class で自由にデザインできます。
 - 部品: `Nexus.ui` (col/row/text/button/panel/bar/menu/spacer/progress, theme)。
   ブラウザプレビューは [`templates/_shared/ui/demo.html`](../templates/_shared/ui/demo.html)。
 
@@ -90,13 +96,13 @@ nexus-compositor --new-template my-theme
 2. `Nexus.*` API で配置 (`__nexus_on_layout`)・見た目 (`Nexus.configure`)・
    キーバインド (`Nexus.setKeybinds`)・HTML オーバーレイ (`Nexus.setOverlay`) を記述。
    API は [`docs/js-api.md`](../docs/js-api.md) を参照。
-3. ブラウザUIを使うなら `ui/` に置き、`/ui/...` で参照する。
-   共有資産は `templates/_shared/` を参照 (`/ui/taskbar/taskbar.html` 等)。
+3. 見た目は `ui/index.html` (+ `ui/*.css`/画像) に置く。共有資産は
+   `templates/_shared/` を参照 (`/ui/taskbar/taskbar.html` 等)。
 
 ### 注意
 
-- 内蔵HTMLレンダラ (`src/webui.rs`) は **HTML/CSS のサブセット**で、画像や
-  ネットワーク読み込みは行いません。オーバーレイはインラインHTML/Canvasで表現します。
+- 内蔵レンダラは **Blitz** (`src/ui/blitz.rs`)。本物のCSSが使えます。
+  ただし `<script>` は実行せず、資産は `/ui/` 配下のみ (外部URLは拒否)。
 - `/ui/` の資産はブラウザUI (`templates/_shared/taskbar` 等) 用です。
 - 設定が例外で失敗しても Compositor はフォールバックし、動作を継続します。
 

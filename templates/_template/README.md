@@ -15,9 +15,11 @@ NixOS (`programs.nexus.templates`) に `"{{name}}"` を追加すると、ログ�
 
 ## 編集
 
-- `config.js` … テンプレート本体 (配置・見た目・キーバインド・オーバーレイ)
-- `template.json` … 名前・説明などのメタ情報 (`/api/templates` が返す)
-- `ui/` … ブラウザUI用の静的資産を置くと `/ui/...` で配信されます (任意)
+- `ui/index.html` … **UI本体 (見た目)**。Blitz が本物のHTML/CSSで描画します。
+  同じ `ui/` に `*.css` や画像を置き、`<img src="/ui/x.png">` 等で参照できます。
+- `config.js` … **挙動** (配置・キーバインド・`Nexus.*`)。
+- `template.json` … 名前・説明などのメタ情報 (`/api/templates` が返す)。
 
-API は [`docs/js-api.md`](../../docs/js-api.md)、書き方は
+API は [`docs/js-api.md`](../../docs/js-api.md)、HTML/CSS の使い方は
+[`docs/html-css.md`](../../docs/html-css.md)、書き方は
 [`docs/templates.md`](../../docs/templates.md) を参照してください。
