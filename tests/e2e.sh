@@ -207,6 +207,9 @@ if echo "$fr" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 
 # ease/tween API (同期で確認できる範囲)
 ea=$(post -d '{"code":"[typeof Nexus.tween, Nexus.ease(\"linear\")(0.25), Nexus.ease(\"cubicOut\")(1)]"}' "$BASE/api/eval" 2>/dev/null)
 if echo "$ea" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result"); sys.exit(0 if d.get("ok") and r and r[0]=="function" and abs(r[1]-0.25)<1e-6 and abs(r[2]-1)<1e-6 else 1)' 2>/dev/null; then pass "Nexus.ease/tween API"; else fail "Nexus.ease/tween API ($ea)"; fi
+# Nexus.ui: 共通UI部品
+ui=$(post -d '{"code":"[typeof Nexus.ui.button, Nexus.ui.style({fontSize:12,borderRadius:4})]"}' "$BASE/api/eval" 2>/dev/null)
+if echo "$ui" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result"); sys.exit(0 if d.get("ok") and r and r[0]=="function" and r[1]=="font-size:12px;border-radius:4px" else 1)' 2>/dev/null; then pass "Nexus.ui components"; else fail "Nexus.ui components ($ui)"; fi
 errs=$(curl -sf --max-time 2 "$BASE/api/errors" 2>/dev/null)
 if echo "$errs" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("count",0) >= 1 and "boom" in str(d.get("errors")) else 1)' 2>/dev/null; then pass "api/errors captured"; else fail "api/errors captured ($errs)"; fi
 post -d '{}' "$BASE/api/errors/clear" >/dev/null 2>&1

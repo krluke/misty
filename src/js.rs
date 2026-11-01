@@ -1617,7 +1617,13 @@ impl NexusJs {
             tokio_rt: Some(tokio_rt),
         };
 
-        let boot = include_str!("boot.js").to_string();
+        // boot.js に共通UI部品 (テンプレート配布物と同じ ui.js) を同梱する。
+        // 単一実装を browser preview と共有するため include_str で連結する。
+        let boot = format!(
+            "{}\n{}",
+            include_str!("boot.js"),
+            include_str!("../templates/_shared/ui/ui.js")
+        );
         let js = match this.exec("nexus:boot", boot) {
             Ok(()) => {
                 tracing::info!("JS runtime booted (deno_core, async enabled)");

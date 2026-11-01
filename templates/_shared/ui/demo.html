@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nexus.ui components (preview)</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #0b1020; }
+    #stage { width: 720px; height: 480px; padding: 16px; box-sizing: border-box; }
+    /* ブラウザでは見やすさのためボタンのブラウザ既定を消す */
+    button { border: none; }
+  </style>
+</head>
+<body>
+  <!-- ui.js が生成するHTML (内蔵レンダラ向け) をそのままプレビューする -->
+  <div id="stage"></div>
+
+  <script src="../mock-nexus.js"></script>
+  <script src="ui.js"></script>
+  <script src="demo.js"></script>
+</body>
+</html>
