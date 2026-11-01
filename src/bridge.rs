@@ -19,7 +19,7 @@
 //! - `GET /api/ime` → IME (text-input-v3 / input-method-v2) の状態
 //! - `GET /api/layers` → wlr-layer-shell 面の一覧 (namespace/レイヤー/矩形)
 //! - `GET /events` → Server-Sent Events (window-opened/closed等)
-//! - `GET /ui/<path>` → `./samples/` 以下の静的配信 (同一オリジン用)
+//! - `GET /ui/<path>` → アクティブなテンプレートの `ui/` と `_shared/` の静的配信
 //!
 //! ## セキュリティ (P0)
 //! - **unix socket** (`$XDG_RUNTIME_DIR/nexus-bridge.sock`, 0600) を既定で開く。
@@ -690,11 +690,25 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// `/ui/<path>` を配信するベース候補を優先順で返す。
+/// アクティブテンプレートの `ui/`、各探索ルートの `_shared/`、旧 `./samples`。
+fn ui_roots() -> Vec<std::path::PathBuf> {
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(t) = crate::js::active_template() {
+        roots.push(t.dir.join("ui"));
+    }
+    for r in crate::js::template_search_roots() {
+        roots.push(r.join("_shared"));
+    }
+    roots.push(std::path::PathBuf::from("./samples"));
+    roots
+}
+
 fn serve_ui<W: Write>(stream: &mut W, path: &str) {
     let rel = path.strip_prefix("/ui/").unwrap_or("");
     let rel = percent_decode(rel);
     // パストラバーサル防止: 空・絶対・親参照・バックスラッシュを拒否し、
-    // 最後にcanonicalizeで ./samples 配下かを検証する。
+    // 最後にcanonicalizeで許可ルート配下かを検証する。
     if rel.is_empty()
         || rel.starts_with('/')
         || rel.starts_with('\\')
@@ -705,29 +719,22 @@ fn serve_ui<W: Write>(stream: &mut W, path: &str) {
         respond(stream, "404 Not Found", "text/plain", b"not found");
         return;
     }
-    let base = match std::path::Path::new("./samples").canonicalize() {
-        Ok(p) => p,
-        Err(_) => {
-            respond(stream, "404 Not Found", "text/plain", b"not found");
+    for base in ui_roots() {
+        let Ok(base) = base.canonicalize() else {
+            continue;
+        };
+        let Ok(canonical) = base.join(&rel).canonicalize() else {
+            continue;
+        };
+        if !canonical.starts_with(&base) || !canonical.is_file() {
+            continue;
+        }
+        if let Ok(data) = std::fs::read(&canonical) {
+            respond(stream, "200 OK", mime_for(&rel), &data);
             return;
         }
-    };
-    let fs_path = base.join(&rel);
-    let canonical = match fs_path.canonicalize() {
-        Ok(p) => p,
-        Err(_) => {
-            respond(stream, "404 Not Found", "text/plain", b"not found");
-            return;
-        }
-    };
-    if !canonical.starts_with(&base) {
-        respond(stream, "404 Not Found", "text/plain", b"not found");
-        return;
     }
-    match std::fs::read(&canonical) {
-        Ok(data) => respond(stream, "200 OK", mime_for(&rel), &data),
-        Err(_) => respond(stream, "404 Not Found", "text/plain", b"not found"),
-    }
+    respond(stream, "404 Not Found", "text/plain", b"not found");
 }
 
 struct SseGuard;
@@ -896,6 +903,7 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
         ("GET", "/api/version") => respond_json(stream, cors, js::version_json()),
         ("GET", "/api/capabilities") => respond_json(stream, cors, js::capabilities_json()),
         ("GET", "/api/ime") => respond_json(stream, cors, js::ime_json()),
+        ("GET", "/api/templates") => respond_json(stream, cors, js::templates_json()),
         ("GET", "/api/layers") => respond_json(stream, cors, js::layers_json()),
         ("GET", "/api/apps") => respond_json(stream, cors, js::apps_json()),
         ("GET", "/api/theme") => respond_json(stream, cors, js::theme_json()),

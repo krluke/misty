@@ -96,7 +96,7 @@ cargo build --bin nexus-compositor --quiet || exit 2
 echo "== boot =="
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
 # 第一段は内蔵グリッド検証のためgrid設定で起動 (素のcargo runはAtlas既定)
-NEXUS_CONFIG="$ROOT/samples/configs/grid.js" "$BIN" >"$LOG" 2>&1 &
+NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
 for _ in $(seq 1 125); do
@@ -197,6 +197,8 @@ e=$(post -d '{"code":"({sum: 1+2, ok: true})"}' "$BASE/api/eval" 2>/dev/null)
 if echo "$e" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("ok") is True and d.get("result",{}).get("sum") == 3 else 1)' 2>/dev/null; then pass "api/eval result"; else fail "api/eval result ($e)"; fi
 code=$(post -o /dev/null -w '%{http_code}' -d '{"code":"throw new Error(\"boom\")"}' "$BASE/api/eval" 2>/dev/null)
 if [ "$code" = "400" ]; then pass "api/eval exception (400)"; else fail "api/eval exception (got $code)"; fi
+tpl=$(curl -sf --max-time 2 "$BASE/api/templates" 2>/dev/null)
+if echo "$tpl" | python3 -c 'import json,sys; d=json.load(sys.stdin); t=d.get("templates",[]); sys.exit(0 if "atlas" in t and "standard" in t else 1)' 2>/dev/null; then pass "api/templates lists atlas+standard"; else fail "api/templates ($tpl)"; fi
 errs=$(curl -sf --max-time 2 "$BASE/api/errors" 2>/dev/null)
 if echo "$errs" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("count",0) >= 1 and "boom" in str(d.get("errors")) else 1)' 2>/dev/null; then pass "api/errors captured"; else fail "api/errors captured ($errs)"; fi
 post -d '{}' "$BASE/api/errors/clear" >/dev/null 2>&1
@@ -430,7 +432,7 @@ kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
-NEXUS_CONFIG="$ROOT/samples/configs/style-input-example.js" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_CONFIG="$ROOT/examples/style-input-example.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
 for _ in $(seq 1 50); do
@@ -477,7 +479,7 @@ kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
-NEXUS_CONFIG="$ROOT/samples/configs/input-example.js" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_CONFIG="$ROOT/examples/input-example.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
 for _ in $(seq 1 50); do
@@ -564,7 +566,7 @@ kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
-NEXUS_TILES_ONLY=1 NEXUS_CONFIG="$ROOT/samples/configs/atlas.js" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_TILES_ONLY=1 NEXUS_CONFIG="$ROOT/templates/atlas/config.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
 for _ in $(seq 1 50); do
@@ -655,7 +657,7 @@ wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
 log_start=$(wc -l < "$LOG" 2>/dev/null || echo 0)
-NEXUS_TILES_ONLY=1 NEXUS_CONFIG="$ROOT/samples/configs/atlas.js" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_TILES_ONLY=1 NEXUS_CONFIG="$ROOT/templates/atlas/config.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
 for _ in $(seq 1 50); do
@@ -1078,7 +1080,7 @@ wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
 log_start=$(wc -l < "$LOG" 2>/dev/null || echo 0)
-NEXUS_CONFIG="$ROOT/samples/configs/atlas.js" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_CONFIG="$ROOT/templates/atlas/config.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
 for _ in $(seq 1 50); do
@@ -1143,7 +1145,7 @@ wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
 log_start=$(wc -l < "$LOG" 2>/dev/null || echo 0)
-NEXUS_CONFIG="$ROOT/samples/configs/atlas.js" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_CONFIG="$ROOT/templates/atlas/config.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
 for _ in $(seq 1 50); do
@@ -1199,7 +1201,7 @@ kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
-NEXUS_CONFIG="$ROOT/samples/configs/grid.js" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
 for _ in $(seq 1 60); do
@@ -1332,7 +1334,7 @@ kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
-NEXUS_CONFIG="$ROOT/samples/configs/grid.js" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
 for _ in $(seq 1 60); do
@@ -1397,7 +1399,7 @@ if command -v Xwayland >/dev/null 2>&1 && command -v xeyes >/dev/null 2>&1; then
     wait "$NEXUS_PID" 2>/dev/null || true
     sleep 1
     rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
-    NEXUS_NO_FULLSCREEN=1 NEXUS_CONFIG="$ROOT/samples/configs/grid.js" "$BIN" >>"$LOG" 2>&1 &
+    NEXUS_NO_FULLSCREEN=1 NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
     NEXUS_PID=$!
     booted=0
     for _ in $(seq 1 60); do
@@ -1497,7 +1499,7 @@ SESSION_FILE="/tmp/nexus-e2e-session-$$.json"
 printf '%s\n' '{"activeWorkspace":2,"windows":[{"appId":"foot","title":"restored","cmd":"foot","argv":["foot","--title=nexus-argv-restored"],"floating":{"x":210,"y":130,"w":460,"h":300},"minimized":false,"alwaysOnTop":false,"workspace":2}]}' > "$SESSION_FILE"
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
 NEXUS_SESSION_RESTORE=1 NEXUS_SESSION_FILE="$SESSION_FILE" \
-    NEXUS_CONFIG="$ROOT/samples/configs/grid.js" "$BIN" >>"$LOG" 2>&1 &
+    NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
 for _ in $(seq 1 60); do
@@ -1723,7 +1725,7 @@ sleep 1
 echo "== standard config =="
 # 既定 (standard.js): 最小タイリング + 外部ランチャー。窓は自動で格子配置。
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
-NEXUS_CONFIG="$ROOT/samples/configs/standard.js" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_CONFIG="$ROOT/templates/standard/config.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
 for _ in $(seq 1 60); do

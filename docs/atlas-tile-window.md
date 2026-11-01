@@ -3,7 +3,7 @@
 実アプリ (foot 等) を**タイルの中身**として表示するための設計。
 現状は窓配置 (`spots`) とタイルが独立しており、両者を統合する。
 
-対象は `samples/configs/atlas.js` (JS側) と Nexus API の不足分。
+対象は `templates/atlas/config.js` (JS側) と Nexus API の不足分。
 Nexus 本体 (Rust) は「窓ID と配置の適用」だけを担い、**タイルの意味論は JS が持つ**
 という現在の方針を維持する。
 

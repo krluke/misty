@@ -1,5 +1,5 @@
 // 内蔵グリッドと同等の配置をJSで再現した例。
-// NEXUS_CONFIG=samples/configs/grid.js cargo run
+// NEXUS_CONFIG=examples/grid.js cargo run
 globalThis.__nexus_on_layout = (windows, output) => {
   const GAP = 8;
   const n = windows.length;

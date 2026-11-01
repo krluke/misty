@@ -34,10 +34,7 @@ let
   v8Lib = pkgs.runCommand "librusty_v8.a" { nativeBuildInputs = [ pkgs.gzip ]; } ''
     gunzip -c ${v8Archive} > $out
   '';
-in
-pkgs.rustPlatform.buildRustPackage {
-  pname = "nexus-compositor";
-  version = "0.1.0";
+
   # target/ などの生成物を除外する (パスflakeのコピーで巨大化しないため)。
   src = lib.cleanSourceWith {
     src = ../.;
@@ -50,6 +47,11 @@ pkgs.rustPlatform.buildRustPackage {
         "result"
       ]);
   };
+in
+pkgs.rustPlatform.buildRustPackage {
+  pname = "nexus-compositor";
+  version = "0.1.0";
+  inherit src;
   cargoLock.lockFile = ../Cargo.lock;
   # 実機セッション用にDRMバックエンドを有効化する。
   buildFeatures = [ "drm" ];
@@ -78,16 +80,21 @@ pkgs.rustPlatform.buildRustPackage {
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}" \
       --set __EGL_VENDOR_LIBRARY_DIRS "${pkgs.mesa}/share/glvnd/egl_vendor.d" \
       --set LIBGL_DRIVERS_PATH "${pkgs.mesa}/lib/dri" \
-      --set NEXUS_BACKEND drm
+      --set-default NEXUS_BACKEND drm
   '';
 
   postInstall = ''
+    # テンプレートを配布物へ同梱する (パッケージ環境でも選択可能にする)。
+    mkdir -p $out/share/nexus/templates
+    cp -r ${src}/templates/. $out/share/nexus/templates/
+
+    # 既定 (atlas) のセッション。テンプレート別セッションは NixOS module が生成する。
     mkdir -p $out/share/wayland-sessions
     cat > $out/share/wayland-sessions/nexus.desktop <<EOF
     [Desktop Entry]
     Name=Nexus
     Comment=Web-Driven Wayland Compositor
-    Exec=$out/bin/nexus-compositor
+    Exec=$out/bin/nexus-compositor --template atlas
     Type=Application
     DesktopNames=nexus
     EOF

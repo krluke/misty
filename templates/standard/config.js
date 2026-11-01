@@ -1,5 +1,5 @@
 // 標準構成 (最小タイリング + 外部ランチャー)。
-// `cargo run` 素の起動、または NEXUS_CONFIG=samples/configs/standard.js で使う。
+// NEXUS_TEMPLATE=standard cargo run で使う。
 //
 // 方針:
 // - Compositorは「窓をタイル配置し、キーを流す」だけ。ランチャー/バー/通知は

@@ -8,7 +8,9 @@ JS単一言語で配置・アニメ・装飾・UIを即時リロードし、失�
 
 ## ドキュメント
 
-- [Atlas (既定設定)](docs/atlas/README.md) — メニュー/ワークスペース/タイルの操作
+- [テンプレート](docs/templates.md) — 作品単位の作り方・選び方・探索順
+- [Atlas (既定テンプレート)](templates/atlas/README.md) — メニュー/ワークスペース/タイルの操作
+- [Standard (最小テンプレート)](templates/standard/README.md)
 - [JS API リファレンス](docs/js-api.md)
 - [Atlas タイルウィンドウ設計](docs/atlas-tile-window.md)
 
@@ -19,12 +21,13 @@ JS単一言語で配置・アニメ・装飾・UIを即時リロードし、失�
 nix develop
 
 # 起動 (親Wayland上に実画面大で開く。ソケット: wayland-nexus-0)
-# 既定は Atlas (docs/atlas/README.md)。設定が無くても内蔵。
+# 既定テンプレートは Atlas (templates/atlas/README.md)。設定が無くても内蔵。
 cargo run
 
-# 明示指定の例
-NEXUS_CONFIG=samples/configs/standard.js cargo run  # 最小タイリング + 外部ランチャー
-NEXUS_CONFIG=samples/configs/grid.js cargo run      # 単純グリッド
+# テンプレート/サンプルの指定
+NEXUS_TEMPLATE=standard cargo run            # 最小タイリング + 外部ランチャー
+nexus-compositor --template atlas            # CLI でも指定可
+NEXUS_CONFIG=examples/grid.js cargo run      # 単発の機能サンプル
 
 # 別ターミナルでクライアントを出す
 WAYLAND_DISPLAY=wayland-nexus-0 foot
@@ -39,6 +42,8 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | 変数 | 用途 |
 |---|---|
 | `NEXUS_CONFIG` | JS設定ファイルのパス (既定の解決順より優先) |
+| `NEXUS_TEMPLATE` | 使用テンプレート名 (既定 `atlas`)。`--template` でも指定可 |
+| `NEXUS_TEMPLATE_DIR` | テンプレート探索ディレクトリ (コロン区切りで複数可) |
 | `NEXUS_CONFIG_WATCH` | `1` で設定ファイルを自動リロード (既定 `1`) |
 | `NEXUS_SOCKET` | Waylandソケット名 (既定 `wayland-nexus-0`。e2eの並列実行用) |
 | `NEXUS_BRIDGE_PORT` | HTTPブリッジのポート (既定3939) |
@@ -66,11 +71,14 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | `XCURSOR_THEME` / `XCURSOR_SIZE` | 名前付きカーソルのテーマ・サイズ |
 
 Atlas固有 (`NEXUS_TILES_ONLY` / `NEXUS_TILE_TERM` / `NEXUS_SUPER`) は
-[Atlas README](docs/atlas/README.md) を参照。
+[Atlas README](templates/atlas/README.md) を参照。
 
 ### 設定ファイルの解決順
 
-`$NEXUS_CONFIG` > `./nexus.js` > `~/.config/nexus/compositor.js`。
+`$NEXUS_CONFIG` > `$NEXUS_TEMPLATE`(既定 `atlas`) > `./nexus.js` >
+`~/.config/nexus/compositor.js` > `./templates/atlas/config.js` > 内蔵 Atlas。
+テンプレートは `templates/<name>/config.js` を探索する (詳細は
+[`docs/templates.md`](docs/templates.md))。
 `NEXUS_CONFIG` を明示した場合は他へフォールバックしない (存在しなければ警告して
 設定なし。一時的な消失では既定設定へ戻さず前回のまま維持する)。
 `Super/Ctrl+Alt+R` で再読み込み (購読と `__nexus_on_layout` はリセットされる)。
@@ -91,7 +99,7 @@ Atlas固有 (`NEXUS_TILES_ONLY` / `NEXUS_TILE_TERM` / `NEXUS_SUPER`) は
 `quit` / `emit:<name>`。XKBコードは押下時の `hotkey candidate: code=N` ログで実測できる。
 
 > Atlas は独自のキーバインド表で置き換える。詳細は
-> [Atlas README](docs/atlas/README.md#キーバインド) を参照。
+> [Atlas README](templates/atlas/README.md#キーバインド) を参照。
 > DRMバックエンドでは `Ctrl+Alt+F1..F12` でVT切替できる。
 
 ## JS設定の要点
@@ -161,9 +169,9 @@ await Nexus.setMarks([{ x: 100, y: 200, w: 300, h: 200, border: "#00cc66", name:
 `border`付きは縁、`fill`付きは全窓背後の塗り、`radius`付きは角丸。
 `name`付きはクリックで `mark` イベントを配送 (上限64件)。
 
-## 最小構成 (`samples/configs/standard.js`)
+## 最小構成 (`templates/standard/config.js`)
 
-任意の最小構成 (`NEXUS_CONFIG=samples/configs/standard.js`)。**Compositorは最小限**で、
+任意の最小構成 (`NEXUS_TEMPLATE=standard`)。**Compositorは最小限**で、
 ランチャー等は外部クライアントに委譲する (バーは搭載しない)。開いた窓は正方形に
 近い格子へ自動タイル配置される。既定は Atlas (`atlas.js`)。
 
@@ -182,13 +190,30 @@ await Nexus.setMarks([{ x: 100, y: 200, w: 300, h: 200, border: "#00cc66", name:
   Compositorの設定とは独立。
 - `~/.config/nexus/compositor.js` に置けば、任意のディレクトリからでも既定になる。
 
-## Web UIサンプル (`samples/`)
+## テンプレート (`templates/`) と機能サンプル (`examples/`)
 
-- `samples/taskbar/`・`samples/launcher/`: ブラウザプレビュー用
-  (`firefox samples/taskbar/taskbar.html`)。`mock-nexus.js` が `Nexus` APIを模倣
-- `samples/configs/`: `standard`/`grid`/`stack`/`cascade`/`keybinds-example`/
-  `transition-example`/`effects-example`/`input-example`/`atlas`
-- `samples/nexus-bridge.js`: 実機ブリッジ実装 (127.0.0.1で実データ接続)
+`templates/<name>/config.js` がログイン時に選べる「作品」の単位。
+
+- `templates/atlas/`: 既定テンプレート (ゲームメニュー風ワークスペース)。`README.md` 同梱
+- `templates/standard/`: 最小タイリング + 外部ランチャー
+- `templates/_shared/`: 全テンプレート共有のブラウザUI資産 (`taskbar`/`launcher`、
+  `nexus-bridge.js`、`mock-nexus.js`)
+- `examples/`: 機能単位のサンプル (`grid`/`stack`/`cascade`/`effects-example`/
+  `style-input-example`/`input-example`/`keybinds-example`/`transition-example`)
+
+選び方:
+
+```sh
+nexus-compositor --template atlas      # または NEXUS_TEMPLATE=standard
+NEXUS_CONFIG=examples/grid.js cargo run  # 単発のサンプルを試す
+```
+
+`GET /api/templates` で利用可能な一覧を取得できる。NixOS では
+`programs.nexus.templates` に列挙すると、ログイン画面 (Ly/greetd) に
+テンプレートごとのセッションが並ぶ。詳細は [`docs/templates.md`](docs/templates.md)。
+
+ブラウザプレビュー: `firefox templates/_shared/taskbar/taskbar.html`
+(`mock-nexus.js` が `Nexus` APIを模倣、`nexus-bridge.js` は実機ブリッジ接続)。
 
 ## 表現力の拡張計画 (Web UI / Canvas / アニメーション)
 
@@ -546,6 +571,8 @@ inputs.nexus.inputs.nixpkgs.follows = "nixpkgs";
   programs.nexus = {
     enable = true;
     user = "luke";                 # 既存ユーザー。DRM/input は logind 経由。
+    template = "atlas";            # autoStart サービスが使うテンプレート
+    templates = [ "atlas" "standard" ];  # ログイン画面に並べるテンプレート
     # configFile = "/home/luke/nexus.js";
     # settings.NEXUS_DPMS_TIMEOUT = "600";
     # autoStart = false;           # Ly/greetd から起動する場合は false
@@ -556,8 +583,9 @@ inputs.nexus.inputs.nixpkgs.follows = "nixpkgs";
 - `enable = true` は tty1 上に systemd サービスとして起動し、終了/クラッシュ時に
   `Restart=always` で自動再起動する (`programs.nexus.autoRestart`)。
 - display-manager から起動する場合は `autoStart = false;` にすると、
-  `services.displayManager.sessionPackages` に `.desktop` を提供する
-  (`passthru.providedSessions = [ "nexus" ]` 付き)。Ly の一覧に並ぶ。
+  `templates` ごとの `.desktop`（`Nexus (atlas)` / `Nexus (standard)` 等）を
+  `services.displayManager.sessionPackages` に提供する。ログイン画面で選べる。
+  詳細は [`docs/templates.md`](docs/templates.md)。
 - suspend/蓋閉じは logind がセッションを pause → libseat 経由で DRM/input を
   解放し、復帰時に再取得する。lid の挙動は
   `services.logind.settings.Login.HandleLidSwitch = "suspend";` 等で設定する。
@@ -682,7 +710,7 @@ swapが暗黙同期を提供)。
 | 構造 | △ | `main.rs` 3.8k行モノリス＋約52フィールドの god state。共通コアループ (`backend::run_loop`) は抽出済み |
 
 詳細な課題・セキュリティ所見・改善計画は「[総合レビューと改善計画](#総合レビューと改善計画-2026-10)」を参照。
-Atlas固有の評価は [Atlas README](docs/atlas/README.md#評価-2026-10) を参照。
+Atlas固有の評価は [Atlas README](templates/atlas/README.md#評価-2026-10) を参照。
 
 ## 総合レビューと改善計画 (2026-10)
 
@@ -761,7 +789,7 @@ CORSは `*` にしない、接続上限 (64/16)、変更系の監査ログ、乱
 5. screencopy の保留要求を64件上限に。
 
 Atlas固有の改善 (`passthrough` / `Nexus.setInterval`) は
-[Atlas README](docs/atlas/README.md#改善履歴) を参照。
+[Atlas README](templates/atlas/README.md#改善履歴) を参照。
 
 ### E. ロードマップ補正
 

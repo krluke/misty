@@ -1,5 +1,5 @@
 // per-window見た目 + 入力ポリシーの例。
-// NEXUS_CONFIG=samples/configs/style-input-example.js cargo run
+// NEXUS_CONFIG=examples/style-input-example.js cargo run
 //
 // - `__nexus_on_style(win)` はレイアウト/フォーカス/タイトル変化時だけ呼ばれる。
 //   返した effects は窓ごとにキャッシュされる (毎フレームJSは走らない)。

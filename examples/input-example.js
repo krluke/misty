@@ -1,5 +1,5 @@
 // 生入力フック + ヒットテストの例。
-// NEXUS_CONFIG=samples/configs/input-example.js cargo run
+// NEXUS_CONFIG=examples/input-example.js cargo run
 //
 // - `Nexus.setInputCapture({...})` で生イベントを購読する (既定OFF)。
 // - `__nexus_on_input(ev)` が `{handled:true}` を返すと、そのイベントは

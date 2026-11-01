@@ -1,5 +1,5 @@
 // 個別トランジション指定の例。
-// NEXUS_CONFIG=samples/configs/transition-example.js cargo run
+// NEXUS_CONFIG=examples/transition-example.js cargo run
 //
 // 全体設定 (configure) を土台に、窓・種別ごとの上書きを
 // __nexus_on_transition(kind, win) で返す。省略・nullは全体設定に

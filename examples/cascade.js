@@ -1,5 +1,5 @@
 // カスケード (ずらし重ね) の例。
-// NEXUS_CONFIG=samples/configs/cascade.js cargo run
+// NEXUS_CONFIG=examples/cascade.js cargo run
 globalThis.__nexus_on_layout = (windows, output) => {
   const STEP = 36;
   const W = 800;

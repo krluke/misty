@@ -72,6 +72,25 @@ in
       description = "Expose Nexus as a Wayland session for display managers.";
     };
 
+    template = mkOption {
+      type = types.str;
+      default = "atlas";
+      description = "Template used by the auto-start service (`--template`).";
+    };
+
+    templates = mkOption {
+      type = types.listOf types.str;
+      default = [
+        "atlas"
+        "standard"
+      ];
+      description = ''
+        Templates exposed as individual Wayland sessions (visible on the
+        login screen). Names resolve under the package's
+        `share/nexus/templates` and `$NEXUS_TEMPLATE_DIR`.
+      '';
+    };
+
     settings = mkOption {
       type = types.attrsOf types.str;
       default = { };
@@ -106,7 +125,26 @@ in
 
     environment.systemPackages = [ cfg.package ];
 
-    services.displayManager.sessionPackages = mkIf cfg.session [ cfg.package ];
+    # テンプレートごとに Wayland セッションを生成し、ログイン画面で選べるようにする。
+    services.displayManager.sessionPackages = mkIf cfg.session (
+      map (
+        name:
+        (pkgs.runCommand "nexus-session-${name}" { } ''
+          mkdir -p $out/share/wayland-sessions
+          cat > $out/share/wayland-sessions/nexus-${name}.desktop <<EOF
+          [Desktop Entry]
+          Name=Nexus (${name})
+          Comment=Web-Driven Wayland Compositor (${name})
+          Exec=env NEXUS_TEMPLATE_DIR=${cfg.package}/share/nexus/templates ${cfg.package}/bin/nexus-compositor --template ${name}
+          Type=Application
+          DesktopNames=nexus-${name}
+          EOF
+        '').overrideAttrs
+          (_: {
+            passthru.providedSessions = [ "nexus-${name}" ];
+          })
+      ) cfg.templates
+    );
 
     # 描画に必要なカーネル/ユーザ空間 (DRM/GBM/EGL)。
     hardware.graphics.enable = mkDefault true;
@@ -136,7 +174,9 @@ in
 
       serviceConfig = {
         Type = "simple";
-        ExecStart = "${cfg.package}/bin/nexus-compositor ${escapeShellArgs cfg.extraArgs}";
+        ExecStart = "${cfg.package}/bin/nexus-compositor --template ${cfg.template} ${
+          escapeShellArgs cfg.extraArgs
+        }";
         User = cfg.user;
 
         IgnoreSIGPIPE = "no";
@@ -161,7 +201,9 @@ in
         RestartSec = mkIf cfg.autoRestart "2s";
       };
 
-      environment = cfg.settings // optionalAttrs (cfg.configFile != null) {
+      environment = cfg.settings // {
+        NEXUS_TEMPLATE_DIR = "${cfg.package}/share/nexus/templates";
+      } // optionalAttrs (cfg.configFile != null) {
         NEXUS_CONFIG = toString cfg.configFile;
       };
     };

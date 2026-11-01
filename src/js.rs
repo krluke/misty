@@ -1031,6 +1031,13 @@ pub fn ime_json() -> String {
     }
 }
 
+/// 利用可能なテンプレート一覧と現在のテンプレート。
+pub fn templates_json() -> String {
+    let list = list_templates();
+    let active = active_template().map(|t| t.name);
+    serde_json::json!({ "templates": list, "active": active }).to_string()
+}
+
 /// 直近のlayer-shell面一覧を更新する。
 pub(crate) fn set_layers_status(json: String) {
     bridge().layers_json = json;
@@ -1197,11 +1204,107 @@ pub fn emit_window_drag_drop(id: u32, x: f64, y: f64) {
 // ---------------------------------------------------------------------------
 
 /// 組み込みデフォルト設定 (設定ファイルが無い場合に実行)。
-/// 既定の環境 (`samples/configs/atlas.js` の標準モード)。
-const DEFAULT_CONFIG: &str = include_str!("../samples/configs/atlas.js");
+/// 既定の環境 (`templates/atlas/config.js` の標準モード)。設定が見つからない
+/// 場合の最終フォールバックとしてバイナリに内蔵する。
+const DEFAULT_CONFIG: &str = include_str!("../templates/atlas/config.js");
 
-/// 設定ファイルの解決順: $NEXUS_CONFIG > ./nexus.js > ~/.config/nexus/compositor.js
-/// `NEXUS_CONFIG` が明示されていて存在しない場合はフォールバックせずNoneを返す
+/// 現在アクティブなテンプレート (名前, ディレクトリ, 探索ルート)。
+#[derive(Clone, Debug)]
+pub struct ActiveTemplate {
+    pub name: String,
+    pub dir: PathBuf,
+}
+
+static ACTIVE_TEMPLATE: Mutex<Option<ActiveTemplate>> = Mutex::new(None);
+
+/// 現在アクティブなテンプレート情報 (UI配信ルート算出などに使う)。
+pub fn active_template() -> Option<ActiveTemplate> {
+    ACTIVE_TEMPLATE.lock().ok().and_then(|g| g.clone())
+}
+
+/// テンプレート探索ルート。`$NEXUS_TEMPLATE_DIR` (コロン区切り) が最優先。
+pub fn template_search_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Ok(d) = std::env::var("NEXUS_TEMPLATE_DIR") {
+        for r in d.split(':').filter(|s| !s.is_empty()) {
+            roots.push(PathBuf::from(r));
+        }
+    }
+    roots.push(PathBuf::from("./templates"));
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+        roots.push(PathBuf::from(xdg).join("nexus/templates"));
+    } else if let Some(home) = std::env::var_os("HOME") {
+        roots.push(PathBuf::from(home).join(".config/nexus/templates"));
+    }
+    roots.push(PathBuf::from("/usr/share/nexus/templates"));
+    roots.push(PathBuf::from(
+        "/run/current-system/sw/share/nexus/templates",
+    ));
+    roots
+}
+
+/// テンプレート名がディレクトリ名として安全か。
+fn valid_template_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+}
+
+/// 名前からテンプレートを解決し `config.js` のパスを返す。見つかれば
+/// アクティブテンプレートとして記録する。
+fn resolve_template(name: &str) -> Option<PathBuf> {
+    if !valid_template_name(name) {
+        tracing::warn!("invalid template name: {name:?}");
+        return None;
+    }
+    for root in template_search_roots() {
+        let dir = root.join(name);
+        let cfg = dir.join("config.js");
+        if cfg.is_file() {
+            if let Ok(mut g) = ACTIVE_TEMPLATE.lock() {
+                *g = Some(ActiveTemplate {
+                    name: name.to_string(),
+                    dir,
+                });
+            }
+            return Some(cfg);
+        }
+    }
+    None
+}
+
+/// 利用可能なテンプレート名の一覧 (探索ルート上の `<name>/config.js`)。
+pub fn list_templates() -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for root in template_search_roots() {
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                continue;
+            };
+            if name.starts_with('_') || name.starts_with('.') {
+                continue;
+            }
+            if entry.path().join("config.js").is_file() && !names.iter().any(|n| n == name) {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names.sort();
+    names
+}
+
+/// 設定ファイルの解決順:
+///   `$NEXUS_CONFIG` (ファイル) >
+///   `$NEXUS_TEMPLATE` / 既定テンプレート (`atlas`) >
+///   `./nexus.js` > `~/.config/nexus/compositor.js` >
+///   `./templates/atlas/config.js` > 内蔵 Atlas
+/// `NEXUS_CONFIG` が明示されていて存在しない場合はフォールバックせず None を返す
 /// (別設定を勝手に読む/一時的な消失で既定へ戻るのを防ぐ)。
 pub fn config_path() -> Option<PathBuf> {
     static MISSING_CONFIG_WARN: std::sync::Once = std::sync::Once::new();
@@ -1215,6 +1318,25 @@ pub fn config_path() -> Option<PathBuf> {
         });
         return None;
     }
+
+    // テンプレート選択 ($NEXUS_TEMPLATE、未指定なら atlas)。
+    let template = std::env::var("NEXUS_TEMPLATE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "atlas".to_string());
+    let template = template.trim().to_string();
+    match resolve_template(&template) {
+        Some(cfg) => {
+            tracing::info!("template: {template}");
+            return Some(cfg);
+        }
+        None => {
+            if std::env::var("NEXUS_TEMPLATE").is_ok() {
+                tracing::warn!("template {template:?} not found; falling back");
+            }
+        }
+    }
+
     // CWD相対の設定は、他ユーザーが置いたファイルによる任意コード実行を避けるため
     // 信頼できる場合のみ読む。`NEXUS_TRUST_CWD=1` を明示するか、ファイルが自分所有で
     // group/other書き込み不可なら読む。
@@ -1240,9 +1362,9 @@ pub fn config_path() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    // リポジトリ直下での実行は既定環境 (Atlas = 端末タイル) を読み込む。
-    // 無ければ内蔵デフォルト (同じAtlas) にフォールバックする。
-    if let Some(p) = cwd_config(std::path::Path::new("./samples/configs/atlas.js")) {
+    // リポジトリ直下での開発時フォールバック。
+    // 無ければ内蔵デフォルト (同じ Atlas) にフォールバックする。
+    if let Some(p) = cwd_config(std::path::Path::new("./templates/atlas/config.js")) {
         return Some(p);
     }
     None
@@ -1695,5 +1817,27 @@ mod tests {
         assert_eq!(split_argv("foot -e sh"), vec!["foot", "-e", "sh"]);
         assert_eq!(split_argv("prog \"a b\" c"), vec!["prog", "a b", "c"]);
         assert_eq!(split_argv("  "), Vec::<String>::new());
+    }
+
+    #[test]
+    fn template_name_validation() {
+        use super::valid_template_name;
+        assert!(valid_template_name("atlas"));
+        assert!(valid_template_name("my-theme_01"));
+        assert!(!valid_template_name(""));
+        assert!(!valid_template_name("."));
+        assert!(!valid_template_name(".."));
+        assert!(!valid_template_name("a/b"));
+        assert!(!valid_template_name("a\\b"));
+    }
+
+    #[test]
+    fn lists_repo_templates() {
+        // cargo test はパッケージルートで走るため ./templates が見える。
+        let names = super::list_templates();
+        assert!(names.iter().any(|n| n == "atlas"), "{names:?}");
+        assert!(names.iter().any(|n| n == "standard"), "{names:?}");
+        // 先頭が `_` の共有ディレクトリは除外される。
+        assert!(!names.iter().any(|n| n.starts_with('_')));
     }
 }

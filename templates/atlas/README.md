@@ -1,6 +1,6 @@
 # Atlas (既定設定)
 
-`Atlas` は `samples/configs/atlas.js` に実装された既定設定。バイナリに
+`Atlas` は `templates/atlas/config.js` に実装された既定設定。バイナリに
 `include_str!` で内蔵され、設定が見つからない場合のフォールバックにもなる。
 
 ゲームメニュー風の「ワークスペース＝タイル群」をJSだけで構築し、本コンポジタの
@@ -15,13 +15,13 @@ API（レイアウト委託・Marks・カメラ・HTMLオーバーレイ・キ�
 - 空きタイルは基盤色で塗り、フォーカス中は青枠。窓ありタイルは `passthrough`。
 - 失敗時はRust内蔵グリッド＋既定キーへ静かにフォールバックする。
 
-詳細設計は [`docs/atlas-tile-window.md`](../atlas-tile-window.md) を参照。
+詳細設計は [`docs/atlas-tile-window.md`](../../docs/atlas-tile-window.md) を参照。
 
 ## 起動
 
 ```bash
 cargo run                                        # 既定 (Atlas)
-NEXUS_CONFIG=samples/configs/atlas.js cargo run  # 明示
+NEXUS_TEMPLATE=atlas cargo run  # 明示
 NEXUS_SUPER=1 NEXUS_BACKEND=drm ./target/release/nexus-compositor
 ```
 
@@ -84,13 +84,13 @@ NEXUS_SUPER=1 NEXUS_BACKEND=drm ./target/release/nexus-compositor
 
 - 窓を載せたタイルの装飾マークがクリックを奪い、アプリへ入力が届かなかった。
   `setMarks` に `passthrough` を追加し、当該マークはクリックを消費しない
-  (`src/main.rs`, `src/input.rs`, `samples/configs/atlas.js`)。
+  (`src/main.rs`, `src/input.rs`, `templates/atlas/config.js`)。
 - 20秒の時計ループが設定リロードで停止せず蓄積していた。`Nexus.setInterval` を
   追加し、リロード時に全タイマを停止
-  (`src/boot.js`, `samples/configs/atlas.js`, `docs/js-api.md`)。
+  (`src/boot.js`, `templates/atlas/config.js`, `docs/js-api.md`)。
 
 ## テスト
 
 - e2e は Atlas のタイル追加・航行・カメラアニメ・メニューを検証する。
-- `scripts/drm-smoke.sh` は既定で `grid.js` を使う（Atlasはメニュー画面で窓を
+- `scripts/drm-smoke.sh` は既定で `examples/grid.js` を使う（Atlasはメニュー画面で窓を
   隠すため「spawn foot が可視」を検証できない）。`NEXUS_CONFIG` で上書きできる。

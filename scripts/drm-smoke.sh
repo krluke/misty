@@ -19,7 +19,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${NEXUS_DRM_SMOKE_BIN:-$ROOT/target/debug/nexus-compositor}"
 # 既定configは単純グリッド。Atlas (既定config) はメニュー画面で窓を隠すため
 # 「spawn foot が可視」を期待するこのスモークには向かない。上書き可。
-CONFIG="${NEXUS_CONFIG:-$ROOT/samples/configs/grid.js}"
+CONFIG="${NEXUS_CONFIG:-$ROOT/examples/grid.js}"
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 PORT="${NEXUS_E2E_PORT:-3939}"
 BASE="http://127.0.0.1:$PORT"

@@ -1,5 +1,5 @@
 // エフェクト・デザインの例。
-// NEXUS_CONFIG=samples/configs/effects-example.js cargo run
+// NEXUS_CONFIG=examples/effects-example.js cargo run
 //
 // シャドウ (色・濃さ・広がり・オフセット) と選択窓の縁 (幅・色) を
 // HTML/CSS/JS側=この設定ファイルから自由にデザインできる。

@@ -368,7 +368,7 @@ border-radius、flex-grow。
 ## Nexus.setKeybinds(table)
 
 宣言的キーバインド表の登録。空配列でRust内蔵既定に戻る。
-設定例は `samples/configs/keybinds-example.js` 参照。
+設定例は `examples/keybinds-example.js` 参照。
 
 ```js
 Nexus.setKeybinds([
@@ -811,7 +811,7 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 | GET | `/api/ime` | IME状態 `{available,protocols,keyboard_grabbed,popups,focused_window}` |
 | GET | `/api/layers` | layer-shell面 `[{namespace,layer,x,y,w,h,exclusive_zone,anchor,margin,keyboard}]` |
 | GET | `/events` | SSEで `window-opened/closed/updated` を生配信 |
-| GET | `/ui/<path>` | `./samples/` 以下の静的配信 |
+| GET | `/ui/<path>` | アクティブテンプレートの `ui/` と `_shared/` の静的配信 |
 | POST | `/api/spawn` `{"cmd"}` | 起動 |
 | POST | `/api/focus` `{"id"}` | フォーカス |
 | POST | `/api/close` `{}` / `{"id"}` | 操作対象 / 指定IDを閉じる |

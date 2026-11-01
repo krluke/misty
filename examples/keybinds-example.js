@@ -1,5 +1,5 @@
 // 宣言的キーバインドの例。
-// NEXUS_CONFIG=samples/configs/keybinds-example.js cargo run
+// NEXUS_CONFIG=examples/keybinds-example.js cargo run
 //
 // - mods: logo/super/mod, ctrl/control, alt, shift (列挙分が全て押下で発火)
 // - code: XKBキーコード。押下時の `hotkey candidate: code=N` ログで実測する

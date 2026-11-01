@@ -3074,6 +3074,7 @@ Nexus Compositor
 
 Options:
   -b, --backend <winit|drm|headless|auto>  バックエンド (既定: 自動判定)
+  -t, --template <name>                    テンプレート名 (NEXUS_TEMPLATE、既定 atlas)
   -c, --config <path>                      JS設定ファイル (NEXUS_CONFIG)
   -s, --socket <name>                      Waylandソケット名 (NEXUS_SOCKET)
       --output <spec>                      使用出力 (NEXUS_OUTPUT)
@@ -3101,6 +3102,13 @@ fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> Result<Vec<CliActi
                 let v = take(&arg, &mut it)?;
                 out.push(CliAction::Set {
                     key: "NEXUS_BACKEND",
+                    value: v,
+                })
+            }
+            "-t" | "--template" => {
+                let v = take(&arg, &mut it)?;
+                out.push(CliAction::Set {
+                    key: "NEXUS_TEMPLATE",
                     value: v,
                 })
             }
@@ -3957,6 +3965,8 @@ mod cli_tests {
         let parsed = parse_cli_args(args(&[
             "--backend",
             "drm",
+            "-t",
+            "standard",
             "-c",
             "/tmp/n.js",
             "--scale",
@@ -3982,6 +3992,7 @@ mod cli_tests {
             pairs,
             vec![
                 ("NEXUS_BACKEND", "drm"),
+                ("NEXUS_TEMPLATE", "standard"),
                 ("NEXUS_CONFIG", "/tmp/n.js"),
                 ("NEXUS_SCALE", "1.5"),
                 ("NEXUS_REFRESH", "120"),
