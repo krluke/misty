@@ -241,7 +241,9 @@ Nexus.tween(0, 1, 300, { easing: "cubicOut", onUpdate: v => Nexus.setOverlay(car
   グラデ/影/`@keyframes` 等)。
 - 資産は `/ui/` とテンプレートの `ui/` 配下のみ (`<img>`/`<link>`。外部URLは拒否)。
 - `<script>` は実行しない。挙動は `config.js` (deno) の `Nexus.*` で。
-  DOM/要素イベントはロードマップ (M3)、動画/WebGL は外部ブラウザ or 将来のWPE。
+  DOM操作は `Nexus.dom.setStyle/setText/setHtml`、要素クリックは
+  `data-nexus` + `__nexus_on_element`。ホバー/フォーカス/IME は未対応、
+  動画/WebGL は外部ブラウザ or 将来のWPE。
 - 旧 `src/webui.rs` (独自サブセット) は削除。失敗時はオーバーレイをスキップし
   Compositorは継続 (Blitzはbetaのためpanic隔離あり)。
 
@@ -298,16 +300,17 @@ nexus-compositor --new-template my-theme   # templates/my-theme/ を生成
 
 ### 現状のベースライン (2026-10)
 
-| 項目 | 現状 |
+| 項目 | 現状 (Blitz移行後) |
 |---|---|
-| オーバーレイHTML | `Nexus.setOverlay(html)`。タグは div/span/p/button/h1-h4/b/strong |
-| CSS | display/flex, gap, padding/margin, width/height(px/%), background(-color), color, font-size, border-radius, flex-grow, font-weight |
-| Canvas | 無し |
-| 画像/SVG/動画 | 無し |
-| グラデ/影/opacity/border/transform | 無し |
-| アニメーション | Rust側の窓/マーク補間のみ。HTML/CSSアニメは無し |
-| 入力 | Marks経由のみ。HTML要素のクリック/フォーカスは無し |
-| 配置 | 全画面1枚のみ。出力別/窓別は無し |
+| オーバーレイHTML | `Nexus.setOverlay(html)` / `templates/<name>/ui/index.html`。ほぼフルHTML |
+| CSS | **本物のCSS (Stylo)**: `<style>`/class/CSS変数/`@media`/grid/flex/絶対配置/グラデ/影 |
+| 画像/SVG | `/ui/` 配下の画像。SVG は Blitz の `svg` feature で対応可能 (既定on) |
+| 動画 | 無し (外部ブラウザ or 将来のWPE) |
+| opacity/border/transform | 対応 |
+| アニメーション | CSS `animation`/`transition`/`@keyframes` を自動で連続描画 |
+| 入力 | `data-nexus` 要素のクリックを `__nexus_on_element` へ (`{handled:true}` で消費)。ホバー/フォーカス/IMEは未 |
+| 配置 | 全画面overlayのみ (出力別layer/窓別tileは未) |
+| プログラムからのDOM操作 | `Nexus.dom.setStyle/setText/setHtml` |
 
 ### アーキテクチャ
 
@@ -318,10 +321,10 @@ nexus-compositor --new-template my-theme   # templates/my-theme/ を生成
 UiScene: HTML/CSS + Canvas 2D 命令
    │
    ├─ html5ever  → DOM
+   ├─ Stylo      → CSS (スタイル解決)
    ├─ taffy      → レイアウト
-   ├─ tiny-skia  → 背景/枠/図形
-   ├─ cosmic-text→ テキスト
-   └─ image/svg  → 画像デコード + キャッシュ
+   ├─ parley     → テキスト整形
+   └─ anyrender/vello_cpu → 背景/枠/図形/画像 (CPU)
    │
    ▼
 Pixmap (dirty矩形) ──> GLテクスチャ
@@ -470,12 +473,13 @@ Nexus.on("frame", (e) => {           // {t, dt, output}
 
 ### マイルストーン (目安)
 
-- M1 (Phase A): グラデ/影/opacity/transform + dirty矩形。
-- M2 (Phase B): `<img>`/SVG/背景。
-- M3 (Phase C): Canvas 2D + frame + HTML入力。
-- M4 (Phase D): 出力バー/窓装飾/カスタムタイル。
-- M5 (Phase E): GPU描画とアニメ基盤。
-- M6 (Phase F, 任意): フルWebエンジン連携。
+- **M1 完了**: 内蔵UIをBlitzへ移行 (本物のCSS/画像/transform/transition)。
+- **M2 完了**: `/ui/` 資産ローダ (画像/CSSをファイル限定で許可)。
+- **M3 一部完了**: CSSアニメの連続描画、`Nexus.dom.*`、`data-nexus` 要素クリック
+  (`__nexus_on_element`)。残: ホバー/フォーカス/IME、クラス操作、スクロール。
+- **M4 完了**: `templates/<name>/ui/index.html` をUIとして読み込み。
+- M5 未: GPU描画 (`anyrender_vello`) によるゼロコピー合成。
+- M6 未 (任意): フルWebエンジン連携 (`webview-wpe` / `webview-webkitgtk`)。
 
 ## HTTPブリッジ
 
