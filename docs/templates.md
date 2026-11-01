@@ -69,6 +69,12 @@ nexus-compositor --new-template my-theme
 - `ui/` … ブラウザUI用の静的資産 (`/ui/...` で配信)。画像は `<img src="/ui/x.png">`
   でオーバーレイにも読み込めます。
 
+## HTML/CSS をどこまで使えるか
+
+内蔵オーバーレイは **サブセット + インラインstyle** です。フルHTML/CSS/動画が必要なら
+**外部ブラウザ経路** (`/ui/` + ブリッジAPI) を使ってください。
+対比と具体例は [`docs/html-css.md`](html-css.md) を参照。
+
 ## 表現のヒント
 
 - アニメーション: `Nexus.onFrame(cb)` (毎フレーム) と `Nexus.tween(from,to,ms,{...})`

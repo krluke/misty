@@ -9,6 +9,7 @@ JS単一言語で配置・アニメ・装飾・UIを即時リロードし、失�
 ## ドキュメント
 
 - [テンプレート](docs/templates.md) — 作品単位の作り方・選び方・探索順
+- [HTML/CSS の使い方](docs/html-css.md) — 内蔵オーバーレイ(サブセット) と 外部ブラウザ(フルHTML/CSS)
 - [Atlas (既定テンプレート)](templates/atlas/README.md) — メニュー/ワークスペース/タイルの操作
 - [Standard (最小テンプレート)](templates/standard/README.md)
 - [JS API リファレンス](docs/js-api.md)
