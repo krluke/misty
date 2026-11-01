@@ -1,0 +1,22 @@
+//! UIエンジン抽象化。HTML/CSS を解釈して描画結果（RGBA）を返す。
+//!
+//! 現行のバックエンドは Blitz (`blitz.rs`)。
+//! 将来 `webview-wpe` / `webview-webkitgtk` を同じ trait で追加する。
+
+pub mod blitz;
+
+/// エンジンが1フレーム分に描画した結果。RGBA8 (premultiplied)。
+pub struct UiFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// UIエンジン。HTML を与えてオフスクリーン描画する。
+pub trait UiEngine {
+    /// HTML を差し替える (viewport は物理px、scale は hidpi)。
+    fn set_html(&mut self, html: &str, width: u32, height: u32, scale: f64) -> anyhow::Result<()>;
+
+    /// 現在の文書を描画して RGBA を返す。
+    fn render(&mut self) -> anyhow::Result<UiFrame>;
+}

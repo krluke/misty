@@ -734,10 +734,12 @@ post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
 n=$(wait_fills 2)
 if [ "$n" = "2" ]; then pass "tiles: 2 tall tiles side by side"; else fail "tiles: 2 tall tiles (got $n)"; fi
-# 2x2表示なので各タイルは出力の半幅・全高から窓余白ぶん内側 (窓と同じ形)
-tw=$(wait_markw)
+# 2x2表示なので各タイルは出力の半幅・全高から窓余白ぶん内側 (窓と同じ形)。
+# カメラ移動アニメ中は中間サイズになるため、期待値へ収束するまで待つ。
 ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("w",0))' 2>/dev/null)
 wm=$(curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("layers",{}).get("window_margin",0))' 2>/dev/null)
+want_tw=$(python3 -c "print(int(${ow:-0}/2-2*${wm:-0}))" 2>/dev/null)
+tw=$(wait_markw_near "$want_tw" 8)
 ok=$(python3 -c "print(abs(${tw:-0}-(${ow:-0}/2-2*${wm:-0})) <= 8)" 2>/dev/null)
 if [ "$ok" = "True" ]; then pass "tiles: tall tile width = out/2 - margins ($tw/$ow)"; else fail "tiles: tall tile width ($tw/$ow)"; fi
 # フォーカス中 (右) を分割 → 3タイル

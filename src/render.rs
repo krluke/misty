@@ -316,28 +316,17 @@ fn prepare_scene(
             };
             if state.overlay.dirty || state.overlay.tex.is_none() || hash != state.overlay.html_hash
             {
-                match state.webui.render(&html, size.w as u32, size.h as u32) {
-                    Ok(pixmap) => {
-                        state.overlay.html_hash = hash;
-                        match (state.webui.transition_ms(), state.overlay.last.take()) {
-                            (Some(ms), Some(last)) => {
-                                // 変化をクロスフェードする。
-                                state.overlay.prev = Some(last);
-                                state.overlay.next = Some(pixmap);
-                                state.overlay.trans = Some((std::time::Instant::now(), ms));
-                                state.overlay.dirty = true;
-                            }
-                            (Some(_), None) => {
-                                state.overlay.last = Some(pixmap.clone());
-                                new_overlay = Some(pixmap);
-                            }
-                            (None, _) => {
-                                state.overlay.last = None;
-                                new_overlay = Some(pixmap);
-                            }
-                        }
-                    }
-                    Err(e) => tracing::warn!("overlay render failed: {e:?}"),
+                let ov_scale = output.current_scale().fractional_scale();
+                if let Some(pixmap) =
+                    state
+                        .ui_engine
+                        .render_html(&html, size.w as u32, size.h as u32, ov_scale)
+                {
+                    state.overlay.html_hash = hash;
+                    state.overlay.last = None;
+                    new_overlay = Some(pixmap);
+                } else {
+                    tracing::warn!("overlay render failed");
                 }
             }
             state.overlay.dirty = false;
@@ -584,7 +573,7 @@ fn prepare_scene(
                     if state.tex.title_tex.len() > 32 {
                         state.tex.title_tex.clear();
                     }
-                    if let Some(pm) = state.webui.render_titlebar(gw as u32, &title) {
+                    if let Some(pm) = state.ui_engine.render_titlebar(gw as u32, &title) {
                         let (pw, ph) = (pm.width() as i32, pm.height() as i32);
                         if let Ok(tex) = renderer.import_memory(
                             pm.data(),

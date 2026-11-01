@@ -66,7 +66,7 @@ mod session;
 mod session_lock;
 mod stats;
 mod tearing;
-mod webui;
+mod ui;
 mod windows;
 mod wm;
 mod xwayland;
@@ -1026,8 +1026,8 @@ struct NexusState {
     tex: TexCaches,
     /// ポインタ移動のみのフレームで使い回すシーン要素キャッシュ
     scene: SceneCache,
-    /// 内蔵HTMLオーバーレイのレンダラ
-    webui: webui::WebUi,
+    /// 内蔵HTMLオーバーレイのレンダラ (Blitz)
+    ui_engine: ui::blitz::BlitzEngine,
     /// オーバーレイHTMLの状態・テクスチャ
     overlay: OverlayState,
     /// 何らかの視覚変化があり次フレームの描画が必要 (P2: 無変化時は描画スキップ)
@@ -1583,7 +1583,7 @@ impl NexusState {
             },
             tex: TexCaches::default(),
             scene: SceneCache::default(),
-            webui: webui::WebUi::new(),
+            ui_engine: ui::blitz::BlitzEngine::new(),
             overlay: OverlayState {
                 dirty: true,
                 ..Default::default()
@@ -3326,10 +3326,10 @@ fn main() -> anyhow::Result<()> {
     // (compositorはそのまま起動する)
     if std::env::var_os("NEXUS_UI_TEST").is_some() {
         let size = backend.window_size();
-        let mut webui = webui::WebUi::new();
+        let mut eng = ui::blitz::BlitzEngine::new();
         let html = overlay_html(2, size.w, size.h);
-        match webui.render(&html, size.w as u32, size.h as u32) {
-            Ok(pixmap) => match pixmap.encode_png() {
+        match eng.render_html(&html, size.w as u32, size.h as u32, 1.0) {
+            Some(pixmap) => match pixmap.encode_png() {
                 Ok(png) => match std::fs::write("/tmp/nexus-ui-test.png", &png) {
                     Ok(()) => tracing::info!(
                         "UI test PNG written to /tmp/nexus-ui-test.png ({} bytes)",
@@ -3339,13 +3339,13 @@ fn main() -> anyhow::Result<()> {
                 },
                 Err(e) => tracing::warn!("UI test PNG encode failed: {e:?}"),
             },
-            Err(e) => tracing::warn!("UI test render failed: {e:?}"),
+            None => tracing::warn!("UI test render failed"),
         }
         // NEXUS_UI_TEST_HTML があればカスタムHTMLも描画する (setOverlay相当)
         if let Some(custom) = std::env::var_os("NEXUS_UI_TEST_HTML") {
             let custom = custom.to_string_lossy().into_owned();
-            match webui.render(&custom, size.w as u32, size.h as u32) {
-                Ok(pixmap) => match pixmap.encode_png() {
+            match eng.render_html(&custom, size.w as u32, size.h as u32, 1.0) {
+                Some(pixmap) => match pixmap.encode_png() {
                     Ok(png) => match std::fs::write("/tmp/nexus-ui-test-custom.png", &png) {
                         Ok(()) => {
                             tracing::info!("UI test custom PNG written ({} bytes)", png.len())
@@ -3354,7 +3354,7 @@ fn main() -> anyhow::Result<()> {
                     },
                     Err(e) => tracing::warn!("UI test custom PNG encode failed: {e:?}"),
                 },
-                Err(e) => tracing::warn!("UI test custom render failed: {e:?}"),
+                None => tracing::warn!("UI test custom render failed"),
             }
         }
     }
