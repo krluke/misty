@@ -21,4 +21,8 @@ pub(crate) struct OverlayState {
     pub(crate) next: Option<tiny_skia::Pixmap>,
     /// 進行中のクロスフェード (開始時刻, 時間ms)。
     pub(crate) trans: Option<(std::time::Instant, u32)>,
+    /// 直近に描画したオーバーレイの内容ハッシュ (アニメ検出用)。
+    pub(crate) framesig: u64,
+    /// CSSアニメ/トランジション等で内容が変化し続けているか (連続描画の判定)。
+    pub(crate) animating: bool,
 }

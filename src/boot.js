@@ -194,6 +194,23 @@
     setKeybinds(table) {
       return immediate(ops.op_nexus_keybinds(JSON.stringify(table ?? [])));
     },
+    // DOM変更 (Blitzの文書を直接編集する)。セレクタは "#id"/".class" 等。
+    dom: {
+      setStyle(selector, prop, value) {
+        return immediate(
+          ops.op_nexus_dom(
+            JSON.stringify({ op: "setStyle", selector: String(selector), prop: String(prop), value: String(value) }),
+          ),
+        );
+      },
+      setText(selector, text) {
+        const esc = String(text).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+        return immediate(ops.op_nexus_dom(JSON.stringify({ op: "setText", selector: String(selector), html: esc })));
+      },
+      setHtml(selector, html) {
+        return immediate(ops.op_nexus_dom(JSON.stringify({ op: "setHtml", selector: String(selector), html: String(html) })));
+      },
+    },
     setOverlay(html) {
       return immediate(ops.op_nexus_overlay_set(String(html ?? "")));
     },

@@ -3552,6 +3552,7 @@ impl CoreLoop {
         let windows_now = state.space.elements().count();
         state.mark_anim.tick(std::time::Instant::now());
         let time_busy = frame_busy
+            || state.overlay.animating
             || state.anim.has_active()
             || state.mark_anim.has_active()
             || !state.windows.closing.is_empty()
@@ -3591,6 +3592,27 @@ pub(crate) fn load_template_ui(state: &mut NexusState) {
             state.overlay.dirty = true;
             tracing::info!("template ui loaded: {}", index.display());
         }
+    }
+}
+
+/// `Nexus.dom.*` の変更要求を UI エンジンへ適用する。適用できたら true。
+fn apply_dom(state: &mut NexusState, json: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
+        return false;
+    };
+    let op = v.get("op").and_then(|s| s.as_str()).unwrap_or("");
+    let sel = v.get("selector").and_then(|s| s.as_str()).unwrap_or("");
+    match op {
+        "setStyle" => {
+            let prop = v.get("prop").and_then(|s| s.as_str()).unwrap_or("");
+            let value = v.get("value").and_then(|s| s.as_str()).unwrap_or("");
+            state.ui_engine.dom_set_style(sel, prop, value)
+        }
+        "setText" | "setHtml" => {
+            let html = v.get("html").and_then(|s| s.as_str()).unwrap_or("");
+            state.ui_engine.dom_set_inner_html(sel, html)
+        }
+        _ => false,
     }
 }
 
@@ -3648,6 +3670,12 @@ fn pump_js(state: &mut NexusState, js: &mut js::NexusJs) -> bool {
                 }
                 js::JsRequest::SyntheticInput(json) => state.pending_inputs.push_back(json),
                 js::JsRequest::ResetAppliedState => reset_applied_state(state),
+                js::JsRequest::Dom(json) => {
+                    if apply_dom(state, &json) {
+                        state.overlay.dirty = true;
+                        state.redraw_dirty = true;
+                    }
+                }
                 js::JsRequest::Overlay(html) => {
                     if html.is_empty() {
                         state.overlay.custom = None;

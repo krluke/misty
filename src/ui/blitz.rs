@@ -19,6 +19,10 @@ pub struct BlitzEngine {
     scale: f64,
     /// 相対URLの解決に使う base URI (テンプレートの index.html など)。
     base_url: Option<String>,
+    /// CSSアニメーションに渡す時刻の基準 (set_htmlごとにリセット)。
+    start: std::time::Instant,
+    /// 直近に読み込んだHTML (同一なら文書を再利用してアニメを進める)。
+    last_html: Option<String>,
 }
 
 impl Default for BlitzEngine {
@@ -29,6 +33,8 @@ impl Default for BlitzEngine {
             height: 0,
             scale: 1.0,
             base_url: None,
+            start: std::time::Instant::now(),
+            last_html: None,
         }
     }
 }
@@ -52,7 +58,13 @@ impl BlitzEngine {
         height: u32,
         scale: f64,
     ) -> Option<tiny_skia::Pixmap> {
-        if self.set_html(html, width, height, scale).is_err() {
+        // HTML/viewport が変わった時だけ文書を作り直す。同一なら文書を保持し、
+        // render() 内で時刻を進めてCSSアニメーションを継続させる。
+        let unchanged = self.last_html.as_deref() == Some(html)
+            && self.width == width
+            && self.height == height
+            && self.scale == scale;
+        if !unchanged && self.set_html(html, width, height, scale).is_err() {
             return None;
         }
         let frame = self.render().ok()?;
@@ -88,6 +100,57 @@ impl BlitzEngine {
     }
 }
 
+impl BlitzEngine {
+    /// `(x, y)` (物理px) にある要素をヒットテストする。
+    pub fn hit(&self, x: f32, y: f32) -> Option<super::UiHit> {
+        let doc = self.doc.as_ref()?;
+        let hr = doc.hit(x, y)?;
+        let node = doc.get_node(hr.node_id)?;
+        let el = node.element_data();
+        let (tag, id) = match el {
+            Some(el) => (
+                el.name.local.to_string(),
+                el.id.as_ref().map(|a| a.to_string()),
+            ),
+            None => (String::new(), None),
+        };
+        let interactive = el
+            .and_then(|el| el.attr(blitz_dom::LocalName::from("data-nexus")))
+            .is_some();
+        Some(super::UiHit {
+            tag,
+            id,
+            x: hr.x,
+            y: hr.y,
+            interactive,
+        })
+    }
+
+    /// セレクタに一致する要素へインラインstyleを設定する。
+    pub fn dom_set_style(&mut self, selector: &str, prop: &str, value: &str) -> bool {
+        let Some(doc) = self.doc.as_mut() else {
+            return false;
+        };
+        let Ok(Some(id)) = doc.query_selector(selector) else {
+            return false;
+        };
+        doc.mutate().set_style_property(id, prop, value);
+        true
+    }
+
+    /// セレクタに一致する要素の innerHTML を差し替える (setText はエスケープして渡す)。
+    pub fn dom_set_inner_html(&mut self, selector: &str, html: &str) -> bool {
+        let Some(doc) = self.doc.as_mut() else {
+            return false;
+        };
+        let Ok(Some(id)) = doc.query_selector(selector) else {
+            return false;
+        };
+        doc.mutate().set_inner_html(id, html);
+        true
+    }
+}
+
 impl UiEngine for BlitzEngine {
     fn set_html(&mut self, html: &str, width: u32, height: u32, scale: f64) -> anyhow::Result<()> {
         let (width, height) = (width.max(1), height.max(1));
@@ -120,6 +183,8 @@ impl UiEngine for BlitzEngine {
         self.width = width;
         self.height = height;
         self.scale = scale;
+        self.start = std::time::Instant::now();
+        self.last_html = Some(html.to_string());
         Ok(())
     }
 
@@ -128,7 +193,10 @@ impl UiEngine for BlitzEngine {
             anyhow::bail!("blitz: no document");
         };
         let (w, h, scale) = (self.width, self.height, self.scale);
+        let now = self.start.elapsed().as_secs_f64();
         let frame = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // CSSアニメーション/トランジションを進める (damage駆動で安価)。
+            doc.resolve(now);
             let mut painter = VelloCpuScenePainter::new(w as u16, h as u16);
             blitz_paint::paint_scene(&mut painter, doc, scale, w, h, 0, 0);
             let pixmap = painter.finish();
@@ -145,6 +213,18 @@ impl UiEngine for BlitzEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn css_animation_advances() {
+        let mut eng = BlitzEngine::new();
+        let html = r#"<style>@keyframes p{50%{opacity:.1}}
+            .d{width:40px;height:40px;background:#f00;animation:p 1s linear infinite}</style>
+            <div class="d"></div>"#;
+        let a = eng.render_html(html, 64, 64, 1.0).expect("a");
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let b = eng.render_html(html, 64, 64, 1.0).expect("b");
+        assert_ne!(a.data(), b.data(), "animation should change pixels");
+    }
 
     #[test]
     fn renders_sized_box() {

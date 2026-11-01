@@ -69,6 +69,16 @@ fn render_locked(
     Ok(())
 }
 
+/// 描画内容の変化検出用の高速ハッシュ (FNV-1a)。
+fn content_sig(data: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in data {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
 /// 2枚のオーバーレイ画像を `t` (0..1) でクロスフェードする。
 fn overlay_crossfade(
     prev: &tiny_skia::Pixmap,
@@ -324,12 +334,17 @@ fn prepare_scene(
                 {
                     state.overlay.html_hash = hash;
                     state.overlay.last = None;
+                    // 描画結果が前フレームと変わっていればアニメ継続とみなす
+                    // (CSSアニメ/トランジション/DOM変更をエンジン非依存で検出)。
+                    let sig = content_sig(pixmap.data());
+                    state.overlay.animating = sig != state.overlay.framesig;
+                    state.overlay.framesig = sig;
                     new_overlay = Some(pixmap);
                 } else {
                     tracing::warn!("overlay render failed");
                 }
             }
-            state.overlay.dirty = false;
+            state.overlay.dirty = state.overlay.animating;
         }
     }
 

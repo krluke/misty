@@ -21,3 +21,15 @@ pub trait UiEngine {
     /// 現在の文書を描画して RGBA を返す。
     fn render(&mut self) -> anyhow::Result<UiFrame>;
 }
+
+/// ヒットテスト結果 (要素情報)。
+#[derive(Debug, Clone)]
+pub struct UiHit {
+    pub tag: String,
+    pub id: Option<String>,
+    /// 要素ボックス内の相対座標。
+    pub x: f32,
+    pub y: f32,
+    /// `data-nexus` 属性を持つ = テンプレートが操作を希望している要素。
+    pub interactive: bool,
+}

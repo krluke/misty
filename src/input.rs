@@ -361,6 +361,35 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
                     return;
                 }
             }
+            // オーバーレイ要素イベント: `data-nexus` を持つ要素のクリックをJSへ渡し、
+            // `{handled:true}` なら入力を消費する (テンプレートが明示した要素のみ)。
+            if pressed && state.render_flags.draw_overlay && state.overlay.tex.is_some() {
+                let p: Point<i32, Physical> = state
+                    .pointer_pos
+                    .to_physical_precise_round(Scale::from(logical_scale));
+                if let Some(hit) = state.ui_engine.hit(p.x as f32, p.y as f32) {
+                    if hit.interactive {
+                        let ev = serde_json::json!({
+                            "type": "element",
+                            "kind": "click",
+                            "tag": hit.tag,
+                            "id": hit.id,
+                            "x": hit.x,
+                            "y": hit.y,
+                        })
+                        .to_string();
+                        let handled = js
+                            .request_element(&ev)
+                            .and_then(|resp| serde_json::from_str::<serde_json::Value>(&resp).ok())
+                            .and_then(|v| v.get("handled").and_then(|b| b.as_bool()))
+                            .unwrap_or(false);
+                        if handled {
+                            state.redraw_dirty = true;
+                            return;
+                        }
+                    }
+                }
+            }
             let pos = state.pointer_pos;
             let (capture, grab) = (
                 state.input_capture.pointer,

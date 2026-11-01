@@ -46,6 +46,8 @@ pub enum JsRequest {
     Configure(String),
     /// `Nexus.setOverlay(html)` のHTML (空=内蔵既定に戻す)
     Overlay(String),
+    /// `Nexus.dom.*` のDOM変更要求 (JSON: {op,selector,...})
+    Dom(String),
     /// `Nexus.setKeybinds([...])` のJSON (宣言的キーバインド表)
     Keybinds(String),
     /// `Nexus.setInputPolicy({...})` のJSON (click-to-focus等の入力ポリシー)
@@ -937,6 +939,13 @@ async fn op_nexus_sleep(millis: u32) {
     tokio::time::sleep(std::time::Duration::from_millis(millis as u64)).await;
 }
 
+/// `Nexus.dom.*` のDOM変更要求 (JSON: {op,selector,...})。
+#[op2(fast)]
+fn op_nexus_dom(#[string] json: String) -> bool {
+    bridge().requests.push(JsRequest::Dom(json));
+    true
+}
+
 /// オーバーレイHTML差し替え。空文字で内蔵既定に戻す。
 #[op2(fast)]
 fn op_nexus_overlay_set(#[string] html: String) -> bool {
@@ -992,6 +1001,7 @@ extension!(
         op_nexus_hit_test,
         op_nexus_configure,
         op_nexus_sleep,
+        op_nexus_dom,
         op_nexus_overlay_set,
         op_nexus_keybinds,
         op_nexus_relayout,
@@ -1846,6 +1856,12 @@ impl NexusJs {
     /// イベントJSONを渡し、`{handled?,pass?}` を返す。
     pub fn request_input(&mut self, ev_json: &str) -> Option<String> {
         self.call_hook("input", ev_json)
+    }
+
+    /// オーバーレイ要素イベント (`__nexus_on_element`) に問い合わせる。
+    /// 戻り `{handled:true}` なら入力を消費する。
+    pub fn request_element(&mut self, ev_json: &str) -> Option<String> {
+        self.call_hook("element", ev_json)
     }
 
     /// メインループから毎イテレーション呼ぶ。

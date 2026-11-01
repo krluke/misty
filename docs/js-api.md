@@ -407,6 +407,37 @@ border-radius、flex-grow、**opacity**、**font-family**、
   theme, style) を使うと、これらのサブセットに沿ったHTMLを簡単に組める。
   詳細は [`templates/_shared/ui/README.md`](../templates/_shared/ui/README.md)。
 
+## Nexus.dom.setStyle / setText / setHtml
+
+内蔵エンジン (Blitz) の文書を直接編集する。選択子は `#id` / `.class` / `tag` など。
+変更は次フレームで反映される (自動再描画)。
+
+```js
+Nexus.dom.setStyle("#clock", "color", "#9fe6a0");
+Nexus.dom.setText("#clock", "12:34");
+Nexus.dom.setHtml("#panel", "<b>Hello</b>");
+```
+
+## __nexus_on_element(ev) -> {handled?} | null
+
+オーバーレイ内の **`data-nexus` 属性を持つ要素** をクリックすると呼ばれる。
+`{handled:true}` を返すとそのクリックは消費され、下のウィンドウへは流れない
+(テンプレートが明示した要素だけが操作対象になる)。
+
+```html
+<button data-nexus="ok" id="ok">OK</button>
+```
+```js
+globalThis.__nexus_on_element = (ev) => {
+  if (ev.id === "ok") { doSomething(); return { handled: true }; }
+  return null; // 消費しない
+};
+```
+`ev = { type:"element", kind:"click", tag, id, x, y }`。
+
+> 内蔵エンジンは CSS `animation`/`transition`/`@keyframes`/`transform` に対応し、
+> 内容が変化している間はフレームを連続描画する (アイドル時は停止)。
+
 ## Nexus.setKeybinds(table)
 
 宣言的キーバインド表の登録。空配列でRust内蔵既定に戻る。
