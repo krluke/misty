@@ -69,6 +69,44 @@ fn render_locked(
     Ok(())
 }
 
+/// 2枚のオーバーレイ画像を `t` (0..1) でクロスフェードする。
+fn overlay_crossfade(
+    prev: &tiny_skia::Pixmap,
+    next: &tiny_skia::Pixmap,
+    t: f32,
+) -> Option<tiny_skia::Pixmap> {
+    if prev.width() != next.width() || prev.height() != next.height() {
+        return None;
+    }
+    let mut out = tiny_skia::Pixmap::new(next.width(), next.height())?;
+    let base = tiny_skia::PixmapPaint {
+        opacity: 1.0,
+        blend_mode: tiny_skia::BlendMode::SourceOver,
+        quality: tiny_skia::FilterQuality::Bilinear,
+    };
+    out.draw_pixmap(
+        0,
+        0,
+        prev.as_ref(),
+        &base,
+        tiny_skia::Transform::default(),
+        None,
+    );
+    let over = tiny_skia::PixmapPaint {
+        opacity: t.clamp(0.0, 1.0),
+        ..base
+    };
+    out.draw_pixmap(
+        0,
+        0,
+        next.as_ref(),
+        &over,
+        tiny_skia::Transform::default(),
+        None,
+    );
+    Some(out)
+}
+
 /// 通常フレームの描画内容を `frame` へ書き込む。
 ///
 /// ウィンドウへの直接描画と screencopy 用オフスクリーン描画の両方から
@@ -244,33 +282,66 @@ fn prepare_scene(
     // 内容ハッシュが変わった時のみ再レンダリングする (カスタムHTMLの無駄な再生成を防止)。
     state.overlay.frame += 1;
     let mut new_overlay: Option<tiny_skia::Pixmap> = None;
-    if state.render_flags.draw_overlay
-        && (state.overlay.dirty
-            || state.overlay.tex.is_none()
-            || state.overlay.frame.is_multiple_of(60))
-    {
-        let html: String = match state.overlay.custom.clone() {
-            Some(custom) if !custom.is_empty() => custom,
-            _ => overlay_html(state.windows.window_ids.len(), size.w, size.h),
-        };
-        let hash = {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            html.hash(&mut h);
-            size.w.hash(&mut h);
-            size.h.hash(&mut h);
-            h.finish()
-        };
-        if state.overlay.dirty || state.overlay.tex.is_none() || hash != state.overlay.html_hash {
-            match state.webui.render(&html, size.w as u32, size.h as u32) {
-                Ok(pixmap) => {
-                    new_overlay = Some(pixmap);
-                    state.overlay.html_hash = hash;
-                }
-                Err(e) => tracing::warn!("overlay render failed: {e:?}"),
+    if state.render_flags.draw_overlay {
+        // 進行中のクロスフェード (CSS transition) を処理する。
+        if let Some((start, ms)) = state.overlay.trans {
+            let t = start.elapsed().as_secs_f32() * 1000.0 / ms.max(1) as f32;
+            if t >= 1.0 {
+                state.overlay.last = state.overlay.next.take();
+                state.overlay.prev = None;
+                state.overlay.trans = None;
+            } else if let (Some(prev), Some(next)) =
+                (state.overlay.prev.as_ref(), state.overlay.next.as_ref())
+            {
+                new_overlay = overlay_crossfade(prev, next, t);
+                state.overlay.dirty = true; // 次フレームも継続する
             }
         }
-        state.overlay.dirty = false;
+
+        let due = state.overlay.dirty
+            || state.overlay.tex.is_none()
+            || state.overlay.frame.is_multiple_of(60);
+        if new_overlay.is_none() && due && state.overlay.trans.is_none() {
+            let html: String = match state.overlay.custom.clone() {
+                Some(custom) if !custom.is_empty() => custom,
+                _ => overlay_html(state.windows.window_ids.len(), size.w, size.h),
+            };
+            let hash = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                html.hash(&mut h);
+                size.w.hash(&mut h);
+                size.h.hash(&mut h);
+                h.finish()
+            };
+            if state.overlay.dirty || state.overlay.tex.is_none() || hash != state.overlay.html_hash
+            {
+                match state.webui.render(&html, size.w as u32, size.h as u32) {
+                    Ok(pixmap) => {
+                        state.overlay.html_hash = hash;
+                        match (state.webui.transition_ms(), state.overlay.last.take()) {
+                            (Some(ms), Some(last)) => {
+                                // 変化をクロスフェードする。
+                                state.overlay.prev = Some(last);
+                                state.overlay.next = Some(pixmap);
+                                state.overlay.trans = Some((std::time::Instant::now(), ms));
+                                state.overlay.dirty = true;
+                            }
+                            (Some(_), None) => {
+                                state.overlay.last = Some(pixmap.clone());
+                                new_overlay = Some(pixmap);
+                            }
+                            (None, _) => {
+                                state.overlay.last = None;
+                                new_overlay = Some(pixmap);
+                            }
+                        }
+                    }
+                    Err(e) => tracing::warn!("overlay render failed: {e:?}"),
+                }
+            }
+            state.overlay.dirty = false;
+        }
     }
 
     // このフレームで扱うウィンドウ一覧 (描画・frame callback・presentationで共用)

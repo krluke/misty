@@ -60,6 +60,42 @@ fn golden_border() {
 }
 
 #[test]
+fn webui_opacity_zero_is_transparent() {
+    let mut ui = webui::WebUi::new();
+    let html = r#"<div style="width:32px;height:32px;background:#ffffff;opacity:0"></div>"#;
+    let pm = ui.render(html, 32, 32).expect("render");
+    assert!(
+        pm.data().chunks(4).all(|px| px[3] == 0),
+        "opacity:0 should leave nothing"
+    );
+}
+
+#[test]
+fn webui_transform_translate_moves_box() {
+    let mut ui = webui::WebUi::new();
+    let html = r#"<div style="width:8px;height:8px;background:#ff0000;transform:translate(20px,0)"></div>"#;
+    let pm = ui.render(html, 32, 32).expect("render");
+    let alpha = |x: u32, y: u32| {
+        let i = ((y * pm.width() + x) * 4 + 3) as usize;
+        pm.data()[i]
+    };
+    assert_eq!(alpha(0, 0), 0, "origin should be empty after translate");
+    assert!(alpha(20, 4) > 0, "translated box should be drawn");
+}
+
+#[test]
+fn webui_font_family_falls_back_without_panic() {
+    let mut ui = webui::WebUi::new();
+    let html =
+        r#"<span style="font-family:'NoSuchFontXyz';font-size:14px;color:#ffffff">Hi</span>"#;
+    let pm = ui.render(html, 64, 32).expect("render");
+    assert!(
+        pm.data().chunks(4).any(|px| px[3] > 0),
+        "text should still render with fallback font"
+    );
+}
+
+#[test]
 fn golden_webui() {
     let mut ui = webui::WebUi::new();
     let html = r#"<div style="width:64px;height:48px;background:#203040"><div style="width:16px;height:16px;margin:8px;background:#ff8800;border-radius:4px"></div></div>"#;

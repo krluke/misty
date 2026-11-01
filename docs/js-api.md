@@ -166,6 +166,38 @@ const stop = Nexus.setInterval(tick, 1000);
 stop(); // 個別停止
 ```
 
+## Nexus.onFrame(cb) -> unsubscribe
+
+`cb(now)` を毎フレーム (出力リフレッシュ間隔) 呼ぶ。`now` はプロセス起動からの
+単調ミリ秒。1件でも登録されている間はCompositorが**連続描画**する。戻り値で解除。
+設定リロード時は自動解除される。
+
+```js
+const off = Nexus.onFrame((now) => {
+  Nexus.setOverlay(render(now));
+});
+off();
+```
+
+## Nexus.ease(name | fn) -> (t) => t
+
+イージング関数を返す。名前: `linear` / `in` / `out` / `inOut` /
+`easeIn` / `easeOut` / `easeInOut` / `quad*` / `cubic*` / `sine*` /
+`backIn` / `backOut`。関数を渡した場合はそのまま返す。
+
+## Nexus.tween(from, to, ms, opts?) -> Promise<number>
+
+`from`→`to` を `ms` かけて補間し、最終値を resolve する。`opts`:
+`{ easing, onUpdate(v, t, dt), onComplete(v) }`。`onFrame` を使うため
+Compositorは補間中だけ連続描画する。
+
+```js
+Nexus.tween(0, 1, 300, {
+  easing: "cubicOut",
+  onUpdate: (v) => Nexus.setOverlay(card(v)),
+});
+```
+
 ## Nexus.configure(obj)
 
 描画機能トグル。省略時は現状維持、未知キーは無視 (将来互換)。
@@ -359,11 +391,21 @@ Nexus.configure({ grid: { show: true, step: 240, color: "#ffffff", alpha: 0.08 }
 ## Nexus.setOverlay(html)
 
 オーバーレイHTML差し替え。空文字で内蔵既定に戻す。
-内蔵レンダラの対応サブセット: div/span/p/button/h1-h4/b/strong、
+
+対応サブセット: div/span/p/button/h1-h4/b/strong/img、
 display(flex/block/none)、flex-direction、justify-content、align-items、
 gap、padding、margin、width/height(px/%)、background(-color)、color
 (16基本色+orange/purple/teal等拡張)、font-size、font-weight(bold/700-900)、
-border-radius、flex-grow。
+border-radius、flex-grow、**opacity**、**font-family**、
+**transform** (`translate()/scale()/rotate()`、原点=要素中心)、
+**transition** (`200ms`/`0.2s`。オーバーレイ差し替え時に全体をクロスフェード)。
+
+- `<img src="/ui/foo.png">`: アクティブテンプレートの `ui/` と各探索ルートの
+  `_shared/` からPNGを読み込む。`width/height` 未指定なら画像の実寸。
+  収め方は `data-fit="contain|cover|fill"` (既定 contain)。
+- 部品集 `Nexus.ui` (col/row/text/button/panel/bar/menu/spacer/progress,
+  theme, style) を使うと、これらのサブセットに沿ったHTMLを簡単に組める。
+  詳細は [`templates/_shared/ui/README.md`](../templates/_shared/ui/README.md)。
 
 ## Nexus.setKeybinds(table)
 

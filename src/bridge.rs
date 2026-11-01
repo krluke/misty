@@ -693,15 +693,7 @@ fn percent_decode(s: &str) -> String {
 /// `/ui/<path>` を配信するベース候補を優先順で返す。
 /// アクティブテンプレートの `ui/`、各探索ルートの `_shared/`、旧 `./samples`。
 fn ui_roots() -> Vec<std::path::PathBuf> {
-    let mut roots: Vec<std::path::PathBuf> = Vec::new();
-    if let Some(t) = crate::js::active_template() {
-        roots.push(t.dir.join("ui"));
-    }
-    for r in crate::js::template_search_roots() {
-        roots.push(r.join("_shared"));
-    }
-    roots.push(std::path::PathBuf::from("./samples"));
-    roots
+    crate::js::ui_search_roots()
 }
 
 fn serve_ui<W: Write>(stream: &mut W, path: &str) {

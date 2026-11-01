@@ -14,4 +14,11 @@ pub(crate) struct OverlayState {
     pub(crate) frame: u64,
     /// 前回描画したHTMLのハッシュ (内容不変の再生成スキップ用)
     pub(crate) html_hash: u64,
+    /// 現在表示中のオーバーレイ画像 (transitionで使う)。
+    pub(crate) last: Option<tiny_skia::Pixmap>,
+    /// クロスフェード元/先。
+    pub(crate) prev: Option<tiny_skia::Pixmap>,
+    pub(crate) next: Option<tiny_skia::Pixmap>,
+    /// 進行中のクロスフェード (開始時刻, 時間ms)。
+    pub(crate) trans: Option<(std::time::Instant, u32)>,
 }

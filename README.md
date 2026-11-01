@@ -215,6 +215,53 @@ NEXUS_CONFIG=examples/grid.js cargo run  # 単発のサンプルを試す
 ブラウザプレビュー: `firefox templates/_shared/taskbar/taskbar.html`
 (`mock-nexus.js` が `Nexus` APIを模倣、`nexus-bridge.js` は実機ブリッジ接続)。
 
+## 開発者向け機能 (テンプレート制作)
+
+テンプレート作者のための足場・部品・表現手段。詳細は
+[`docs/templates.md`](docs/templates.md) と [`docs/js-api.md`](docs/js-api.md)。
+
+### アニメーション (フレーム)
+
+- `Nexus.onFrame(cb)` … 毎フレーム `cb(now)`。購読中は連続描画。解除関数を返す。
+- `Nexus.ease(name|fn)` … `linear`/`easeInOut`/`cubicOut`/`sineInOut`/`backOut` 等。
+- `Nexus.tween(from,to,ms,{easing,onUpdate,onComplete})` … 時間ベース補間 (Promise)。
+
+```js
+Nexus.tween(0, 1, 300, { easing: "cubicOut", onUpdate: v => Nexus.setOverlay(card(v)) });
+```
+
+### 内蔵HTMLレンダラの拡張
+
+`Nexus.setOverlay(html)` のサブセットに以下を追加:
+
+- `opacity` (0..1)、`font-family`。
+- `transform: translate()/scale()/rotate()` (原点=要素中心)。
+- `transition: 200ms` … オーバーレイ差し替え時に**全体をクロスフェード**。
+- `<img src="/ui/x.png">` … テンプレートの `ui/` / `_shared/` のPNGを読み込み
+  (`data-fit="contain|cover|fill"`、サイズ未指定は実寸)。
+- 修正: 子要素を持たない要素 (例: `<div style="width:16px;height:16px;background:red">`)
+  のサイズが 0 になっていたのを修正 (golden更新済み)。
+
+### 部品集 `Nexus.ui`
+
+`Nexus.ui` (`templates/_shared/ui/ui.js`、boot.jsに同梱) が
+`col/row/text/button/panel/bar/menu/spacer/progress/theme/style` を提供。
+単一実装をブラウザプレビュー (`templates/_shared/ui/demo.html`) と共有。
+
+```js
+const { col, row, text, button } = Nexus.ui;
+Nexus.setOverlay(col([ text("Hi"), row([ button("OK") ]) ]));
+```
+
+### テンプレートの雛形
+
+```sh
+nexus-compositor --new-template my-theme   # templates/my-theme/ を生成
+```
+
+`template.json` (name/displayName/description/author/version) を持ち、
+`GET /api/templates` の `items` に載る。
+
 ## 表現力の拡張計画 (Web UI / Canvas / アニメーション)
 
 > 状態: **計画のみ (未実装)**。段階的に実装し、各段階で既存設定の後方互換を保つ。
@@ -700,13 +747,13 @@ swapが暗黙同期を提供)。
 | 観点 | 評価 | 根拠 |
 |---|---|---|
 | アーキテクチャ思想 | ◎ | JS/HTTP駆動設定＋HTTPブリッジで挙動を1ファイルに記述。ホットリロード＋失敗時フォールバック |
-| プロトコル実装量 | ○ | 35+委譲。IME/layer-shell/pointer-constraints/ショートカット抑止/data-control/session-lock/tearing-control/screencopy/XWayland 対応 |
+| プロトコル実装量 | ○ | 38委譲。IME/layer-shell/pointer-constraints/ショートカット抑止/data-control/session-lock/tearing-control/screencopy/XWayland 対応 |
 | ウィンドウ管理 | ○ | 配置はJS委託＋排他ゾーン反映。フロート (移動/リサイズ)/最小化/常に前面/WS毎表示集合をネイティブ指定可 |
 | 描画性能 | ○ | 無変化スキップ＋FPS観測＋シーン再利用＋refresh基準frame pacing。**DRMでDPMS・部分再描画・HWカーソルを実機検証済み**。dmabuf v4 feedbackも実装。occlusion短絡・direct scanout (事前合成のため)・explicit-sync・GPUテキストは未 |
 | 入力 | ○ | 生入力フック・IME・拘束/抑止/ロック・touch・疑似ジェスチャAPI対応。**XKBレイアウト/リピートを実行時設定可 (`Nexus.configure({keyboard})`)、libinputデバイス設定 (タップ/自然スクロール/加速/左右入替) 対応**。実ジェスチャ未配線・tabletはスタブ |
 | 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。xwayland の潜在panicも修正済み |
 | セキュリティ | ○− | ブリッジは unix socket＋トークン+Origin検査で堅牢。`/api/eval` は既定無効 (`NEXUS_ALLOW_EVAL=1`)、CWD設定読込は `NEXUS_TRUST_CWD=1` 限定、screencopy保留は64件上限。残: `spawn`・data-control述語・session-lock既定 |
-| テスト | ○ | 単体91 (golden画像差分含む)/DRM100＋e2e (201項目)＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
+| テスト | ○ | 単体99 (golden画像差分含む)/DRM108＋e2e (205項目)＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
 | 構造 | △ | `main.rs` 3.8k行モノリス＋約52フィールドの god state。共通コアループ (`backend::run_loop`) は抽出済み |
 
 詳細な課題・セキュリティ所見・改善計画は「[総合レビューと改善計画](#総合レビューと改善計画-2026-10)」を参照。
@@ -826,7 +873,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | **3. 描画性能** | 大部分完了 (DPMS・部分再描画・HWカーソル・dmabuf feedback) | 体感品質 | 部分再描画、HWカーソル(DRM)、direct scanout、explicit-sync、GPUテキスト | アイドル低負荷・スクロール滑らか |
 | **4. マルチ出力/ホットプラグ** | 一部 | daily driverの必須要件 | 複数connector/CRTC同時駆動、udevイベント＋2秒ポーリングで挿抜追従、`NEXUS_OUTPUT`。残: `wlr-output-management-v1`、出力別overlay、2画面検証 | 抜き差し・2画面が安定 |
 | **5. セッション/運用** | 概ね完了 | 実運用 | NixOS module (`programs.nexus`)・flake app/package・自動再起動・CLI。残: DRM lease、`wp-security-context` | display-manager から起動可 |
-| **6. 自動テスト/リリース** | 一部 (winit e2e 201件、flake app/package あり) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
+| **6. 自動テスト/リリース** | 一部 (winit e2e 205件、flake app/package あり) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
 
 > 現況 (2026-10-31): Phase 1・2 完了。Phase 3 は DPMS・部分再描画・
 > HWカーソル・linux-dmabuf v4 feedback を実機 (i915) 確認済み。Phase 4 は

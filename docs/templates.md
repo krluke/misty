@@ -54,7 +54,31 @@ NixOS (`programs.nexus`) では `templates = [ "atlas" "standard" ]` を設定�
 4. `/usr/share/nexus/templates`
 5. `/run/current-system/sw/share/nexus/templates` (NixOS)
 
-## 作る
+## 雛形から作る
+
+```sh
+nexus-compositor --new-template my-theme
+```
+
+`templates/_template/` をコピーして `templates/my-theme/` を生成します
+(`{{name}}` / `{{displayName}}` を展開)。`NEXUS_TEMPLATE_DIR` を設定していれば
+そのディレクトリへ作成します。
+
+- `template.json` … `{ "name", "displayName", "description", "author", "version" }`。
+  `GET /api/templates` の `items` に載り、NixOS module の表示名にも使えます。
+- `ui/` … ブラウザUI用の静的資産 (`/ui/...` で配信)。画像は `<img src="/ui/x.png">`
+  でオーバーレイにも読み込めます。
+
+## 表現のヒント
+
+- アニメーション: `Nexus.onFrame(cb)` (毎フレーム) と `Nexus.tween(from,to,ms,{...})`
+  (時間ベース補間)。CSS の `transition` はオーバーレイ差し替え時のクロスフェード。
+- 見た目: 内蔵HTMLサブセットは `opacity` / `font-family` /
+  `transform: translate()/scale()/rotate()` に対応。
+- 部品: `Nexus.ui` (col/row/text/button/panel/bar/menu/spacer/progress, theme)。
+  ブラウザプレビューは [`templates/_shared/ui/demo.html`](../templates/_shared/ui/demo.html)。
+
+## 作る (手動)
 
 1. `templates/<name>/` を作り、`config.js` を置く。
 2. `Nexus.*` API で配置 (`__nexus_on_layout`)・見た目 (`Nexus.configure`)・

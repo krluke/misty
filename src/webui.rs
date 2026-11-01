@@ -10,9 +10,11 @@
 //!   align-items, gap, padding, margin, width, height(px/%),
 //!   background(-color), color, font-size(px), border-radius(px), flex-grow
 
-use std::{borrow::Cow, cell::RefCell, collections::HashMap, rc::Rc};
+use std::{borrow::Cow, cell::RefCell, collections::HashMap, path::Path, rc::Rc};
 
-use cosmic_text::{Attrs, Buffer, Color as CosmicColor, FontSystem, Metrics, Shaping, SwashCache};
+use cosmic_text::{
+    Attrs, Buffer, Color as CosmicColor, Family, FontSystem, Metrics, Shaping, SwashCache,
+};
 use html5ever::interface::{ElemName, ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::{
     parse_document,
@@ -413,6 +415,28 @@ fn parse_px(value: &str) -> Option<f32> {
         .ok()
 }
 
+/// 2Dアフィン (translate/scale/rotate)。transform-origin は要素中心。
+#[derive(Debug, Clone, Copy)]
+struct Transform2D {
+    tx: f32,
+    ty: f32,
+    sx: f32,
+    sy: f32,
+    rotate_deg: f32,
+}
+
+impl Default for Transform2D {
+    fn default() -> Self {
+        Self {
+            tx: 0.0,
+            ty: 0.0,
+            sx: 1.0,
+            sy: 1.0,
+            rotate_deg: 0.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct CssStyle {
     display_flex: Option<bool>, // None=block相当, Some(true)=flex
@@ -433,6 +457,11 @@ struct CssStyle {
     bold: bool,
     border_radius: f32,
     flex_grow: f32,
+    opacity: f32,
+    font_family: Option<String>,
+    transform: Transform2D,
+    /// `transition` に指定された時間 (ms)。オーバーレイ全体のクロスフェードに使う。
+    transition_ms: Option<u32>,
 }
 
 impl Default for CssStyle {
@@ -456,7 +485,79 @@ impl Default for CssStyle {
             bold: false,
             border_radius: 0.0,
             flex_grow: 0.0,
+            opacity: 1.0,
+            font_family: None,
+            transform: Transform2D::default(),
+            transition_ms: None,
         }
+    }
+}
+
+/// `transition` / `transition-duration` から時間 (ms) を取り出す。複数指定は最大。
+fn parse_transition_ms(value: &str) -> Option<u32> {
+    let mut best = 0u32;
+    for token in value.split([',', ' ']).filter(|s| !s.trim().is_empty()) {
+        let t = token.trim();
+        if let Some(n) = t.strip_suffix("ms").and_then(|s| s.parse::<f32>().ok()) {
+            best = best.max(n.max(0.0) as u32);
+        } else if let Some(n) = t.strip_suffix('s').and_then(|s| s.parse::<f32>().ok()) {
+            best = best.max((n.max(0.0) * 1000.0) as u32);
+        }
+    }
+    (best > 0).then_some(best)
+}
+
+/// `transform: translate(x,y) scale(s) rotate(deg)` を解析する。
+fn parse_transform(value: &str, base: Transform2D) -> Transform2D {
+    let mut t = base;
+    let mut rest = value;
+    while let Some(open) = rest.find('(') {
+        let name = rest[..open].trim().to_ascii_lowercase();
+        let Some(close) = rest[open..].find(')') else {
+            break;
+        };
+        let args: Vec<f32> = rest[open + 1..open + close]
+            .split([',', ' '])
+            .filter(|s| !s.trim().is_empty())
+            .filter_map(|s| parse_px(s.trim()))
+            .collect();
+        match name.as_str() {
+            "translate" => {
+                t.tx += args.first().copied().unwrap_or(0.0);
+                t.ty += args.get(1).copied().unwrap_or(0.0);
+            }
+            "translatex" => t.tx += args.first().copied().unwrap_or(0.0),
+            "translatey" => t.ty += args.first().copied().unwrap_or(0.0),
+            "scale" => {
+                let s = args.first().copied().unwrap_or(1.0);
+                t.sx *= s;
+                t.sy *= args.get(1).copied().unwrap_or(s);
+            }
+            "scalex" => t.sx *= args.first().copied().unwrap_or(1.0),
+            "scaley" => t.sy *= args.first().copied().unwrap_or(1.0),
+            "rotate" => t.rotate_deg += args.first().copied().unwrap_or(0.0),
+            _ => {}
+        }
+        rest = &rest[open + close + 1..];
+    }
+    t
+}
+
+/// `font-family` の先頭ファミリ名を取り出す (クォート除去、総称は無視)。
+fn parse_font_family(value: &str) -> Option<String> {
+    let first = value.split(',').next()?.trim();
+    let name = first.trim_matches(|c| c == '"' || c == '\'');
+    let lower = name.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "serif" | "sans-serif" | "monospace" | "cursive" | "fantasy" | "system-ui"
+    ) {
+        return None;
+    }
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
     }
 }
 
@@ -481,6 +582,7 @@ fn parse_style_attr(attr: Option<&String>, inherited: &CssStyle, tag: &str) -> C
             _ => inherited.font_size,
         },
         bold: inherited.bold || matches!(tag, "b" | "strong" | "h1" | "h2" | "h3" | "h4"),
+        font_family: inherited.font_family.clone(),
         ..Default::default()
     };
     let Some(attr) = attr else {
@@ -549,6 +651,24 @@ fn parse_style_attr(attr: Option<&String>, inherited: &CssStyle, tag: &str) -> C
             "font-weight" => {
                 style.bold = matches!(value.trim(), "bold" | "700" | "800" | "900");
             }
+            "opacity" => {
+                if let Ok(v) = value.trim().parse::<f32>() {
+                    style.opacity = v.clamp(0.0, 1.0);
+                }
+            }
+            "font-family" => {
+                if let Some(f) = parse_font_family(value) {
+                    style.font_family = Some(f);
+                }
+            }
+            "transform" => {
+                style.transform = parse_transform(value, Transform2D::default());
+            }
+            "transition" | "transition-duration" => {
+                if let Some(ms) = parse_transition_ms(value) {
+                    style.transition_ms = Some(ms);
+                }
+            }
             _ => {}
         }
     }
@@ -577,19 +697,30 @@ struct TextMeasure {
     text: String,
     font_size: f32,
     bold: bool,
+    family: Option<String>,
+    /// テキストを持たない葉 (img/空div) の確定サイズ (px)。Someならこれを返す。
+    size: Option<(f32, f32)>,
 }
 
 #[derive(Debug, Clone)]
 struct PaintBox {
     background: Option<Rgba>,
     border_radius: f32,
-    text: Option<(String, Rgba, f32, bool)>,
+    text: Option<(String, Rgba, f32, bool, Option<String>)>,
+    opacity: f32,
+    transform: Transform2D,
+    /// 解決済み画像パス (assets マップのキー)。
+    image: Option<String>,
+    /// 画像のフィット ("contain"/"cover"/"fill")。
+    image_fit: String,
 }
 
 pub struct WebUi {
     // measureクロージャの高階ライフタイム要求を満たすため共有借用にする
     fonts: RefCell<FontSystem>,
     swash: SwashCache,
+    /// 直近のrenderで見つかった最大の `transition` 時間 (ms)。
+    transition_ms: Option<u32>,
 }
 
 impl WebUi {
@@ -597,7 +728,13 @@ impl WebUi {
         Self {
             fonts: RefCell::new(FontSystem::new()),
             swash: SwashCache::new(),
+            transition_ms: None,
         }
+    }
+
+    /// 直近のrenderで宣言されていた transition 時間 (ms)。
+    pub fn transition_ms(&self) -> Option<u32> {
+        self.transition_ms
     }
 
     /// タイトルバー用pixmapを生成する (背景+タイトル文字1行)。
@@ -628,6 +765,7 @@ impl WebUi {
             Rgba::rgb(0xe8, 0xec, 0xf8),
             13.0,
             true,
+            None,
             10.0,
             6.0,
             (w as f32) - 20.0,
@@ -643,10 +781,12 @@ impl WebUi {
         viewport_h: u32,
     ) -> anyhow::Result<Pixmap> {
         let root = parse_html(html);
+        self.transition_ms = None;
+        let assets = load_assets(&root);
         let mut taffy: TaffyTree<TextMeasure> = TaffyTree::new();
         let mut paints: HashMap<NodeId, PaintBox> = HashMap::new();
         let inherited = CssStyle::default();
-        let taffy_root = self.build_node(&mut taffy, &mut paints, &root, &inherited, 0)?;
+        let taffy_root = self.build_node(&mut taffy, &mut paints, &root, &inherited, 0, &assets)?;
 
         let space = Size {
             width: AvailableSpace::Definite(viewport_w as f32),
@@ -663,12 +803,24 @@ impl WebUi {
                       _style: &Style| {
                     match ctx {
                         Some(m) => {
+                            // テキストを持たない葉 (img/空div) は確定サイズを返す。
+                            if let Some((w, h)) = m.size {
+                                return LayoutOutput::from_sizes_and_baselines(
+                                    Size {
+                                        width: w,
+                                        height: h,
+                                    },
+                                    Rect::ZERO,
+                                    Baselines::NONE,
+                                );
+                            }
                             let max_w = input.known_dimensions.width;
                             let (w, h) = measure_text(
                                 &mut fonts.borrow_mut(),
                                 &m.text,
                                 m.font_size,
                                 m.bold,
+                                m.family.as_deref(),
                                 max_w,
                             );
                             LayoutOutput::from_sizes_and_baselines(
@@ -692,7 +844,16 @@ impl WebUi {
 
         let mut pixmap = tiny_skia::Pixmap::new(viewport_w, viewport_h)
             .ok_or_else(|| anyhow::anyhow!("pixmap alloc failed"))?;
-        self.paint_node(&mut taffy, &paints, taffy_root, &mut pixmap, 0.0, 0.0, 0)?;
+        self.paint_node(
+            &mut taffy,
+            &paints,
+            &assets,
+            taffy_root,
+            &mut pixmap,
+            0.0,
+            0.0,
+            0,
+        )?;
         Ok(pixmap)
     }
 
@@ -703,6 +864,7 @@ impl WebUi {
         handle: &DomHandle,
         inherited: &CssStyle,
         depth: usize,
+        assets: &HashMap<String, tiny_skia::Pixmap>,
     ) -> anyhow::Result<NodeId> {
         // 深すぎるネストはスタックオーバーフローを招くため拒否する。
         if depth > MAX_DOM_DEPTH {
@@ -731,7 +893,14 @@ impl WebUi {
                     if is_blank_handle(child) {
                         continue;
                     }
-                    kids.push(self.build_node(taffy, paints, child, inherited, depth + 1)?);
+                    kids.push(self.build_node(
+                        taffy,
+                        paints,
+                        child,
+                        inherited,
+                        depth + 1,
+                        assets,
+                    )?);
                 }
                 // 文書ルートはviewportいっぱいの縦flex
                 let root_style = CssStyle {
@@ -757,6 +926,8 @@ impl WebUi {
                                 text: String::new(),
                                 font_size: inherited.font_size,
                                 bold: inherited.bold,
+                                family: inherited.font_family.clone(),
+                                size: None,
                             },
                         )
                         .map_err(|e| anyhow::anyhow!("taffy leaf failed: {e:?}"));
@@ -768,6 +939,8 @@ impl WebUi {
                             text: text.clone(),
                             font_size: inherited.font_size,
                             bold: inherited.bold,
+                            family: inherited.font_family.clone(),
+                            size: None,
                         },
                     )
                     .map_err(|e| anyhow::anyhow!("taffy leaf failed: {e:?}"))?;
@@ -776,7 +949,17 @@ impl WebUi {
                     PaintBox {
                         background: None,
                         border_radius: 0.0,
-                        text: Some((text, inherited.color, inherited.font_size, inherited.bold)),
+                        text: Some((
+                            text,
+                            inherited.color,
+                            inherited.font_size,
+                            inherited.bold,
+                            inherited.font_family.clone(),
+                        )),
+                        opacity: inherited.opacity,
+                        transform: Transform2D::default(),
+                        image: None,
+                        image_fit: String::new(),
                     },
                 );
                 Ok(id)
@@ -796,31 +979,110 @@ impl WebUi {
                                 text: String::new(),
                                 font_size: inherited.font_size,
                                 bold: inherited.bold,
+                                family: inherited.font_family.clone(),
+                                size: None,
                             },
                         )
                         .map_err(|e| anyhow::anyhow!("taffy leaf failed: {e:?}"));
                 }
                 let mut style = parse_style_attr(attrs.get("style"), inherited, &tag);
+                if let Some(ms) = style.transition_ms {
+                    self.transition_ms = Some(self.transition_ms.map_or(ms, |m| m.max(ms)));
+                }
                 if is_transparent_tag(&tag) {
                     style.display_flex = Some(true);
                     style.flex_direction_column = true;
                 }
+
+                // <img src="/ui/..">: 画像を葉として配置する。
+                if tag == "img" {
+                    let src = attrs.get("src").cloned().unwrap_or_default();
+                    let natural = assets
+                        .get(&src)
+                        .map(|pm| (pm.width() as f32, pm.height() as f32));
+                    let mut leaf = taffy_style(&style)?;
+                    if style.width_px.is_none() && style.width_pct.is_none() {
+                        if let Some((nw, _)) = natural {
+                            leaf.size.width = Dimension::length(nw);
+                        }
+                    }
+                    if style.height_px.is_none() && style.height_pct.is_none() {
+                        if let Some((_, nh)) = natural {
+                            leaf.size.height = Dimension::length(nh);
+                        }
+                    }
+                    let id = taffy
+                        .new_leaf_with_context(
+                            leaf,
+                            TextMeasure {
+                                text: String::new(),
+                                font_size: inherited.font_size,
+                                bold: inherited.bold,
+                                family: inherited.font_family.clone(),
+                                size: Some((
+                                    style.width_px.or(natural.map(|n| n.0)).unwrap_or(0.0),
+                                    style.height_px.or(natural.map(|n| n.1)).unwrap_or(0.0),
+                                )),
+                            },
+                        )
+                        .map_err(|e| anyhow::anyhow!("taffy img leaf failed: {e:?}"))?;
+                    paints.insert(
+                        id,
+                        PaintBox {
+                            background: None,
+                            border_radius: style.border_radius,
+                            text: None,
+                            opacity: style.opacity,
+                            transform: Transform2D::default(),
+                            image: (!src.is_empty() && assets.contains_key(&src)).then_some(src),
+                            image_fit: attrs
+                                .get("data-fit")
+                                .cloned()
+                                .unwrap_or_else(|| "contain".to_string()),
+                        },
+                    );
+                    return Ok(id);
+                }
+
                 let mut kids = Vec::new();
                 for child in &children {
                     if is_blank_handle(child) {
                         continue;
                     }
-                    kids.push(self.build_node(taffy, paints, child, &style, depth + 1)?);
+                    kids.push(self.build_node(taffy, paints, child, &style, depth + 1, assets)?);
                 }
-                let id = taffy
-                    .new_with_children(taffy_style(&style)?, &kids)
-                    .map_err(|e| anyhow::anyhow!("taffy build failed: {e:?}"))?;
+                let tstyle = taffy_style(&style)?;
+                let id = if kids.is_empty() {
+                    taffy
+                        .new_leaf_with_context(
+                            tstyle,
+                            TextMeasure {
+                                text: String::new(),
+                                font_size: style.font_size,
+                                bold: style.bold,
+                                family: style.font_family.clone(),
+                                size: Some((
+                                    style.width_px.unwrap_or(0.0),
+                                    style.height_px.unwrap_or(0.0),
+                                )),
+                            },
+                        )
+                        .map_err(|e| anyhow::anyhow!("taffy leaf failed: {e:?}"))?
+                } else {
+                    taffy
+                        .new_with_children(tstyle, &kids)
+                        .map_err(|e| anyhow::anyhow!("taffy build failed: {e:?}"))?
+                };
                 paints.insert(
                     id,
                     PaintBox {
                         background: style.background,
                         border_radius: style.border_radius,
                         text: None,
+                        opacity: style.opacity,
+                        transform: style.transform,
+                        image: None,
+                        image_fit: String::new(),
                     },
                 );
                 Ok(id)
@@ -828,11 +1090,101 @@ impl WebUi {
         }
     }
 
+    /// 1ノードを描く。opacity/transform があればサブツリーを一時pixmapへ描いて
+    /// から合成する (子の transform は個別に適用される)。
     #[allow(clippy::too_many_arguments)]
     fn paint_node(
         &mut self,
         taffy: &mut TaffyTree<TextMeasure>,
         paints: &HashMap<NodeId, PaintBox>,
+        assets: &HashMap<String, tiny_skia::Pixmap>,
+        node: NodeId,
+        pixmap: &mut tiny_skia::Pixmap,
+        off_x: f32,
+        off_y: f32,
+        depth: usize,
+    ) -> anyhow::Result<()> {
+        if depth > MAX_DOM_DEPTH {
+            return Ok(());
+        }
+        let layout = taffy
+            .layout(node)
+            .map_err(|e| anyhow::anyhow!("taffy layout missing: {e:?}"))?;
+        let x = off_x + layout.location.x;
+        let y = off_y + layout.location.y;
+        let w = layout.size.width;
+        let h = layout.size.height;
+
+        let (opacity, transform) = paints
+            .get(&node)
+            .map(|p| (p.opacity, p.transform))
+            .unwrap_or((1.0, Transform2D::default()));
+
+        let scaled = transform.sx != 1.0 || transform.sy != 1.0 || transform.rotate_deg != 0.0;
+        // translateのみ・opacity=1 は一時pixmap不要 (オフセットで厳密に移動)。
+        if !scaled && opacity >= 1.0 && (transform.tx != 0.0 || transform.ty != 0.0) {
+            return self.paint_body(
+                taffy,
+                paints,
+                assets,
+                node,
+                pixmap,
+                off_x + transform.tx,
+                off_y + transform.ty,
+                depth,
+            );
+        }
+        if (opacity < 1.0 || scaled) && w > 0.0 && h > 0.0 {
+            let tw = (w.ceil() as u32).max(1);
+            let th = (h.ceil() as u32).max(1);
+            if let Some(mut temp) = tiny_skia::Pixmap::new(tw, th) {
+                // ノード左上が temp の (0,0) に来るようオフセットして描く。
+                self.paint_body(
+                    taffy,
+                    paints,
+                    assets,
+                    node,
+                    &mut temp,
+                    -layout.location.x,
+                    -layout.location.y,
+                    depth,
+                )?;
+                let paint = tiny_skia::PixmapPaint {
+                    opacity,
+                    blend_mode: tiny_skia::BlendMode::SourceOver,
+                    quality: tiny_skia::FilterQuality::Bilinear,
+                };
+                let ts = if scaled {
+                    let (cx, cy) = (w / 2.0, h / 2.0);
+                    let mut t = SkTransform::default();
+                    t = t.pre_translate(cx, cy);
+                    t = t.pre_concat(SkTransform::from_scale(transform.sx, transform.sy));
+                    t = t.pre_concat(SkTransform::from_rotate(transform.rotate_deg));
+                    t = t.pre_translate(-cx, -cy);
+                    t
+                } else {
+                    SkTransform::default()
+                };
+                pixmap.draw_pixmap(
+                    (x + transform.tx).round() as i32,
+                    (y + transform.ty).round() as i32,
+                    temp.as_ref(),
+                    &paint,
+                    ts,
+                    None,
+                );
+                return Ok(());
+            }
+        }
+        self.paint_body(taffy, paints, assets, node, pixmap, off_x, off_y, depth)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_body(
+        &mut self,
+        taffy: &mut TaffyTree<TextMeasure>,
+        paints: &HashMap<NodeId, PaintBox>,
+        assets: &HashMap<String, tiny_skia::Pixmap>,
         node: NodeId,
         pixmap: &mut tiny_skia::Pixmap,
         off_x: f32,
@@ -856,7 +1208,14 @@ impl WebUi {
                     fill_rounded_rect(pixmap, x, y, w, h, paint.border_radius, bg);
                 }
             }
-            if let Some((text, color, size, bold)) = &paint.text {
+            if let Some(src) = &paint.image {
+                if let Some(img) = assets.get(src) {
+                    if w > 0.0 && h > 0.0 {
+                        draw_image(pixmap, img, x, y, w, h, &paint.image_fit);
+                    }
+                }
+            }
+            if let Some((text, color, size, bold, family)) = &paint.text {
                 if w > 0.0 && h > 0.0 {
                     let mut fonts = self.fonts.borrow_mut();
                     draw_text(
@@ -867,6 +1226,7 @@ impl WebUi {
                         *color,
                         *size,
                         *bold,
+                        family.as_deref(),
                         x,
                         y,
                         w,
@@ -877,10 +1237,121 @@ impl WebUi {
 
         let children: Vec<NodeId> = taffy.children(node).unwrap_or_default();
         for child in children {
-            self.paint_node(taffy, paints, child, pixmap, x, y, depth + 1)?;
+            self.paint_node(taffy, paints, assets, child, pixmap, x, y, depth + 1)?;
         }
         Ok(())
     }
+}
+
+/// DOM木から `<img src>` を集める。
+fn collect_imgs(handle: &DomHandle, out: &mut Vec<String>, depth: usize) {
+    if depth > MAX_DOM_DEPTH {
+        return;
+    }
+    let (element, children) = {
+        let b = handle.0.borrow();
+        let element = match &b.node {
+            DomNode::Element { tag, attrs } => Some((tag.clone(), attrs.clone())),
+            _ => None,
+        };
+        (element, b.children.clone())
+    };
+    if let Some((tag, attrs)) = element {
+        if tag == "img" {
+            if let Some(src) = attrs.get("src") {
+                if !src.is_empty() && !out.iter().any(|s| s == src) {
+                    out.push(src.clone());
+                }
+            }
+        }
+    }
+    for child in &children {
+        collect_imgs(child, out, depth + 1);
+    }
+}
+
+/// パストラバーサルを避けて base 配下のファイルを解決する。
+fn safe_join(base: &Path, rel: &str) -> Option<std::path::PathBuf> {
+    if rel.is_empty() || rel.contains("..") || rel.contains('\0') {
+        return None;
+    }
+    let base = base.canonicalize().ok()?;
+    let candidate = base.join(rel).canonicalize().ok()?;
+    (candidate.starts_with(&base) && candidate.is_file()).then_some(candidate)
+}
+
+/// `src` を解決してPNGを読む。`/ui/` と各探索ルートの `_shared/`、アクティブ
+/// テンプレートのディレクトリ、CWD を対象にする。
+fn load_image(src: &str) -> Option<Pixmap> {
+    if src.is_empty() || src.contains("://") || src.starts_with("data:") {
+        return None;
+    }
+    let rel = src.trim_start_matches('/');
+    let rel = rel.strip_prefix("ui/").unwrap_or(rel);
+    let mut bases: Vec<std::path::PathBuf> = crate::js::ui_search_roots();
+    if let Some(t) = crate::js::active_template() {
+        bases.push(t.dir);
+    }
+    bases.push(std::path::PathBuf::from("."));
+    for base in bases {
+        if let Some(path) = safe_join(&base, rel) {
+            if let Ok(bytes) = std::fs::read(&path) {
+                if let Ok(pm) = Pixmap::decode_png(&bytes) {
+                    return Some(pm);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// HTML内の画像を先読みして `src -> Pixmap` を作る。
+fn load_assets(root: &DomHandle) -> HashMap<String, Pixmap> {
+    let mut srcs = Vec::new();
+    collect_imgs(root, &mut srcs, 0);
+    let mut map = HashMap::new();
+    for src in srcs {
+        if let Some(pm) = load_image(&src) {
+            map.insert(src, pm);
+        }
+    }
+    map
+}
+
+/// 画像をボックスへ描画する (contain/fill/cover)。
+fn draw_image(pixmap: &mut Pixmap, img: &Pixmap, x: f32, y: f32, w: f32, h: f32, fit: &str) {
+    let iw = img.width() as f32;
+    let ih = img.height() as f32;
+    if iw <= 0.0 || ih <= 0.0 || w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let (sx, sy) = match fit {
+        "fill" => (w / iw, h / ih),
+        "cover" => {
+            let s = (w / iw).max(h / ih);
+            (s, s)
+        }
+        _ => {
+            let s = (w / iw).min(h / ih);
+            (s, s)
+        }
+    };
+    let (dw, dh) = (iw * sx, ih * sy);
+    let ox = x + (w - dw) / 2.0;
+    let oy = y + (h - dh) / 2.0;
+    let paint = tiny_skia::PixmapPaint {
+        opacity: 1.0,
+        blend_mode: tiny_skia::BlendMode::SourceOver,
+        quality: tiny_skia::FilterQuality::Bilinear,
+    };
+    pixmap.draw_pixmap(
+        ox.round() as i32,
+        oy.round() as i32,
+        img.as_ref(),
+        &paint,
+        SkTransform::from_scale(sx, sy),
+        None,
+    );
 }
 
 fn is_blank_handle(handle: &DomHandle) -> bool {
@@ -941,11 +1412,15 @@ fn taffy_style(style: &CssStyle) -> anyhow::Result<taffy::style::Style> {
     Ok(out)
 }
 
-fn attrs_for(bold: bool) -> Attrs<'static> {
-    if bold {
+fn attrs_for<'a>(bold: bool, family: Option<&'a str>) -> Attrs<'a> {
+    let base = if bold {
         Attrs::new().weight(cosmic_text::Weight::BOLD)
     } else {
         Attrs::new()
+    };
+    match family {
+        Some(f) => base.family(Family::Name(f)),
+        None => base,
     }
 }
 
@@ -954,6 +1429,7 @@ fn measure_text(
     text: &str,
     font_size: f32,
     bold: bool,
+    family: Option<&str>,
     max_width: Option<f32>,
 ) -> (f32, f32) {
     if text.is_empty() {
@@ -962,7 +1438,7 @@ fn measure_text(
     let metrics = Metrics::new(font_size, font_size * 1.25);
     let mut buffer = Buffer::new(fonts, metrics);
     buffer.set_size(max_width, None);
-    buffer.set_text(text, &attrs_for(bold), Shaping::Advanced, None);
+    buffer.set_text(text, &attrs_for(bold, family), Shaping::Advanced, None);
     buffer.shape_until_scroll(fonts, false);
     let (mut w, mut h) = (0.0f32, 0.0f32);
     for run in buffer.layout_runs() {
@@ -981,6 +1457,7 @@ fn draw_text(
     color: Rgba,
     font_size: f32,
     bold: bool,
+    family: Option<&str>,
     x: f32,
     y: f32,
     max_w: f32,
@@ -991,7 +1468,7 @@ fn draw_text(
     let metrics = Metrics::new(font_size, font_size * 1.25);
     let mut buffer = Buffer::new(fonts, metrics);
     buffer.set_size(Some(max_w.max(1.0)), None);
-    let attrs = attrs_for(bold);
+    let attrs = attrs_for(bold, family);
     buffer.set_text(text, &attrs, Shaping::Advanced, None);
     let cosmic = CosmicColor::rgba(color.0, color.1, color.2, color.3);
     let ox = x.round() as i32;
@@ -1120,7 +1597,31 @@ fn fill_rounded_rect(
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_color, parse_px};
+    use super::{parse_color, parse_px, parse_transition_ms};
+
+    #[test]
+    fn transition_duration_parsed() {
+        assert_eq!(parse_transition_ms("opacity 200ms"), Some(200));
+        assert_eq!(parse_transition_ms("0.2s"), Some(200));
+        assert_eq!(
+            parse_transition_ms("transform 1.5s, opacity 300ms"),
+            Some(1500)
+        );
+        assert_eq!(parse_transition_ms("none"), None);
+        assert_eq!(parse_transition_ms("0"), None);
+    }
+
+    #[test]
+    fn render_reports_transition_ms() {
+        let mut ui = super::WebUi::new();
+        ui.render(
+            r#"<div style="transition:200ms;width:8px;height:8px;background:#fff"></div>"#,
+            16,
+            16,
+        )
+        .expect("render ok");
+        assert_eq!(ui.transition_ms(), Some(200));
+    }
 
     #[test]
     fn named_colors_extended() {

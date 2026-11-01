@@ -11,6 +11,10 @@ pub(crate) fn reset_applied_state(state: &mut NexusState) {
     state.overlay.custom = None;
     state.overlay.dirty = true;
     state.overlay.tex = None;
+    state.overlay.last = None;
+    state.overlay.prev = None;
+    state.overlay.next = None;
+    state.overlay.trans = None;
     state.grid_config = GridConfig::default();
     state.tex.grid_tex = None;
     state.tex.mark_tex.clear();

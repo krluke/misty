@@ -1303,6 +1303,20 @@ fn resolve_template(name: &str) -> Option<PathBuf> {
     None
 }
 
+/// `/ui/<path>` の配信ルート (アクティブテンプレートの `ui/`、各探索ルートの
+/// `_shared/`、旧 `./samples`)。
+pub fn ui_search_roots() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(t) = active_template() {
+        roots.push(t.dir.join("ui"));
+    }
+    for r in template_search_roots() {
+        roots.push(r.join("_shared"));
+    }
+    roots.push(PathBuf::from("./samples"));
+    roots
+}
+
 /// 利用可能なテンプレート名の一覧 (探索ルート上の `<name>/config.js`)。
 pub fn list_templates() -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
