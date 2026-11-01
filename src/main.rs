@@ -3431,6 +3431,8 @@ pub(crate) struct CoreLoop {
     last_snapshot_at: std::time::Instant,
     last_snapshot_seq: u64,
     last_session_save: std::time::Instant,
+    /// `Nexus.onFrame` へ渡す単調時刻の基準。
+    frame_base: std::time::Instant,
 }
 
 impl CoreLoop {
@@ -3448,6 +3450,7 @@ impl CoreLoop {
             last_snapshot_at: now - Duration::from_secs(1),
             last_snapshot_seq: 0,
             last_session_save: now,
+            frame_base: now,
         }
     }
 
@@ -3484,6 +3487,14 @@ impl CoreLoop {
                     self.cfg_pending = Some(sig);
                 }
             }
+        }
+
+        // Nexus.onFrame: 購読があれば毎周JSへ1フレーム配送する。
+        // (購読は連続描画を意味するため time_busy にも反映する)
+        let frame_busy = js::frame_active();
+        if frame_busy {
+            let now_ms = self.frame_base.elapsed().as_secs_f64() * 1000.0;
+            js.run_frame(now_ms);
         }
 
         // JSブリッジの駆動 (JS→Rust要求の適用 + Rust→JSイベント配送)。
@@ -3523,7 +3534,8 @@ impl CoreLoop {
 
         let windows_now = state.space.elements().count();
         state.mark_anim.tick(std::time::Instant::now());
-        let time_busy = state.anim.has_active()
+        let time_busy = frame_busy
+            || state.anim.has_active()
             || state.mark_anim.has_active()
             || !state.windows.closing.is_empty()
             || state.held_hotkey.is_some();

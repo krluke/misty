@@ -227,6 +227,14 @@ pub(crate) fn js_runtime_ok() -> bool {
     JS_RUNTIME_OK.load(Ordering::Relaxed)
 }
 
+/// `Nexus.onFrame` の購読が1件以上あるか。あれば毎フレームJSを起こし、
+/// 描画も時間依存として連続させる。
+static FRAME_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn frame_active() -> bool {
+    FRAME_ACTIVE.load(Ordering::Relaxed)
+}
+
 static BRIDGE: LazyLock<Mutex<JsBridge>> = LazyLock::new(|| Mutex::new(JsBridge::default()));
 
 fn bridge() -> std::sync::MutexGuard<'static, JsBridge> {
@@ -313,6 +321,12 @@ pub(crate) fn snapshot_xwayland_json() -> String {
 #[op2(fast)]
 fn op_nexus_log(#[string] msg: String) {
     tracing::info!("[js] {msg}");
+}
+
+/// `Nexus.onFrame` 購読の有無をJSから通知する (描画の連続判定に使う)。
+#[op2(fast)]
+fn op_nexus_set_frame_active(#[bigint] active: i64) {
+    FRAME_ACTIVE.store(active != 0, Ordering::Relaxed);
 }
 
 #[op2(fast)]
@@ -956,6 +970,7 @@ extension!(
     nexus_ext,
     ops = [
         op_nexus_log,
+        op_nexus_set_frame_active,
         op_nexus_env,
         op_nexus_spawn,
         op_nexus_windows,
@@ -1088,6 +1103,18 @@ pub fn take_layout_result() -> Option<String> {
 
 pub fn take_transition_result() -> Option<String> {
     bridge().transition_result.take()
+}
+
+impl NexusJs {
+    /// `Nexus.onFrame` の購読者へ1フレーム分を配送する。`now_ms` は
+    /// プロセス起動からの単調ミリ秒 (JS側でdt算出に使う)。
+    pub fn run_frame(&mut self, now_ms: f64) {
+        if self.runtime.is_none() || !frame_active() {
+            return;
+        }
+        let code = format!("globalThis.__nexus_frame && globalThis.__nexus_frame({now_ms});");
+        let _ = self.exec("nexus:frame", code);
+    }
 }
 
 pub fn set_outputs(infos: Vec<OutputInfo>) {

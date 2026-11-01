@@ -199,6 +199,14 @@ code=$(post -o /dev/null -w '%{http_code}' -d '{"code":"throw new Error(\"boom\"
 if [ "$code" = "400" ]; then pass "api/eval exception (400)"; else fail "api/eval exception (got $code)"; fi
 tpl=$(curl -sf --max-time 2 "$BASE/api/templates" 2>/dev/null)
 if echo "$tpl" | python3 -c 'import json,sys; d=json.load(sys.stdin); t=d.get("templates",[]); sys.exit(0 if "atlas" in t and "standard" in t else 1)' 2>/dev/null; then pass "api/templates lists atlas+standard"; else fail "api/templates ($tpl)"; fi
+# Nexus.onFrame: 毎フレーム配送され、解除できる
+post -d '{"code":"globalThis.__f=0; globalThis.__off=Nexus.onFrame(()=>{globalThis.__f++}); 1"}' "$BASE/api/eval" >/dev/null 2>&1
+sleep 0.5
+fr=$(post -d '{"code":"const n=globalThis.__f; if(globalThis.__off){globalThis.__off();} n"}' "$BASE/api/eval" 2>/dev/null)
+if echo "$fr" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("ok") and (d.get("result") or 0) >= 5 else 1)' 2>/dev/null; then pass "Nexus.onFrame ticks"; else fail "Nexus.onFrame ticks ($fr)"; fi
+# ease/tween API (同期で確認できる範囲)
+ea=$(post -d '{"code":"[typeof Nexus.tween, Nexus.ease(\"linear\")(0.25), Nexus.ease(\"cubicOut\")(1)]"}' "$BASE/api/eval" 2>/dev/null)
+if echo "$ea" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result"); sys.exit(0 if d.get("ok") and r and r[0]=="function" and abs(r[1]-0.25)<1e-6 and abs(r[2]-1)<1e-6 else 1)' 2>/dev/null; then pass "Nexus.ease/tween API"; else fail "Nexus.ease/tween API ($ea)"; fi
 errs=$(curl -sf --max-time 2 "$BASE/api/errors" 2>/dev/null)
 if echo "$errs" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("count",0) >= 1 and "boom" in str(d.get("errors")) else 1)' 2>/dev/null; then pass "api/errors captured"; else fail "api/errors captured ($errs)"; fi
 post -d '{}' "$BASE/api/errors/clear" >/dev/null 2>&1

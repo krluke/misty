@@ -8,9 +8,49 @@
   const handlers = {};
   // setInterval で登録したタイマ。リロード時に全て停止する。
   const timers = new Set();
+  // Nexus.onFrame で登録した毎フレームコールバック。リロード時に全解除する。
+  const frameHandlers = new Set();
 
   const ops = Deno.core.ops;
   const immediate = (v) => Promise.resolve().then(() => v);
+
+  // イージング関数を解決する (名前 または 関数)。0..1 を受けて 0..1 を返す。
+  function easeFn(name) {
+    if (typeof name === "function") return name;
+    const k = String(name ?? "linear")
+      .toLowerCase()
+      .replace(/[^a-z]/g, "");
+    const inout = (t) => (t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t));
+    const cubicInOut = (t) =>
+      t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    const map = {
+      linear: (t) => t,
+      in: (t) => t * t,
+      out: (t) => t * (2 - t),
+      inout,
+      easein: (t) => t * t,
+      easeout: (t) => t * (2 - t),
+      easeinout: inout,
+      quadin: (t) => t * t,
+      quadout: (t) => t * (2 - t),
+      quadinout: inout,
+      cubicin: (t) => t * t * t,
+      cubicout: (t) => 1 - Math.pow(1 - t, 3),
+      cubicinout: cubicInOut,
+      sinein: (t) => 1 - Math.cos((t * Math.PI) / 2),
+      sineout: (t) => Math.sin((t * Math.PI) / 2),
+      sineinout: (t) => -(Math.cos(Math.PI * t) - 1) / 2,
+      backin: (t) => {
+        const c = 1.70158;
+        return c * t * t * t - c * t * t;
+      },
+      backout: (t) => {
+        const c = 1.70158;
+        return 1 + c * Math.pow(t - 1, 3) + c * Math.pow(t - 1, 2);
+      },
+    };
+    return map[k] || map.linear;
+  }
 
   globalThis.Nexus = {
     // -- 0. コア --
@@ -93,6 +133,63 @@
         h.cancelled = true;
         timers.delete(h);
       };
+    },
+    // 毎フレーム (refresh間隔) に呼ばれる。解除関数を返す。
+    // 1件でも登録されている間はCompositorが連続描画する。
+    onFrame(cb) {
+      if (typeof cb !== "function") {
+        throw new TypeError("callback must be a function");
+      }
+      frameHandlers.add(cb);
+      ops.op_nexus_set_frame_active(1);
+      return () => {
+        frameHandlers.delete(cb);
+        if (frameHandlers.size === 0) ops.op_nexus_set_frame_active(0);
+      };
+    },
+    // イージング関数を返す (名前 or 関数をそのまま)。
+    ease(name) {
+      return easeFn(name);
+    },
+    // 時間ベース補間。from→to を ms かけて動かし、最終値を resolve する。
+    // opts: { easing, onUpdate(v, t, dt), onComplete(v) }
+    tween(from, to, ms, opts) {
+      const o = opts || {};
+      const easing = easeFn(o.easing);
+      const dur = Math.max(1, Number(ms) | 0);
+      const f = Number(from) || 0;
+      const t = Number(to) || 0;
+      return new Promise((resolve) => {
+        let start = null;
+        let last = null;
+        const off = globalThis.Nexus.onFrame((now) => {
+          if (start === null) {
+            start = now;
+            last = now;
+          }
+          const p = Math.min(1, (now - start) / dur);
+          const v = f + (t - f) * easing(p);
+          if (o.onUpdate) {
+            try {
+              o.onUpdate(v, p, now - last);
+            } catch (err) {
+              globalThis.Nexus.log("tween error: " + err);
+            }
+          }
+          last = now;
+          if (p >= 1) {
+            off();
+            if (o.onComplete) {
+              try {
+                o.onComplete(v);
+              } catch (err) {
+                globalThis.Nexus.log("tween error: " + err);
+              }
+            }
+            resolve(v);
+          }
+        });
+      });
     },
     setKeybinds(table) {
       return immediate(ops.op_nexus_keybinds(JSON.stringify(table ?? [])));
@@ -203,6 +300,17 @@
     }
   };
 
+  // Rust側から毎フレーム呼ばれる。登録済みの onFrame コールバックへ now(ms) を渡す。
+  globalThis.__nexus_frame = (now) => {
+    for (const cb of [...frameHandlers]) {
+      try {
+        cb(now);
+      } catch (err) {
+        Nexus.log("frame error: " + err);
+      }
+    }
+  };
+
   // 設定リロード時に購読を作り直すためのリセット
   // (設定ファイル側のon()登録はこの後に再実行される)
   // フック関数 (`__nexus_on_*`) も削除し、旧設定の残留を防ぐ
@@ -211,6 +319,8 @@
     // setInterval のループを確実に停止する (旧設定のタイマ残りを防ぐ)。
     for (const h of timers) h.cancelled = true;
     timers.clear();
+    frameHandlers.clear();
+    ops.op_nexus_set_frame_active(0);
     for (const k of Object.keys(handlers)) delete handlers[k];
     for (const k of Object.keys(globalThis)) {
       if (k.startsWith("__nexus_on_")) {
