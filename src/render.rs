@@ -3,6 +3,7 @@
 //! main.rs から分離しただけの純粋な移動 (挙動は不変)。
 
 use super::*;
+use crate::ui::UiEngine as _;
 
 /// render()の失敗理由。ContextLostはバックエンド再作成で回復する可能性がある。
 pub(crate) enum RenderError {
@@ -339,6 +340,8 @@ fn prepare_scene(
                     let sig = content_sig(pixmap.data());
                     state.overlay.animating = sig != state.overlay.framesig;
                     state.overlay.framesig = sig;
+                    state.stats.overlay_ms = state.ui_engine.last_render_ms();
+                    state.stats.overlay_renders += 1;
                     new_overlay = Some(pixmap);
                 } else {
                     tracing::warn!("overlay render failed");

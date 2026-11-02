@@ -20,6 +20,11 @@ pub trait UiEngine {
 
     /// 現在の文書を描画して RGBA を返す。
     fn render(&mut self) -> anyhow::Result<UiFrame>;
+
+    /// 直近の `render()` に要した時間 (ms)。診断用 (既定 0)。
+    fn last_render_ms(&self) -> f64 {
+        0.0
+    }
 }
 
 /// ヒットテスト結果 (要素情報)。

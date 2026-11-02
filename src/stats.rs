@@ -16,6 +16,10 @@ pub(crate) struct FrameStats {
     pub(crate) frames_skipped: u64,
     /// 直近フレームの所要時間 (ms)
     pub(crate) last_frame_ms: f64,
+    /// 直近のオーバーレイ(HTML)描画の所要時間 (ms)
+    pub(crate) overlay_ms: f64,
+    /// オーバーレイを再描画した回数
+    pub(crate) overlay_renders: u64,
     /// FPSの指数移動平均 (描画実行フレーム基準)
     pub(crate) fps_ema: f64,
     /// 直前フレームの変化領域が画面全体だったか (damage把握用)
@@ -63,6 +67,9 @@ impl NexusState {
             "frames_total": self.stats.frames_total,
             "frames_skipped": self.stats.frames_skipped,
             "last_frame_ms": (self.stats.last_frame_ms * 100.0).round() / 100.0,
+            "overlay_ms": (self.stats.overlay_ms * 100.0).round() / 100.0,
+            "overlay_renders": self.stats.overlay_renders,
+            "overlay_animating": self.overlay.animating,
             "fps": (self.stats.fps_ema * 10.0).round() / 10.0,
             "textures": textures,
             "windows": self.space.elements().count(),

@@ -478,7 +478,14 @@ Nexus.on("frame", (e) => {           // {t, dt, output}
 - **M3 一部完了**: CSSアニメの連続描画、`Nexus.dom.*`、`data-nexus` 要素クリック
   (`__nexus_on_element`)。残: ホバー/フォーカス/IME、クラス操作、スクロール。
 - **M4 完了**: `templates/<name>/ui/index.html` をUIとして読み込み。
-- M5 未: GPU描画 (`anyrender_vello`) によるゼロコピー合成。
+- **M5 一部完了 (描画性能)**: Blitz のラスタライズを
+  `anyrender_vello_cpu/multithreading` で並列化し、描画先(`VelloCpuImageRenderer`)を
+  サイズ変更時のみ作り直す (画像キャッシュ維持・毎フレームの確保を削減)。
+  `painter.finish()` は multithreading 時に `flush()` を要求するため
+  `anyrender::ImageRenderer` 経由に変更。`/api/stats/frame` に `overlay_ms` /
+  `overlay_renders` / `overlay_animating` を追加。
+  1080p のアニメ継続で **デバッグ 278ms→約70ms (約4倍)、リリース約1.8ms/フレーム**。
+  残: GPU (`anyrender_vello` + dmabuf/EGLImage) によるゼロコピー、dirty領域のみの再描画。
 - M6 未 (任意): フルWebエンジン連携 (`webview-wpe` / `webview-webkitgtk`)。
 
 ## HTTPブリッジ
@@ -756,11 +763,11 @@ swapが暗黙同期を提供)。
 | アーキテクチャ思想 | ◎ | JS/HTTP駆動設定＋HTTPブリッジで挙動を1ファイルに記述。ホットリロード＋失敗時フォールバック |
 | プロトコル実装量 | ○ | 38委譲。IME/layer-shell/pointer-constraints/ショートカット抑止/data-control/session-lock/tearing-control/screencopy/XWayland 対応 |
 | ウィンドウ管理 | ○ | 配置はJS委託＋排他ゾーン反映。フロート (移動/リサイズ)/最小化/常に前面/WS毎表示集合をネイティブ指定可 |
-| 描画性能 | ○ | 無変化スキップ＋FPS観測＋シーン再利用＋refresh基準frame pacing。**DRMでDPMS・部分再描画・HWカーソルを実機検証済み**。dmabuf v4 feedbackも実装。occlusion短絡・direct scanout (事前合成のため)・explicit-sync・GPUテキストは未 |
+| 描画性能 | ○ | 無変化スキップ＋FPS観測＋シーン再利用＋refresh基準frame pacing。**DRMでDPMS・部分再描画・HWカーソルを実機検証済み**。dmabuf v4 feedbackも実装。occlusion短絡・direct scanout (事前合成のため)・explicit-sync・GPUテキストは未。UI(Blitz)のCPUラスタは `multithreading` で並列化 (1080pで約4倍) |
 | 入力 | ○ | 生入力フック・IME・拘束/抑止/ロック・touch・疑似ジェスチャAPI対応。**XKBレイアウト/リピートを実行時設定可 (`Nexus.configure({keyboard})`)、libinputデバイス設定 (タップ/自然スクロール/加速/左右入替) 対応**。実ジェスチャ未配線・tabletはスタブ |
 | 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。xwayland の潜在panicも修正済み |
 | セキュリティ | ○− | ブリッジは unix socket＋トークン+Origin検査で堅牢。`/api/eval` は既定無効 (`NEXUS_ALLOW_EVAL=1`)、CWD設定読込は `NEXUS_TRUST_CWD=1` 限定、screencopy保留は64件上限。残: `spawn`・data-control述語・session-lock既定 |
-| テスト | ○ | 単体99 (golden画像差分含む)/DRM108＋e2e (205項目)＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
+| テスト | ○ | 単体93 (golden/Blitz描画含む)/DRM102＋e2e (205項目)＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
 | 構造 | △ | `main.rs` 3.8k行モノリス＋約52フィールドの god state。共通コアループ (`backend::run_loop`) は抽出済み |
 
 詳細な課題・セキュリティ所見・改善計画は「[総合レビューと改善計画](#総合レビューと改善計画-2026-10)」を参照。
