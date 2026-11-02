@@ -115,6 +115,15 @@ ICU4X の同梱辞書 (`compiled_data`) で日本語・中国語の単語分割/
 未設定だと `new_for_non_complex_scripts` になり
 「No segmentation model for complex script」警告が出ていた。
 
+### テスト
+
+- `examples/fake-ime.rs`: 検証用の最小 IME (`zwp_input_method_v2` クライアント)。
+  `activate`→`done` で確定文字列 (`FAKE_IME_COMMIT`、既定 `テスト`) を commit する。
+- `tests/e2e.sh` の "overlay IME" セクションが、オーバーレイの `<input>` を
+  クリック → `fake-ime` が commit → compositor ログに
+  `overlay IME apply: Commit(...)` が出ることを検証する (実IMEデーモン不要)。
+
 ### 残作業
 
-- 自動e2eでのIME検証 (IMEデーモンを要するため未整備)。実機確認は手動で行う。
+- fcitx5 等の実IMEでの変換入力は手動確認 (実機で `fcitx5` を
+  コンポジタの socket に接続し、入力欄をクリックして変換)。

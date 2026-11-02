@@ -131,6 +131,7 @@ pub(crate) fn run_loop<B: Backend>(
             .unwrap_or_default();
         if !ime_events.is_empty() {
             for ev in ime_events {
+                tracing::debug!("overlay IME apply: {ev:?}");
                 state.ui_engine.handle_ime(ev);
                 state.redraw_dirty = true;
             }

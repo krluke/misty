@@ -1675,6 +1675,10 @@ impl NexusState {
         if !changed {
             return;
         }
+        tracing::debug!(
+            "overlay IME: set_active={active} (surface={})",
+            self.protocols.ime_surface.is_some()
+        );
         use smithay::wayland::text_input::TextInputSeat;
         let surface = self.protocols.ime_surface.clone();
         let kb_focus = self.seat.get_keyboard().and_then(|kb| kb.current_focus());

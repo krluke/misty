@@ -46,6 +46,13 @@ cleanup() {
     if [ -n "${HOT_CONFIG:-}" ]; then
         rm -f "$HOT_CONFIG"
     fi
+    if [ -n "${IME_CONFIG:-}" ]; then
+        rm -f "$IME_CONFIG"
+    fi
+    if [ -n "${IME_PID:-}" ]; then
+        kill "$IME_PID" 2>/dev/null || true
+        wait "$IME_PID" 2>/dev/null || true
+    fi
     if [ -n "${NEXUS_BRIDGE_SOCK:-}" ]; then
         rm -f "$NEXUS_BRIDGE_SOCK"
     fi
@@ -92,6 +99,8 @@ echo "e2e: socket=$SOCK port=$E2E_PORT"
 
 echo "== build =="
 cargo build --bin nexus-compositor --quiet || exit 2
+# オーバーレイIME検証用の最小IMEクライアント (zwp_input_method_v2)。
+cargo build --example fake-ime --quiet || exit 2
 
 echo "== boot =="
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
@@ -1581,6 +1590,45 @@ PY
 )
 if echo "$pix" | grep -qE '^[0-9]+x[0-9]+:[0-9]{4,}$'; then pass "ui pixel test (png $pix)"; else fail "ui pixel test (png $pix)"; fi
 if [ -s /tmp/nexus-ui-test-custom.png ]; then pass "ui pixel test (custom png)"; else fail "ui pixel test (custom png)"; fi
+
+echo "== overlay IME =="
+# オーバーレイの <input> に外部IME (input-method-v2) の確定文字列が
+# プロセス内 text-input-v3 クライアント経由で届くことを検証する。
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+sleep 1
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+IME_CONFIG="$(mktemp /tmp/nexus-ime-XXXXXX.js)"
+cat > "$IME_CONFIG" <<'JS'
+Nexus.setOverlay('<style>body{margin:0}#q{width:240px;height:40px;font-size:20px;background:#222;color:#fff}</style><input id="q" data-nexus="q" placeholder="type here">');
+globalThis.__nexus_on_element = () => ({ handled: true });
+JS
+RUST_LOG=nexus_compositor=debug NEXUS_CONFIG="$IME_CONFIG" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
+for _ in $(seq 1 50); do
+    curl -sf --max-time 1 "$BASE/api/version" >/dev/null 2>&1 && break
+    sleep 0.2
+done
+WAYLAND_DISPLAY="$SOCK" "$ROOT/target/debug/examples/fake-ime" >/tmp/nexus-fake-ime.log 2>&1 &
+IME_PID=$!
+sleep 0.7
+post -d '{"type":"pointer-motion","x":100,"y":20}' "$BASE/api/input" >/dev/null 2>&1
+sleep 0.2
+post -d '{"type":"pointer-button","button":272,"pressed":true,"x":100,"y":20}' "$BASE/api/input" >/dev/null 2>&1
+for _ in $(seq 1 40); do
+    grep -aq 'overlay IME apply: Commit' "$LOG" && break
+    sleep 0.2
+done
+if grep -aq 'overlay IME apply: Commit' "$LOG"; then
+    pass "overlay IME (external commit applied)"
+else
+    fail "overlay IME (external commit applied)"
+fi
+kill "$IME_PID" 2>/dev/null || true
+wait "$IME_PID" 2>/dev/null || true
+unset IME_PID
+rm -f "$IME_CONFIG"
+unset IME_CONFIG
 
 echo "== frame pixel regression =="
 # 背景+方眼のみの決定的なシーンを grim で取得し golden と比較する。

@@ -74,3 +74,7 @@ wayland-protocols = { version = "0.32", features = ["client"] }
 parley = { version = "0.12", features = ["complex-scripts"] }
 anyrender = "0.14"
 anyrender_vello_cpu = { version = "0.18", features = ["multithreading"] }
+
+[dev-dependencies]
+# テスト用の最小IME (examples/fake-ime.rs) が input-method-v2 クライアントを使う。
+wayland-protocols-misc = { version = "0.3", features = ["client"] }

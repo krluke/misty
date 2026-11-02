@@ -282,6 +282,7 @@ impl Dispatch<ZwpTextInputV3, ()> for ImeState {
         _qh: &QueueHandle<Self>,
     ) {
         use zwp_text_input_v3::Event;
+        tracing::debug!("overlay IME: event {event:?}");
         match event {
             Event::Enter { .. } => {
                 // IME が後から接続した場合に備えて有効化し直す。
