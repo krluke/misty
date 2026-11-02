@@ -7,6 +7,8 @@
 
 use super::*;
 
+use crate::ui::UiEngine as _;
+
 use std::time::Instant;
 
 /// 1フレーム描画した結果。`queued` が true のとき実際にpresentされた。
@@ -121,6 +123,18 @@ pub(crate) fn run_loop<B: Backend>(
         event_loop.dispatch(Some(timeout), state)?;
         display.dispatch_clients(state)?;
         display.flush_clients()?;
+        // オーバーレイの外部IMEイベント (commit/preedit) を取り込む。
+        let ime_events = state
+            .ime_overlay
+            .as_mut()
+            .map(|ime| ime.pump())
+            .unwrap_or_default();
+        if !ime_events.is_empty() {
+            for ev in ime_events {
+                state.ui_engine.handle_ime(ev);
+                state.redraw_dirty = true;
+            }
+        }
         state.space.refresh();
         state.protocols.popups.cleanup();
         state.reap_children();

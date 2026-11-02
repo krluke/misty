@@ -12,7 +12,7 @@
 |---|---|---|
 | 内容 | Latin文字と編集キー (矢印/Backspace/Home/End/Tab/Enter 等) | fcitx5/ibus による日本語等の変換入力 |
 | 対象文字 | ASCII/ラテン | 任意 (IME依存) |
-| 状態 | **実装済み** | 未実装 (設計のみ、下記) |
+| 状態 | **実装済み** | **コア実装済み** (候補位置/実機検証は残) |
 | 依存 | なし | `wayland-client` (in-process text-input client) |
 
 理由: Tier 1 は Blitz が持つ編集モデル (`TextInputData`) へキーを渡すだけで完結し、
@@ -39,7 +39,7 @@
   - `data-nexus` は **入力要素自身** に付ける (祖先に付けるとフォーカスが
     その祖先になり `wants_keyboard` が false になる)。
 
-## Tier 2: 外部IME連携 (設計)
+## Tier 2: 外部IME連携 (コア実装済み)
 
 ### 制約 (調査結果)
 
@@ -76,15 +76,34 @@ text-input-v3 プロトコルリソースへ直接転送** する:
    — private 依存が多く現実的でないため却下。
 3. smithay 上流に「コンポジタ内部 text-input」フックを提案 — 長期。
 
-### 実装の準備 (完了)
+### 実装 (選択肢1: プロセス内クライアント)
 
-Tier 2 の受け口は先に用意済み:
+`src/ime_overlay.rs` に実装済み:
 
-- `UiEngine::handle_ime(UiImeEvent)` と `UiImeEvent` (`Commit`/`Preedit`/
-  `DeleteSurrounding`/`Enabled`/`Disabled`)。
-- `BlitzEngine::handle_ime` … `BlitzImeEvent` へ翻訳して
-  `handle_ui_event(UiEvent::Ime)` へ渡す (Blitz は IME 編集を実装済み)。
-- `UiEngine::caret_rect()` … IME候補位置 (`set_cursor_rectangle`) 用の受け口
-  (`TextInputData.editor.cursor_geometry` から算出予定)。
+- 起動時に `NexusState::new` が socketpair を作り、片端を `DisplayHandle::insert_client`
+  で自分自身へ接続、もう片端を `wayland_client::Connection::from_socket` で
+  クライアント化する (`ImeOverlay`)。
+- `wl_registry` → `wl_compositor` / `wl_seat` / `zwp_text_input_manager_v3` を
+  bind し、ダミー `wl_surface` と `zwp_text_input_v3` を作る。
+- メインループ (`backend.rs::run_loop`) が毎周 `ImeOverlay::pump()` を非ブロッキング
+  (poll(0) + `dispatch_pending`) で呼び、`commit_string`/`preedit_string`/
+  `delete_surrounding_text` を `UiImeEvent` にして `UiEngine::handle_ime` へ渡す。
+- `CompositorHandler::new_surface` がこのクライアントの surface を捕捉し、
+  `NexusState::set_overlay_ime_active(true)` がサーバ側 text-input フォーカス
+  (`TextInputSeat::text_input().set_focus/enter`) をダミー surface へ向ける。
+  クライアントは `enable` + `set_cursor_rectangle` + `commit` を送り、
+  IME (fcitx5等) が変換結果を返す。無効化時はキーボードフォーカスの面へ戻す。
+- キーボード配送: IME が `keyboard_grabbed()` の間はキーを IME に流し、
+  そうでなければ Tier 1 が直接編集する。
+- Blitz 側の受け口 (`UiEngine::handle_ime` → `BlitzImeEvent` → `UiEvent::Ime`) は
+  Tier 1 実装時に用意済み。
 
-未実装の残作業は上記の「プロセス内クライアント」配線のみ。
+### 残作業
+
+- `UiEngine::caret_rect()` を Blitz で実装し、`set_cursor_rectangle` と
+  IME 候補ウィンドウ位置 (`parent_geometry`) を正しく反映する (現状は
+  `None` のため候補は原点寄りに出る)。
+- 実機での fcitx5 変換入力の確認 (自動e2eはIMEデーモンを要するため未整備)。
+- CJK テキストの整形: Blitz/Parley が複雑スクリプトの分節モデル (ICU4X) を
+  持たないため、「No segmentation model for complex script」警告が出る。
+  日本語等の表示・改行品質にはモデルの同梱が必要。

@@ -6,6 +6,7 @@
 use super::*;
 
 use smithay::input::keyboard::{keysyms, KeysymHandle, ModifiersState};
+use smithay::wayland::input_method::InputMethodSeat;
 
 use crate::ui::{UiEngine as _, UiKey, UiMods, UiNamedKey};
 
@@ -285,6 +286,11 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
                         // オーバーレイのテキスト入力がフォーカス中なら、
                         // キーをクライアントへ流さず文書へ渡す。
                         if !overlay_active(state) || !state.ui_engine.wants_keyboard() {
+                            return FilterResult::Forward;
+                        }
+                        // IME がキーボードを握っている間は IME に配送する
+                        // (変換結果は overlay IME クライアント経由で戻る)。
+                        if state.seat.input_method().keyboard_grabbed() {
                             return FilterResult::Forward;
                         }
                         if is_press {
@@ -803,6 +809,7 @@ fn overlay_focus(
         if let Some(ev) = state.ui_engine.clear_focus_ui() {
             state.redraw_dirty = true;
             dispatch_element_events(js, vec![ev]);
+            state.set_overlay_ime_active(false);
         }
         return;
     }
@@ -812,6 +819,9 @@ fn overlay_focus(
     }
     state.redraw_dirty = true;
     dispatch_element_events(js, events);
+    // 入力欄へフォーカスしたなら外部IMEを有効化する。
+    let want = state.ui_engine.wants_keyboard();
+    state.set_overlay_ime_active(want);
 }
 
 /// オーバーレイ要素のクリックを JS へ渡す。`{handled:true}` なら true。

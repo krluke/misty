@@ -17,6 +17,10 @@ pub(crate) struct Protocols {
     pub(crate) text_input_state: TextInputManagerState,
     pub(crate) input_method_state: InputMethodManagerState,
     pub(crate) input_popups: ime::InputPopups,
+    /// オーバーレイIME用のプロセス内クライアントの ClientId。
+    pub(crate) ime_client_id: Option<ClientId>,
+    /// そのクライアントが作ったダミー surface (server 側ハンドル)。
+    pub(crate) ime_surface: Option<WlSurface>,
     pub(crate) layer_shell_state: WlrLayerShellState,
     pub(crate) fractional_scale_state: FractionalScaleManagerState,
     pub(crate) viewporter_state: ViewporterState,

@@ -65,5 +65,8 @@ blitz-paint = "0.3.0-beta.4"
 blitz-traits = "=0.3.0-beta.4"
 # オーバーレイのテキスト入力: Blitz のキー/IMEイベント型 (blitz-traitsと同系列)。
 keyboard-types = "0.8"
+# オーバーレイの外部IME連携: プロセス内 text-input-v3 クライアント用。
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client"] }
 anyrender = "0.14"
 anyrender_vello_cpu = { version = "0.18", features = ["multithreading"] }

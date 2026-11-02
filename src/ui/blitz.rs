@@ -713,6 +713,20 @@ mod tests {
         assert_eq!(focused_text(&eng), "");
     }
 
+    #[test]
+    fn ime_commit_edits_focused_input() {
+        let mut eng = BlitzEngine::new();
+        let html = r#"<style>body{margin:0}input{font-size:16px;width:60px;height:24px}</style>
+            <input id="i" data-nexus="field">"#;
+        eng.render_html(html, 64, 32, 1.0).expect("base");
+        let events = eng.focus_at(8.0, 8.0);
+        assert!(events.iter().any(|e| e.kind == "focus"), "{events:?}");
+
+        eng.handle_ime(UiImeEvent::Commit("あ".to_string()));
+        eng.render_html(html, 64, 32, 1.0).expect("render");
+        assert_eq!(focused_text(&eng), "あ");
+    }
+
     fn focused_text(eng: &BlitzEngine) -> String {
         let doc = eng.doc.as_ref().expect("doc");
         let id = doc.get_focussed_node_id().expect("focused node");

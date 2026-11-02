@@ -1,0 +1,312 @@
+//! オーバーレイ用のプロセス内 `zwp_text_input_v3` クライアント。
+//!
+//! 内蔵オーバーレイ (Blitz) は Wayland クライアントではないため、
+//! 外部IME (fcitx5/ibus) の変換結果を通常の text-input 経路では受け取れない
+//! (compositor は commit_string を「フォーカス中の text-input リソース」へ
+//! 直接転送するだけで、そのリソースが無いと破棄される)。
+//!
+//! そこで compositor 自身が socketpair + `wayland-client` で自分に接続し、
+//! 本物の `zwp_text_input_v3` クライアントとして振る舞う。オーバーレイの
+//! `<input>` がフォーカスされたら `enable` + `set_cursor_rectangle` を送り、
+//! IME からの `commit_string` / `preedit_string` を受信して
+//! `UiEngine::handle_ime` へ渡す。
+//!
+//! 詳細とスコープは `docs/ime.md` を参照。
+
+use std::collections::HashMap;
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
+
+use wayland_client::protocol::{
+    wl_compositor::WlCompositor, wl_registry, wl_seat::WlSeat, wl_surface::WlSurface,
+};
+use wayland_client::{delegate_noop, Connection, Dispatch, EventQueue, QueueHandle};
+use wayland_protocols::wp::text_input::zv3::client::{
+    zwp_text_input_manager_v3::ZwpTextInputManagerV3, zwp_text_input_v3,
+    zwp_text_input_v3::ZwpTextInputV3,
+};
+
+use crate::ui::UiImeEvent;
+
+/// オーバーレイのIMEクライアント。`NexusState` が1つ保持する。
+pub struct ImeOverlay {
+    conn: Connection,
+    queue: EventQueue<ImeState>,
+    state: ImeState,
+}
+
+/// クライアント接続の内部状態 (Dispatch の受け先)。
+#[derive(Default)]
+struct ImeState {
+    globals: HashMap<u32, (String, u32)>,
+    by_name: HashMap<String, (u32, u32)>,
+    registry: Option<wl_registry::WlRegistry>,
+    compositor: Option<WlCompositor>,
+    seat: Option<WlSeat>,
+    text_input_manager: Option<ZwpTextInputManagerV3>,
+    text_input: Option<ZwpTextInputV3>,
+    surface: Option<WlSurface>,
+    /// オーバーレイの入力欄がフォーカス中か (enable を送るべきか)。
+    want_active: bool,
+    /// enable を送信済みか。
+    enabled: bool,
+    /// 直近のカーソル矩形 (logical px)。
+    cursor_rect: Option<(i32, i32, i32, i32)>,
+    /// 直近の入力欄の内容 (surrounding text 用)。
+    surrounding: Option<String>,
+    /// 適用待ちの IME イベント。
+    events: Vec<UiImeEvent>,
+    /// 受信バッファ (done で確定するまで保持)。
+    pending_preedit: Option<(String, Option<(usize, usize)>)>,
+    pending_commit: Option<String>,
+    pending_delete: Option<(usize, usize)>,
+}
+
+impl ImeOverlay {
+    /// 与えられたクライアント側ソケットで接続し、`wl_registry` を取得する。
+    pub fn new(client_stream: UnixStream) -> Option<Self> {
+        let conn = Connection::from_socket(client_stream).ok()?;
+        let queue = conn.new_event_queue::<ImeState>();
+        let mut me = Self {
+            conn,
+            queue,
+            state: ImeState::default(),
+        };
+        let display = me.conn.display();
+        let qh = me.queue.handle();
+        me.state.registry = Some(display.get_registry(&qh, ()));
+        let _ = me.conn.flush();
+        Some(me)
+    }
+
+    /// ソケットから受信可能なイベントを処理し、適用すべき IME イベントを返す。
+    ///
+    /// メインループの毎周から非ブロッキングに呼ぶ。
+    pub fn pump(&mut self) -> Vec<UiImeEvent> {
+        if let Err(e) = self.conn.flush() {
+            tracing::debug!("overlay IME flush: {e:?}");
+        }
+        if let Some(guard) = self.conn.prepare_read() {
+            let fd = guard.connection_fd();
+            let mut pfd = libc::pollfd {
+                fd: fd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ready = unsafe { libc::poll(&mut pfd, 1, 0) } > 0;
+            if ready {
+                if let Err(e) = guard.read() {
+                    tracing::debug!("overlay IME read: {e:?}");
+                }
+            } else {
+                drop(guard);
+            }
+        }
+        if let Err(e) = self.queue.dispatch_pending(&mut self.state) {
+            tracing::debug!("overlay IME dispatch: {e:?}");
+        }
+        self.bind_globals();
+        std::mem::take(&mut self.state.events)
+    }
+
+    /// グローバルが揃っていれば compositor / text-input を bind して surface を作る。
+    fn bind_globals(&mut self) {
+        let qh = self.queue.handle();
+        if self.state.compositor.is_none() {
+            if let Some(&(name, ver)) = self.state.by_name.get("wl_compositor") {
+                if let Some(reg) = self.state.registry.clone() {
+                    let c = reg.bind::<WlCompositor, _, _>(name, ver.min(4), &qh, ());
+                    self.state.compositor = Some(c);
+                }
+            }
+        }
+        if self.state.seat.is_none() {
+            if let Some(&(name, ver)) = self.state.by_name.get("wl_seat") {
+                if let Some(reg) = self.state.registry.clone() {
+                    let s = reg.bind::<WlSeat, _, _>(name, ver.min(5), &qh, ());
+                    self.state.seat = Some(s);
+                }
+            }
+        }
+        if self.state.text_input_manager.is_none() {
+            if let Some(&(name, ver)) = self.state.by_name.get("zwp_text_input_manager_v3") {
+                if let Some(reg) = self.state.registry.clone() {
+                    let m = reg.bind::<ZwpTextInputManagerV3, _, _>(name, ver.min(1), &qh, ());
+                    self.state.text_input_manager = Some(m);
+                }
+            }
+        }
+        if self.state.text_input.is_none() {
+            if let (Some(comp), Some(seat), Some(mgr)) = (
+                self.state.compositor.as_ref(),
+                self.state.seat.as_ref(),
+                self.state.text_input_manager.as_ref(),
+            ) {
+                let surface = comp.create_surface(&qh, ());
+                let ti = mgr.get_text_input(seat, &qh, ());
+                tracing::info!("overlay IME: text-input client ready");
+                self.state.surface = Some(surface);
+                self.state.text_input = Some(ti);
+                // bind 前に有効化要求が来ていたら反映する。
+                if self.state.want_active {
+                    self.send_enable();
+                }
+            }
+        }
+    }
+
+    /// オーバーレイ入力欄のフォーカス状態を反映する。
+    ///
+    /// `rect` は CSS px のカーソル矩形 `(x, y, w, h)`、`text` は入力欄の内容。
+    pub fn set_active(
+        &mut self,
+        active: bool,
+        rect: Option<(f32, f32, f32, f32)>,
+        text: Option<String>,
+    ) {
+        self.state.cursor_rect = rect.map(|(x, y, w, h)| {
+            (
+                x.round() as i32,
+                y.round() as i32,
+                w.round() as i32,
+                h.round() as i32,
+            )
+        });
+        self.state.surrounding = text;
+        if self.state.want_active == active && self.state.enabled == active {
+            // カーソル/内容だけ更新して再コミットする。
+            if active {
+                self.send_enable();
+            }
+            return;
+        }
+        self.state.want_active = active;
+        if self.state.text_input.is_none() {
+            return;
+        }
+        if active {
+            self.send_enable();
+        } else {
+            self.send_disable();
+        }
+    }
+
+    fn send_enable(&mut self) {
+        let Some(ti) = self.state.text_input.clone() else {
+            return;
+        };
+        ti.enable();
+        if let Some((x, y, w, h)) = self.state.cursor_rect {
+            ti.set_cursor_rectangle(x, y, w, h);
+        }
+        if let Some(text) = self.state.surrounding.as_ref() {
+            let cursor = text.chars().count() as i32;
+            ti.set_surrounding_text(text.clone(), cursor, cursor);
+        }
+        ti.commit();
+        self.state.enabled = true;
+        self.state.events.push(UiImeEvent::Enabled);
+        let _ = self.conn.flush();
+    }
+
+    fn send_disable(&mut self) {
+        let Some(ti) = self.state.text_input.clone() else {
+            return;
+        };
+        ti.disable();
+        ti.commit();
+        self.state.enabled = false;
+        self.state.events.push(UiImeEvent::Disabled);
+        let _ = self.conn.flush();
+    }
+}
+
+impl Dispatch<wl_registry::WlRegistry, ()> for ImeState {
+    fn event(
+        state: &mut Self,
+        _proxy: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } => {
+                state.by_name.insert(interface.clone(), (name, version));
+                state.globals.insert(name, (interface, version));
+            }
+            wl_registry::Event::GlobalRemove { name } => {
+                if let Some((iface, _)) = state.globals.remove(&name) {
+                    state.by_name.remove(&iface);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwpTextInputV3, ()> for ImeState {
+    fn event(
+        state: &mut Self,
+        _proxy: &ZwpTextInputV3,
+        event: zwp_text_input_v3::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        use zwp_text_input_v3::Event;
+        match event {
+            Event::Enter { .. } => {
+                // IME が後から接続した場合に備えて有効化し直す。
+                if state.want_active && !state.enabled {
+                    state.events.push(UiImeEvent::Enabled);
+                }
+            }
+            Event::Leave { .. } => {}
+            Event::PreeditString {
+                text,
+                cursor_begin,
+                cursor_end,
+            } => {
+                let cursor = if cursor_begin >= 0 && cursor_end >= 0 {
+                    Some((cursor_begin as usize, cursor_end as usize))
+                } else {
+                    None
+                };
+                state.pending_preedit = Some((text.unwrap_or_default(), cursor));
+            }
+            Event::CommitString { text } => {
+                state.pending_commit = Some(text.unwrap_or_default());
+            }
+            Event::DeleteSurroundingText {
+                before_length,
+                after_length,
+            } => {
+                state.pending_delete = Some((before_length as usize, after_length as usize));
+            }
+            Event::Done { .. } => {
+                if let Some((before, after)) = state.pending_delete.take() {
+                    state
+                        .events
+                        .push(UiImeEvent::DeleteSurrounding { before, after });
+                }
+                if let Some((text, cursor)) = state.pending_preedit.take() {
+                    state.events.push(UiImeEvent::Preedit { text, cursor });
+                }
+                if let Some(text) = state.pending_commit.take() {
+                    state.events.push(UiImeEvent::Commit(text));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+delegate_noop!(ImeState: ignore WlCompositor);
+delegate_noop!(ImeState: ignore WlSurface);
+delegate_noop!(ImeState: ignore WlSeat);
+delegate_noop!(ImeState: ignore ZwpTextInputManagerV3);

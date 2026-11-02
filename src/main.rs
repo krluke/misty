@@ -49,6 +49,7 @@ mod config;
 mod cursor;
 mod effects;
 mod ime;
+mod ime_overlay;
 mod input;
 mod js;
 mod keybinds;
@@ -86,6 +87,7 @@ use overlay::OverlayState;
 use protocols::Protocols;
 use render::RenderError;
 use stats::{advance_frame_deadline, FrameStats};
+use ui::UiEngine as _;
 use windows::{window_send_close, window_title_appid, window_wl_surface, WindowRegistry};
 
 use smithay::xwayland::X11Surface;
@@ -1028,6 +1030,10 @@ struct NexusState {
     scene: SceneCache,
     /// 内蔵HTMLオーバーレイのレンダラ (Blitz)
     ui_engine: ui::blitz::BlitzEngine,
+    /// オーバーレイ用のプロセス内 text-input-v3 クライアント (外部IME連携)
+    ime_overlay: Option<ime_overlay::ImeOverlay>,
+    /// オーバーレイIMEを有効化済みか (text-input フォーカスを奪っているか)
+    overlay_ime_active: bool,
     /// オーバーレイHTMLの状態・テクスチャ
     overlay: OverlayState,
     /// 何らかの視覚変化があり次フレームの描画が必要 (P2: 無変化時は描画スキップ)
@@ -1440,7 +1446,34 @@ impl NexusState {
             .collect()
     }
 
-    fn new(display_handle: DisplayHandle, loop_handle: LoopHandle<'static, NexusState>) -> Self {
+    fn new(
+        mut display_handle: DisplayHandle,
+        loop_handle: LoopHandle<'static, NexusState>,
+    ) -> Self {
+        // オーバーレイの外部IME連携用に、プロセス内 text-input-v3 クライアントを
+        // 起動する (socketpair を自分自身の Display へ接続)。
+        let (ime_client_id, ime_overlay) = {
+            let mut id = None;
+            let mut ov = None;
+            match std::os::unix::net::UnixStream::pair() {
+                Ok((server_end, client_end)) => {
+                    let client = Arc::new(ClientState {
+                        compositor_state: CompositorClientState::default(),
+                        security_context: None,
+                    });
+                    match display_handle.insert_client(server_end, client) {
+                        Ok(c) => {
+                            id = Some(c.id());
+                            ov = ime_overlay::ImeOverlay::new(client_end);
+                        }
+                        Err(e) => tracing::warn!("overlay IME: insert_client failed: {e}"),
+                    }
+                }
+                Err(e) => tracing::warn!("overlay IME: socketpair failed: {e}"),
+            }
+            (id, ov)
+        };
+
         let mut seat_state = SeatState::new();
         // new_wl_seat = Seat作成 + wl_seatグローバル広告 (new_seatだけだとglobalが出ない)
         let mut seat = seat_state.new_wl_seat(&display_handle, "nexus-seat-0");
@@ -1486,6 +1519,8 @@ impl NexusState {
             text_input_state: TextInputManagerState::new::<Self>(&display_handle),
             input_method_state: InputMethodManagerState::new::<Self, _>(&display_handle, |_| true),
             input_popups: HashMap::new(),
+            ime_client_id,
+            ime_surface: None,
             layer_shell_state: WlrLayerShellState::new::<Self>(&display_handle),
             fractional_scale_state: FractionalScaleManagerState::new::<Self>(&display_handle),
             viewporter_state: ViewporterState::new::<Self>(&display_handle),
@@ -1584,6 +1619,8 @@ impl NexusState {
             tex: TexCaches::default(),
             scene: SceneCache::default(),
             ui_engine: ui::blitz::BlitzEngine::new(),
+            ime_overlay,
+            overlay_ime_active: false,
             overlay: OverlayState {
                 dirty: true,
                 ..Default::default()
@@ -1618,6 +1655,41 @@ impl NexusState {
         }
     }
 
+    /// オーバーレイ入力欄の外部IME (変換) を有効/無効にする。
+    ///
+    /// 有効時はサーバ側の text-input フォーカスをダミー surface へ向け、
+    /// クライアント側で `enable` を送る。無効時はキーボードフォーカスの面へ戻す。
+    pub(crate) fn set_overlay_ime_active(&mut self, active: bool) {
+        let rect = if active {
+            self.ui_engine.caret_rect()
+        } else {
+            None
+        };
+        if let Some(ime) = self.ime_overlay.as_mut() {
+            ime.set_active(active, rect, None);
+        }
+        // サーバ側 text-input フォーカスの付け替えは状態が変化した時だけ行う
+        // (無関係なクリックでアプリの text-input フォーカスを乱さないため)。
+        let changed = active != self.overlay_ime_active;
+        self.overlay_ime_active = active;
+        if !changed {
+            return;
+        }
+        use smithay::wayland::text_input::TextInputSeat;
+        let surface = self.protocols.ime_surface.clone();
+        let kb_focus = self.seat.get_keyboard().and_then(|kb| kb.current_focus());
+        let ti = self.seat.text_input();
+        if active {
+            if let Some(s) = surface {
+                ti.set_focus(Some(s));
+                ti.enter();
+            }
+        } else {
+            ti.set_focus(kb_focus);
+            ti.enter();
+        }
+    }
+
     /// 終了した子プロセスを回収する (waitせずに放置するとゾンビになる)。
     /// メインループから定期的に呼ぶ。Xwaylandはsmithay側が管理するため対象外。
     pub(crate) fn reap_children(&mut self) {
@@ -1631,11 +1703,11 @@ impl NexusState {
 
 // --- Wayland handlers ---
 
-struct ClientState {
-    compositor_state: CompositorClientState,
+pub(crate) struct ClientState {
+    pub(crate) compositor_state: CompositorClientState,
     /// セキュリティコンテキスト経由で接続した場合のメタデータ。
     #[allow(dead_code)]
-    security_context: Option<SecurityContext>,
+    pub(crate) security_context: Option<SecurityContext>,
 }
 impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
@@ -1645,6 +1717,15 @@ impl ClientData for ClientState {
 impl CompositorHandler for NexusState {
     fn compositor_state(&mut self) -> &mut CompositorState {
         &mut self.protocols.compositor_state
+    }
+    fn new_surface(&mut self, surface: &WlSurface) {
+        // オーバーレイIME用のダミー surface を捕捉する (text-input フォーカスに使う)。
+        if let Some(id) = self.protocols.ime_client_id.as_ref() {
+            if surface.client().map(|c| c.id()).as_ref() == Some(id) {
+                tracing::debug!("overlay IME: captured dummy surface");
+                self.protocols.ime_surface = Some(surface.clone());
+            }
+        }
     }
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
         // insert_client時に必ずClientStateを入れるため通常はSome。
