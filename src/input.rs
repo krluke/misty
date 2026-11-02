@@ -298,7 +298,7 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
             let time = event.time() as u32;
             let delta = event.delta();
             let location = state.pointer_pos + delta;
-            pointer_motion_at(state, js, location, delta, serial, time);
+            pointer_motion_at(state, js, location, delta, serial, time, logical_scale);
         }
 
         InputEvent::PointerMotionAbsolute { event, .. } => {
@@ -308,7 +308,7 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
             let s = logical_scale;
             let location = absolute_location(&event, s, absolute_size);
             let delta = location - state.pointer_pos;
-            pointer_motion_at(state, js, location, delta, serial, time);
+            pointer_motion_at(state, js, location, delta, serial, time, logical_scale);
         }
         InputEvent::PointerButton { event, .. } => {
             let serial = SERIAL_COUNTER.next_serial();
@@ -363,31 +363,11 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
             }
             // オーバーレイ要素イベント: `data-nexus` を持つ要素のクリックをJSへ渡し、
             // `{handled:true}` なら入力を消費する (テンプレートが明示した要素のみ)。
-            if pressed && state.render_flags.draw_overlay && state.overlay.tex.is_some() {
-                let p: Point<i32, Physical> = state
-                    .pointer_pos
-                    .to_physical_precise_round(Scale::from(logical_scale));
-                if let Some(hit) = state.ui_engine.hit(p.x as f32, p.y as f32) {
-                    if hit.interactive {
-                        let ev = serde_json::json!({
-                            "type": "element",
-                            "kind": "click",
-                            "tag": hit.tag,
-                            "id": hit.id,
-                            "x": hit.x,
-                            "y": hit.y,
-                        })
-                        .to_string();
-                        let handled = js
-                            .request_element(&ev)
-                            .and_then(|resp| serde_json::from_str::<serde_json::Value>(&resp).ok())
-                            .and_then(|v| v.get("handled").and_then(|b| b.as_bool()))
-                            .unwrap_or(false);
-                        if handled {
-                            state.redraw_dirty = true;
-                            return;
-                        }
-                    }
+            if pressed {
+                let pos = state.pointer_pos;
+                overlay_focus(state, js, pos, logical_scale);
+                if overlay_click(state, js, pos, logical_scale) {
+                    return;
                 }
             }
             let pos = state.pointer_pos;
@@ -580,6 +560,11 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
                     return;
                 }
             }
+            // オーバーレイ上の操作要素をスクロール (変化時のみ消費)。
+            // Wayland の axis は下方向が正、Blitz は逆符号なので反転して渡す。
+            if overlay_scroll(state, state.pointer_pos, logical_scale, -h, -v) {
+                return;
+            }
             let mut frame = AxisFrame::new(time)
                 .source(source)
                 .relative_direction(Axis::Horizontal, event.relative_direction(Axis::Horizontal))
@@ -689,8 +674,151 @@ pub(crate) fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, 
     }
 }
 
+/// オーバーレイ操作が有効か (描画されていてオーバーレイが有効)。
+fn overlay_active(state: &NexusState) -> bool {
+    state.render_flags.draw_overlay && state.overlay.tex.is_some()
+}
+
+/// 論理座標をオーバーレイ用の物理pxへ変換する。
+fn overlay_physical(logical: Point<f64, Logical>, scale: f64) -> (f32, f32) {
+    let p: Point<i32, Physical> = logical.to_physical_precise_round(Scale::from(scale));
+    (p.x as f32, p.y as f32)
+}
+
+/// `__nexus_on_element` へ要素イベントを配送する。
+fn dispatch_element_events(js: &mut js::NexusJs, events: Vec<crate::ui::UiElementEvent>) {
+    for ev in events {
+        let json = serde_json::json!({
+            "type": "element",
+            "kind": ev.kind,
+            "tag": ev.tag,
+            "id": ev.id,
+            "x": ev.x,
+            "y": ev.y,
+        })
+        .to_string();
+        let _ = js.request_element(&json);
+    }
+}
+
+/// オーバーレイのホバーを更新する (`:hover` 反映 + enter/leave 配送)。
+fn overlay_hover(
+    state: &mut NexusState,
+    js: &mut js::NexusJs,
+    logical: Point<f64, Logical>,
+    scale: f64,
+) {
+    if !overlay_active(state) {
+        return;
+    }
+    let (px, py) = overlay_physical(logical, scale);
+    let hovered = state.ui_engine.hover_to(px, py);
+    if hovered.changed {
+        state.redraw_dirty = true;
+    }
+    if !hovered.events.is_empty() {
+        dispatch_element_events(js, hovered.events);
+    }
+}
+
+/// オーバーレイの `data-nexus` 要素へフォーカスを移す。
+fn overlay_focus(
+    state: &mut NexusState,
+    js: &mut js::NexusJs,
+    logical: Point<f64, Logical>,
+    scale: f64,
+) {
+    if !overlay_active(state) {
+        return;
+    }
+    let (px, py) = overlay_physical(logical, scale);
+    let interactive = state
+        .ui_engine
+        .hit(px, py)
+        .map(|h| h.interactive)
+        .unwrap_or(false);
+    if !interactive {
+        if let Some(ev) = state.ui_engine.clear_focus_ui() {
+            state.redraw_dirty = true;
+            dispatch_element_events(js, vec![ev]);
+        }
+        return;
+    }
+    let events = state.ui_engine.focus_at(px, py);
+    if events.is_empty() {
+        return;
+    }
+    state.redraw_dirty = true;
+    dispatch_element_events(js, events);
+}
+
+/// オーバーレイ要素のクリックを JS へ渡す。`{handled:true}` なら true。
+fn overlay_click(
+    state: &mut NexusState,
+    js: &mut js::NexusJs,
+    logical: Point<f64, Logical>,
+    scale: f64,
+) -> bool {
+    if !overlay_active(state) {
+        return false;
+    }
+    let (px, py) = overlay_physical(logical, scale);
+    let Some(hit) = state.ui_engine.hit(px, py) else {
+        return false;
+    };
+    if !hit.interactive {
+        return false;
+    }
+    let ev = serde_json::json!({
+        "type": "element",
+        "kind": "click",
+        "tag": hit.tag,
+        "id": hit.id,
+        "x": hit.x,
+        "y": hit.y,
+    })
+    .to_string();
+    let handled = js
+        .request_element(&ev)
+        .and_then(|resp| serde_json::from_str::<serde_json::Value>(&resp).ok())
+        .and_then(|v| v.get("handled").and_then(|b| b.as_bool()))
+        .unwrap_or(false);
+    if handled {
+        state.redraw_dirty = true;
+    }
+    handled
+}
+
+/// オーバーレイ上の要素をスクロールする。変化があれば true (消費する)。
+fn overlay_scroll(
+    state: &mut NexusState,
+    logical: Point<f64, Logical>,
+    scale: f64,
+    dx: f64,
+    dy: f64,
+) -> bool {
+    if !overlay_active(state) {
+        return false;
+    }
+    let (px, py) = overlay_physical(logical, scale);
+    let interactive = state
+        .ui_engine
+        .hit(px, py)
+        .map(|h| h.interactive)
+        .unwrap_or(false);
+    if !interactive {
+        return false;
+    }
+    let changed = state.ui_engine.scroll_at(px, py, dx, dy);
+    if changed {
+        state.redraw_dirty = true;
+    }
+    changed
+}
+
 /// ポインタを `location` へ移動する共通処理 (絶対/相対入力で共用)。
 /// リサイズ中・タイルドラッグ中はクライアントへ流さずネイティブに処理する。
+#[allow(clippy::too_many_arguments)]
 fn pointer_motion_at(
     state: &mut NexusState,
     js: &mut js::NexusJs,
@@ -698,6 +826,7 @@ fn pointer_motion_at(
     delta: Point<f64, Logical>,
     serial: Serial,
     time: u32,
+    scale: f64,
 ) {
     let prev_pos = state.pointer_pos;
     state.pointer_pos = location;
@@ -770,6 +899,8 @@ fn pointer_motion_at(
         pointer.frame(state);
         return;
     }
+    // オーバーレイの :hover / data-nexus の enter/leave を更新する。
+    overlay_hover(state, js, location, scale);
     // カーソル下のsurfaceにpointer enter/leaveを流す
     // (closing中・光学ズーム時の逆スケールはpointer_targetが処理)
     let target = pointer_target(state, location);
@@ -947,10 +1078,28 @@ pub(crate) fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJ
     if js_input_handled(js, ev.clone(), capture, grab) {
         return;
     }
-    // 最小限のWM挙動 (フォーカス/最前面/背景blur)
-    if ty == "pointer-button" && ev["pressed"].as_bool().unwrap_or(false) {
-        pointer_click_focus(state, state.pointer_pos);
-        update_hit_scene(state);
+    // 実入力と同じオーバーレイ操作を合成入力でも行う (e2e/自動化用)。
+    let scale = winit_logical_scale(state);
+    let pos = state.pointer_pos;
+    match ty.as_str() {
+        "pointer-motion" => overlay_hover(state, js, pos, scale),
+        "pointer-button" => {
+            if ev["pressed"].as_bool().unwrap_or(false) {
+                overlay_focus(state, js, pos, scale);
+                if overlay_click(state, js, pos, scale) {
+                    return;
+                }
+                // 最小限のWM挙動 (フォーカス/最前面/背景blur)
+                pointer_click_focus(state, state.pointer_pos);
+                update_hit_scene(state);
+            }
+        }
+        "pointer-axis" => {
+            let dx = ev["dx"].as_f64().unwrap_or(0.0);
+            let dy = ev["dy"].as_f64().unwrap_or(0.0);
+            overlay_scroll(state, pos, scale, -dx, -dy);
+        }
+        _ => {}
     }
 }
 

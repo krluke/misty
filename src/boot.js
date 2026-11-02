@@ -210,6 +210,43 @@
       setHtml(selector, html) {
         return immediate(ops.op_nexus_dom(JSON.stringify({ op: "setHtml", selector: String(selector), html: String(html) })));
       },
+      setAttribute(selector, name, value) {
+        return immediate(
+          ops.op_nexus_dom(
+            JSON.stringify({ op: "setAttribute", selector: String(selector), name: String(name), value: String(value) }),
+          ),
+        );
+      },
+      removeAttribute(selector, name) {
+        return immediate(
+          ops.op_nexus_dom(JSON.stringify({ op: "removeAttribute", selector: String(selector), name: String(name) })),
+        );
+      },
+      addClass(selector, className) {
+        return immediate(
+          ops.op_nexus_dom(JSON.stringify({ op: "addClass", selector: String(selector), class: String(className) })),
+        );
+      },
+      removeClass(selector, className) {
+        return immediate(
+          ops.op_nexus_dom(JSON.stringify({ op: "removeClass", selector: String(selector), class: String(className) })),
+        );
+      },
+      toggleClass(selector, className) {
+        return immediate(
+          ops.op_nexus_dom(JSON.stringify({ op: "toggleClass", selector: String(selector), class: String(className) })),
+        );
+      },
+      focus(selector) {
+        return immediate(ops.op_nexus_dom(JSON.stringify({ op: "focus", selector: String(selector) })));
+      },
+      scrollBy(selector, dx, dy) {
+        return immediate(
+          ops.op_nexus_dom(
+            JSON.stringify({ op: "scrollBy", selector: String(selector), dx: Number(dx) || 0, dy: Number(dy) || 0 }),
+          ),
+        );
+      },
     },
     setOverlay(html) {
       return immediate(ops.op_nexus_overlay_set(String(html ?? "")));

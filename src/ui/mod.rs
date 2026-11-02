@@ -38,3 +38,24 @@ pub struct UiHit {
     /// `data-nexus` 属性を持つ = テンプレートが操作を希望している要素。
     pub interactive: bool,
 }
+
+/// オーバーレイ要素のイベント (`__nexus_on_element` へ渡す)。
+#[derive(Debug, Clone)]
+pub struct UiElementEvent {
+    /// "click" / "enter" / "leave" / "focus" / "blur"
+    pub kind: &'static str,
+    pub tag: String,
+    pub id: Option<String>,
+    /// イベント発生位置 (CSS px, ビューポート座標)。
+    pub x: f32,
+    pub y: f32,
+}
+
+/// ホバー更新の結果。
+#[derive(Debug, Default)]
+pub struct UiHover {
+    /// ホバー状態が変化した (`:hover` の再描画が必要)。
+    pub changed: bool,
+    /// `data-nexus` 要素の enter/leave イベント。
+    pub events: Vec<UiElementEvent>,
+}

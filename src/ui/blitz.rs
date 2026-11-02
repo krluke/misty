@@ -6,12 +6,12 @@
 
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
-use blitz_dom::{BaseDocument, DocumentConfig};
+use blitz_dom::{ns, BaseDocument, DocumentConfig, LocalName, NodeId, QualName, ScrollBehavior};
 use blitz_html::HtmlDocument;
 use blitz_traits::shell::{ColorScheme, Viewport};
 
 use super::assets::LocalNet;
-use super::{UiEngine, UiFrame};
+use super::{UiElementEvent, UiEngine, UiFrame, UiHover};
 
 pub struct BlitzEngine {
     doc: Option<HtmlDocument>,
@@ -28,6 +28,10 @@ pub struct BlitzEngine {
     render_ms: f64,
     /// 描画先 (vello_cpu)。サイズ変更時のみ作り直す (画像キャッシュを維持)。
     renderer: Option<(VelloCpuImageRenderer, u32, u32)>,
+    /// 最後に enter した `data-nexus` 要素 (enter/leave の差分検出用)。
+    hover: Option<NodeId>,
+    /// 現在フォーカス中の要素 (focus/blur の差分検出用)。
+    focus: Option<NodeId>,
 }
 
 impl Default for BlitzEngine {
@@ -42,6 +46,8 @@ impl Default for BlitzEngine {
             last_html: None,
             render_ms: 0.0,
             renderer: None,
+            hover: None,
+            focus: None,
         }
     }
 }
@@ -108,11 +114,41 @@ impl BlitzEngine {
 }
 
 impl BlitzEngine {
+    /// 物理pxを文書のCSS pxへ変換する (viewport は物理px + scale)。
+    fn css_coords(&self, x: f32, y: f32) -> (f32, f32) {
+        let s = self.scale.max(f64::EPSILON) as f32;
+        (x / s, y / s)
+    }
+
+    /// `data-nexus` 要素のイベントを組み立てる。
+    fn element_event(
+        &self,
+        kind: &'static str,
+        node: NodeId,
+        x: f32,
+        y: f32,
+    ) -> Option<UiElementEvent> {
+        let doc = self.doc.as_ref()?;
+        let n = doc.get_node(node)?;
+        let el = n.element_data()?;
+        Some(UiElementEvent {
+            kind,
+            tag: el.name.local.to_string(),
+            id: el.id.as_ref().map(|a| a.to_string()),
+            x,
+            y,
+        })
+    }
+
     /// `(x, y)` (物理px) にある要素をヒットテストする。
+    /// `data-nexus` 要素の子を指した場合も、その祖先を interactive として返す。
     pub fn hit(&self, x: f32, y: f32) -> Option<super::UiHit> {
         let doc = self.doc.as_ref()?;
-        let hr = doc.hit(x, y)?;
-        let node = doc.get_node(hr.node_id)?;
+        let (cx, cy) = self.css_coords(x, y);
+        let hr = doc.hit(cx, cy)?;
+        let nexus = doc.closest(hr.node_id, "[data-nexus]").ok().flatten();
+        let target = nexus.unwrap_or(hr.node_id);
+        let node = doc.get_node(target)?;
         let el = node.element_data();
         let (tag, id) = match el {
             Some(el) => (
@@ -121,16 +157,206 @@ impl BlitzEngine {
             ),
             None => (String::new(), None),
         };
-        let interactive = el
-            .and_then(|el| el.attr(blitz_dom::LocalName::from("data-nexus")))
-            .is_some();
         Some(super::UiHit {
             tag,
             id,
             x: hr.x,
             y: hr.y,
-            interactive,
+            interactive: nexus.is_some(),
         })
+    }
+
+    /// ポインタ位置のホバーを更新する。`:hover` の CSS 反映と
+    /// `data-nexus` 要素の enter/leave イベントを行う。
+    pub fn hover_to(&mut self, px: f32, py: f32) -> UiHover {
+        let mut out = UiHover::default();
+        let (x, y) = self.css_coords(px, py);
+        let (old, new, changed) = {
+            let Some(doc) = self.doc.as_mut() else {
+                return out;
+            };
+            let changed = doc.set_hover_to(x, y);
+            let new = doc
+                .get_hover_node_id()
+                .and_then(|id| doc.closest(id, "[data-nexus]").ok().flatten());
+            (self.hover, new, changed)
+        };
+        out.changed = changed;
+        if old == new {
+            return out;
+        }
+        self.hover = new;
+        if let Some(o) = old {
+            out.events.extend(self.element_event("leave", o, x, y));
+        }
+        if let Some(n) = new {
+            out.events.extend(self.element_event("enter", n, x, y));
+        }
+        out
+    }
+
+    /// ポインタ位置の `data-nexus` 要素へフォーカスを移す (`:focus` を反映)。
+    pub fn focus_at(&mut self, px: f32, py: f32) -> Vec<UiElementEvent> {
+        let mut out = Vec::new();
+        let (x, y) = self.css_coords(px, py);
+        let target = {
+            let Some(doc) = self.doc.as_ref() else {
+                return out;
+            };
+            let Some(hr) = doc.hit(x, y) else {
+                return out;
+            };
+            doc.closest(hr.node_id, "[data-nexus]").ok().flatten()
+        };
+        let Some(target) = target else {
+            return out;
+        };
+        let changed = {
+            let Some(doc) = self.doc.as_mut() else {
+                return out;
+            };
+            doc.set_focus_to(target)
+        };
+        if !changed || self.focus == Some(target) {
+            return out;
+        }
+        if let Some(o) = self.focus.replace(target) {
+            out.extend(self.element_event("blur", o, x, y));
+        }
+        out.extend(self.element_event("focus", target, x, y));
+        out
+    }
+
+    /// フォーカスを解除する (blur イベントを返す)。
+    pub fn clear_focus_ui(&mut self) -> Option<UiElementEvent> {
+        let old = self.focus.take()?;
+        if let Some(doc) = self.doc.as_mut() {
+            doc.clear_focus();
+        }
+        self.element_event("blur", old, 0.0, 0.0)
+    }
+
+    /// ポインタ位置の要素をスクロールする (ホイール相当、祖先/ビューポートへ連鎖)。
+    /// 変化があれば true (呼び出し側はクライアントへ流さない)。
+    pub fn scroll_at(&mut self, px: f32, py: f32, dx: f64, dy: f64) -> bool {
+        let (x, y) = self.css_coords(px, py);
+        let Some(doc) = self.doc.as_mut() else {
+            return false;
+        };
+        match doc.hit(x, y) {
+            Some(hit) => doc.scroll_node_by_has_changed(hit.node_id, dx, dy, |_| {}),
+            None => doc.scroll_viewport_by_has_changed(dx, dy),
+        }
+    }
+
+    /// セレクタの要素をスクロールする (`Nexus.dom.scrollBy`)。
+    pub fn dom_scroll(&mut self, selector: &str, dx: f64, dy: f64) -> bool {
+        let Some(doc) = self.doc.as_mut() else {
+            return false;
+        };
+        let Ok(Some(id)) = doc.query_selector(selector) else {
+            return false;
+        };
+        doc.scroll_by(id, dx, dy, ScrollBehavior::Instant);
+        true
+    }
+
+    /// セレクタの要素へフォーカスする (`Nexus.dom.focus`)。
+    pub fn dom_focus(&mut self, selector: &str) -> bool {
+        let Some(doc) = self.doc.as_mut() else {
+            return false;
+        };
+        let Ok(Some(id)) = doc.query_selector(selector) else {
+            return false;
+        };
+        let changed = doc.set_focus_to(id);
+        if changed {
+            self.focus = Some(id);
+        }
+        changed
+    }
+
+    /// 属性を設定する (`Nexus.dom.setAttribute`)。
+    pub fn dom_set_attribute(&mut self, selector: &str, name: &str, value: &str) -> bool {
+        let Some(doc) = self.doc.as_mut() else {
+            return false;
+        };
+        let Ok(Some(id)) = doc.query_selector(selector) else {
+            return false;
+        };
+        let qn = QualName::new(None, ns!(), LocalName::from(name));
+        doc.mutate().set_attribute(id, qn, value);
+        true
+    }
+
+    /// 属性を削除する (`Nexus.dom.removeAttribute`)。
+    pub fn dom_remove_attribute(&mut self, selector: &str, name: &str) -> bool {
+        let Some(doc) = self.doc.as_mut() else {
+            return false;
+        };
+        let Ok(Some(id)) = doc.query_selector(selector) else {
+            return false;
+        };
+        let local = LocalName::from(name);
+        let qn = doc
+            .get_node(id)
+            .and_then(|n| n.element_data())
+            .and_then(|el| {
+                el.attrs
+                    .iter()
+                    .find(|a| a.name.local == local)
+                    .map(|a| a.name.clone())
+            })
+            .unwrap_or_else(|| QualName::new(None, ns!(), local.clone()));
+        doc.mutate().clear_attribute(id, qn);
+        true
+    }
+
+    /// クラスを追加/削除/トグルする。`add` は Some(true)=追加, Some(false)=削除, None=トグル。
+    fn modify_class(&mut self, selector: &str, class: &str, add: Option<bool>) -> bool {
+        let Some(doc) = self.doc.as_mut() else {
+            return false;
+        };
+        let Ok(Some(id)) = doc.query_selector(selector) else {
+            return false;
+        };
+        let local = LocalName::from("class");
+        let current = {
+            let Some(n) = doc.get_node(id) else {
+                return false;
+            };
+            let Some(el) = n.element_data() else {
+                return false;
+            };
+            el.attr(local.clone()).unwrap_or("").to_string()
+        };
+        let mut classes: Vec<&str> = current.split_whitespace().collect();
+        let has = classes.contains(&class);
+        let want_add = add.unwrap_or(!has);
+        if want_add == has {
+            return false;
+        }
+        if want_add {
+            classes.push(class);
+        } else {
+            classes.retain(|c| *c != class);
+        }
+        let value = classes.join(" ");
+        let qn = QualName::new(None, ns!(), local);
+        doc.mutate().set_attribute(id, qn, &value);
+        true
+    }
+
+    pub fn dom_add_class(&mut self, selector: &str, class: &str) -> bool {
+        self.modify_class(selector, class, Some(true))
+    }
+
+    pub fn dom_remove_class(&mut self, selector: &str, class: &str) -> bool {
+        self.modify_class(selector, class, Some(false))
+    }
+
+    pub fn dom_toggle_class(&mut self, selector: &str, class: &str) -> bool {
+        self.modify_class(selector, class, None)
     }
 
     /// セレクタに一致する要素へインラインstyleを設定する。
@@ -192,6 +418,9 @@ impl UiEngine for BlitzEngine {
         self.scale = scale;
         self.start = std::time::Instant::now();
         self.last_html = Some(html.to_string());
+        // 新しい文書では以前の NodeId は無効。
+        self.hover = None;
+        self.focus = None;
         Ok(())
     }
 
@@ -281,5 +510,102 @@ mod tests {
             pm.data().chunks(4).any(|p| p[3] > 0),
             "expected non-empty render"
         );
+    }
+
+    fn pixel(pm: &tiny_skia::Pixmap, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * pm.width() + x) * 4) as usize;
+        let d = pm.data();
+        [d[i], d[i + 1], d[i + 2], d[i + 3]]
+    }
+
+    #[test]
+    fn dom_class_operations_recolor() {
+        let mut eng = BlitzEngine::new();
+        let html = r#"<style>body{margin:0}
+            .box{width:64px;height:64px;background:#ff0000}
+            .on{background:#00ff00}</style>
+            <div id="b" class="box"></div>"#;
+        let a = eng.render_html(html, 64, 64, 1.0).expect("a");
+        assert_eq!(pixel(&a, 32, 32), [255, 0, 0, 255]);
+
+        assert!(eng.dom_add_class("#b", "on"));
+        let b = eng.render_html(html, 64, 64, 1.0).expect("b");
+        assert_eq!(pixel(&b, 32, 32), [0, 255, 0, 255], "class should apply");
+
+        assert!(eng.dom_remove_class("#b", "on"));
+        let c = eng.render_html(html, 64, 64, 1.0).expect("c");
+        assert_eq!(pixel(&c, 32, 32), [255, 0, 0, 255]);
+
+        assert!(eng.dom_toggle_class("#b", "on"));
+        let d = eng.render_html(html, 64, 64, 1.0).expect("d");
+        assert_eq!(pixel(&d, 32, 32), [0, 255, 0, 255]);
+
+        assert!(eng.dom_toggle_class("#b", "on"));
+        let e = eng.render_html(html, 64, 64, 1.0).expect("e");
+        assert_eq!(pixel(&e, 32, 32), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn dom_attribute_operations() {
+        let mut eng = BlitzEngine::new();
+        let html = r#"<style>body{margin:0}
+            #b{width:64px;height:64px;background:#ff0000}
+            #b[data-on]{background:#0000ff}</style>
+            <div id="b"></div>"#;
+        eng.render_html(html, 64, 64, 1.0).expect("a");
+        assert!(eng.dom_set_attribute("#b", "data-on", ""));
+        let b = eng.render_html(html, 64, 64, 1.0).expect("b");
+        assert_eq!(pixel(&b, 32, 32), [0, 0, 255, 255]);
+        assert!(eng.dom_remove_attribute("#b", "data-on"));
+        let c = eng.render_html(html, 64, 64, 1.0).expect("c");
+        assert_eq!(pixel(&c, 32, 32), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn hover_and_focus() {
+        let mut eng = BlitzEngine::new();
+        let html = r#"<style>body{margin:0}
+            #h{width:32px;height:32px;background:#ff0000}
+            #h:hover{background:#0000ff}
+            #h:focus{background:#00ff00}</style>
+            <div id="h" data-nexus="btn"></div>"#;
+        eng.render_html(html, 64, 64, 1.0).expect("base");
+
+        let hovered = eng.hover_to(16.0, 16.0);
+        assert!(hovered.changed);
+        assert_eq!(hovered.events.len(), 1);
+        assert_eq!(hovered.events[0].kind, "enter");
+        let a = eng.render_html(html, 64, 64, 1.0).expect("hover");
+        assert_eq!(pixel(&a, 16, 16), [0, 0, 255, 255], ":hover should apply");
+
+        let events = eng.focus_at(16.0, 16.0);
+        assert_eq!(events.len(), 1, "first focus emits only focus: {events:?}");
+        assert_eq!(events[0].kind, "focus");
+        let b = eng.render_html(html, 64, 64, 1.0).expect("focus");
+        assert_eq!(pixel(&b, 16, 16), [0, 255, 0, 255], ":focus should apply");
+
+        let left = eng.hover_to(60.0, 60.0);
+        assert!(left.events.iter().any(|e| e.kind == "leave"));
+    }
+
+    #[test]
+    fn scroll_moves_content() {
+        let mut eng = BlitzEngine::new();
+        let html = r#"<style>body{margin:0}
+            #c{width:64px;height:64px;overflow:auto}
+            #a{width:64px;height:64px;background:#ff0000}
+            #b{width:64px;height:64px;background:#0000ff}</style>
+            <div id="c"><div id="a"></div><div id="b"></div></div>"#;
+        let a = eng.render_html(html, 64, 64, 1.0).expect("a");
+        assert_eq!(pixel(&a, 20, 20), [255, 0, 0, 255], "top shows first block");
+
+        // ユーザー向けデルタ: 負の y で下方向へスクロールする。
+        assert!(eng.scroll_at(20.0, 20.0, 0.0, -64.0), "wheel should scroll");
+        let b = eng.render_html(html, 64, 64, 1.0).expect("b");
+        assert_eq!(pixel(&b, 20, 20), [0, 0, 255, 255], "shows second block");
+
+        assert!(eng.dom_scroll("#c", 0.0, -64.0));
+        let c = eng.render_html(html, 64, 64, 1.0).expect("c");
+        assert_eq!(pixel(&c, 20, 20), [255, 0, 0, 255], "scrolled back");
     }
 }

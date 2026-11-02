@@ -29,11 +29,19 @@ Compositor が **Blitz** で解釈し、**CPUでオフスクリーン描画**し
   `transform`/`transition`/`@keyframes` など。テキストは **Parley** で整形。
 - 資産: `<img src="/ui/xxx.png">` や `<link rel="stylesheet" href="/ui/x.css">`。
   `/ui/` とテンプレートの `ui/` 配下のみ読めます (`file:` のみ、外部URLは拒否)。
+- **インタラクション**: `:hover` / `:focus` はポインタ・クリックに追従します。
+  `overflow:auto` の要素はホイールでスクロールします。`data-nexus` 要素に
+  対するクリック/enter/leave/focus/blur は `__nexus_on_element(ev)` へ届きます
+  (詳細は [`js-api.md`](js-api.md))。`Nexus.dom.{setStyle,setText,setHtml,
+  setAttribute,removeAttribute,addClass,removeClass,toggleClass,focus,scrollBy}`
+  で文書を直接書き換えられます。
 - 注意 (現状の制限):
   - **`<script>` は実行しません**。動的な挙動は `config.js` (deno) 側で
-    `Nexus.*` を呼んで行います。DOM API / 要素イベントはロードマップ。
+    `Nexus.*` を呼んで行います。HTML内JSからのDOM APIは対象外です。
   - 動画/WebGL/WebSocket などは対象外 (必要なら外部ブラウザ経路 or 将来の WPE)。
   - Blitz は beta のため、失敗時はオーバーレイをスキップしてCompositorは継続します。
+  - 部分再描画 (dirty領域のみの再ラスタ) は未対応です。詳細は
+    [`partial-redraw.md`](partial-redraw.md) を参照。
 
 ### 例 (本物のCSS)
 

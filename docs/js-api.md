@@ -407,20 +407,29 @@ border-radius、flex-grow、**opacity**、**font-family**、
   theme, style) を使うと、これらのサブセットに沿ったHTMLを簡単に組める。
   詳細は [`templates/_shared/ui/README.md`](../templates/_shared/ui/README.md)。
 
-## Nexus.dom.setStyle / setText / setHtml
+## Nexus.dom.* (文書の直接操作)
 
-内蔵エンジン (Blitz) の文書を直接編集する。選択子は `#id` / `.class` / `tag` など。
-変更は次フレームで反映される (自動再描画)。
+内蔵エンジン (Blitz) の文書を直接編集する。選択子は `#id` / `.class` / `tag` /
+`[attr]` など CSS セレクタ。変更は次フレームで反映される (自動再描画)。
+戻り値は `true`=適用, `false`=選択子不一致/変化なし。
 
 ```js
 Nexus.dom.setStyle("#clock", "color", "#9fe6a0");
 Nexus.dom.setText("#clock", "12:34");
 Nexus.dom.setHtml("#panel", "<b>Hello</b>");
+Nexus.dom.setAttribute("#panel", "data-state", "open");
+Nexus.dom.removeAttribute("#panel", "data-state");
+Nexus.dom.addClass("#panel", "active");
+Nexus.dom.removeClass("#panel", "active");
+Nexus.dom.toggleClass("#panel", "active");
+Nexus.dom.focus("#search");         // :focus を当てる
+Nexus.dom.scrollBy("#list", 0, 64); // CSS px。正の dy で下方向
 ```
 
 ## __nexus_on_element(ev) -> {handled?} | null
 
-オーバーレイ内の **`data-nexus` 属性を持つ要素** をクリックすると呼ばれる。
+オーバーレイ内の **`data-nexus` 属性を持つ要素** の操作時に呼ばれる。
+`kind` は `"click"` / `"enter"` / `"leave"` / `"focus"` / `"blur"`。
 `{handled:true}` を返すとそのクリックは消費され、下のウィンドウへは流れない
 (テンプレートが明示した要素だけが操作対象になる)。
 
@@ -433,9 +442,15 @@ globalThis.__nexus_on_element = (ev) => {
   return null; // 消費しない
 };
 ```
-`ev = { type:"element", kind:"click", tag, id, x, y }`。
+`ev = { type:"element", kind, tag, id, x, y }`。
 
-> 内蔵エンジンは CSS `animation`/`transition`/`@keyframes`/`transform` に対応し、
+- `enter`/`leave`: ポインタが `data-nexus` 要素へ出入りしたとき。
+- `focus`/`blur`: クリックで `data-nexus` 要素へフォーカスが移ったとき
+  (非操作領域のクリックで解除)。
+- `click` のみ `{handled:true}` で消費できる。
+
+> 内蔵エンジンは CSS `animation`/`transition`/`@keyframes`/`transform`、
+> `:hover`/`:focus`、`overflow:auto` のホイールスクロールに対応する。
 > 内容が変化している間はフレームを連続描画する (アイドル時は停止)。
 
 ## Nexus.setKeybinds(table)

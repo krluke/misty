@@ -3612,6 +3612,33 @@ fn apply_dom(state: &mut NexusState, json: &str) -> bool {
             let html = v.get("html").and_then(|s| s.as_str()).unwrap_or("");
             state.ui_engine.dom_set_inner_html(sel, html)
         }
+        "setAttribute" => {
+            let name = v.get("name").and_then(|s| s.as_str()).unwrap_or("");
+            let value = v.get("value").and_then(|s| s.as_str()).unwrap_or("");
+            state.ui_engine.dom_set_attribute(sel, name, value)
+        }
+        "removeAttribute" => {
+            let name = v.get("name").and_then(|s| s.as_str()).unwrap_or("");
+            state.ui_engine.dom_remove_attribute(sel, name)
+        }
+        "addClass" => {
+            let class = v.get("class").and_then(|s| s.as_str()).unwrap_or("");
+            state.ui_engine.dom_add_class(sel, class)
+        }
+        "removeClass" => {
+            let class = v.get("class").and_then(|s| s.as_str()).unwrap_or("");
+            state.ui_engine.dom_remove_class(sel, class)
+        }
+        "toggleClass" => {
+            let class = v.get("class").and_then(|s| s.as_str()).unwrap_or("");
+            state.ui_engine.dom_toggle_class(sel, class)
+        }
+        "focus" => state.ui_engine.dom_focus(sel),
+        "scrollBy" => {
+            let dx = v.get("dx").and_then(|n| n.as_f64()).unwrap_or(0.0);
+            let dy = v.get("dy").and_then(|n| n.as_f64()).unwrap_or(0.0);
+            state.ui_engine.dom_scroll(sel, dx, dy)
+        }
         _ => false,
     }
 }
