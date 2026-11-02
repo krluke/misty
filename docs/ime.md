@@ -98,12 +98,23 @@ text-input-v3 プロトコルリソースへ直接転送** する:
 - Blitz 側の受け口 (`UiEngine::handle_ime` → `BlitzImeEvent` → `UiEvent::Ime`) は
   Tier 1 実装時に用意済み。
 
+### カーソル位置と候補ウィンドウ
+
+- `UiEngine::caret_rect()` (Blitz実装) が、フォーカス中の入力欄の
+  カーソル矩形を CSS px (=論理px) で返す。`document文字座標` +
+  `content_box` + parley の `cursor_geometry`/`scale` - `scroll_offset`。
+- `ImeOverlay` が `set_cursor_rectangle` として送信し、`refresh_overlay_ime_cursor`
+  が入力・変換のたびに再送する。候補はダミー surface を原点 (0,0) とみなして
+  カーソル位置に追従する。
+
+### 複雑スクリプト (CJK) の分節
+
+`Cargo.toml` で `parley` の `complex-scripts` を有効化している。これにより
+`parley_engine` が `WordSegmenter/LineSegmenter::new_dictionary` を使い、
+ICU4X の同梱辞書 (`compiled_data`) で日本語・中国語の単語分割/改行を行う。
+未設定だと `new_for_non_complex_scripts` になり
+「No segmentation model for complex script」警告が出ていた。
+
 ### 残作業
 
-- `UiEngine::caret_rect()` を Blitz で実装し、`set_cursor_rectangle` と
-  IME 候補ウィンドウ位置 (`parent_geometry`) を正しく反映する (現状は
-  `None` のため候補は原点寄りに出る)。
-- 実機での fcitx5 変換入力の確認 (自動e2eはIMEデーモンを要するため未整備)。
-- CJK テキストの整形: Blitz/Parley が複雑スクリプトの分節モデル (ICU4X) を
-  持たないため、「No segmentation model for complex script」警告が出る。
-  日本語等の表示・改行品質にはモデルの同梱が必要。
+- 自動e2eでのIME検証 (IMEデーモンを要するため未整備)。実機確認は手動で行う。

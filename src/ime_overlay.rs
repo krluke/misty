@@ -191,6 +191,29 @@ impl ImeOverlay {
         }
     }
 
+    /// カーソル矩形だけ更新する (有効中は set_cursor_rectangle を再送)。
+    pub fn update_cursor(&mut self, rect: Option<(f32, f32, f32, f32)>) {
+        self.state.cursor_rect = rect.map(|(x, y, w, h)| {
+            (
+                x.round() as i32,
+                y.round() as i32,
+                w.round() as i32,
+                h.round() as i32,
+            )
+        });
+        if !self.state.enabled {
+            return;
+        }
+        let Some(ti) = self.state.text_input.clone() else {
+            return;
+        };
+        if let Some((x, y, w, h)) = self.state.cursor_rect {
+            ti.set_cursor_rectangle(x, y, w, h);
+        }
+        ti.commit();
+        let _ = self.conn.flush();
+    }
+
     fn send_enable(&mut self) {
         let Some(ti) = self.state.text_input.clone() else {
             return;

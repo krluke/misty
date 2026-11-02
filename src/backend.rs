@@ -134,6 +134,8 @@ pub(crate) fn run_loop<B: Backend>(
                 state.ui_engine.handle_ime(ev);
                 state.redraw_dirty = true;
             }
+            // 変換の進行でカーソルが動くため候補位置を追従させる。
+            state.refresh_overlay_ime_cursor();
         }
         state.space.refresh();
         state.protocols.popups.cleanup();

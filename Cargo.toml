@@ -68,5 +68,9 @@ keyboard-types = "0.8"
 # オーバーレイの外部IME連携: プロセス内 text-input-v3 クライアント用。
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client"] }
+# CJK等の複雑スクリプトの分節 (ICU4X辞書) を有効化する。
+# parley_engine の complex-scripts を立てると new_dictionary が使われ、
+# 日本語/中国語の改行・単語分割が辞書ベースになり警告も消える。
+parley = { version = "0.12", features = ["complex-scripts"] }
 anyrender = "0.14"
 anyrender_vello_cpu = { version = "0.18", features = ["multithreading"] }

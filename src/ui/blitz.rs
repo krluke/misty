@@ -514,6 +514,30 @@ impl UiEngine for BlitzEngine {
         true
     }
 
+    fn caret_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        let doc = self.doc.as_ref()?;
+        let id = doc.get_focussed_node_id()?;
+        let node = doc.get_node(id)?;
+        let data = node.element_data()?.text_input_data()?;
+        // parley のカーソル矩形 (デバイスpx, テキスト先頭基準)。
+        let cursor = data.editor.cursor_geometry(1.5)?;
+        let scale = self.scale.max(f64::EPSILON);
+        let abs = node.absolute_position(0.0, 0.0);
+        let frame = node.final_layout();
+        let y_off = node.text_input_v_centering_offset(self.scale);
+        // scroll_offset は CSS px。単一行は水平、複数行は垂直方向に適用する。
+        let (scroll_x, scroll_y) = if data.is_multiline {
+            (0.0, data.scroll_offset as f64)
+        } else {
+            (data.scroll_offset as f64, 0.0)
+        };
+        let x = abs.x as f64 + frame.content_box_x() as f64 + cursor.x0 / scale - scroll_x;
+        let y = abs.y as f64 + frame.content_box_y() as f64 + y_off + cursor.y0 / scale - scroll_y;
+        let w = ((cursor.x1 - cursor.x0) / scale).max(1.0) as f32;
+        let h = ((cursor.y1 - cursor.y0) / scale).max(1.0) as f32;
+        Some((x as f32, y as f32, w, h))
+    }
+
     fn handle_ime(&mut self, event: UiImeEvent) {
         let Some(doc) = self.doc.as_mut() else {
             return;
@@ -725,6 +749,41 @@ mod tests {
         eng.handle_ime(UiImeEvent::Commit("あ".to_string()));
         eng.render_html(html, 64, 32, 1.0).expect("render");
         assert_eq!(focused_text(&eng), "あ");
+    }
+
+    #[test]
+    fn cjk_text_renders() {
+        // 複雑スクリプト (日本語) の分節で panic/データ欠落が起きないこと。
+        let mut eng = BlitzEngine::new();
+        let html = r#"<div style="width:120px;font-size:16px">日本語のテキストを折り返して表示します。</div>"#;
+        let pm = eng.render_html(html, 120, 120, 1.0).expect("render cjk");
+        assert!(pm.data().chunks(4).any(|p| p[3] > 0), "cjk should render");
+    }
+
+    #[test]
+    fn caret_rect_tracks_input() {
+        let mut eng = BlitzEngine::new();
+        let html = r#"<style>body{margin:0}
+            input{font-size:16px;width:200px;height:24px;padding:0;border:0}</style>
+            <input id="i" data-nexus="f">"#;
+        eng.render_html(html, 200, 32, 1.0).expect("base");
+        assert!(eng.caret_rect().is_none(), "no caret before focus");
+
+        eng.focus_at(8.0, 8.0);
+        let r0 = eng.caret_rect().expect("caret after focus");
+        for _ in 0..3 {
+            eng.handle_key(&UiKey {
+                text: Some("a".to_string()),
+                named: None,
+                mods: UiMods::default(),
+            });
+        }
+        eng.render_html(html, 200, 32, 1.0).expect("render");
+        let r1 = eng.caret_rect().expect("caret after typing");
+        assert!(
+            r1.0 > r0.0,
+            "caret should move right after typing: {r0:?} -> {r1:?}"
+        );
     }
 
     fn focused_text(eng: &BlitzEngine) -> String {

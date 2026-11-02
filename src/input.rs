@@ -296,6 +296,8 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
                         if is_press {
                             let key = ui_key_from_keysym(&keysym, mods);
                             state.ui_engine.handle_key(&key);
+                            // カーソルが動いたのでIME候補位置を追従させる。
+                            state.refresh_overlay_ime_cursor();
                         }
                         state.redraw_dirty = true;
                         FilterResult::Intercept(())

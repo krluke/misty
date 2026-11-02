@@ -1690,6 +1690,18 @@ impl NexusState {
         }
     }
 
+    /// オーバーレイIMEが有効なとき、カーソル矩形の変化をIMEへ再送する。
+    /// (入力・変換の進行で候補ウィンドウ位置を追従させる)
+    pub(crate) fn refresh_overlay_ime_cursor(&mut self) {
+        if !self.overlay_ime_active {
+            return;
+        }
+        let rect = self.ui_engine.caret_rect();
+        if let Some(ime) = self.ime_overlay.as_mut() {
+            ime.update_cursor(rect);
+        }
+    }
+
     /// 終了した子プロセスを回収する (waitせずに放置するとゾンビになる)。
     /// メインループから定期的に呼ぶ。Xwaylandはsmithay側が管理するため対象外。
     pub(crate) fn reap_children(&mut self) {

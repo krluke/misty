@@ -2326,6 +2326,7 @@ dependencies = [
  "deno_core",
  "keyboard-types",
  "libc",
+ "parley",
  "serde",
  "serde_json",
  "smithay",
