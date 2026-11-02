@@ -784,6 +784,18 @@ export GTK_IM_MODULE=wayland QT_IM_MODULE=wayland XMODIFIERS=@im=fcitx
 観測: `GET /api/ime` が `{available, protocols, keyboard_grabbed, popups,
 focused_window}` を返す。IMEが繋がると `keyboard_grabbed` や `popups` が変化する。
 
+### 内蔵オーバーレイのテキスト入力
+
+内蔵オーバーレイの `<input data-nexus="...">` はクリックでフォーカスし、
+ラテン文字と編集キー (矢印/Backspace/Home/End/Tab/Enter) を直接受け付ける
+(この間キーは下のウィンドウへ流れない)。**外部IME (fcitx5等) による変換入力は
+未対応**で、対応方針は [`ime.md`](ime.md) を参照。
+
+```html
+<input data-nexus="query" placeholder="Search" />
+```
+`data-nexus` は入力要素自身に付けること (祖先に付けるとフォーカスが移らない)。
+
 ## layer-shell (バー/パネル/壁紙)
 
 `zwlr_layer_shell_v1` に対応している。waybar / swaybg / mako など通常の

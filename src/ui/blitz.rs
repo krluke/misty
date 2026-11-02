@@ -6,12 +6,18 @@
 
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
-use blitz_dom::{ns, BaseDocument, DocumentConfig, LocalName, NodeId, QualName, ScrollBehavior};
+use blitz_dom::{
+    ns, BaseDocument, Document as _, DocumentConfig, LocalName, NodeId, QualName, ScrollBehavior,
+};
 use blitz_html::HtmlDocument;
+use blitz_traits::events::{BlitzImeEvent, BlitzKeyEvent, KeyState, UiEvent};
 use blitz_traits::shell::{ColorScheme, Viewport};
+use keyboard_types::{Code, Key, Location, Modifiers, NamedKey};
 
 use super::assets::LocalNet;
-use super::{UiElementEvent, UiEngine, UiFrame, UiHover};
+use super::{
+    UiElementEvent, UiEngine, UiFrame, UiHit, UiHover, UiImeEvent, UiKey, UiMods, UiNamedKey,
+};
 
 pub struct BlitzEngine {
     doc: Option<HtmlDocument>,
@@ -142,7 +148,7 @@ impl BlitzEngine {
 
     /// `(x, y)` (物理px) にある要素をヒットテストする。
     /// `data-nexus` 要素の子を指した場合も、その祖先を interactive として返す。
-    pub fn hit(&self, x: f32, y: f32) -> Option<super::UiHit> {
+    pub fn hit(&self, x: f32, y: f32) -> Option<UiHit> {
         let doc = self.doc.as_ref()?;
         let (cx, cy) = self.css_coords(x, y);
         let hr = doc.hit(cx, cy)?;
@@ -157,7 +163,7 @@ impl BlitzEngine {
             ),
             None => (String::new(), None),
         };
-        Some(super::UiHit {
+        Some(UiHit {
             tag,
             id,
             x: hr.x,
@@ -463,6 +469,94 @@ impl UiEngine for BlitzEngine {
     fn last_render_ms(&self) -> f64 {
         self.render_ms
     }
+
+    fn wants_keyboard(&self) -> bool {
+        self.focused_is_text_input()
+    }
+
+    fn handle_key(&mut self, key: &UiKey) -> bool {
+        if !self.focused_is_text_input() {
+            return false;
+        }
+        let kt_key = match key.named {
+            Some(UiNamedKey::Enter) => Key::Named(NamedKey::Enter),
+            Some(UiNamedKey::Backspace) => Key::Named(NamedKey::Backspace),
+            Some(UiNamedKey::Delete) => Key::Named(NamedKey::Delete),
+            Some(UiNamedKey::ArrowLeft) => Key::Named(NamedKey::ArrowLeft),
+            Some(UiNamedKey::ArrowRight) => Key::Named(NamedKey::ArrowRight),
+            Some(UiNamedKey::ArrowUp) => Key::Named(NamedKey::ArrowUp),
+            Some(UiNamedKey::ArrowDown) => Key::Named(NamedKey::ArrowDown),
+            Some(UiNamedKey::Home) => Key::Named(NamedKey::Home),
+            Some(UiNamedKey::End) => Key::Named(NamedKey::End),
+            Some(UiNamedKey::PageUp) => Key::Named(NamedKey::PageUp),
+            Some(UiNamedKey::PageDown) => Key::Named(NamedKey::PageDown),
+            Some(UiNamedKey::Tab) => Key::Named(NamedKey::Tab),
+            Some(UiNamedKey::Escape) => Key::Named(NamedKey::Escape),
+            None => match &key.text {
+                Some(t) if !t.is_empty() => Key::Character(t.clone()),
+                // 印刷不能で名前も無いキーは消費だけして捨てる。
+                _ => return true,
+            },
+        };
+        let event = BlitzKeyEvent {
+            key: kt_key,
+            code: Code::Unidentified,
+            modifiers: kt_modifiers(&key.mods),
+            location: Location::Standard,
+            is_auto_repeating: false,
+            is_composing: false,
+            state: KeyState::Pressed,
+            text: key.text.clone().map(Into::into),
+        };
+        if let Some(doc) = self.doc.as_mut() {
+            doc.handle_ui_event(UiEvent::KeyDown(event));
+        }
+        true
+    }
+
+    fn handle_ime(&mut self, event: UiImeEvent) {
+        let Some(doc) = self.doc.as_mut() else {
+            return;
+        };
+        let ime = match event {
+            UiImeEvent::Commit(text) => BlitzImeEvent::Commit(text),
+            UiImeEvent::Preedit { text, cursor } => BlitzImeEvent::Preedit(text, cursor),
+            UiImeEvent::DeleteSurrounding { before, after } => BlitzImeEvent::DeleteSurrounding {
+                before_bytes: before,
+                after_bytes: after,
+            },
+            UiImeEvent::Enabled => BlitzImeEvent::Enabled,
+            UiImeEvent::Disabled => BlitzImeEvent::Disabled,
+        };
+        doc.handle_ui_event(UiEvent::Ime(ime));
+    }
+}
+
+/// Blitz のテキスト入力状態を参照するヘルパ。
+impl BlitzEngine {
+    /// フォーカス中の要素が `<input>`/`<textarea>` か。
+    fn focused_is_text_input(&self) -> bool {
+        let Some(doc) = self.doc.as_ref() else {
+            return false;
+        };
+        let Some(id) = doc.get_focussed_node_id() else {
+            return false;
+        };
+        doc.get_node(id)
+            .and_then(|n| n.element_data())
+            .map(|el| el.text_input_data().is_some())
+            .unwrap_or(false)
+    }
+}
+
+/// `UiMods` → keyboard-types の修飾状態。
+fn kt_modifiers(mods: &UiMods) -> Modifiers {
+    let mut m = Modifiers::empty();
+    m.set(Modifiers::CONTROL, mods.ctrl);
+    m.set(Modifiers::ALT, mods.alt);
+    m.set(Modifiers::SHIFT, mods.shift);
+    m.set(Modifiers::META, mods.meta);
+    m
 }
 
 #[cfg(test)]
@@ -586,6 +680,47 @@ mod tests {
 
         let left = eng.hover_to(60.0, 60.0);
         assert!(left.events.iter().any(|e| e.kind == "leave"));
+    }
+
+    #[test]
+    fn keyboard_edits_focused_input() {
+        let mut eng = BlitzEngine::new();
+        let html = r#"<style>body{margin:0}input{font-size:16px;width:60px;height:24px}</style>
+            <input id="i" data-nexus="field">"#;
+        eng.render_html(html, 64, 32, 1.0).expect("base");
+        assert!(!eng.wants_keyboard(), "no input focused yet");
+
+        let events = eng.focus_at(8.0, 8.0);
+        assert!(events.iter().any(|e| e.kind == "focus"), "{events:?}");
+        assert!(eng.wants_keyboard(), "input focused should accept keys");
+
+        let key = UiKey {
+            text: Some("a".to_string()),
+            named: None,
+            mods: UiMods::default(),
+        };
+        assert!(eng.handle_key(&key));
+        eng.render_html(html, 64, 32, 1.0).expect("render");
+        assert_eq!(focused_text(&eng), "a");
+
+        let backspace = UiKey {
+            text: None,
+            named: Some(UiNamedKey::Backspace),
+            mods: UiMods::default(),
+        };
+        assert!(eng.handle_key(&backspace));
+        eng.render_html(html, 64, 32, 1.0).expect("render");
+        assert_eq!(focused_text(&eng), "");
+    }
+
+    fn focused_text(eng: &BlitzEngine) -> String {
+        let doc = eng.doc.as_ref().expect("doc");
+        let id = doc.get_focussed_node_id().expect("focused node");
+        doc.get_node(id)
+            .and_then(|n| n.element_data())
+            .and_then(|el| el.text_input_data())
+            .map(|td| td.editor.raw_text().to_string())
+            .unwrap_or_default()
     }
 
     #[test]

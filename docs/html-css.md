@@ -35,6 +35,9 @@ Compositor が **Blitz** で解釈し、**CPUでオフスクリーン描画**し
   (詳細は [`js-api.md`](js-api.md))。`Nexus.dom.{setStyle,setText,setHtml,
   setAttribute,removeAttribute,addClass,removeClass,toggleClass,focus,scrollBy}`
   で文書を直接書き換えられます。
+- **テキスト入力**: `<input data-nexus="...">` はクリックでフォーカスし、
+  ラテン文字と編集キーを受け付けます。外部IME (変換入力) は未対応で、
+  方針は [`ime.md`](ime.md) を参照。
 - 注意 (現状の制限):
   - **`<script>` は実行しません**。動的な挙動は `config.js` (deno) 側で
     `Nexus.*` を呼んで行います。HTML内JSからのDOM APIは対象外です。

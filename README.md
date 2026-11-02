@@ -478,9 +478,11 @@ Nexus.on("frame", (e) => {           // {t, dt, output}
 - **M3 ほぼ完了**: CSSアニメの連続描画、`Nexus.dom.*` (setStyle/setText/setHtml/
   setAttribute/removeAttribute/addClass/removeClass/toggleClass/focus/scrollBy)、
   `data-nexus` 要素の click/enter/leave/focus/blur (`__nexus_on_element`)、
-  `:hover`/`:focus` の反映、`overflow:auto` のホイールスクロール。残: IME。
-  部分再描画の設計調査は [`docs/partial-redraw.md`](docs/partial-redraw.md)
-  (現行APIでは dirty region 描画は不可、全面ラスタ+アイドルスキップを維持)。
+  `:hover`/`:focus` の反映、`overflow:auto` のホイールスクロール、
+  オーバーレイ `<input>` へのキーボード入力 (Tier 1、ラテン文字+編集キー)。
+  部分再描画の設計調査は [`docs/partial-redraw.md`](docs/partial-redraw.md)、
+  IME統合のスコープ判断は [`docs/ime.md`](docs/ime.md)。
+  残: オーバーレイの外部IME連携 (Tier 2、`docs/ime.md` の設計参照)。
 - **M4 完了**: `templates/<name>/ui/index.html` をUIとして読み込み。
 - **M5 一部完了 (描画性能)**: Blitz のラスタライズを
   `anyrender_vello_cpu/multithreading` で並列化し、描画先(`VelloCpuImageRenderer`)を
@@ -771,7 +773,7 @@ swapが暗黙同期を提供)。
 | 入力 | ○ | 生入力フック・IME・拘束/抑止/ロック・touch・疑似ジェスチャAPI対応。**XKBレイアウト/リピートを実行時設定可 (`Nexus.configure({keyboard})`)、libinputデバイス設定 (タップ/自然スクロール/加速/左右入替) 対応**。実ジェスチャ未配線・tabletはスタブ |
 | 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。xwayland の潜在panicも修正済み |
 | セキュリティ | ○− | ブリッジは unix socket＋トークン+Origin検査で堅牢。`/api/eval` は既定無効 (`NEXUS_ALLOW_EVAL=1`)、CWD設定読込は `NEXUS_TRUST_CWD=1` 限定、screencopy保留は64件上限。残: `spawn`・data-control述語・session-lock既定 |
-| テスト | ○ | 単体97 (golden/Blitz描画含む)/DRM106＋e2e (205項目)＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
+| テスト | ○ | 単体98 (golden/Blitz描画含む)/DRM107＋e2e (205項目)＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
 | 構造 | △ | `main.rs` 3.8k行モノリス＋約52フィールドの god state。共通コアループ (`backend::run_loop`) は抽出済み |
 
 詳細な課題・セキュリティ所見・改善計画は「[総合レビューと改善計画](#総合レビューと改善計画-2026-10)」を参照。

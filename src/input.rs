@@ -5,6 +5,10 @@
 
 use super::*;
 
+use smithay::input::keyboard::{keysyms, KeysymHandle, ModifiersState};
+
+use crate::ui::{UiEngine as _, UiKey, UiMods, UiNamedKey};
+
 #[cfg(feature = "drm")]
 use smithay::backend::session::Session;
 
@@ -277,7 +281,19 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
                     event.state(),
                     serial,
                     time,
-                    |_, _, _| FilterResult::Forward,
+                    |state, mods, keysym| {
+                        // オーバーレイのテキスト入力がフォーカス中なら、
+                        // キーをクライアントへ流さず文書へ渡す。
+                        if !overlay_active(state) || !state.ui_engine.wants_keyboard() {
+                            return FilterResult::Forward;
+                        }
+                        if is_press {
+                            let key = ui_key_from_keysym(&keysym, mods);
+                            state.ui_engine.handle_key(&key);
+                        }
+                        state.redraw_dirty = true;
+                        FilterResult::Intercept(())
+                    },
                 );
             }
             // 終了は Super+Esc / Ctrl+Alt+Esc のみ (単押しEscはクライアントに転送)。
@@ -671,6 +687,52 @@ pub(crate) fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, 
             process_input_event(state, js, event, logical_scale, None);
         }
         _ => {}
+    }
+}
+
+/// smithay のキー (keysym) をプラットフォーム非依存の [`UiKey`] へ翻訳する。
+///
+/// 修飾付きショートカット (Ctrl+C 等) では修飾前のラテン文字を優先する。
+fn ui_key_from_keysym(keysym: &KeysymHandle<'_>, mods: &ModifiersState) -> UiKey {
+    let sym = keysym.modified_sym();
+    let named = match sym.raw() {
+        keysyms::KEY_BackSpace => Some(UiNamedKey::Backspace),
+        keysyms::KEY_Return | keysyms::KEY_KP_Enter => Some(UiNamedKey::Enter),
+        keysyms::KEY_Delete | keysyms::KEY_KP_Delete => Some(UiNamedKey::Delete),
+        keysyms::KEY_Left => Some(UiNamedKey::ArrowLeft),
+        keysyms::KEY_Right => Some(UiNamedKey::ArrowRight),
+        keysyms::KEY_Up => Some(UiNamedKey::ArrowUp),
+        keysyms::KEY_Down => Some(UiNamedKey::ArrowDown),
+        keysyms::KEY_Home => Some(UiNamedKey::Home),
+        keysyms::KEY_End => Some(UiNamedKey::End),
+        keysyms::KEY_Page_Up => Some(UiNamedKey::PageUp),
+        keysyms::KEY_Page_Down => Some(UiNamedKey::PageDown),
+        keysyms::KEY_Tab | keysyms::KEY_ISO_Left_Tab => Some(UiNamedKey::Tab),
+        keysyms::KEY_Escape => Some(UiNamedKey::Escape),
+        _ => None,
+    };
+    let text = if named.is_some() {
+        None
+    } else {
+        let action_mod = mods.ctrl || mods.logo;
+        let ch = if action_mod {
+            keysym
+                .raw_latin_sym_or_raw_current_sym()
+                .and_then(|s| s.key_char())
+        } else {
+            sym.key_char()
+        };
+        ch.map(|c| c.to_string())
+    };
+    UiKey {
+        text,
+        named,
+        mods: UiMods {
+            ctrl: mods.ctrl,
+            alt: mods.alt,
+            shift: mods.shift,
+            meta: mods.logo,
+        },
     }
 }
 

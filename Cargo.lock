@@ -2324,6 +2324,7 @@ dependencies = [
  "blitz-paint",
  "blitz-traits",
  "deno_core",
+ "keyboard-types",
  "libc",
  "serde",
  "serde_json",
