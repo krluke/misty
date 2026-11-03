@@ -45,6 +45,7 @@ mod backend_drm;
 mod backend_headless;
 mod bridge;
 mod caches;
+mod cli;
 mod config;
 mod cursor;
 mod effects;
@@ -73,6 +74,7 @@ mod wm;
 mod xwayland;
 
 use caches::{SceneCache, TexCaches};
+use cli::apply_cli_args;
 use config::{apply_input_capture, apply_input_policy, apply_render_config};
 use input::process_winit_event;
 use keybinds::{
@@ -85,6 +87,7 @@ use layout::{
 };
 use overlay::OverlayState;
 use protocols::Protocols;
+pub(crate) use render::NexusRenderElement;
 use render::RenderError;
 use stats::{advance_frame_deadline, FrameStats};
 use ui::UiEngine as _;
@@ -218,213 +221,6 @@ use smithay::{
     delegate_virtual_keyboard_manager, delegate_xwayland_shell,
 };
 
-/// 描画要素のまとめ。ウィンドウ/カーソルの異種 texture を同一配列で扱う。
-/// `ScaledSurface` は光学ズーム用: 要素を窓原点基準で表示サイズへ縮小する。
-#[allow(clippy::large_enum_variant)]
-enum NexusRenderElement {
-    Surface(WaylandSurfaceRenderElement<GlesRenderer>),
-    ScaledSurface(
-        WaylandSurfaceRenderElement<GlesRenderer>,
-        Point<i32, Physical>,
-        f64,
-        f64,
-    ),
-    /// 名前付きテーマカーソル。HWカーソル面へ割り当て可能。
-    Cursor(TextureRenderElement<GlesTexture>),
-    /// クライアントが指定したカーソル面。HWカーソル面へ割り当て可能。
-    CursorSurface(WaylandSurfaceRenderElement<GlesRenderer>),
-    /// 汎用テクスチャ要素 (例: シーンを焼いたオフスクリーンテクスチャ)。
-    #[cfg_attr(not(feature = "drm"), allow(dead_code))]
-    Texture(TextureRenderElement<GlesTexture>),
-    /// メモリ裏付けの要素 (名前付きカーソル)。HWカーソル面へコピー可能。
-    Memory(MemoryRenderBufferRenderElement<GlesRenderer>),
-}
-
-/// 原点基準で矩形をスケールする (光学ズーム用)。
-fn scale_rect_about(
-    origin: Point<i32, Physical>,
-    rect: Rectangle<i32, Physical>,
-    fx: f64,
-    fy: f64,
-) -> Rectangle<i32, Physical> {
-    let loc = Point::<i32, Physical>::from((
-        (origin.x as f64 + (rect.loc.x - origin.x) as f64 * fx).round() as i32,
-        (origin.y as f64 + (rect.loc.y - origin.y) as f64 * fy).round() as i32,
-    ));
-    let size = Size::<i32, Physical>::from((
-        ((rect.size.w as f64 * fx).round() as i32).max(1),
-        ((rect.size.h as f64 * fy).round() as i32).max(1),
-    ));
-    Rectangle::new(loc, size)
-}
-
-impl NexusRenderElement {
-    fn draw(
-        &self,
-        frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
-        damage: &[Rectangle<i32, smithay::utils::Physical>],
-    ) -> Result<(), smithay::backend::renderer::gles::GlesError> {
-        let scale = Scale::from(1.0_f64);
-        match self {
-            Self::Surface(e) => {
-                let geom = e.geometry(scale);
-                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, damage, &[])
-            }
-            Self::ScaledSurface(e, origin, fx, fy) => {
-                let geom = scale_rect_about(*origin, e.geometry(scale), *fx, *fy);
-                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, damage, &[])
-            }
-            Self::Cursor(e) => {
-                let geom = e.geometry(scale);
-                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, damage, &[])
-            }
-            Self::CursorSurface(e) => {
-                let geom = e.geometry(scale);
-                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, damage, &[])
-            }
-            Self::Texture(e) => {
-                let geom = e.geometry(scale);
-                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, damage, &[])
-            }
-            Self::Memory(e) => {
-                let geom = e.geometry(scale);
-                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, damage, &[])
-            }
-        }
-    }
-}
-
-// DrmCompositor など汎用の描画経路から使うための Element/RenderElement 実装。
-// 既存の描画は固有メソッド `draw` を使っており挙動は変わらない。
-impl Element for NexusRenderElement {
-    fn id(&self) -> &smithay::backend::renderer::element::Id {
-        match self {
-            Self::Surface(e) | Self::CursorSurface(e) => e.id(),
-            Self::ScaledSurface(e, ..) => e.id(),
-            Self::Cursor(e) | Self::Texture(e) => e.id(),
-            Self::Memory(e) => e.id(),
-        }
-    }
-
-    fn current_commit(&self) -> CommitCounter {
-        match self {
-            Self::Surface(e) | Self::CursorSurface(e) => e.current_commit(),
-            Self::ScaledSurface(e, ..) => e.current_commit(),
-            Self::Cursor(e) | Self::Texture(e) => e.current_commit(),
-            Self::Memory(e) => e.current_commit(),
-        }
-    }
-
-    fn src(&self) -> Rectangle<f64, smithay::utils::Buffer> {
-        match self {
-            Self::Surface(e) | Self::CursorSurface(e) => e.src(),
-            Self::ScaledSurface(e, ..) => e.src(),
-            Self::Cursor(e) | Self::Texture(e) => e.src(),
-            Self::Memory(e) => e.src(),
-        }
-    }
-
-    fn transform(&self) -> Transform {
-        match self {
-            Self::Surface(e) | Self::CursorSurface(e) => e.transform(),
-            Self::ScaledSurface(e, ..) => e.transform(),
-            Self::Cursor(e) | Self::Texture(e) => e.transform(),
-            Self::Memory(e) => e.transform(),
-        }
-    }
-
-    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
-        match self {
-            Self::Surface(e) | Self::CursorSurface(e) => e.geometry(scale),
-            Self::ScaledSurface(e, origin, fx, fy) => {
-                scale_rect_about(*origin, e.geometry(scale), *fx, *fy)
-            }
-            Self::Cursor(e) | Self::Texture(e) => e.geometry(scale),
-            Self::Memory(e) => e.geometry(scale),
-        }
-    }
-
-    fn damage_since(
-        &self,
-        scale: Scale<f64>,
-        commit: Option<CommitCounter>,
-    ) -> DamageSet<i32, Physical> {
-        match self {
-            Self::Surface(e) | Self::CursorSurface(e) => e.damage_since(scale, commit),
-            Self::ScaledSurface(e, ..) => e.damage_since(scale, commit),
-            Self::Cursor(e) | Self::Texture(e) => e.damage_since(scale, commit),
-            Self::Memory(e) => e.damage_since(scale, commit),
-        }
-    }
-
-    fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
-        match self {
-            Self::Surface(e) | Self::CursorSurface(e) => e.opaque_regions(scale),
-            Self::ScaledSurface(e, ..) => e.opaque_regions(scale),
-            Self::Cursor(e) | Self::Texture(e) => e.opaque_regions(scale),
-            Self::Memory(e) => e.opaque_regions(scale),
-        }
-    }
-
-    fn alpha(&self) -> f32 {
-        match self {
-            Self::Surface(e) | Self::CursorSurface(e) => e.alpha(),
-            Self::ScaledSurface(e, ..) => e.alpha(),
-            Self::Cursor(e) | Self::Texture(e) => e.alpha(),
-            Self::Memory(e) => e.alpha(),
-        }
-    }
-
-    fn kind(&self) -> Kind {
-        match self {
-            Self::Surface(_) | Self::ScaledSurface(..) => Kind::default(),
-            Self::Cursor(e) | Self::Texture(e) => e.kind(),
-            Self::Memory(e) => e.kind(),
-            Self::CursorSurface(_) => Kind::Cursor,
-        }
-    }
-}
-
-impl RenderElement<GlesRenderer> for NexusRenderElement {
-    fn draw(
-        &self,
-        frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
-        src: Rectangle<f64, smithay::utils::Buffer>,
-        dst: Rectangle<i32, Physical>,
-        damage: &[Rectangle<i32, Physical>],
-        opaque_regions: &[Rectangle<i32, Physical>],
-    ) -> Result<(), smithay::backend::renderer::gles::GlesError> {
-        match self {
-            Self::Surface(e) => {
-                RenderElement::<GlesRenderer>::draw(e, frame, src, dst, damage, opaque_regions)
-            }
-            Self::ScaledSurface(e, ..) => {
-                RenderElement::<GlesRenderer>::draw(e, frame, src, dst, damage, opaque_regions)
-            }
-            Self::Cursor(e) | Self::Texture(e) => {
-                RenderElement::<GlesRenderer>::draw(e, frame, src, dst, damage, opaque_regions)
-            }
-            Self::CursorSurface(e) => {
-                RenderElement::<GlesRenderer>::draw(e, frame, src, dst, damage, opaque_regions)
-            }
-            Self::Memory(e) => {
-                RenderElement::<GlesRenderer>::draw(e, frame, src, dst, damage, opaque_regions)
-            }
-        }
-    }
-
-    fn underlying_storage(&self, renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
-        match self {
-            Self::Surface(e) | Self::CursorSurface(e) => e.underlying_storage(renderer),
-            // 光学ズーム中は要素の実geometryと一致しないため直接scanoutさせない。
-            Self::ScaledSurface(..) => None,
-            // テクスチャ要素はdmabuf/メモリ裏付けがなく直接scanout不可。
-            Self::Cursor(_) | Self::Texture(_) => None,
-            // メモリ裏付け要素 (名前付きカーソル)。HWカーソル面へコピー可能。
-            Self::Memory(e) => e.underlying_storage(renderer),
-        }
-    }
-}
 /// フィールドはOptionにせず省略時は現状維持とする
 /// (未知キーは無視されるため将来の拡張と互換)。
 #[derive(Debug, Clone, Copy)]
@@ -3268,152 +3064,6 @@ impl backend::Backend for WinitBackend {
 
 // --- main ---
 
-/// CLI で受け付ける操作。環境変数へ反映するか、ヘルプ/バージョン表示。
-#[derive(Debug, PartialEq, Eq)]
-enum CliAction {
-    Set { key: &'static str, value: String },
-    Help,
-    Version,
-    NewTemplate(String),
-}
-
-const USAGE: &str = "\
-Nexus Compositor
-
-使い方: nexus-compositor [options]
-
-Options:
-  -b, --backend <winit|drm|headless|auto>  バックエンド (既定: 自動判定)
-  -t, --template <name>                    テンプレート名 (NEXUS_TEMPLATE、既定 atlas)
-      --new-template <name>                 templates/<name>/ を雛形から生成して終了
-  -c, --config <path>                      JS設定ファイル (NEXUS_CONFIG)
-  -s, --socket <name>                      Waylandソケット名 (NEXUS_SOCKET)
-      --output <spec>                      使用出力 (NEXUS_OUTPUT)
-      --scale <factor>                     フラクショナルスケール (NEXUS_SCALE)
-      --refresh <hz>                       リフレッシュレート (NEXUS_REFRESH)
-      --drm-device <path>                  DRMデバイス (NEXUS_DRM_DEVICE)
-  -h, --help                               このヘルプを表示
-  -V, --version                            バージョンを表示
-
-環境変数 (NEXUS_*) でも同じ設定ができる。CLI が優先される。
-";
-
-/// 引数を解析する。値が必要なオプションの欠落はエラー文字列を返す。
-fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> Result<Vec<CliAction>, String> {
-    let mut out = Vec::new();
-    let mut it = args.into_iter();
-    while let Some(arg) = it.next() {
-        let take = |name: &str, it: &mut dyn Iterator<Item = String>| {
-            it.next().ok_or_else(|| format!("{name} requires a value"))
-        };
-        match arg.as_str() {
-            "-h" | "--help" => out.push(CliAction::Help),
-            "-V" | "--version" => out.push(CliAction::Version),
-            "-b" | "--backend" => {
-                let v = take(&arg, &mut it)?;
-                out.push(CliAction::Set {
-                    key: "NEXUS_BACKEND",
-                    value: v,
-                })
-            }
-            "-t" | "--template" => {
-                let v = take(&arg, &mut it)?;
-                out.push(CliAction::Set {
-                    key: "NEXUS_TEMPLATE",
-                    value: v,
-                })
-            }
-            "--new-template" => {
-                let v = take(&arg, &mut it)?;
-                out.push(CliAction::NewTemplate(v))
-            }
-            "-c" | "--config" => {
-                let v = take(&arg, &mut it)?;
-                out.push(CliAction::Set {
-                    key: "NEXUS_CONFIG",
-                    value: v,
-                })
-            }
-            "-s" | "--socket" => {
-                let v = take(&arg, &mut it)?;
-                out.push(CliAction::Set {
-                    key: "NEXUS_SOCKET",
-                    value: v,
-                })
-            }
-            "--output" => {
-                let v = take(&arg, &mut it)?;
-                out.push(CliAction::Set {
-                    key: "NEXUS_OUTPUT",
-                    value: v,
-                })
-            }
-            "--scale" => {
-                let v = take(&arg, &mut it)?;
-                out.push(CliAction::Set {
-                    key: "NEXUS_SCALE",
-                    value: v,
-                })
-            }
-            "--refresh" => {
-                let v = take(&arg, &mut it)?;
-                out.push(CliAction::Set {
-                    key: "NEXUS_REFRESH",
-                    value: v,
-                })
-            }
-            "--drm-device" => {
-                let v = take(&arg, &mut it)?;
-                out.push(CliAction::Set {
-                    key: "NEXUS_DRM_DEVICE",
-                    value: v,
-                })
-            }
-            "--" => break,
-            other => return Err(format!("unknown option: {other}")),
-        }
-    }
-    Ok(out)
-}
-
-/// CLI を環境変数へ反映する。ヘルプ/バージョン/不正引数ではその場で終了する。
-fn apply_cli_args() {
-    let actions = match parse_cli_args(std::env::args().skip(1)) {
-        Ok(a) => a,
-        Err(e) => {
-            eprintln!("error: {e}\n\n{USAGE}");
-            std::process::exit(2);
-        }
-    };
-    for action in actions {
-        match action {
-            CliAction::Help => {
-                print!("{USAGE}");
-                std::process::exit(0);
-            }
-            CliAction::Version => {
-                println!("nexus-compositor {}", env!("CARGO_PKG_VERSION"));
-                std::process::exit(0);
-            }
-            CliAction::Set { key, value } => {
-                // 安全: シングルスレッド起動前 (edition 2021)。
-                std::env::set_var(key, value);
-            }
-            CliAction::NewTemplate(name) => match js::scaffold_template(&name) {
-                Ok(path) => {
-                    println!("created template: {}", path.display());
-                    println!("  run: nexus-compositor --template {name}");
-                    std::process::exit(0);
-                }
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    std::process::exit(2);
-                }
-            },
-        }
-    }
-}
-
 fn main() -> anyhow::Result<()> {
     apply_cli_args();
     tracing_subscriber::fmt()
@@ -4133,23 +3783,6 @@ mod keybind_tests {
     }
 
     #[test]
-    fn scale_rect_about_origin() {
-        use super::scale_rect_about;
-        use smithay::utils::{Physical, Point, Rectangle, Size};
-        let origin = Point::<i32, Physical>::from((100, 100));
-        let rect = Rectangle::<i32, Physical>::new(Point::from((100, 100)), Size::from((800, 600)));
-        let half = scale_rect_about(origin, rect, 0.5, 0.5);
-        assert_eq!(half.loc, Point::from((100, 100)));
-        assert_eq!(half.size, Size::from((400, 300)));
-        let quarter = scale_rect_about(origin, rect, 0.25, 0.25);
-        assert_eq!(quarter.size, Size::from((200, 150)));
-        // 原点外矩形は原点方向へ寄る
-        let off = Rectangle::<i32, Physical>::new(Point::from((500, 100)), Size::from((400, 600)));
-        let scaled = scale_rect_about(origin, off, 0.5, 0.5);
-        assert_eq!(scaled.loc, Point::from((300, 100)));
-    }
-
-    #[test]
     fn parse_window_config() {
         let cfg: super::RenderConfigJson =
             serde_json::from_str(r#"{"window":{"margin":8,"titlebar":true},"cursor":false}"#)
@@ -4260,80 +3893,5 @@ mod pointer_tests {
     #[test]
     fn degenerate_display_is_identity() {
         assert_eq!(inverse_scaled(p(5.0, 5.0), (0, 0), (0, 0)), p(5.0, 5.0));
-    }
-}
-
-#[cfg(test)]
-mod cli_tests {
-    use super::{parse_cli_args, CliAction};
-
-    fn args(v: &[&str]) -> Vec<String> {
-        v.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn help_and_version() {
-        assert_eq!(
-            parse_cli_args(args(&["--help"])).unwrap(),
-            vec![CliAction::Help]
-        );
-        assert_eq!(
-            parse_cli_args(args(&["-V"])).unwrap(),
-            vec![CliAction::Version]
-        );
-    }
-
-    #[test]
-    fn long_and_short_options_map_to_env() {
-        let parsed = parse_cli_args(args(&[
-            "--backend",
-            "drm",
-            "-t",
-            "standard",
-            "-c",
-            "/tmp/n.js",
-            "--scale",
-            "1.5",
-            "--refresh",
-            "120",
-            "--output",
-            "HDMI-A-1",
-            "--drm-device",
-            "/dev/dri/card1",
-            "-s",
-            "wayland-x",
-        ]))
-        .unwrap();
-        let pairs: Vec<(&str, &str)> = parsed
-            .iter()
-            .map(|a| match a {
-                CliAction::Set { key, value } => (*key, value.as_str()),
-                _ => panic!("unexpected {a:?}"),
-            })
-            .collect();
-        assert_eq!(
-            pairs,
-            vec![
-                ("NEXUS_BACKEND", "drm"),
-                ("NEXUS_TEMPLATE", "standard"),
-                ("NEXUS_CONFIG", "/tmp/n.js"),
-                ("NEXUS_SCALE", "1.5"),
-                ("NEXUS_REFRESH", "120"),
-                ("NEXUS_OUTPUT", "HDMI-A-1"),
-                ("NEXUS_DRM_DEVICE", "/dev/dri/card1"),
-                ("NEXUS_SOCKET", "wayland-x"),
-            ]
-        );
-    }
-
-    #[test]
-    fn missing_value_and_unknown_option_error() {
-        assert!(parse_cli_args(args(&["--config"])).is_err());
-        assert!(parse_cli_args(args(&["--nope"])).is_err());
-    }
-
-    #[test]
-    fn double_dash_stops_parsing() {
-        assert!(parse_cli_args(args(&["--", "--help"])).unwrap().is_empty());
     }
 }

@@ -97,7 +97,7 @@ pub enum UiNamedKey {
 /// オーバーレイの IME イベント (Wayland の入力メソッドから翻訳)。
 /// Tier 2 (外部IME連携) で使用する。詳細は `docs/ime.md`。
 #[allow(dead_code)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiImeEvent {
     /// 確定文字列。
     Commit(String),

@@ -698,12 +698,9 @@ pub(crate) fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, 
     }
 }
 
-/// smithay のキー (keysym) をプラットフォーム非依存の [`UiKey`] へ翻訳する。
-///
-/// 修飾付きショートカット (Ctrl+C 等) では修飾前のラテン文字を優先する。
-fn ui_key_from_keysym(keysym: &KeysymHandle<'_>, mods: &ModifiersState) -> UiKey {
-    let sym = keysym.modified_sym();
-    let named = match sym.raw() {
+/// 生 keysym (xkb `Keysym::raw`) を意味を持つキー [`UiNamedKey`] へ翻訳する。
+fn named_key_from_raw(raw: u32) -> Option<UiNamedKey> {
+    match raw {
         keysyms::KEY_BackSpace => Some(UiNamedKey::Backspace),
         keysyms::KEY_Return | keysyms::KEY_KP_Enter => Some(UiNamedKey::Enter),
         keysyms::KEY_Delete | keysyms::KEY_KP_Delete => Some(UiNamedKey::Delete),
@@ -718,7 +715,15 @@ fn ui_key_from_keysym(keysym: &KeysymHandle<'_>, mods: &ModifiersState) -> UiKey
         keysyms::KEY_Tab | keysyms::KEY_ISO_Left_Tab => Some(UiNamedKey::Tab),
         keysyms::KEY_Escape => Some(UiNamedKey::Escape),
         _ => None,
-    };
+    }
+}
+
+/// smithay のキー (keysym) をプラットフォーム非依存の [`UiKey`] へ翻訳する。
+///
+/// 修飾付きショートカット (Ctrl+C 等) では修飾前のラテン文字を優先する。
+fn ui_key_from_keysym(keysym: &KeysymHandle<'_>, mods: &ModifiersState) -> UiKey {
+    let sym = keysym.modified_sym();
+    let named = named_key_from_raw(sym.raw());
     let text = if named.is_some() {
         None
     } else {
@@ -1217,6 +1222,66 @@ fn synthetic_key(state: &mut NexusState, ev: &serde_json::Value) {
                 FilterResult::Intercept(())
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::named_key_from_raw;
+    use crate::ui::UiNamedKey;
+    use smithay::input::keyboard::keysyms;
+
+    #[test]
+    fn named_edit_keys_map() {
+        assert_eq!(
+            named_key_from_raw(keysyms::KEY_Return),
+            Some(UiNamedKey::Enter)
+        );
+        assert_eq!(
+            named_key_from_raw(keysyms::KEY_KP_Enter),
+            Some(UiNamedKey::Enter)
+        );
+        assert_eq!(
+            named_key_from_raw(keysyms::KEY_BackSpace),
+            Some(UiNamedKey::Backspace)
+        );
+        assert_eq!(
+            named_key_from_raw(keysyms::KEY_Delete),
+            Some(UiNamedKey::Delete)
+        );
+        assert_eq!(named_key_from_raw(keysyms::KEY_Tab), Some(UiNamedKey::Tab));
+        assert_eq!(
+            named_key_from_raw(keysyms::KEY_ISO_Left_Tab),
+            Some(UiNamedKey::Tab)
+        );
+        assert_eq!(
+            named_key_from_raw(keysyms::KEY_Escape),
+            Some(UiNamedKey::Escape)
+        );
+    }
+
+    #[test]
+    fn arrows_and_navigation_map() {
+        assert_eq!(
+            named_key_from_raw(keysyms::KEY_Left),
+            Some(UiNamedKey::ArrowLeft)
+        );
+        assert_eq!(
+            named_key_from_raw(keysyms::KEY_Page_Down),
+            Some(UiNamedKey::PageDown)
+        );
+        assert_eq!(
+            named_key_from_raw(keysyms::KEY_Home),
+            Some(UiNamedKey::Home)
+        );
+    }
+
+    #[test]
+    fn printable_keys_are_not_named() {
+        // 'a' (0x61) は名前付きではなく文字入力として扱う。
+        assert_eq!(named_key_from_raw(0x61), None);
+        // Latin-1 の keysym も名前付きではない。
+        assert_eq!(named_key_from_raw(keysyms::KEY_space), None);
     }
 }
 

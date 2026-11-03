@@ -1468,3 +1468,231 @@ mod damage_tests {
         assert_eq!(damage, vec![full]);
     }
 }
+
+/// 描画要素のまとめ。ウィンドウ/カーソルの異種 texture を同一配列で扱う。
+/// `ScaledSurface` は光学ズーム用: 要素を窓原点基準で表示サイズへ縮小する。
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum NexusRenderElement {
+    Surface(WaylandSurfaceRenderElement<GlesRenderer>),
+    ScaledSurface(
+        WaylandSurfaceRenderElement<GlesRenderer>,
+        Point<i32, Physical>,
+        f64,
+        f64,
+    ),
+    /// 名前付きテーマカーソル。HWカーソル面へ割り当て可能。
+    Cursor(TextureRenderElement<GlesTexture>),
+    /// クライアントが指定したカーソル面。HWカーソル面へ割り当て可能。
+    CursorSurface(WaylandSurfaceRenderElement<GlesRenderer>),
+    /// 汎用テクスチャ要素 (例: シーンを焼いたオフスクリーンテクスチャ)。
+    #[cfg_attr(not(feature = "drm"), allow(dead_code))]
+    Texture(TextureRenderElement<GlesTexture>),
+    /// メモリ裏付けの要素 (名前付きカーソル)。HWカーソル面へコピー可能。
+    Memory(MemoryRenderBufferRenderElement<GlesRenderer>),
+}
+
+/// 原点基準で矩形をスケールする (光学ズーム用)。
+fn scale_rect_about(
+    origin: Point<i32, Physical>,
+    rect: Rectangle<i32, Physical>,
+    fx: f64,
+    fy: f64,
+) -> Rectangle<i32, Physical> {
+    let loc = Point::<i32, Physical>::from((
+        (origin.x as f64 + (rect.loc.x - origin.x) as f64 * fx).round() as i32,
+        (origin.y as f64 + (rect.loc.y - origin.y) as f64 * fy).round() as i32,
+    ));
+    let size = Size::<i32, Physical>::from((
+        ((rect.size.w as f64 * fx).round() as i32).max(1),
+        ((rect.size.h as f64 * fy).round() as i32).max(1),
+    ));
+    Rectangle::new(loc, size)
+}
+
+impl NexusRenderElement {
+    fn draw(
+        &self,
+        frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
+        damage: &[Rectangle<i32, smithay::utils::Physical>],
+    ) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+        let scale = Scale::from(1.0_f64);
+        match self {
+            Self::Surface(e) => {
+                let geom = e.geometry(scale);
+                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, damage, &[])
+            }
+            Self::ScaledSurface(e, origin, fx, fy) => {
+                let geom = scale_rect_about(*origin, e.geometry(scale), *fx, *fy);
+                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, damage, &[])
+            }
+            Self::Cursor(e) => {
+                let geom = e.geometry(scale);
+                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, damage, &[])
+            }
+            Self::CursorSurface(e) => {
+                let geom = e.geometry(scale);
+                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, damage, &[])
+            }
+            Self::Texture(e) => {
+                let geom = e.geometry(scale);
+                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, damage, &[])
+            }
+            Self::Memory(e) => {
+                let geom = e.geometry(scale);
+                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, damage, &[])
+            }
+        }
+    }
+}
+
+// DrmCompositor など汎用の描画経路から使うための Element/RenderElement 実装。
+// 既存の描画は固有メソッド `draw` を使っており挙動は変わらない。
+impl Element for NexusRenderElement {
+    fn id(&self) -> &smithay::backend::renderer::element::Id {
+        match self {
+            Self::Surface(e) | Self::CursorSurface(e) => e.id(),
+            Self::ScaledSurface(e, ..) => e.id(),
+            Self::Cursor(e) | Self::Texture(e) => e.id(),
+            Self::Memory(e) => e.id(),
+        }
+    }
+
+    fn current_commit(&self) -> CommitCounter {
+        match self {
+            Self::Surface(e) | Self::CursorSurface(e) => e.current_commit(),
+            Self::ScaledSurface(e, ..) => e.current_commit(),
+            Self::Cursor(e) | Self::Texture(e) => e.current_commit(),
+            Self::Memory(e) => e.current_commit(),
+        }
+    }
+
+    fn src(&self) -> Rectangle<f64, smithay::utils::Buffer> {
+        match self {
+            Self::Surface(e) | Self::CursorSurface(e) => e.src(),
+            Self::ScaledSurface(e, ..) => e.src(),
+            Self::Cursor(e) | Self::Texture(e) => e.src(),
+            Self::Memory(e) => e.src(),
+        }
+    }
+
+    fn transform(&self) -> Transform {
+        match self {
+            Self::Surface(e) | Self::CursorSurface(e) => e.transform(),
+            Self::ScaledSurface(e, ..) => e.transform(),
+            Self::Cursor(e) | Self::Texture(e) => e.transform(),
+            Self::Memory(e) => e.transform(),
+        }
+    }
+
+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        match self {
+            Self::Surface(e) | Self::CursorSurface(e) => e.geometry(scale),
+            Self::ScaledSurface(e, origin, fx, fy) => {
+                scale_rect_about(*origin, e.geometry(scale), *fx, *fy)
+            }
+            Self::Cursor(e) | Self::Texture(e) => e.geometry(scale),
+            Self::Memory(e) => e.geometry(scale),
+        }
+    }
+
+    fn damage_since(
+        &self,
+        scale: Scale<f64>,
+        commit: Option<CommitCounter>,
+    ) -> DamageSet<i32, Physical> {
+        match self {
+            Self::Surface(e) | Self::CursorSurface(e) => e.damage_since(scale, commit),
+            Self::ScaledSurface(e, ..) => e.damage_since(scale, commit),
+            Self::Cursor(e) | Self::Texture(e) => e.damage_since(scale, commit),
+            Self::Memory(e) => e.damage_since(scale, commit),
+        }
+    }
+
+    fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        match self {
+            Self::Surface(e) | Self::CursorSurface(e) => e.opaque_regions(scale),
+            Self::ScaledSurface(e, ..) => e.opaque_regions(scale),
+            Self::Cursor(e) | Self::Texture(e) => e.opaque_regions(scale),
+            Self::Memory(e) => e.opaque_regions(scale),
+        }
+    }
+
+    fn alpha(&self) -> f32 {
+        match self {
+            Self::Surface(e) | Self::CursorSurface(e) => e.alpha(),
+            Self::ScaledSurface(e, ..) => e.alpha(),
+            Self::Cursor(e) | Self::Texture(e) => e.alpha(),
+            Self::Memory(e) => e.alpha(),
+        }
+    }
+
+    fn kind(&self) -> Kind {
+        match self {
+            Self::Surface(_) | Self::ScaledSurface(..) => Kind::default(),
+            Self::Cursor(e) | Self::Texture(e) => e.kind(),
+            Self::Memory(e) => e.kind(),
+            Self::CursorSurface(_) => Kind::Cursor,
+        }
+    }
+}
+
+impl RenderElement<GlesRenderer> for NexusRenderElement {
+    fn draw(
+        &self,
+        frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
+        src: Rectangle<f64, smithay::utils::Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+    ) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+        match self {
+            Self::Surface(e) => {
+                RenderElement::<GlesRenderer>::draw(e, frame, src, dst, damage, opaque_regions)
+            }
+            Self::ScaledSurface(e, ..) => {
+                RenderElement::<GlesRenderer>::draw(e, frame, src, dst, damage, opaque_regions)
+            }
+            Self::Cursor(e) | Self::Texture(e) => {
+                RenderElement::<GlesRenderer>::draw(e, frame, src, dst, damage, opaque_regions)
+            }
+            Self::CursorSurface(e) => {
+                RenderElement::<GlesRenderer>::draw(e, frame, src, dst, damage, opaque_regions)
+            }
+            Self::Memory(e) => {
+                RenderElement::<GlesRenderer>::draw(e, frame, src, dst, damage, opaque_regions)
+            }
+        }
+    }
+
+    fn underlying_storage(&self, renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
+        match self {
+            Self::Surface(e) | Self::CursorSurface(e) => e.underlying_storage(renderer),
+            // 光学ズーム中は要素の実geometryと一致しないため直接scanoutさせない。
+            Self::ScaledSurface(..) => None,
+            // テクスチャ要素はdmabuf/メモリ裏付けがなく直接scanout不可。
+            Self::Cursor(_) | Self::Texture(_) => None,
+            // メモリ裏付け要素 (名前付きカーソル)。HWカーソル面へコピー可能。
+            Self::Memory(e) => e.underlying_storage(renderer),
+        }
+    }
+}
+
+#[cfg(test)]
+mod element_tests {
+    use super::*;
+
+    #[test]
+    fn scale_rect_about_origin() {
+        let origin = Point::<i32, Physical>::from((100, 100));
+        let rect = Rectangle::<i32, Physical>::new(Point::from((100, 100)), Size::from((800, 600)));
+        let half = scale_rect_about(origin, rect, 0.5, 0.5);
+        assert_eq!(half.loc, Point::from((100, 100)));
+        assert_eq!(half.size, Size::from((400, 300)));
+        let quarter = scale_rect_about(origin, rect, 0.25, 0.25);
+        assert_eq!(quarter.size, Size::from((200, 150)));
+        // 原点外矩形は原点方向へ寄る
+        let off = Rectangle::<i32, Physical>::new(Point::from((500, 100)), Size::from((400, 600)));
+        let scaled = scale_rect_about(origin, off, 0.5, 0.5);
+        assert_eq!(scaled.loc, Point::from((300, 100)));
+    }
+}

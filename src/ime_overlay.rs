@@ -64,10 +64,53 @@ struct ImeState {
     composing: bool,
     /// 適用待ちの IME イベント。
     events: Vec<UiImeEvent>,
-    /// 受信バッファ (done で確定するまで保持)。
-    pending_preedit: Option<(String, Option<(usize, usize)>)>,
-    pending_commit: Option<String>,
-    pending_delete: Option<(usize, usize)>,
+    /// `commit` 前の受信バッファ (`done` で確定するまで保持)。
+    pending: PendingInput,
+}
+
+/// text-input-v3 の commit 前イベントを集約し、`done` で確定する純粋な状態機械。
+///
+/// preedit / commit / delete_surrounding を `done` まで保持し、
+/// 確定時に意味順 (delete → preedit → commit) の [`UiImeEvent`] 列へ変換する。
+#[derive(Default, Debug)]
+struct PendingInput {
+    preedit: Option<(String, Option<(usize, usize)>)>,
+    commit: Option<String>,
+    delete: Option<(usize, usize)>,
+}
+
+impl PendingInput {
+    fn set_preedit(&mut self, text: String, cursor: Option<(usize, usize)>) {
+        self.preedit = Some((text, cursor));
+    }
+
+    fn set_commit(&mut self, text: String) {
+        self.commit = Some(text);
+    }
+
+    fn set_delete(&mut self, before: usize, after: usize) {
+        self.delete = Some((before, after));
+    }
+
+    /// `done` で確定する。返り値は (イベント列, 変換中フラグの更新)。
+    /// 変換中フラグは `None` なら据え置き。
+    fn take_done(&mut self) -> (Vec<UiImeEvent>, Option<bool>) {
+        let mut events = Vec::new();
+        if let Some((before, after)) = self.delete.take() {
+            events.push(UiImeEvent::DeleteSurrounding { before, after });
+        }
+        let mut composing = None;
+        if let Some((text, cursor)) = self.preedit.take() {
+            composing = Some(!text.is_empty());
+            events.push(UiImeEvent::Preedit { text, cursor });
+        }
+        if let Some(text) = self.commit.take() {
+            // commit は preedit より後。変換終了として扱う。
+            composing = Some(false);
+            events.push(UiImeEvent::Commit(text));
+        }
+        (events, composing)
+    }
 }
 
 impl ImeOverlay {
@@ -348,32 +391,26 @@ impl Dispatch<ZwpTextInputV3, ()> for ImeState {
                 } else {
                     None
                 };
-                state.pending_preedit = Some((text.unwrap_or_default(), cursor));
+                state.pending.set_preedit(text.unwrap_or_default(), cursor);
             }
             Event::CommitString { text } => {
-                state.pending_commit = Some(text.unwrap_or_default());
+                state.pending.set_commit(text.unwrap_or_default());
             }
             Event::DeleteSurroundingText {
                 before_length,
                 after_length,
             } => {
-                state.pending_delete = Some((before_length as usize, after_length as usize));
+                state
+                    .pending
+                    .set_delete(before_length as usize, after_length as usize);
             }
             Event::Done { .. } => {
-                if let Some((before, after)) = state.pending_delete.take() {
-                    state
-                        .events
-                        .push(UiImeEvent::DeleteSurrounding { before, after });
-                }
-                if let Some((text, cursor)) = state.pending_preedit.take() {
+                let (events, composing) = state.pending.take_done();
+                if let Some(composing) = composing {
                     // 空 preedit は変換終了とみなす (周辺テキスト送信を再開する)。
-                    state.composing = !text.is_empty();
-                    state.events.push(UiImeEvent::Preedit { text, cursor });
+                    state.composing = composing;
                 }
-                if let Some(text) = state.pending_commit.take() {
-                    state.composing = false;
-                    state.events.push(UiImeEvent::Commit(text));
-                }
+                state.events.extend(events);
             }
             _ => {}
         }
@@ -384,3 +421,82 @@ delegate_noop!(ImeState: ignore WlCompositor);
 delegate_noop!(ImeState: ignore WlSurface);
 delegate_noop!(ImeState: ignore WlSeat);
 delegate_noop!(ImeState: ignore ZwpTextInputManagerV3);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preedit_then_done_sets_composing() {
+        let mut p = PendingInput::default();
+        p.set_preedit("にほんご".into(), Some((3, 3)));
+        let (events, composing) = p.take_done();
+        assert_eq!(
+            events,
+            vec![UiImeEvent::Preedit {
+                text: "にほんご".into(),
+                cursor: Some((3, 3)),
+            }]
+        );
+        assert_eq!(composing, Some(true));
+        // 確定後は空
+        let (events, composing) = p.take_done();
+        assert!(events.is_empty());
+        assert_eq!(composing, None);
+    }
+
+    #[test]
+    fn commit_clears_composing() {
+        let mut p = PendingInput::default();
+        p.set_preedit("ほん".into(), None);
+        p.set_commit("本".into());
+        let (events, composing) = p.take_done();
+        assert_eq!(
+            events,
+            vec![
+                UiImeEvent::Preedit {
+                    text: "ほん".into(),
+                    cursor: None
+                },
+                UiImeEvent::Commit("本".into()),
+            ]
+        );
+        assert_eq!(composing, Some(false), "commit ends composition");
+    }
+
+    #[test]
+    fn empty_preedit_ends_composition() {
+        let mut p = PendingInput::default();
+        p.set_preedit(String::new(), None);
+        let (events, composing) = p.take_done();
+        assert_eq!(
+            events,
+            vec![UiImeEvent::Preedit {
+                text: String::new(),
+                cursor: None
+            }]
+        );
+        assert_eq!(composing, Some(false));
+    }
+
+    #[test]
+    fn delete_surrounding_precedes_preedit() {
+        let mut p = PendingInput::default();
+        p.set_delete(2, 1);
+        p.set_preedit("あ".into(), None);
+        let (events, _) = p.take_done();
+        assert_eq!(
+            events,
+            vec![
+                UiImeEvent::DeleteSurrounding {
+                    before: 2,
+                    after: 1
+                },
+                UiImeEvent::Preedit {
+                    text: "あ".into(),
+                    cursor: None
+                },
+            ]
+        );
+    }
+}
