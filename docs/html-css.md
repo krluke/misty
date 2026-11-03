@@ -36,8 +36,9 @@ Compositor が **Blitz** で解釈し、**CPUでオフスクリーン描画**し
   setAttribute,removeAttribute,addClass,removeClass,toggleClass,focus,scrollBy}`
   で文書を直接書き換えられます。
 - **テキスト入力**: `<input data-nexus="...">` はクリックでフォーカスし、
-  ラテン文字と編集キーを受け付けます。外部IME (変換入力) は未対応で、
-  方針は [`ime.md`](ime.md) を参照。
+  ラテン文字と編集キーを直接受け付けます (Tier 1)。さらに外部IME
+  (fcitx5等) による変換入力にも対応しています (Tier 2、実機検証済み)。
+  詳細は [`ime.md`](ime.md) を参照。
 - 注意 (現状の制限):
   - **`<script>` は実行しません**。動的な挙動は `config.js` (deno) 側で
     `Nexus.*` を呼んで行います。HTML内JSからのDOM APIは対象外です。

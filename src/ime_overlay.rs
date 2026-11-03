@@ -56,7 +56,12 @@ struct ImeState {
     /// preedit を再送出してループするため抑止する。
     last_cursor: Option<(i32, i32, i32, i32)>,
     /// 直近の入力欄の内容 (surrounding text 用)。
-    surrounding: Option<String>,
+    /// `(text, cursor_bytes, anchor_bytes)`。
+    surrounding: Option<(String, usize, usize)>,
+    /// 最後に IME へ送った周辺テキスト (同一なら再送しない)。
+    last_surrounding: Option<(String, usize, usize)>,
+    /// IME が変換中 (preedit 表示中) か。変換中は周辺テキストを送らない。
+    composing: bool,
     /// 適用待ちの IME イベント。
     events: Vec<UiImeEvent>,
     /// 受信バッファ (done で確定するまで保持)。
@@ -160,26 +165,22 @@ impl ImeOverlay {
 
     /// オーバーレイ入力欄のフォーカス状態を反映する。
     ///
-    /// `rect` は CSS px のカーソル矩形 `(x, y, w, h)`、`text` は入力欄の内容。
+    /// `rect` は CSS px のカーソル矩形 `(x, y, w, h)`、
+    /// `text` は周辺テキスト `(text, cursor_bytes, anchor_bytes)`。
     pub fn set_active(
         &mut self,
         active: bool,
         rect: Option<(f32, f32, f32, f32)>,
-        text: Option<String>,
+        text: Option<(String, usize, usize)>,
     ) {
-        self.state.cursor_rect = rect.map(|(x, y, w, h)| {
-            (
-                x.round() as i32,
-                y.round() as i32,
-                w.round() as i32,
-                h.round() as i32,
-            )
-        });
+        self.state.cursor_rect = rect.map(round_rect);
         self.state.surrounding = text;
         if self.state.want_active == active && self.state.enabled == active {
-            // カーソル/内容だけ更新して再コミットする。
+            // 同じ状態の再通知。`enable` を再送すると変換がリセットされるため、
+            // カーソル/周辺テキストだけ更新する。
             if active {
-                self.send_enable();
+                self.commit_cursor();
+                self.commit_surrounding();
             }
             return;
         }
@@ -196,14 +197,17 @@ impl ImeOverlay {
 
     /// カーソル矩形だけ更新する (有効中は set_cursor_rectangle を再送)。
     pub fn update_cursor(&mut self, rect: Option<(f32, f32, f32, f32)>) {
-        self.state.cursor_rect = rect.map(|(x, y, w, h)| {
-            (
-                x.round() as i32,
-                y.round() as i32,
-                w.round() as i32,
-                h.round() as i32,
-            )
-        });
+        self.state.cursor_rect = rect.map(round_rect);
+        self.commit_cursor();
+    }
+
+    /// 周辺テキストだけ更新する (有効中・未変換中のみ、変化時のみ再送)。
+    pub fn update_surrounding(&mut self, text: Option<(String, usize, usize)>) {
+        self.state.surrounding = text;
+        self.commit_surrounding();
+    }
+
+    fn commit_cursor(&mut self) {
         if !self.state.enabled {
             return;
         }
@@ -223,6 +227,24 @@ impl ImeOverlay {
         let _ = self.conn.flush();
     }
 
+    fn commit_surrounding(&mut self) {
+        if !self.state.enabled || self.state.composing {
+            return;
+        }
+        if self.state.last_surrounding == self.state.surrounding {
+            return;
+        }
+        let Some(ti) = self.state.text_input.clone() else {
+            return;
+        };
+        if let Some((text, cursor, anchor)) = self.state.surrounding.clone() {
+            ti.set_surrounding_text(text, cursor as i32, anchor as i32);
+            ti.commit();
+            let _ = self.conn.flush();
+        }
+        self.state.last_surrounding = self.state.surrounding.clone();
+    }
+
     fn send_enable(&mut self) {
         let Some(ti) = self.state.text_input.clone() else {
             return;
@@ -231,13 +253,14 @@ impl ImeOverlay {
         if let Some((x, y, w, h)) = self.state.cursor_rect {
             ti.set_cursor_rectangle(x, y, w, h);
         }
-        if let Some(text) = self.state.surrounding.as_ref() {
-            let cursor = text.chars().count() as i32;
-            ti.set_surrounding_text(text.clone(), cursor, cursor);
+        if let Some((text, cursor, anchor)) = self.state.surrounding.clone() {
+            ti.set_surrounding_text(text, cursor as i32, anchor as i32);
         }
         ti.commit();
         self.state.enabled = true;
+        self.state.composing = false;
         self.state.last_cursor = self.state.cursor_rect;
+        self.state.last_surrounding = self.state.surrounding.clone();
         self.state.events.push(UiImeEvent::Enabled);
         let _ = self.conn.flush();
     }
@@ -249,11 +272,23 @@ impl ImeOverlay {
         ti.disable();
         ti.commit();
         self.state.enabled = false;
-        // 次回の enable で同じ矩形を送り直せるようにする。
+        self.state.composing = false;
+        // 次回の enable で同じ値を送り直せるようにする。
         self.state.last_cursor = None;
+        self.state.last_surrounding = None;
         self.state.events.push(UiImeEvent::Disabled);
         let _ = self.conn.flush();
     }
+}
+
+/// カーソル矩形の丸め (`f32` CSS px → `i32`)。
+fn round_rect((x, y, w, h): (f32, f32, f32, f32)) -> (i32, i32, i32, i32) {
+    (
+        x.round() as i32,
+        y.round() as i32,
+        w.round() as i32,
+        h.round() as i32,
+    )
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for ImeState {
@@ -331,9 +366,12 @@ impl Dispatch<ZwpTextInputV3, ()> for ImeState {
                         .push(UiImeEvent::DeleteSurrounding { before, after });
                 }
                 if let Some((text, cursor)) = state.pending_preedit.take() {
+                    // 空 preedit は変換終了とみなす (周辺テキスト送信を再開する)。
+                    state.composing = !text.is_empty();
                     state.events.push(UiImeEvent::Preedit { text, cursor });
                 }
                 if let Some(text) = state.pending_commit.take() {
+                    state.composing = false;
                     state.events.push(UiImeEvent::Commit(text));
                 }
             }

@@ -127,7 +127,11 @@ pub fn status_json(state: &NexusState) -> serde_json::Value {
         .and_then(|s| state.windows.window_ids.get(&s).copied());
     serde_json::json!({
         "available": true,
-        "protocols": ["zwp_text_input_manager_v3", "zwp_input_method_manager_v2"],
+        "protocols": [
+            "zwp_text_input_manager_v3",
+            "zwp_input_method_manager_v2",
+            "zwp_virtual_keyboard_manager_v1"
+        ],
         "popup_role": INPUT_POPUP_SURFACE_ROLE,
         "keyboard_grabbed": keyboard_grabbed,
         "popups": popups,

@@ -95,6 +95,9 @@ BASE="http://127.0.0.1:$E2E_PORT"
 export NEXUS_SOCKET="$SOCK"
 export NEXUS_BRIDGE_PORT="$E2E_PORT"
 export NEXUS_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-$$-e2e.sock"
+# IME系グローバルは実行ファイル名の許可リスト制。e2eで使う
+# wayland-info (グローバル広告確認) と fake-ime (overlay IME 検証) を許可する。
+export NEXUS_IME_CLIENTS="fake-ime,wayland-info"
 echo "e2e: socket=$SOCK port=$E2E_PORT"
 
 echo "== build =="

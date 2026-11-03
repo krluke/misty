@@ -788,8 +788,9 @@ focused_window}` を返す。IMEが繋がると `keyboard_grabbed` や `popups` 
 
 内蔵オーバーレイの `<input data-nexus="...">` はクリックでフォーカスし、
 ラテン文字と編集キー (矢印/Backspace/Home/End/Tab/Enter) を直接受け付ける
-(この間キーは下のウィンドウへ流れない)。**外部IME (fcitx5等) による変換入力は
-未対応**で、対応方針は [`ime.md`](ime.md) を参照。
+(この間キーは下のウィンドウへ流れない)。外部IME (fcitx5等) による変換入力にも
+対応しており、候補ウィンドウはカーソル位置に追従する。詳細は
+[`ime.md`](ime.md) を参照。
 
 ```html
 <input data-nexus="query" placeholder="Search" />

@@ -39,16 +39,20 @@ pub trait UiEngine {
         false
     }
 
-    /// IME (変換) イベントを文書へ渡す。Tier 2 で使用 (現状は呼び出し元なし)。
-    #[allow(dead_code)]
+    /// IME (変換) イベントを文書へ渡す。Tier 2 (外部IME連携) で使用。
     fn handle_ime(&mut self, event: UiImeEvent) {
         let _ = event;
     }
 
     /// テキスト入力カーソルの矩形 (CSS px, viewport 座標)。
-    /// IME 候補ウィンドウ配置に使う。Tier 2 で使用 (現状は呼び出し元なし)。
-    #[allow(dead_code)]
+    /// IME 候補ウィンドウ配置に使う。Tier 2 で使用。
     fn caret_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        None
+    }
+
+    /// フォーカス中のテキスト入力の周辺テキスト `(text, cursor_bytes, anchor_bytes)`。
+    /// IME の文脈変換 (`set_surrounding_text`) に使う。Tier 2 で使用。
+    fn surrounding_text(&self) -> Option<(String, usize, usize)> {
         None
     }
 }

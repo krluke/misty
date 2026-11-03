@@ -41,6 +41,7 @@
 //! NexusStateを一切触らない。
 
 use std::{
+    collections::HashMap,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     os::unix::net::{UnixListener, UnixStream},
@@ -107,7 +108,7 @@ struct BridgeCtx {
     auth: AuthMode,
     /// unix socket の親ディレクトリが本人専用 (0700相当) ならunix接続を信頼する。
     unix_trusted: bool,
-    rate: Mutex<RateLimit>,
+    rate: Mutex<RateLimiter>,
 }
 
 impl BridgeCtx {
@@ -159,6 +160,32 @@ impl RateLimit {
     }
 }
 
+/// peer (接続元) ごとのレート制限。1つのpeerの暴走が他を巻き込まない。
+#[derive(Default)]
+struct RateLimiter {
+    buckets: HashMap<String, RateLimit>,
+}
+
+impl RateLimiter {
+    fn new() -> Self {
+        Self {
+            buckets: HashMap::new(),
+        }
+    }
+
+    fn allow(&mut self, peer: &str) -> bool {
+        // 使われていないバケットを掃除してメモリ増加を防ぐ。
+        let now = Instant::now();
+        self.buckets
+            .retain(|_, b| now.duration_since(b.window) < Duration::from_secs(60));
+        let bucket = self
+            .buckets
+            .entry(peer.to_string())
+            .or_insert_with(RateLimit::new);
+        bucket.allow()
+    }
+}
+
 pub fn start() {
     let auth = resolve_token();
     let maybe_unix = unix_socket_path();
@@ -180,7 +207,7 @@ pub fn start() {
     let ctx = Arc::new(BridgeCtx {
         auth,
         unix_trusted,
-        rate: Mutex::new(RateLimit::new()),
+        rate: Mutex::new(RateLimiter::new()),
     });
 
     // unix socket (本人専用ディレクトリならファイル権限で認証)
@@ -833,7 +860,7 @@ fn handle_stream<S: BridgeIo>(mut stream: S, ctx: Arc<BridgeCtx>, via_unix: bool
     let mutation = is_mutation(&req.method, &req.path);
     if mutation {
         // レート制限 (認証通過後のみ)
-        let allowed = ctx.rate.lock().map(|mut r| r.allow()).unwrap_or(false);
+        let allowed = ctx.rate.lock().map(|mut r| r.allow(&peer)).unwrap_or(false);
         if !allowed {
             tracing::warn!(
                 "bridge rate limited: {} {} from {peer}",
@@ -1138,7 +1165,7 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
 mod tests {
     use super::{
         is_mutation, needs_auth, origin_is_local, percent_decode, token_eq, AuthMode, BridgeCtx,
-        RateLimit, Request,
+        RateLimiter, Request,
     };
     use std::sync::Mutex;
 
@@ -1273,7 +1300,7 @@ mod tests {
         BridgeCtx {
             auth,
             unix_trusted,
-            rate: Mutex::new(RateLimit::new()),
+            rate: Mutex::new(RateLimiter::new()),
         }
     }
 
@@ -1294,5 +1321,17 @@ mod tests {
         // INSECUREは常に許可、Unavailableはトークン経路を拒否
         assert!(ctx(AuthMode::Insecure, false).authorized(&no_token, false));
         assert!(!ctx(AuthMode::Unavailable, false).authorized(&r, false));
+    }
+
+    #[test]
+    fn rate_limit_is_per_peer() {
+        let mut rl = RateLimiter::new();
+        // 1つのpeerが上限を使い切っても…
+        for _ in 0..30 {
+            assert!(rl.allow("a"));
+        }
+        assert!(!rl.allow("a"));
+        // 別peerは影響を受けない
+        assert!(rl.allow("b"));
     }
 }

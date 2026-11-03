@@ -110,9 +110,15 @@ fcitx5 は `zwp_input_method_manager_v2` だけでは input method を生成せ�
 キーボード grab → 変換結果が `commit_string`/`preedit_string` で届く。
 実機 (fcitx5 5.1.23 + mozc) で「にほんご」→ 変換 → `Commit("日本語")` を確認済み。
 
-注意: このグローバルは任意クライアントにキー注入を許す。個人用途のため
-全クライアントに許可している (`|_| true`)。必要なら input-method を
-bind したクライアントだけに制限する。
+注意 (セキュリティ): これらのグローバルを任意クライアントへ広告すると、
+input-method の keyboard grab による**キー入力の傍受**や virtual-keyboard に
+よる**任意キー注入**を許してしまう。そのため実行ファイル名の許可リストで制限する。
+
+- 既定: `fcitx5,fcitx,ibus-daemon,ibus` のみ許可。
+- 変更: 環境変数 `NEXUS_IME_CLIENTS` (カンマ区切りの basename)。空文字で全拒否。
+- 判定: 接続時の SO_PEERCRED の pid → `/proc/<pid>/exe` の basename。
+  pid は exec で変わらないため実行ファイル名として信頼できる
+  (wayland-server の `Client::get_credentials`)。
 
 ### カーソル位置と候補ウィンドウ
 
@@ -156,4 +162,7 @@ ICU4X の同梱辞書 (`compiled_data`) で日本語・中国語の単語分割/
   届かない (直接入力モードの ASCII が落ちる)。変換確定は
   `commit_string` 経路なので影響しない。必要なら virtual keyboard の
   キーを in-process クライアントの `wl_keyboard` で受けて UI へ流す。
-- `zwp_virtual_keyboard_manager_v1` は全クライアントに開放している (上記注意)。
+- 対象グローバルは実行ファイル名の許可リストで制限している (上記注意)。
+  許可リストに無いIMEを使う場合は `NEXUS_IME_CLIENTS` で追加する。
+- 周辺テキスト (`set_surrounding_text`) はフォーカス中の入力値と
+  カーソル/アンカー (バイト) を送る。変換中 (`composing`) は送らない。

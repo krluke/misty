@@ -1497,18 +1497,22 @@ impl NexusState {
 
         let idle_notifier_state = IdleNotifierState::new(&display_handle, loop_handle.clone());
         let primary_selection_state = PrimarySelectionState::new::<Self>(&display_handle);
+        // data-control はクリップボードを非フォーカスで読めるため、
+        // `NEXUS_DATA_CONTROL_CLIENTS` 指定時は実行ファイル名で制限する。
         let data_control_state = DataControlState::new::<Self, _>(
             &display_handle,
             Some(&primary_selection_state),
-            |_| true,
+            optional_client_filter("NEXUS_DATA_CONTROL_CLIENTS", display_handle.clone()),
         );
         // ext-data-control-v1 (wlr-data-control-v1の後継)
         let ext_data_control_state = ExtDataControlState::new::<Self, _>(
             &display_handle,
             Some(&primary_selection_state),
-            |_| true,
+            optional_client_filter("NEXUS_DATA_CONTROL_CLIENTS", display_handle.clone()),
         );
 
+        // 外部IMEを許すクライアントの許可リスト (input-method/virtual-keyboard)。
+        let ime_allowed = allowed_ime_clients();
         let protocols = Protocols {
             compositor_state: CompositorState::new::<Self>(&display_handle),
             xdg_shell_state: XdgShellState::new::<Self>(&display_handle),
@@ -1518,10 +1522,13 @@ impl NexusState {
             dmabuf_global: None,
             popups: PopupManager::default(),
             text_input_state: TextInputManagerState::new::<Self>(&display_handle),
-            input_method_state: InputMethodManagerState::new::<Self, _>(&display_handle, |_| true),
+            input_method_state: InputMethodManagerState::new::<Self, _>(
+                &display_handle,
+                ime_global_filter(display_handle.clone(), ime_allowed.clone()),
+            ),
             virtual_keyboard_state: VirtualKeyboardManagerState::new::<Self, _>(
                 &display_handle,
-                |_| true,
+                ime_global_filter(display_handle.clone(), ime_allowed.clone()),
             ),
             input_popups: HashMap::new(),
             ime_client_id,
@@ -1536,7 +1543,12 @@ impl NexusState {
             ext_data_control_state,
             tearing_state: tearing::TearingControlState::new(&display_handle),
             screencopy_state: screencopy::ScreencopyState::new(&display_handle),
-            session_lock_state: SessionLockManagerState::new::<Self, _>(&display_handle, |_| true),
+            // 任意クライアントがロック画面を出せる (DoS/フィッシング)。
+            // `NEXUS_SESSION_LOCK_CLIENTS` 指定時は実行ファイル名で制限する。
+            session_lock_state: SessionLockManagerState::new::<Self, _>(
+                &display_handle,
+                optional_client_filter("NEXUS_SESSION_LOCK_CLIENTS", display_handle.clone()),
+            ),
             security_context_state: SecurityContextState::new::<Self, _>(
                 &display_handle,
                 |client| {
@@ -1665,13 +1677,16 @@ impl NexusState {
     /// 有効時はサーバ側の text-input フォーカスをダミー surface へ向け、
     /// クライアント側で `enable` を送る。無効時はキーボードフォーカスの面へ戻す。
     pub(crate) fn set_overlay_ime_active(&mut self, active: bool) {
-        let rect = if active {
-            self.ui_engine.caret_rect()
+        let (rect, surrounding) = if active {
+            (
+                self.ui_engine.caret_rect(),
+                self.ui_engine.surrounding_text(),
+            )
         } else {
-            None
+            (None, None)
         };
         if let Some(ime) = self.ime_overlay.as_mut() {
-            ime.set_active(active, rect, None);
+            ime.set_active(active, rect, surrounding);
         }
         // サーバ側 text-input フォーカスの付け替えは状態が変化した時だけ行う
         // (無関係なクリックでアプリの text-input フォーカスを乱さないため)。
@@ -1706,8 +1721,10 @@ impl NexusState {
             return;
         }
         let rect = self.ui_engine.caret_rect();
+        let surrounding = self.ui_engine.surrounding_text();
         if let Some(ime) = self.ime_overlay.as_mut() {
             ime.update_cursor(rect);
+            ime.update_surrounding(surrounding);
         }
     }
 
@@ -2818,6 +2835,95 @@ fn config_snapshot_json(state: &NexusState, config_path: Option<String>) -> Stri
     .to_string()
 }
 
+/// 外部IME (input-method-v2 / virtual-keyboard-v1) を許すクライアントの
+/// 実行ファイル名 (basename) リスト。
+///
+/// これらグローバルを任意クライアントへ広告すると、キー入力の傍受
+/// (input-method の keyboard grab) や任意キー注入 (virtual-keyboard) を
+/// 許してしまう。既定では主要IMEのみに制限する。`NEXUS_IME_CLIENTS`
+/// (カンマ区切り) で上書き、空文字なら一切許可しない。
+fn allowed_ime_clients() -> Arc<Vec<String>> {
+    let list = std::env::var("NEXUS_IME_CLIENTS")
+        .unwrap_or_else(|_| "fcitx5,fcitx,ibus-daemon,ibus".to_string());
+    Arc::new(
+        list.split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+    )
+}
+
+/// `/proc/<pid>/exe` の basename が許可リストにあるか。
+///
+/// pid は接続時の SO_PEERCRED 由来 (wayland-server)。exe は exec 後は変わらないため
+/// 実行ファイル名による許可リストとして使える。
+fn client_exe_allowed(pid: i32, allowed: &[String]) -> bool {
+    if pid <= 0 || allowed.is_empty() {
+        return false;
+    }
+    match std::fs::read_link(format!("/proc/{pid}/exe")) {
+        Ok(exe) => exe
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .map(|name| allowed.iter().any(|a| a == &name))
+            .unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
+/// 環境変数 `name` のカンマ区切り実行ファイル名リスト。未設定なら `None`
+/// (= 制限しない)。
+fn opt_client_allowlist(name: &str) -> Option<Arc<Vec<String>>> {
+    std::env::var(name).ok().map(|list| {
+        Arc::new(
+            list.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+        )
+    })
+}
+
+/// 任意のグローバル向けフィルタ。対応する環境変数が設定されていれば
+/// 実行ファイル名で制限し、未設定なら全クライアントへ許可する (後方互換)。
+fn optional_client_filter(
+    env_name: &'static str,
+    display_handle: DisplayHandle,
+) -> impl Fn(&Client) -> bool + Send + Sync + 'static {
+    let allowed = opt_client_allowlist(env_name);
+    move |client: &Client| match allowed.as_ref() {
+        None => true,
+        Some(list) => {
+            let Ok(creds) = client.get_credentials(&display_handle) else {
+                return false;
+            };
+            let ok = client_exe_allowed(creds.pid, list);
+            if !ok {
+                tracing::debug!("{env_name}: denied client pid={}", creds.pid);
+            }
+            ok
+        }
+    }
+}
+
+/// IME系グローバル (`zwp_input_method_manager_v2` / `zwp_virtual_keyboard_manager_v1`)
+/// を広告してよいクライアントかを判定するフィルタを作る。
+fn ime_global_filter(
+    display_handle: DisplayHandle,
+    allowed: Arc<Vec<String>>,
+) -> impl Fn(&Client) -> bool + Send + Sync + 'static {
+    move |client: &Client| {
+        let Ok(creds) = client.get_credentials(&display_handle) else {
+            return false;
+        };
+        let ok = client_exe_allowed(creds.pid, &allowed);
+        if !ok {
+            tracing::debug!("ime global denied for client pid={}", creds.pid);
+        }
+        ok
+    }
+}
+
 /// キーボードフォーカスを変更し、data-device / primary-selection のフォーカスも追従させる。
 fn set_keyboard_focus(state: &mut NexusState, focus: Option<WlSurface>) {
     state.style_dirty = true;
@@ -3736,7 +3842,15 @@ fn apply_dom(state: &mut NexusState, json: &str) -> bool {
             let class = v.get("class").and_then(|s| s.as_str()).unwrap_or("");
             state.ui_engine.dom_toggle_class(sel, class)
         }
-        "focus" => state.ui_engine.dom_focus(sel),
+        "focus" => {
+            let changed = state.ui_engine.dom_focus(sel);
+            if changed {
+                // 物理クリックと同じく、入力欄なら外部IMEも有効化する。
+                state.set_overlay_ime_active(state.ui_engine.wants_keyboard());
+                state.redraw_dirty = true;
+            }
+            changed
+        }
         "scrollBy" => {
             let dx = v.get("dx").and_then(|n| n.as_f64()).unwrap_or(0.0);
             let dy = v.get("dy").and_then(|n| n.as_f64()).unwrap_or(0.0);

@@ -63,6 +63,9 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | `NEXUS_XKB_LAYOUT` / `_VARIANT` / `_OPTIONS` / `_MODEL` / `_RULES` | 起動時のXKB設定。未設定は `XKB_DEFAULT_*` に委ねる |
 | `NEXUS_KEY_REPEAT_DELAY` / `_RATE` | キーリピートの開始ms (既定200) と周波数Hz (既定25) |
 | `NEXUS_ALLOW_EVAL` | `1` で `/api/eval` を許可 (既定は無効。任意JS実行のため本番では有効化しない) |
+| `NEXUS_IME_CLIENTS` | 外部IMEとして許可する実行ファイル名 (カンマ区切り。既定 `fcitx5,fcitx,ibus-daemon,ibus`)。空でIME無効 |
+| `NEXUS_DATA_CONTROL_CLIENTS` | 設定時、data-control (クリップボード非フォーカス読取) を許可する実行ファイル名 (既定は制限なし) |
+| `NEXUS_SESSION_LOCK_CLIENTS` | 設定時、session-lock を許可する実行ファイル名 (既定は制限なし) |
 | `NEXUS_TRUST_CWD` | `1` で作業ディレクトリ相対の設定 (`./nexus.js` 等) を無条件に読込 (既定は自分所有かつgroup/other書込不可なら読込、他は無視) |
 | `NEXUS_JS_TEST` | `1` でJS→foot起動の非同期往復テスト |
 | `NEXUS_SESSION_RESTORE` | `1` でセッション復元を有効化 (起動argv/フラグを自動保存、次回起動時に再実行) |
@@ -699,7 +702,7 @@ e2e は compositor を起動し、HTTPブリッジ経由で起動・spawn・装�
 session-lock)・フレーム統計・生入力/ヒットテスト・UI PNG・Atlasタイル/航行/
 カメラアニメ・ウィンドウルール・レイアウト契約v2・セッション復元 (argv含む)・
 XWayland (X11窓のマップ/close)・ログ衛生・golden画像一致 (CPU描画と実フレーム)
-を検証する (現状 198 項目)。CIは `.github/workflows/ci.yml`
+を検証する (現状 206 項目)。CIは `.github/workflows/ci.yml`
 (fmt/clippy/test/e2e、`--features drm` のテスト含む)。
 
 ## トラブルシューティング
@@ -774,7 +777,7 @@ swapが暗黙同期を提供)。
 | 入力 | ○ | 生入力フック・IME・拘束/抑止/ロック・touch・疑似ジェスチャAPI対応。**XKBレイアウト/リピートを実行時設定可 (`Nexus.configure({keyboard})`)、libinputデバイス設定 (タップ/自然スクロール/加速/左右入替) 対応**。実ジェスチャ未配線・tabletはスタブ |
 | 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。xwayland の潜在panicも修正済み |
 | セキュリティ | ○− | ブリッジは unix socket＋トークン+Origin検査で堅牢。`/api/eval` は既定無効 (`NEXUS_ALLOW_EVAL=1`)、CWD設定読込は `NEXUS_TRUST_CWD=1` 限定、screencopy保留は64件上限。残: `spawn`・data-control述語・session-lock既定 |
-| テスト | ○ | 単体101 (golden/Blitz描画含む)/DRM110＋e2e (206項目)＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
+| テスト | ○ | 単体103 (golden/Blitz描画含む)/DRM112＋e2e (206項目)＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
 | 構造 | △ | `main.rs` 3.8k行モノリス＋約52フィールドの god state。共通コアループ (`backend::run_loop`) は抽出済み |
 
 詳細な課題・セキュリティ所見・改善計画は「[総合レビューと改善計画](#総合レビューと改善計画-2026-10)」を参照。
@@ -823,8 +826,9 @@ CORSは `*` にしない、接続上限 (64/16)、変更系の監査ログ、乱
 | 高 (設計上) | `POST /api/spawn` | 認証済みなら任意プログラム実行。トークン漏洩＝セッション掌握 |
 | ~~高~~ 低 | `POST /api/eval` | **既定無効**。`NEXUS_ALLOW_EVAL=1` のときのみ任意JS実行 (起動時に警告ログ) |
 | ~~中~~ 低 | CWDの設定読込 | 自分所有かつgroup/other書込不可のときのみ読込。他は無視し警告。`NEXUS_TRUST_CWD=1` で強制可 |
-| 中 | data-control述語が `\|_| true` | クリップボードが全クライアントに開放 |
-| 低-中 | session-lock | 任意クライアントがロック可能 (DoS / フィッシング)。タイムアウト無し |
+| ~~中~~ 低 | data-control述語 | `NEXUS_DATA_CONTROL_CLIENTS` で実行ファイル名を制限可能 (未設定は従来どおり全許可) |
+| ~~低-中~~ 低 | session-lock | `NEXUS_SESSION_LOCK_CLIENTS` で制限可能 (未設定は全許可、タイムアウト無し) |
+| ~~高~~ 低 | input-method / virtual-keyboard | 実行ファイル名の許可リストで制限 (`NEXUS_IME_CLIENTS`、既定 IME のみ) |
 | 低 | 資源枯渇 | screencopy pendingは64件上限にした。クライアント数上限は無し |
 | 低 | レート制限 | プロセス全体で1バケット (per-peerでない)。読み取りは対象外 |
 
@@ -894,7 +898,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | **3. 描画性能** | 大部分完了 (DPMS・部分再描画・HWカーソル・dmabuf feedback) | 体感品質 | 部分再描画、HWカーソル(DRM)、direct scanout、explicit-sync、GPUテキスト | アイドル低負荷・スクロール滑らか |
 | **4. マルチ出力/ホットプラグ** | 一部 | daily driverの必須要件 | 複数connector/CRTC同時駆動、udevイベント＋2秒ポーリングで挿抜追従、`NEXUS_OUTPUT`。残: `wlr-output-management-v1`、出力別overlay、2画面検証 | 抜き差し・2画面が安定 |
 | **5. セッション/運用** | 概ね完了 | 実運用 | NixOS module (`programs.nexus`)・flake app/package・自動再起動・CLI。残: DRM lease、`wp-security-context` | display-manager から起動可 |
-| **6. 自動テスト/リリース** | 一部 (winit e2e 205件、flake app/package あり) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
+| **6. 自動テスト/リリース** | 一部 (winit e2e 206件、flake app/package あり) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
 
 > 現況 (2026-10-31): Phase 1・2 完了。Phase 3 は DPMS・部分再描画・
 > HWカーソル・linux-dmabuf v4 feedback を実機 (i915) 確認済み。Phase 4 は

@@ -538,6 +538,17 @@ impl UiEngine for BlitzEngine {
         Some((x as f32, y as f32, w, h))
     }
 
+    fn surrounding_text(&self) -> Option<(String, usize, usize)> {
+        let doc = self.doc.as_ref()?;
+        let id = doc.get_focussed_node_id()?;
+        let node = doc.get_node(id)?;
+        let data = node.element_data()?.text_input_data()?;
+        // バイト位置で返す (text-input-v3 の set_surrounding_text 仕様)。
+        let text = data.editor.raw_text().to_string();
+        let range = data.editor.raw_selection().text_range();
+        Some((text, range.end, range.start))
+    }
+
     fn handle_ime(&mut self, event: UiImeEvent) {
         let Some(doc) = self.doc.as_mut() else {
             return;
@@ -794,6 +805,31 @@ mod tests {
             .and_then(|el| el.text_input_data())
             .map(|td| td.editor.raw_text().to_string())
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn surrounding_text_reflects_input() {
+        use crate::ui::UiEngine as _;
+        let mut eng = BlitzEngine::new();
+        let html = r#"<input id="i" data-nexus="f">"#;
+        eng.render_html(html, 200, 32, 1.0).expect("base");
+        assert!(
+            eng.surrounding_text().is_none(),
+            "no surrounding before focus"
+        );
+        eng.focus_at(8.0, 8.0);
+        for _ in 0..2 {
+            eng.handle_key(&UiKey {
+                text: Some("a".to_string()),
+                named: None,
+                mods: UiMods::default(),
+            });
+        }
+        eng.render_html(html, 200, 32, 1.0).expect("render");
+        let (text, cursor, anchor) = eng.surrounding_text().expect("surrounding");
+        assert_eq!(text, "aa");
+        assert_eq!(cursor, 2, "cursor in bytes");
+        assert_eq!(anchor, 2, "anchor in bytes");
     }
 
     #[test]
