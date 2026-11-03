@@ -778,7 +778,7 @@ swapが暗黙同期を提供)。
 | 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。xwayland の潜在panicも修正済み |
 | セキュリティ | ○− | ブリッジは unix socket＋トークン+Origin検査で堅牢。`/api/eval` は既定無効 (`NEXUS_ALLOW_EVAL=1`)、CWD設定読込は `NEXUS_TRUST_CWD=1` 限定、screencopy保留は64件上限。残: `spawn`・data-control述語・session-lock既定 |
 | テスト | ○ | 単体110 (golden/Blitz描画含む)/DRM119＋e2e (206項目)＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
-| 構造 | △ | `main.rs` 3.9k行モノリス＋約55フィールドの god state。共通コアループ (`backend::run_loop`)・描画要素 (`render`)・CLI (`cli`) は抽出済み。ハンドラ群/ポインタ/state本体は未分割 |
+| 構造 | △ | `main.rs` 3.6k行モノリス＋約55フィールドの god state。共通コアループ (`backend::run_loop`)・描画要素 (`render`)・CLI (`cli`)・ポインタ/ヒットテスト (`pointer`) は抽出済み。ハンドラ群/state本体は未分割 |
 
 詳細な課題・セキュリティ所見・改善計画は「[総合レビューと改善計画](#総合レビューと改善計画-2026-10)」を参照。
 Atlas固有の評価は [Atlas README](templates/atlas/README.md#評価-2026-10) を参照。
@@ -875,7 +875,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 |---|---|---|---|
 | 1 | explicit-sync | 高 | 未着手 (linux-dmabuf v4 feedback は完了) |
 | 2 | マルチ出力 / DRMバックエンド実機 | 高 | 一部 (`--features drm` でマルチ出力＋udevイベント/2秒ポーリングの挿抜追従、HWカーソル。残: wlr-output-management-v1、出力別overlay、direct scanout、2画面の実機検証) |
-| 3 | `main.rs` 分割 / `NexusState` サブステート化 | 高 | 一部 (stats/windows/caches/protocols/render要素/cli 等を抽出。ハンドラ群/ポインタ/state本体は未分割) |
+| 3 | `main.rs` 分割 / `NexusState` サブステート化 | 高 | 一部 (stats/windows/caches/protocols/render要素/cli/pointer 等を抽出。ハンドラ群/state本体は未分割) |
 | 4 | touch / pointer-gestures | 中 | 一部 (winit touch転送＋疑似ジェスチャAPI。実ジェスチャはDRM後) |
 | 5 | 入力バインド拡張 (任意JSアクション / 条件 / ジェスチャ) | 中 | 一部 (`when` 条件＋疑似ジェスチャAPI。実ジェスチャはDRM後) |
 | 6 | 出力ごとの状態へ分割 (マルチ出力/DRMの前提) | 高 | 一部 (フォーカス出力・出力別グリッド。DRM実機はブロック) |
