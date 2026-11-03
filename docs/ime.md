@@ -12,8 +12,8 @@
 |---|---|---|
 | 内容 | Latin文字と編集キー (矢印/Backspace/Home/End/Tab/Enter 等) | fcitx5/ibus による日本語等の変換入力 |
 | 対象文字 | ASCII/ラテン | 任意 (IME依存) |
-| 状態 | **実装済み** | **コア実装済み** (候補位置/実機検証は残) |
-| 依存 | なし | `wayland-client` (in-process text-input client) |
+| 状態 | **実装済み** | **実装済み・実機検証済み** (fcitx5 + mozc) |
+| 依存 | なし | `wayland-client` (in-process text-input client) + `zwp_virtual_keyboard_manager_v1` |
 
 理由: Tier 1 は Blitz が持つ編集モデル (`TextInputData`) へキーを渡すだけで完結し、
 自己完結・テスト可能。Tier 2 は smithay のプロトコル配線の制約により、
@@ -98,6 +98,22 @@ text-input-v3 プロトコルリソースへ直接転送** する:
 - Blitz 側の受け口 (`UiEngine::handle_ime` → `BlitzImeEvent` → `UiEvent::Ime`) は
   Tier 1 実装時に用意済み。
 
+### fcitx5 / 実IME の初期化 (`zwp_virtual_keyboard_manager_v1`)
+
+fcitx5 は `zwp_input_method_manager_v2` だけでは input method を生成せず、
+`zwp_virtual_keyboard_manager_v1` も広告されていないと初期化を中止する
+(fcitx5 issue #260)。そのため `NexusState::new` で
+`VirtualKeyboardManagerState::new::<Self, _>(&display_handle, |_| true)` を
+常に広告する (`delegate_virtual_keyboard_manager!` も必要)。
+
+これで fcitx5 が `get_input_method` を呼び、フォーカス時に `activate` →
+キーボード grab → 変換結果が `commit_string`/`preedit_string` で届く。
+実機 (fcitx5 5.1.23 + mozc) で「にほんご」→ 変換 → `Commit("日本語")` を確認済み。
+
+注意: このグローバルは任意クライアントにキー注入を許す。個人用途のため
+全クライアントに許可している (`|_| true`)。必要なら input-method を
+bind したクライアントだけに制限する。
+
 ### カーソル位置と候補ウィンドウ
 
 - `UiEngine::caret_rect()` (Blitz実装) が、フォーカス中の入力欄の
@@ -106,6 +122,9 @@ text-input-v3 プロトコルリソースへ直接転送** する:
 - `ImeOverlay` が `set_cursor_rectangle` として送信し、`refresh_overlay_ime_cursor`
   が入力・変換のたびに再送する。候補はダミー surface を原点 (0,0) とみなして
   カーソル位置に追従する。
+- 同じ矩形の再送は抑止する (`last_cursor`)。fcitx5 は `set_cursor_rectangle` を
+  受けると preedit を再送出するため、無条件に再送すると 30ms 周期の
+  preedit↔cursor ループになる。
 
 ### 複雑スクリプト (CJK) の分節
 
@@ -122,8 +141,19 @@ ICU4X の同梱辞書 (`compiled_data`) で日本語・中国語の単語分割/
 - `tests/e2e.sh` の "overlay IME" セクションが、オーバーレイの `<input>` を
   クリック → `fake-ime` が commit → compositor ログに
   `overlay IME apply: Commit(...)` が出ることを検証する (実IMEデーモン不要)。
+- `/api/input` の合成キーに `"forward": true` を付けると、実キーボードと
+  同じ `KeyboardHandle::input` 経路へ流れる (`src/input.rs::synthetic_key`)。
+  `"code"` は xkb/X keycode (evdev + 8)。これで fcitx5 を実キー無しで駆動できる。
+  例: `{"type":"key","code":57,"pressed":true,"forward":true}` (n)。
+  実fcitx5検証手順: 入力欄をクリック → (必要なら Ctrl+Space で mozc へ切替) →
+  ローマ字を送る → space で変換 → enter で確定。ログの
+  `overlay IME apply: Preedit/Commit` で確認する。
 
-### 残作業
+### 既知の制限
 
-- fcitx5 等の実IMEでの変換入力は手動確認 (実機で `fcitx5` を
-  コンポジタの socket に接続し、入力欄をクリックして変換)。
+- IME が grab 中に fcitx5 が未処理キーを `zwp_virtual_keyboard_v1` で返すが、
+  オーバーレイは Wayland クライアントではないためそのキーはオーバーレイへ
+  届かない (直接入力モードの ASCII が落ちる)。変換確定は
+  `commit_string` 経路なので影響しない。必要なら virtual keyboard の
+  キーを in-process クライアントの `wl_keyboard` で受けて UI へ流す。
+- `zwp_virtual_keyboard_manager_v1` は全クライアントに開放している (上記注意)。

@@ -1173,7 +1173,50 @@ pub(crate) fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJ
             let dy = ev["dy"].as_f64().unwrap_or(0.0);
             overlay_scroll(state, pos, scale, -dx, -dy);
         }
+        // `forward: true` の合成キーは実キーボードと同じ経路へ流す。
+        // 外部IME (fcitx5) やオーバーレイ入力の自動検証用。
+        "key" if ev["forward"].as_bool().unwrap_or(false) => synthetic_key(state, &ev),
         _ => {}
+    }
+}
+
+/// 合成キーを実キーボードと同じ [`smithay::input::keyboard::KeyboardHandle::input`]
+/// 経路へ流す。IMEがキーボードをgrab中ならIMEへ、そうでなければ
+/// オーバーレイのテキスト入力へ配送する。
+fn synthetic_key(state: &mut NexusState, ev: &serde_json::Value) {
+    use smithay::backend::input::{KeyState, Keycode};
+    let code = ev["code"].as_u64().unwrap_or(0) as u32;
+    let pressed = ev["pressed"].as_bool().unwrap_or(true);
+    let key_state = if pressed {
+        KeyState::Pressed
+    } else {
+        KeyState::Released
+    };
+    let serial = SERIAL_COUNTER.next_serial();
+    let time = state.clock.now().as_millis();
+    if let Some(keyboard) = state.seat.get_keyboard() {
+        let _ = keyboard.input::<(), _>(
+            state,
+            Keycode::new(code),
+            key_state,
+            serial,
+            time,
+            |state, mods, keysym| {
+                if !overlay_active(state) || !state.ui_engine.wants_keyboard() {
+                    return FilterResult::Forward;
+                }
+                if state.seat.input_method().keyboard_grabbed() {
+                    return FilterResult::Forward;
+                }
+                if pressed {
+                    let key = ui_key_from_keysym(&keysym, mods);
+                    state.ui_engine.handle_key(&key);
+                    state.refresh_overlay_ime_cursor();
+                }
+                state.redraw_dirty = true;
+                FilterResult::Intercept(())
+            },
+        );
     }
 }
 

@@ -242,8 +242,8 @@ Nexus.tween(0, 1, 300, { easing: "cubicOut", onUpdate: v => Nexus.setOverlay(car
 - 資産は `/ui/` とテンプレートの `ui/` 配下のみ (`<img>`/`<link>`。外部URLは拒否)。
 - `<script>` は実行しない。挙動は `config.js` (deno) の `Nexus.*` で。
   DOM操作は `Nexus.dom.setStyle/setText/setHtml`、要素クリックは
-  `data-nexus` + `__nexus_on_element`。ホバー/フォーカス/IME は未対応、
-  動画/WebGL は外部ブラウザ or 将来のWPE。
+  `data-nexus` + `__nexus_on_element`。ホバー/フォーカス/スクロール/テキスト入力
+  (Tier 1) と外部IME (Tier 2) に対応。動画/WebGL は外部ブラウザ or 将来のWPE。
 - 旧 `src/webui.rs` (独自サブセット) は削除。失敗時はオーバーレイをスキップし
   Compositorは継続 (Blitzはbetaのためpanic隔離あり)。
 
@@ -308,7 +308,7 @@ nexus-compositor --new-template my-theme   # templates/my-theme/ を生成
 | 動画 | 無し (外部ブラウザ or 将来のWPE) |
 | opacity/border/transform | 対応 |
 | アニメーション | CSS `animation`/`transition`/`@keyframes` を自動で連続描画 |
-| 入力 | `data-nexus` 要素のクリックを `__nexus_on_element` へ (`{handled:true}` で消費)。ホバー/フォーカス/IMEは未 |
+| 入力 | `data-nexus` 要素のクリック/ホバー/フォーカス/スクロールを `__nexus_on_element` へ。`<input data-nexus>` は直接入力 (Tier 1) と外部IME (Tier 2) に対応 |
 | 配置 | 全画面overlayのみ (出力別layer/窓別tileは未) |
 | プログラムからのDOM操作 | `Nexus.dom.setStyle/setText/setHtml` |
 
@@ -482,8 +482,8 @@ Nexus.on("frame", (e) => {           // {t, dt, output}
   オーバーレイ `<input>` へのキーボード入力 (Tier 1、ラテン文字+編集キー)。
   部分再描画の設計調査は [`docs/partial-redraw.md`](docs/partial-redraw.md)、
   IME統合のスコープ判断と実装は [`docs/ime.md`](docs/ime.md)
-  (Tier 2 = プロセス内 text-input-v3 クライアントで外部IME連携までコア実装、
-  候補位置と実機検証は残)。
+  (Tier 2 = プロセス内 text-input-v3 クライアントで外部IME連携。
+  候補位置追従まで実装し、実機 fcitx5 + mozc で変換・確定を検証済み)。
 - **M4 完了**: `templates/<name>/ui/index.html` をUIとして読み込み。
 - **M5 一部完了 (描画性能)**: Blitz のラスタライズを
   `anyrender_vello_cpu/multithreading` で並列化し、描画先(`VelloCpuImageRenderer`)を

@@ -201,6 +201,7 @@ use smithay::{
         socket::ListeningSocketSource,
         text_input::TextInputManagerState,
         viewporter::ViewporterState,
+        virtual_keyboard::VirtualKeyboardManagerState,
         xdg_activation::{
             XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
         },
@@ -214,7 +215,7 @@ use smithay::{
     delegate_data_control, delegate_ext_data_control, delegate_input_method_manager,
     delegate_keyboard_shortcuts_inhibit, delegate_pointer_constraints, delegate_pointer_gestures,
     delegate_security_context, delegate_session_lock, delegate_text_input_manager,
-    delegate_xwayland_shell,
+    delegate_virtual_keyboard_manager, delegate_xwayland_shell,
 };
 
 /// 描画要素のまとめ。ウィンドウ/カーソルの異種 texture を同一配列で扱う。
@@ -1518,6 +1519,10 @@ impl NexusState {
             popups: PopupManager::default(),
             text_input_state: TextInputManagerState::new::<Self>(&display_handle),
             input_method_state: InputMethodManagerState::new::<Self, _>(&display_handle, |_| true),
+            virtual_keyboard_state: VirtualKeyboardManagerState::new::<Self, _>(
+                &display_handle,
+                |_| true,
+            ),
             input_popups: HashMap::new(),
             ime_client_id,
             ime_surface: None,
@@ -2392,6 +2397,7 @@ delegate_dmabuf!(NexusState);
 delegate_xdg_shell!(NexusState);
 delegate_layer_shell!(NexusState);
 delegate_seat!(NexusState);
+delegate_virtual_keyboard_manager!(NexusState);
 delegate_data_device!(NexusState);
 delegate_output!(NexusState);
 delegate_fractional_scale!(NexusState);

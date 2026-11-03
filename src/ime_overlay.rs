@@ -52,6 +52,9 @@ struct ImeState {
     enabled: bool,
     /// 直近のカーソル矩形 (logical px)。
     cursor_rect: Option<(i32, i32, i32, i32)>,
+    /// 最後に IME へ送ったカーソル矩形。同じ矩形の再送は IME が
+    /// preedit を再送出してループするため抑止する。
+    last_cursor: Option<(i32, i32, i32, i32)>,
     /// 直近の入力欄の内容 (surrounding text 用)。
     surrounding: Option<String>,
     /// 適用待ちの IME イベント。
@@ -204,12 +207,18 @@ impl ImeOverlay {
         if !self.state.enabled {
             return;
         }
+        // 同じ矩形を再送すると fcitx が preedit を再送出して
+        // ループするため、変化したときだけ送る。
+        if self.state.last_cursor == self.state.cursor_rect {
+            return;
+        }
         let Some(ti) = self.state.text_input.clone() else {
             return;
         };
         if let Some((x, y, w, h)) = self.state.cursor_rect {
             ti.set_cursor_rectangle(x, y, w, h);
         }
+        self.state.last_cursor = self.state.cursor_rect;
         ti.commit();
         let _ = self.conn.flush();
     }
@@ -228,6 +237,7 @@ impl ImeOverlay {
         }
         ti.commit();
         self.state.enabled = true;
+        self.state.last_cursor = self.state.cursor_rect;
         self.state.events.push(UiImeEvent::Enabled);
         let _ = self.conn.flush();
     }
@@ -239,6 +249,8 @@ impl ImeOverlay {
         ti.disable();
         ti.commit();
         self.state.enabled = false;
+        // 次回の enable で同じ矩形を送り直せるようにする。
+        self.state.last_cursor = None;
         self.state.events.push(UiImeEvent::Disabled);
         let _ = self.conn.flush();
     }
