@@ -357,3 +357,64 @@ mod tests {
         assert!(v[0].when.is_none());
     }
 }
+
+/// JS宣言的キーバインド (Nexus.setKeybinds) の1件。
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct KeyMods {
+    pub(crate) logo: bool,
+    pub(crate) ctrl: bool,
+    pub(crate) alt: bool,
+    pub(crate) shift: bool,
+    /// CapsLock (トグル)
+    pub(crate) caps: bool,
+    /// NumLock (トグル)
+    pub(crate) num: bool,
+    /// ISO level3 shift (AltGr)
+    pub(crate) altgr: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum KeyAction {
+    Spawn(String),
+    Close,
+    FocusNext,
+    FocusPrev,
+    Reload,
+    Quit,
+    /// JSへ `key` イベント配送 (`Nexus.on("key", ...)` で受けるAtlas用)
+    Emit(String),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Keybind {
+    pub(crate) mods: KeyMods,
+    pub(crate) code: u32,
+    pub(crate) action: KeyAction,
+    /// 長押しで連続実行するか (既定true。Enter/分割等はfalse推奨)
+    pub(crate) repeat: bool,
+    /// 発火条件 (アクティブ窓の appId/title等)。None なら無条件。
+    pub(crate) when: Option<KeybindWhen>,
+}
+
+impl KeyAction {
+    /// 長押しで連続実行する動作のみ繰り返す (起動/終了/リロード等は1回だけ)。
+    pub(crate) fn is_repeatable(&self) -> bool {
+        matches!(
+            self,
+            KeyAction::FocusNext | KeyAction::FocusPrev | KeyAction::Emit(_)
+        )
+    }
+}
+
+/// 押しっぱなしのホットキー。repeatを自前合成する (P0-4)。
+pub(crate) struct HeldHotkey {
+    pub(crate) code: u32,
+    pub(crate) action: KeyAction,
+    /// このキーを長押しで連続実行するか (JSのkeybind `repeat` 指定)
+    pub(crate) repeat: bool,
+    pub(crate) next: std::time::Instant,
+}
+
+/// 長押し検出までの待ち時間と、以降の繰り返し間隔。
+pub(crate) const HOTKEY_REPEAT_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
+pub(crate) const HOTKEY_REPEAT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(45);

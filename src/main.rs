@@ -80,7 +80,7 @@ use config::{apply_input_capture, apply_input_policy, apply_render_config};
 use input::process_winit_event;
 use keybinds::{
     parse_keybinds, publish_keyboard_state, reset_applied_state, resolve_hotkey, run_key_action,
-    shortcuts_inhibited,
+    shortcuts_inhibited, HeldHotkey, KeyMods, Keybind, HOTKEY_REPEAT_DELAY, HOTKEY_REPEAT_INTERVAL,
 };
 use layout::{
     activate_window, active_output, deactivate_all, layout_step, raise_always_on_top,
@@ -2545,67 +2545,6 @@ fn set_keyboard_focus(state: &mut NexusState, focus: Option<WlSurface>) {
 
 /// ポインタ押下時のフォーカス処理。通常窓は入力ポリシーに従い、
 /// レイヤー面 (バー等) はキーボード要求時のみフォーカスする。
-/// JS宣言的キーバインド (Nexus.setKeybinds) の1件。
-#[derive(Debug, Clone, Copy, Default)]
-struct KeyMods {
-    logo: bool,
-    ctrl: bool,
-    alt: bool,
-    shift: bool,
-    /// CapsLock (トグル)
-    caps: bool,
-    /// NumLock (トグル)
-    num: bool,
-    /// ISO level3 shift (AltGr)
-    altgr: bool,
-}
-
-#[derive(Debug, Clone)]
-enum KeyAction {
-    Spawn(String),
-    Close,
-    FocusNext,
-    FocusPrev,
-    Reload,
-    Quit,
-    /// JSへ `key` イベント配送 (`Nexus.on("key", ...)` で受けるAtlas用)
-    Emit(String),
-}
-
-#[derive(Debug, Clone)]
-struct Keybind {
-    mods: KeyMods,
-    code: u32,
-    action: KeyAction,
-    /// 長押しで連続実行するか (既定true。Enter/分割等はfalse推奨)
-    repeat: bool,
-    /// 発火条件 (アクティブ窓の appId/title等)。None なら無条件。
-    when: Option<crate::keybinds::KeybindWhen>,
-}
-
-impl KeyAction {
-    /// 長押しで連続実行する動作のみ繰り返す (起動/終了/リロード等は1回だけ)。
-    fn is_repeatable(&self) -> bool {
-        matches!(
-            self,
-            KeyAction::FocusNext | KeyAction::FocusPrev | KeyAction::Emit(_)
-        )
-    }
-}
-
-/// 押しっぱなしのホットキー。repeatを自前合成する (P0-4)。
-struct HeldHotkey {
-    code: u32,
-    action: KeyAction,
-    /// このキーを長押しで連続実行するか (JSのkeybind `repeat` 指定)
-    repeat: bool,
-    next: std::time::Instant,
-}
-
-/// 長押し検出までの待ち時間と、以降の繰り返し間隔。
-const HOTKEY_REPEAT_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
-const HOTKEY_REPEAT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(45);
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum BackendKind {
     Winit,
@@ -3297,8 +3236,8 @@ fn pump_js(state: &mut NexusState, js: &mut js::NexusJs) -> bool {
 
 #[cfg(test)]
 mod keybind_tests {
-    use super::keybinds::mods_match;
-    use super::{parse_keybinds, KeyAction, KeyMods};
+    use super::{parse_keybinds, KeyMods};
+    use crate::keybinds::{mods_match, KeyAction};
 
     fn held(logo: bool, ctrl: bool, alt: bool, shift: bool) -> KeyMods {
         KeyMods {

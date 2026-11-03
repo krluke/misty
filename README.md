@@ -778,7 +778,7 @@ swapが暗黙同期を提供)。
 | 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。xwayland の潜在panicも修正済み |
 | セキュリティ | ○− | ブリッジは unix socket＋トークン+Origin検査で堅牢。`/api/eval` は既定無効 (`NEXUS_ALLOW_EVAL=1`)、CWD設定読込は `NEXUS_TRUST_CWD=1` 限定、screencopy保留は64件上限。残: `spawn`・data-control述語・session-lock既定 |
 | テスト | ○ | 単体110 (golden/Blitz描画含む)/DRM119＋e2e (206項目)＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
-| 構造 | △ | `main.rs` 3.6k行モノリス＋約55フィールドの god state。共通コアループ (`backend::run_loop`)・描画要素 (`render`)・CLI (`cli`)・ポインタ/ヒットテスト (`pointer`) は抽出済み。ハンドラ群/state本体は未分割 |
+| 構造 | △ | `main.rs` 3.4k行モノリス＋約55フィールドの god state。共通コアループ (`backend::run_loop`)・描画要素 (`render`)・CLI (`cli`)・ポインタ/ヒットテスト (`pointer`)・キーバインド型 (`keybinds`) は抽出済み。ハンドラ群/state本体は未分割 |
 
 詳細な課題・セキュリティ所見・改善計画は「[総合レビューと改善計画](#総合レビューと改善計画-2026-10)」を参照。
 Atlas固有の評価は [Atlas README](templates/atlas/README.md#評価-2026-10) を参照。
