@@ -7,8 +7,20 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      # CIランナーはディスクが少ない。incrementalとdebuginfoを切って
+      # target/ の肥大化 (e2eビルドでの "No space left on device") を防ぐ。
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
+      - name: free disk space
+        # 事前にランナーの不要な大物を消して空きを作る。
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            "${AGENT_TOOLSDIRECTORY:-/opt/hostedtoolcache}" || true
+          df -h /
       - uses: DeterminateSystems/nix-installer-action@main
       - uses: DeterminateSystems/magic-nix-cache-action@main
 
@@ -43,6 +55,8 @@ jobs:
         run: |
           nix develop --command bash -euo pipefail -c '
             export LIBGL_ALWAYS_SOFTWARE=1
+            # 念のため incremental キャッシュを捨てて空きを作る。
+            rm -rf target/debug/incremental
             weston --backend=headless-backend.so --socket=wayland-1 --width=1920 --height=1080 &
             WESTON_PID=$!
             trap "kill $WESTON_PID 2>/dev/null || true" EXIT
