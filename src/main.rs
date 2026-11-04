@@ -215,6 +215,8 @@ use smithay::{
         xdg_foreign::{XdgForeignHandler, XdgForeignState},
         xdg_system_bell::{XdgSystemBellHandler, XdgSystemBellState},
         xdg_toplevel_icon::{XdgToplevelIconHandler, XdgToplevelIconManager},
+        xdg_toplevel_tag::{XdgToplevelTagHandler, XdgToplevelTagManager},
+        xwayland_keyboard_grab::{XWaylandKeyboardGrabHandler, XWaylandKeyboardGrabState},
         xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
     },
 };
@@ -222,7 +224,8 @@ use smithay::{
     delegate_data_control, delegate_ext_data_control, delegate_input_method_manager,
     delegate_keyboard_shortcuts_inhibit, delegate_pointer_constraints, delegate_pointer_gestures,
     delegate_security_context, delegate_session_lock, delegate_text_input_manager,
-    delegate_virtual_keyboard_manager, delegate_xwayland_shell,
+    delegate_virtual_keyboard_manager, delegate_xdg_toplevel_tag, delegate_xwayland_keyboard_grab,
+    delegate_xwayland_shell,
 };
 
 /// フィールドはOptionにせず省略時は現状維持とする
@@ -1016,6 +1019,8 @@ delegate_xdg_activation!(NexusState);
 delegate_xdg_foreign!(NexusState);
 delegate_xdg_system_bell!(NexusState);
 delegate_xdg_toplevel_icon!(NexusState);
+delegate_xdg_toplevel_tag!(NexusState);
+delegate_xwayland_keyboard_grab!(NexusState);
 delegate_xdg_decoration!(NexusState);
 delegate_xdg_dialog!(NexusState);
 delegate_presentation!(NexusState);

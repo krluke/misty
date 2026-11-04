@@ -263,6 +263,15 @@ else
     fail "api/ime available ($ime)"
 fi
 
+echo "== toplevel-tag global =="
+if command -v wayland-info >/dev/null 2>&1; then
+    if WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null | grep -q 'xdg_toplevel_tag_manager_v1'; then
+        pass "xdg_toplevel_tag_manager_v1 advertised"
+    else
+        fail "xdg_toplevel_tag_manager_v1 advertised"
+    fi
+fi
+
 echo "== layer-shell global =="
 if command -v wayland-info >/dev/null 2>&1; then
     if WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null | grep -q 'zwlr_layer_shell_v1'; then

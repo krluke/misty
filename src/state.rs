@@ -450,6 +450,7 @@ impl NexusState {
             ),
             single_pixel_state: SinglePixelBufferState::new::<Self>(&display_handle),
             toplevel_icon_manager: XdgToplevelIconManager::new::<Self>(&display_handle),
+            xdg_toplevel_tag_manager: XdgToplevelTagManager::new::<Self>(&display_handle),
             system_bell_state: XdgSystemBellState::new::<Self>(&display_handle),
             presentation_state: PresentationState::new::<Self>(
                 &display_handle,
@@ -475,6 +476,7 @@ impl NexusState {
             seat_state,
             data_device_state: DataDeviceState::new::<Self>(&display_handle),
             xwayland_shell_state: XWaylandShellState::new::<Self>(&display_handle),
+            xwayland_keyboard_grab_state: XWaylandKeyboardGrabState::new::<Self>(&display_handle),
             xwm: None,
         };
         let windows = WindowRegistry {

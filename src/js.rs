@@ -1231,6 +1231,16 @@ pub fn emit_window_updated(id: u32, title: &str, app_id: &str, maximized: bool, 
     );
 }
 
+/// xdg-toplevel-tag のタグ設定を配送 (`Nexus.on("window-tagged", e => ...)`)。
+pub fn emit_window_tagged(id: u32, tag: &str) {
+    emit(json!({ "type": "window-tagged", "id": id, "tag": tag }));
+}
+
+/// xdg-toplevel-tag の説明設定を配送 (`Nexus.on("window-described", e => ...)`)。
+pub fn emit_window_described(id: u32, description: &str) {
+    emit(json!({ "type": "window-described", "id": id, "description": description }));
+}
+
 /// Ctrl+Alt+左ドラッグの終了位置を配送 (`Nexus.on("window-drag-drop", e => ...)`)。
 /// グローバル論理座標。JS側で最寄りセル/タイルへスナップする。
 pub fn emit_window_drag_drop(id: u32, x: f64, y: f64) {

@@ -32,6 +32,7 @@ pub(crate) struct Protocols {
     pub(crate) primary_selection_state: PrimarySelectionState,
     pub(crate) single_pixel_state: SinglePixelBufferState,
     pub(crate) toplevel_icon_manager: XdgToplevelIconManager,
+    pub(crate) xdg_toplevel_tag_manager: XdgToplevelTagManager,
     pub(crate) system_bell_state: XdgSystemBellState,
     pub(crate) presentation_state: PresentationState,
     pub(crate) relative_pointer_state: RelativePointerManagerState,
@@ -59,6 +60,8 @@ pub(crate) struct Protocols {
     pub(crate) data_device_state: DataDeviceState,
     /// XWayland shell protocol global (X11 surface と wl_surface の関連付け)。
     pub(crate) xwayland_shell_state: XWaylandShellState,
+    /// XWaylandクライアントのキーボードグラブ (wp? X11ゲーム等)。
+    pub(crate) xwayland_keyboard_grab_state: XWaylandKeyboardGrabState,
     /// 実行中XWaylandのX11ウィンドウマネージャ (未起動時None)。
     pub(crate) xwm: Option<X11Wm>,
 }

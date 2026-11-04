@@ -592,3 +592,35 @@ impl XdgDecorationHandler for NexusState {
 }
 
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
+
+/// xdg-toplevel-tag の `XdgToplevel` に対応する窓IDを返す。
+fn window_id_for_toplevel(state: &NexusState, toplevel: &xdg_toplevel::XdgToplevel) -> Option<u32> {
+    state.space.elements().find_map(|w| {
+        let t = w.toplevel()?;
+        (t.xdg_toplevel().id() == toplevel.id())
+            .then(|| state.windows.window_ids.get(t.wl_surface()).copied())?
+    })
+}
+
+impl XdgToplevelTagHandler for NexusState {
+    fn set_tag(&mut self, toplevel: xdg_toplevel::XdgToplevel, tag: String) {
+        tracing::debug!("toplevel tag set: {tag}");
+        if let Some(id) = window_id_for_toplevel(self, &toplevel) {
+            js::emit_window_tagged(id, &tag);
+        }
+    }
+
+    fn set_description(&mut self, toplevel: xdg_toplevel::XdgToplevel, description: String) {
+        tracing::debug!("toplevel description set");
+        if let Some(id) = window_id_for_toplevel(self, &toplevel) {
+            js::emit_window_described(id, &description);
+        }
+    }
+}
+
+impl XWaylandKeyboardGrabHandler for NexusState {
+    fn keyboard_focus_for_xsurface(&self, surface: &WlSurface) -> Option<WlSurface> {
+        // X11ウィンドウ面をそのままキーボードフォーカスに使う。
+        Some(surface.clone())
+    }
+}
