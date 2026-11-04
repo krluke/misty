@@ -29,6 +29,15 @@ curl() { command curl -H "X-Nexus-Token: $TOKEN" "$@"; }
 
 pass() { PASS=$((PASS + 1)); echo "PASS: $1"; }
 fail() { FAIL=$((FAIL + 1)); echo "FAIL: $1"; }
+# $LOG にパターンが現れるまで最大 ~3 秒待つ (CI のタイミング揺れ対策)。
+# 引数: grep -E パターン。
+wait_log() {
+    for _ in $(seq 1 30); do
+        grep -aqE "$1" "$LOG" && return 0
+        sleep 0.1
+    done
+    return 1
+}
 # 認証付きPOST (状態変更系)
 post() { curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
     -H "X-Nexus-Token: $TOKEN" "$@"; }
@@ -378,7 +387,7 @@ if command -v wayland-info >/dev/null 2>&1; then
 else
     echo "SKIP: wayland-info not installed"
 fi
-if grep -a 'decoration: server-side advertised' "$LOG" >/dev/null 2>&1; then
+if wait_log 'decoration: server-side advertised'; then
     pass "server-side decoration negotiated"
 else
     fail "server-side decoration negotiated"
@@ -515,7 +524,7 @@ if [ "$style_ready" = 1 ]; then
 else
     fail "style config (no ready log)"
 fi
-if grep -a 'input policy applied: clickToFocus=false .*focusNew=false .*dragButton=0x111' "$LOG" >/dev/null 2>&1; then
+if wait_log 'input policy applied: clickToFocus=false .*focusNew=false .*dragButton=0x111'; then
     pass "input policy applied (clickToFocus=false, right-drag+logo)"
 else
     fail "input policy applied"
@@ -557,7 +566,7 @@ for _ in $(seq 1 50); do
     sleep 0.2
 done
 if [ "$booted" -eq 1 ]; then pass "input boot (bridge up)"; else fail "input boot (bridge up)"; fi
-if grep -a '\[input-example\] ready' "$LOG" >/dev/null 2>&1; then
+if wait_log '\[input-example\] ready'; then
     pass "input config (ready log)"
 else
     fail "input config (no ready log)"
@@ -600,22 +609,19 @@ else
     fail "raw pointer-motion (with hit)"
 fi
 post -d "{\"type\":\"pointer-button\",\"button\":272,\"pressed\":true,\"x\":$cx,\"y\":$cy}" "$BASE/api/input" >/dev/null 2>&1
-sleep 0.3
-if grep -a "\[input-example\] pointer-button b=272 pressed=true window=$wid" "$LOG" >/dev/null 2>&1; then
+if wait_log "\[input-example\] pointer-button b=272 pressed=true window=$wid"; then
     pass "raw pointer-button (with hit)"
 else
     fail "raw pointer-button (with hit)"
 fi
 post -d "{\"type\":\"pointer-axis\",\"dx\":0,\"dy\":-15,\"x\":$cx,\"y\":$cy}" "$BASE/api/input" >/dev/null 2>&1
-sleep 0.3
-if grep -a '\[input-example\] pointer-axis dx=0 dy=-15' "$LOG" >/dev/null 2>&1; then
+if wait_log '\[input-example\] pointer-axis dx=0 dy=-15'; then
     pass "raw pointer-axis"
 else
     fail "raw pointer-axis"
 fi
 post -d '{"type":"key","code":38,"pressed":true}' "$BASE/api/input" >/dev/null 2>&1
-sleep 0.3
-if grep -a '\[input-example\] key code=38 pressed=true' "$LOG" >/dev/null 2>&1; then
+if wait_log '\[input-example\] key code=38 pressed=true'; then
     pass "raw key event"
 else
     fail "raw key event"
@@ -626,10 +632,12 @@ post -d '{"type":"gesture-swipe-end","cancelled":false}' "$BASE/api/input" >/dev
 post -d '{"type":"gesture-pinch-begin","fingers":2}' "$BASE/api/input" >/dev/null 2>&1
 post -d '{"type":"gesture-pinch-update","scale":1.05,"rotation":0}' "$BASE/api/input" >/dev/null 2>&1
 post -d '{"type":"gesture-pinch-end","cancelled":false}' "$BASE/api/input" >/dev/null 2>&1
-sleep 0.4
-if grep -a '\[input-example\] gesture-swipe-begin fingers=3' "$LOG" >/dev/null 2>&1 \
-    && grep -a '\[input-example\] gesture-pinch-update .*scale=1.05' "$LOG" >/dev/null 2>&1; then
-    pass "synthetic gestures (swipe/pinch)"
+if wait_log '\[input-example\] gesture-swipe-begin fingers=3'; then
+    if wait_log '\[input-example\] gesture-pinch-update .*scale=1.05'; then
+        pass "synthetic gestures (swipe/pinch)"
+    else
+        fail "synthetic gestures (swipe/pinch)"
+    fi
 else
     fail "synthetic gestures (swipe/pinch)"
 fi
@@ -653,7 +661,7 @@ done
 if [ "$booted" -eq 1 ]; then pass "atlas boot (bridge up)"; else fail "atlas boot (bridge up)"; fi
 sleep 1
 if grep -a 'JS config failed' "$LOG" >/dev/null 2>&1; then fail "atlas config (load error)"; else pass "atlas config (loaded)"; fi
-if grep -a '\[atlas\] ready' "$LOG" >/dev/null 2>&1; then pass "atlas config (ready log)"; else fail "atlas config (no ready log)"; fi
+if wait_log '\[atlas\] ready'; then pass "atlas config (ready log)"; else fail "atlas config (no ready log)"; fi
 # メニュー表示中はmarksに作成行がある
 nmarks=$(curl -sf --max-time 5 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
 hasnew=$(curl -sf --max-time 5 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(any(m.get("name")=="menu:new" for m in json.load(sys.stdin)))' 2>/dev/null)
@@ -663,7 +671,7 @@ if [ "$hasnew" = "True" ]; then pass "atlas menu (new row)"; else fail "atlas me
 post \
     -d '{"name":"ws-1"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 1
-if grep -a '\[atlas\] key=ws-1' "$LOG" >/dev/null 2>&1; then pass "atlas key event"; else fail "atlas key event (missing)"; fi
+if wait_log '\[atlas\] key=ws-1'; then pass "atlas key event"; else fail "atlas key event (missing)"; fi
 hasfill=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(any(m.get("fill") for m in json.load(sys.stdin)))' 2>/dev/null)
 if [ "$hasfill" = "False" ]; then pass "atlas no tiles at start"; else fail "atlas no tiles at start"; fi
 # Ctrl+Alt+Enter (tile-add) で空きタイル基盤が出る
@@ -703,7 +711,7 @@ ww=$(echo "$geom" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0].g
 ok=$(python3 -c "print(abs((${ww:-0}+16)*8-${ow:-0}) <= 24)" 2>/dev/null)
 if [ "$ok" = "True" ]; then pass "atlas overview (w=$ww/out=$ow)"; else fail "atlas overview (w=$ww/out=$ow)"; fi
 # 光学ズーム: canvas維持でGPUスケール (再configureなし)
-if grep -a 'layout: optical' "$LOG" >/dev/null 2>&1; then pass "atlas optical zoom"; else fail "atlas optical zoom (missing)"; fi
+if wait_log 'layout: optical'; then pass "atlas optical zoom"; else fail "atlas optical zoom (missing)"; fi
 # もう一度で単一セルに戻る (窓w=出力w)
 post \
     -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1
@@ -712,11 +720,11 @@ geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
 ww=$(echo "$geom" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0].get("w",0))' 2>/dev/null)
 want=$(python3 -c "print(${ow:-0}-16)" 2>/dev/null)
 if [ -n "$ww" ] && [ "$ww" = "$want" ] 2>/dev/null; then pass "atlas overview back (w=$ww)"; else fail "atlas overview back (w=$ww/out=$ow)"; fi
-if grep -a 'grid shown' "$LOG" >/dev/null 2>&1; then pass "atlas grid rendered"; else fail "atlas grid rendered (missing)"; fi
+if wait_log 'grid shown'; then pass "atlas grid rendered"; else fail "atlas grid rendered (missing)"; fi
 # 単一セル表示ではグリッド刻みが出力寸法と一致 (アスペクト維持)
 ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("w",0))' 2>/dev/null)
 oh=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("h",0))' 2>/dev/null)
-if grep -a "grid shown: ${ow}x${oh} step=${ow}x${oh}" "$LOG" >/dev/null 2>&1; then pass "atlas grid aspect ($ow/$oh)"; else fail "atlas grid aspect (want step=${ow}x${oh})"; fi
+if wait_log "grid shown: ${ow}x${oh} step=${ow}x${oh}"; then pass "atlas grid aspect ($ow/$oh)"; else fail "atlas grid aspect (want step=${ow}x${oh})"; fi
 # メニューへ戻る → 全窓除外
 post \
     -d '{"name":"menu"}' "$BASE/api/emit" >/dev/null 2>&1
@@ -821,7 +829,7 @@ if [ "$n" = "1" ]; then pass "tiles: merge-h makes 1"; else fail "tiles: merge-h
 post -d '{"name":"tile-left"}' "$BASE/api/emit" >/dev/null 2>&1
 post -d '{"name":"tile-right"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.4
-if grep -aq '\[atlas\] key=tile-left' "$LOG" && grep -aq '\[atlas\] key=tile-right' "$LOG"; then
+if wait_log '\[atlas\] key=tile-left' && wait_log '\[atlas\] key=tile-right'; then
     pass "tiles: arrow focus keys delivered"
 else
     fail "tiles: arrow focus keys delivered"
