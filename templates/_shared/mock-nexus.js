@@ -43,7 +43,7 @@
     capabilities: () =>
       Promise.resolve([
         "windows", "spawn", "layout", "overlay", "configure", "keybinds",
-        "sleep", "apps", "theme", "stats", "bridge", "animations", "effects",
+        "sleep", "apps", "theme", "stats", "battery", "network", "bridge", "animations", "effects",
       ]),
     ready: () => Promise.resolve(),
     log(msg) {
@@ -143,6 +143,17 @@
     stats: {
       cpu: () => Promise.resolve({ usage: 12.5, total: 1000, idle: 875 }),
       memory: () => Promise.resolve({ totalKb: 8000000, availKb: 4000000 }),
+      battery: () =>
+        Promise.resolve({ present: true, capacity: 72, status: "Discharging", ac: false }),
+      network: () =>
+        Promise.resolve({
+          wifi: true,
+          connected: true,
+          interface: "wlan0",
+          signal: 68,
+          wired: false,
+          online: true,
+        }),
     },
     on,
   };

@@ -10,7 +10,7 @@ JS単一言語で配置・アニメ・装飾・UIを即時リロードし、失�
 
 - [テンプレート](docs/templates.md) — 作品単位の作り方・選び方・探索順
 - [HTML/CSS の使い方](docs/html-css.md) — 内蔵(Blitz: 本物CSS) と 外部ブラウザ(フルHTML/CSS/JS)
-- [Atlas (既定テンプレート)](templates/atlas/README.md) — メニュー/ワークスペース/タイルの操作
+- [Atlas (既定テンプレート)](templates/atlas/README.md) — 白黒ダッシュボード/ワークスペース/タイルの操作
 - [Standard (最小テンプレート)](templates/standard/README.md)
 - [JS API リファレンス](docs/js-api.md)
 - [Atlas タイルウィンドウ設計](docs/atlas-tile-window.md)
@@ -514,7 +514,8 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
 ```
 
 - `GET`: `/api/windows /api/output /api/outputs /api/version /api/capabilities
-  /api/apps /api/theme /api/stats/cpu /api/stats/memory /api/stats/frame
+  /api/apps /api/theme /api/stats/cpu /api/stats/memory
+  /api/stats/battery /api/stats/network /api/stats/frame
   /api/state /api/config /api/errors /api/debug /api/ime /api/layers
   /api/marks /events(SSE) /ui/<path>`
 - `POST`: `/api/spawn /api/focus /api/close /api/relayout

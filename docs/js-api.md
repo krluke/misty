@@ -61,6 +61,9 @@ await Nexus.apps.launch("foot"); // true=受付 (起動成否はwindows購読で
 ```js
 await Nexus.stats.cpu();     // {usage, total, idle} (/proc/stat差分。初回は0)
 await Nexus.stats.memory();  // {totalKb, availKb}
+await Nexus.stats.battery(); // {present, capacity, status, ac} (/sys/class/power_supply)
+await Nexus.stats.network(); // {wifi, connected, interface, signal, wired, online}
+                             // Wi-Fiはインターフェース/接続/電波強度のみ (SSIDは取得しない)
 ```
 
 ## 17. テーマ
@@ -908,6 +911,8 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 | GET | `/api/theme` | `Nexus.theme.get()` と同内容 |
 | GET | `/api/stats/cpu` | `{usage,total,idle}` |
 | GET | `/api/stats/memory` | `{totalKb,availKb}` |
+| GET | `/api/stats/battery` | `{present,capacity,status,ac}` |
+| GET | `/api/stats/network` | `{wifi,connected,interface,signal,wired,online}` |
 | GET | `/api/stats/frame` | フレーム統計 `{frames_total,frames_skipped,last_frame_ms,fps,textures,windows,commits,session_locked,layer_surfaces,damage_full,damage_rects,damage_area,scene_cache_hits,scene_cache_misses}` |
 | GET | `/api/ime` | IME状態 `{available,protocols,keyboard_grabbed,popups,focused_window}` |
 | GET | `/api/layers` | layer-shell面 `[{namespace,layer,x,y,w,h,exclusive_zone,anchor,margin,keyboard}]` |

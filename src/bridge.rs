@@ -7,7 +7,7 @@
 //! - `GET /api/windows` → `[{id,x,y,w,h,active}]`
 //! - `GET /api/output` → `{w,h}`
 //! - `GET /api/version /api/capabilities /api/apps /api/theme`
-//! - `GET /api/stats/cpu /api/stats/memory`
+//! - `GET /api/stats/cpu /api/stats/memory /api/stats/battery /api/stats/network`
 //! - `POST /api/spawn` `{"cmd":"..."}` / `/api/focus` `{"id":n}`
 //! - `POST /api/close` `{}` / `/api/configure` `{...}`
 //! - `POST /api/launch` `{"id":"..."}` / `/api/keybinds` `[...]`
@@ -928,6 +928,8 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
         ("GET", "/api/theme") => respond_json(stream, cors, js::theme_json()),
         ("GET", "/api/stats/cpu") => respond_json(stream, cors, js::stats_cpu_json()),
         ("GET", "/api/stats/memory") => respond_json(stream, cors, js::stats_memory_json()),
+        ("GET", "/api/stats/battery") => respond_json(stream, cors, js::stats_battery_json()),
+        ("GET", "/api/stats/network") => respond_json(stream, cors, js::stats_network_json()),
         ("GET", "/api/stats/frame") => respond_json(stream, cors, js::frame_stats_json()),
         ("GET", "/events") => serve_sse(stream, cors),
         ("GET", path) if path.starts_with("/ui/") => serve_ui(stream, path),

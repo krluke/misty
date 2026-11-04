@@ -328,6 +328,12 @@
       memory() {
         return immediate(JSON.parse(ops.op_nexus_stats_memory()));
       },
+      battery() {
+        return immediate(JSON.parse(ops.op_nexus_stats_battery()));
+      },
+      network() {
+        return immediate(JSON.parse(ops.op_nexus_stats_network()));
+      },
     },
     on(type, cb) {
       if (typeof cb !== "function") throw new TypeError("callback must be a function");

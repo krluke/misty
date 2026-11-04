@@ -10,9 +10,11 @@ API（レイアウト委託・Marks・カメラ・HTMLオーバーレイ・キ�
 ## モデル
 
 - 起動直後はセンターメニュー。入室後は2次元グリッド内で自由配置。
+- メニューは白黒基調の最小ダッシュボード。日付/時刻、ワークスペース一覧、
+  バッテリー・CPU・メモリ・Wi-Fi の状態を1画面に表示する。
 - タイルは端末そのもの。分割・合成・ズーム・カメラ移動をキーで操作。
 - フロート窓（ダイアログ等）はタイルに載せない。全画面/最大化は出力全体を専有。
-- 空きタイルは基盤色で塗り、フォーカス中は青枠。窓ありタイルは `passthrough`。
+- 空きタイルは暗いグレーで塗り、フォーカス中は白枠。窓ありタイルは `passthrough`。
 - 失敗時はRust内蔵グリッド＋既定キーへ静かにフォールバックする。
 
 詳細設計は [`docs/atlas-tile-window.md`](../../docs/atlas-tile-window.md) を参照。
@@ -34,11 +36,12 @@ NEXUS_SUPER=1 NEXUS_BACKEND=drm ./target/release/nexus-compositor
 |---|---|
 | Ctrl+Alt+A | アプリランチャー (外部 wofi `--show drun`) |
 | Ctrl+Alt+M | メニュー⇔作業空間 |
+| Ctrl+Alt+↑↓ / ←→ | (メニュー) 行を選択 |
+| Ctrl+Alt+Enter | (メニュー) 選択中の行を開く / (作業空間) 端末タイル追加 |
 | Ctrl+Alt+N / D | (メニュー) ワークスペース作成 / 削除 |
 | Ctrl+Alt+1..4 | ワークスペース選択 |
 | Ctrl+Alt+-/+ / スクロール | ズーム (全体→1/2→1/3→1/4→単一セル) |
 | Ctrl+Alt+O / G | 単一セル⇔グリッド全体 |
-| Ctrl+Alt+Enter | 端末タイル追加 (foot。`NEXUS_TILE_TERM` で変更) |
 | Ctrl+Alt+Shift+Enter | 空タイル追加 (タイリング確認用) |
 | Ctrl+Alt+←→↑↓ | タイルのフォーカス移動 (可視端で無限キャンバスをパン) |
 | Ctrl+Alt+`\` / `[` / `]` | 長辺分割 / 縦合成 / 横合成 |
@@ -47,7 +50,7 @@ NEXUS_SUPER=1 NEXUS_BACKEND=drm ./target/release/nexus-compositor
 
 標準では**タイルは端末そのもの**で、`Ctrl+Alt+Enter` が端末を起動してその区画へ
 載せる。分割すると両区画に端末が載り、`Ctrl+Alt+Q` で端末ごと区画を削除する。
-方眼を表示し、フォーカス中の端末は青枠で示す（空きタイルの基盤塗りはしない）。
+方眼を表示し、フォーカス中の端末は白枠で示す（空きタイルの基盤塗りはしない）。
 出現は即時、移動/レイアウトはタイル同様にアニメーションし、全体表示
 (`Ctrl+Alt+O`) は端末をミニチュア表示（文字ごと縮小）する。合成
 (`Ctrl+Alt+[`/`]`) はフォーカス中の端末が残り、相手側の端末は閉じる。
@@ -82,6 +85,14 @@ NEXUS_SUPER=1 NEXUS_BACKEND=drm ./target/release/nexus-compositor
 
 ## 改善履歴
 
+- 初期メニューを白黒基調の最小ダッシュボードに刷新。日付/時刻に加え、
+  バッテリー・CPU・メモリ・Wi-Fi の状態をピル表示し、行の高さを画面に合わせて
+  自動調整するようにした。ワークスペース行は矢印キーでも選択できる
+  (`templates/atlas/config.js`)。
+- システム状態取得のため `Nexus.stats.battery()` / `Nexus.stats.network()` を追加
+  (`/api/stats/battery` `/api/stats/network`)。バッテリーは `/sys/class/power_supply`、
+  ネットワークは `/sys/class/net` と `/proc/net/wireless` を読む
+  (`src/js.rs`, `src/boot.js`, `src/bridge.rs`)。
 - 窓を載せたタイルの装飾マークがクリックを奪い、アプリへ入力が届かなかった。
   `setMarks` に `passthrough` を追加し、当該マークはクリックを消費しない
   (`src/main.rs`, `src/input.rs`, `templates/atlas/config.js`)。
