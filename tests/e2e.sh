@@ -104,6 +104,8 @@ echo "== build =="
 cargo build --bin nexus-compositor --quiet || exit 2
 # オーバーレイIME検証用の最小IMEクライアント (zwp_input_method_v2)。
 cargo build --example fake-ime --quiet || exit 2
+# output-management 検証用クライアント (zwlr_output_manager_v1)。
+cargo build --example fake-output-mgmt --quiet || exit 2
 
 echo "== boot =="
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
@@ -269,6 +271,23 @@ if command -v wayland-info >/dev/null 2>&1; then
         pass "xdg_toplevel_tag_manager_v1 advertised"
     else
         fail "xdg_toplevel_tag_manager_v1 advertised"
+    fi
+fi
+
+echo "== output-management global =="
+if command -v wayland-info >/dev/null 2>&1; then
+    if WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null | grep -q 'zwlr_output_manager_v1'; then
+        pass "zwlr_output_manager_v1 advertised"
+    else
+        fail "zwlr_output_manager_v1 advertised"
+    fi
+fi
+if [ -x "$ROOT/target/debug/examples/fake-output-mgmt" ]; then
+    out=$(WAYLAND_DISPLAY="$SOCK" "$ROOT/target/debug/examples/fake-output-mgmt" 2>/dev/null)
+    if echo "$out" | grep -q 'head='; then
+        pass "output-management head readback"
+    else
+        fail "output-management head readback ($out)"
     fi
 fi
 

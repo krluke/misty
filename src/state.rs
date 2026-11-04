@@ -451,6 +451,7 @@ impl NexusState {
             single_pixel_state: SinglePixelBufferState::new::<Self>(&display_handle),
             toplevel_icon_manager: XdgToplevelIconManager::new::<Self>(&display_handle),
             xdg_toplevel_tag_manager: XdgToplevelTagManager::new::<Self>(&display_handle),
+            output_management_state: OutputManagementState::new(&display_handle),
             system_bell_state: XdgSystemBellState::new::<Self>(&display_handle),
             presentation_state: PresentationState::new::<Self>(
                 &display_handle,

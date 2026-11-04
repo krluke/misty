@@ -33,6 +33,8 @@ pub(crate) struct Protocols {
     pub(crate) single_pixel_state: SinglePixelBufferState,
     pub(crate) toplevel_icon_manager: XdgToplevelIconManager,
     pub(crate) xdg_toplevel_tag_manager: XdgToplevelTagManager,
+    /// wlr-output-management-v1 (マルチモニタ実行時設定)。
+    pub(crate) output_management_state: OutputManagementState,
     pub(crate) system_bell_state: XdgSystemBellState,
     pub(crate) presentation_state: PresentationState,
     pub(crate) relative_pointer_state: RelativePointerManagerState,

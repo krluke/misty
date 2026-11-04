@@ -57,6 +57,7 @@ mod js;
 mod keybinds;
 mod layer_shell;
 mod layout;
+mod output_management;
 mod outputs;
 mod overlay;
 #[cfg(test)]
@@ -88,6 +89,7 @@ use layout::{
     activate_window, active_output, deactivate_all, layout_step, raise_always_on_top,
     restore_wm_visible, style_step, toplevel_states, window_by_id,
 };
+use output_management::OutputManagementState;
 use overlay::OverlayState;
 pub(crate) use pointer::*;
 use protocols::Protocols;

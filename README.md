@@ -702,7 +702,7 @@ e2e は compositor を起動し、HTTPブリッジ経由で起動・spawn・装�
 session-lock)・フレーム統計・生入力/ヒットテスト・UI PNG・Atlasタイル/航行/
 カメラアニメ・ウィンドウルール・レイアウト契約v2・セッション復元 (argv含む)・
 XWayland (X11窓のマップ/close)・ログ衛生・golden画像一致 (CPU描画と実フレーム)
-を検証する (現状 207 項目)。CIは `.github/workflows/ci.yml`
+を検証する (現状 209 項目)。CIは `.github/workflows/ci.yml`
 (fmt/clippy/test/e2e、`--features drm` のテスト含む)。
 
 ## トラブルシューティング
@@ -764,20 +764,20 @@ swapが暗黙同期を提供)。
 
 実測 (コード量・プロトコル面・テスト・実行ログ) とコード/設定レビューに基づく自己評価。
 **位置づけ: Beta相当。Phase 2/5 完了、Phase 3 は HWカーソルまで、Phase 4 は
-マルチ出力＋udevホットプラグまで実装済み。残る穴は direct scanout・
-`wlr-output-management-v1`・explicit-sync・2画面実機検証・Phase 6 のDRM自動テスト、
+マルチ出力＋udevホットプラグ＋`wlr-output-management-v1` (読み出し＋apply/test) まで実装済み。残る穴は direct scanout・
+explicit-sync・2画面実機検証・Phase 6 のDRM自動テスト、
 および `main.rs` モノリス分割。**
 
 | 観点 | 評価 | 根拠 |
 |---|---|---|
 | アーキテクチャ思想 | ◎ | JS/HTTP駆動設定＋HTTPブリッジで挙動を1ファイルに記述。ホットリロード＋失敗時フォールバック |
-| プロトコル実装量 | ○ | 40委譲。IME/layer-shell/pointer-constraints/ショートカット抑止/data-control/session-lock/tearing-control/screencopy/XWayland/xdg-toplevel-tag/XWayland-keyboard-grab 対応 |
+| プロトコル実装量 | ○ | 41委譲。IME/layer-shell/pointer-constraints/ショートカット抑止/data-control/session-lock/tearing-control/screencopy/XWayland/xdg-toplevel-tag/XWayland-keyboard-grab/wlr-output-management 対応 |
 | ウィンドウ管理 | ○ | 配置はJS委託＋排他ゾーン反映。フロート (移動/リサイズ)/最小化/常に前面/WS毎表示集合をネイティブ指定可 |
 | 描画性能 | ○ | 無変化スキップ＋FPS観測＋シーン再利用＋refresh基準frame pacing。**DRMでDPMS・部分再描画・HWカーソルを実機検証済み**。dmabuf v4 feedbackも実装。occlusion短絡・direct scanout (事前合成のため)・explicit-sync・GPUテキストは未。UI(Blitz)のCPUラスタは `multithreading` で並列化 (1080pで約4倍) |
 | 入力 | ○ | 生入力フック・IME・拘束/抑止/ロック・touch・疑似ジェスチャAPI対応。**XKBレイアウト/リピートを実行時設定可 (`Nexus.configure({keyboard})`)、libinputデバイス設定 (タップ/自然スクロール/加速/左右入替) 対応**。実ジェスチャ未配線・tabletはスタブ |
 | 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。xwayland の潜在panicも修正済み |
 | セキュリティ | ○− | ブリッジは unix socket＋トークン+Origin検査で堅牢。`/api/eval` は既定無効 (`NEXUS_ALLOW_EVAL=1`)、CWD設定読込は `NEXUS_TRUST_CWD=1` 限定、screencopy保留は64件上限。残: `spawn`・data-control述語・session-lock既定 |
-| テスト | ○ | 単体110 (golden/Blitz描画含む)/DRM119＋e2e (207項目)＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
+| テスト | ○ | 単体110 (golden/Blitz描画含む)/DRM119＋e2e (209項目)＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
 | 構造 | ○− | `main.rs` 2.2k行。共通コアループ (`backend::run_loop`)・描画要素 (`render`)・CLI (`cli`)・ポインタ/ヒットテスト (`pointer`)・全ハンドラ群 (`handlers`)・`NexusState` メソッド (`state`)・キーバインド型 (`keybinds`) は抽出済み。残るは `NexusState` struct 定義とプロトコル global 初期化 |
 
 詳細な課題・セキュリティ所見・改善計画は「[総合レビューと改善計画](#総合レビューと改善計画-2026-10)」を参照。
@@ -835,7 +835,8 @@ CORSは `*` にしない、接続上限 (64/16)、変更系の監査ログ、乱
 ### C. 機能・プロトコルの欠落 (daily driverを阻む順)
 
 - **マルチ出力は部分対応**: 接続済みconnectorをすべて確保し、udevイベント＋
-  2秒ポーリングで挿抜に追従。残: `wlr-output-management-v1`、出力別overlay、
+  2秒ポーリングで挿抜に追従。`wlr-output-management-v1` は読み出し＋構成 apply/test
+  まで実装 (能動ブロードキャスト/DRM実モード切替は未)。残: 出力別overlay、
   2画面での実機検証 (2台目モニタ未所持)。
 - **explicit-sync 無し**: GPUアプリのカクつき/tearing (linux-dmabuf v4 feedback
   は実装済み)。
@@ -874,7 +875,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | # | 項目 | 難度 | 状態 |
 |---|---|---|---|
 | 1 | explicit-sync | 高 | 未着手 (linux-dmabuf v4 feedback は完了) |
-| 2 | マルチ出力 / DRMバックエンド実機 | 高 | 一部 (`--features drm` でマルチ出力＋udevイベント/2秒ポーリングの挿抜追従、HWカーソル。残: wlr-output-management-v1、出力別overlay、direct scanout、2画面の実機検証) |
+| 2 | マルチ出力 / DRMバックエンド実機 | 高 | 一部 (`--features drm` でマルチ出力＋udevイベント/2秒ポーリングの挿抜追従、HWカーソル、wlr-output-management の読み出し＋apply/test。残: 能動ブロードキャスト・DRM実モード切替、出力別overlay、direct scanout、2画面の実機検証) |
 | 3 | `main.rs` 分割 / `NexusState` サブステート化 | 高 | ほぼ完了 (stats/windows/caches/protocols/render要素/cli/pointer/handlers 群/`NexusState`メソッド を抽出。残: struct定義と global 初期化) |
 | 4 | touch / pointer-gestures | 中 | 一部 (winit touch転送＋疑似ジェスチャAPI。実ジェスチャはDRM後) |
 | 5 | 入力バインド拡張 (任意JSアクション / 条件 / ジェスチャ) | 中 | 一部 (`when` 条件＋疑似ジェスチャAPI。実ジェスチャはDRM後) |
@@ -896,16 +897,17 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | **1. 単一出力DRM安定化** | 完了 | 実機の穴を潰す | pause/activateのbuffer再構成、XWayland/dmabuf/screencopy実機検証、seatd/logind差 | `scripts/drm-smoke.sh` と実機チェックリストが緑 |
 | **2. バックエンド抽象化＋ループ統合** | 完了 | 重複解消・テスト土台 | winit/DRMの共通コアループ抽出、`Backend` trait、headlessバックエンド新設 | winit/DRM/headless が同一コアを共有、回帰なし |
 | **3. 描画性能** | 大部分完了 (DPMS・部分再描画・HWカーソル・dmabuf feedback) | 体感品質 | 部分再描画、HWカーソル(DRM)、direct scanout、explicit-sync、GPUテキスト | アイドル低負荷・スクロール滑らか |
-| **4. マルチ出力/ホットプラグ** | 一部 | daily driverの必須要件 | 複数connector/CRTC同時駆動、udevイベント＋2秒ポーリングで挿抜追従、`NEXUS_OUTPUT`。残: `wlr-output-management-v1`、出力別overlay、2画面検証 | 抜き差し・2画面が安定 |
+| **4. マルチ出力/ホットプラグ** | 一部 | daily driverの必須要件 | 複数connector/CRTC同時駆動、udevイベント＋2秒ポーリングで挿抜追従、`NEXUS_OUTPUT`、`wlr-output-management-v1` (読み出し＋apply/test)。残: 能動ブロードキャスト・DRM実モード切替、出力別overlay、2画面検証 | 抜き差し・2画面が安定 |
 | **5. セッション/運用** | 概ね完了 | 実運用 | NixOS module (`programs.nexus`)・flake app/package・自動再起動・CLI。残: DRM lease、`wp-security-context` | display-manager から起動可 |
-| **6. 自動テスト/リリース** | 一部 (winit e2e 207件、flake app/package あり) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
+| **6. 自動テスト/リリース** | 一部 (winit e2e 209件、flake app/package あり) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
 
 > 現況 (2026-10-31): Phase 1・2 完了。Phase 3 は DPMS・部分再描画・
 > HWカーソル・linux-dmabuf v4 feedback を実機 (i915) 確認済み。Phase 4 は
 > マルチ出力＋udevホットプラグまで。Phase 5 は `programs.nexus` モジュール・
-> flake package/app・自動再起動・CLI を実装。残る大物は direct scanout
-> (要素ベース合成への移行)、wlr-output-management-v1、explicit-sync、
-> Phase 6 のDRM自動テスト。詳細は「総合レビューと改善計画 (2026-10)」。
+> flake package/app・自動再起動・CLI を実装。`wlr-output-management-v1` も
+> 読み出し＋apply/test を実装。残る大物は direct scanout
+> (要素ベース合成への移行)、explicit-sync、Phase 6 のDRM自動テスト。
+> 詳細は「総合レビューと改善計画 (2026-10)」。
 
 ### 「日常使いできる」の達成基準
 
@@ -968,7 +970,8 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 > 進捗: DRMを `Vec<DrmOutput>` 構造へ移行し、接続済みconnectorをすべて左から右へ
 > 並べて同時描画する。udevのDRMイベントで即時再走査し、2秒ポーリングを保険として
 > 残す。`NEXUS_OUTPUT` で名前/コネクタid/接続順indexにより出力を絞れる。
-> `wlr-output-management-v1` と出力別overlay、2画面の実機検証は未着手。
+> `wlr-output-management-v1` は読み出し＋apply/test を実装 (能動ブロードキャスト・
+> DRM実モード切替は未)。出力別overlay、2画面の実機検証は未着手。
 
 ### Phase 5: 運用・セッション (実運用)
 

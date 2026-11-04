@@ -78,3 +78,5 @@ anyrender_vello_cpu = { version = "0.18", features = ["multithreading"] }
 [dev-dependencies]
 # テスト用の最小IME (examples/fake-ime.rs) が input-method-v2 クライアントを使う。
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
+# テスト用の output-management クライアント (examples/fake-output-mgmt.rs)。
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
