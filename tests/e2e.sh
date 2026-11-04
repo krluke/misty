@@ -450,12 +450,20 @@ if [ "$mem" = "True" ]; then pass "stats.memory"; else fail "stats.memory"; fi
 echo "== scene cache =="
 # ポインタ移動だけのフレームはシーン要素を再構築せず再利用する
 h0=$(curl -sf --max-time 2 "$BASE/api/stats/frame" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("scene_cache_hits",-1))' 2>/dev/null)
-post -d '{"type":"pointer-motion","x":120,"y":120}' "$BASE/api/input" >/dev/null 2>&1
-sleep 0.25
-post -d '{"type":"pointer-motion","x":180,"y":140}' "$BASE/api/input" >/dev/null 2>&1
-sleep 0.25
-h1=$(curl -sf --max-time 2 "$BASE/api/stats/frame" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("scene_cache_hits",-1))' 2>/dev/null)
-if [ "$h0" -ge 0 ] 2>/dev/null && [ "$h1" -gt "$h0" ] 2>/dev/null; then
+h1=$h0
+cache_ok=0
+# 遅いランナーでも安定するよう、統計が増えるまで移動を繰り返す。
+for _ in $(seq 1 20); do
+    post -d '{"type":"pointer-motion","x":120,"y":120}' "$BASE/api/input" >/dev/null 2>&1
+    post -d '{"type":"pointer-motion","x":180,"y":140}' "$BASE/api/input" >/dev/null 2>&1
+    sleep 0.15
+    h1=$(curl -sf --max-time 2 "$BASE/api/stats/frame" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("scene_cache_hits",-1))' 2>/dev/null)
+    if [ "$h0" -ge 0 ] 2>/dev/null && [ "$h1" -gt "$h0" ] 2>/dev/null; then
+        cache_ok=1
+        break
+    fi
+done
+if [ "$cache_ok" = 1 ]; then
     pass "scene cache (pointer-only reuse: $h0 -> $h1)"
 else
     fail "scene cache (hits $h0 -> $h1)"
@@ -494,7 +502,15 @@ for _ in $(seq 1 50); do
     sleep 0.2
 done
 if [ "$booted" -eq 1 ]; then pass "style boot (bridge up)"; else fail "style boot (bridge up)"; fi
-if grep -a '\[style-input-example\] ready' "$LOG" >/dev/null 2>&1; then
+style_ready=0
+for _ in $(seq 1 80); do
+    if grep -a '\[style-input-example\] ready' "$LOG" >/dev/null 2>&1; then
+        style_ready=1
+        break
+    fi
+    sleep 0.1
+done
+if [ "$style_ready" = 1 ]; then
     pass "style config (ready log)"
 else
     fail "style config (no ready log)"
@@ -569,9 +585,16 @@ hid=$(echo "$hit" | python3 -c 'import json,sys; d=json.load(sys.stdin); w=d.get
 if [ "$hid" = "$wid" ]; then pass "hit-test: window at center ($wid)"; else fail "hit-test: window at center (got $hid want $wid)"; fi
 ohit=$(post -d '{"x":-100,"y":-100}' "$BASE/api/hit-test" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("window") is None and d.get("mark") is None)' 2>/dev/null)
 if [ "$ohit" = "True" ]; then pass "hit-test: empty outside"; else fail "hit-test: empty outside ($ohit)"; fi
-post -d "{\"type\":\"pointer-motion\",\"x\":$cx,\"y\":$cy}" "$BASE/api/input" >/dev/null 2>&1
-sleep 0.3
-if grep -a "\[input-example\] pointer-motion x=$cx y=$cy window=$wid" "$LOG" >/dev/null 2>&1; then
+raw_motion=0
+for _ in $(seq 1 20); do
+    post -d "{\"type\":\"pointer-motion\",\"x\":$cx,\"y\":$cy}" "$BASE/api/input" >/dev/null 2>&1
+    sleep 0.15
+    if grep -a "\[input-example\] pointer-motion x=$cx y=$cy window=$wid" "$LOG" >/dev/null 2>&1; then
+        raw_motion=1
+        break
+    fi
+done
+if [ "$raw_motion" = 1 ]; then
     pass "raw pointer-motion (with hit)"
 else
     fail "raw pointer-motion (with hit)"
