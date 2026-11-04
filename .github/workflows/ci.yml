@@ -7,6 +7,8 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # 万一ハングしても上限で打ち切る。
+    timeout-minutes: 45
     env:
       # CIランナーはディスクが少ない。incrementalとdebuginfoを切って
       # target/ の肥大化 (e2eビルドでの "No space left on device") を防ぐ。
@@ -52,14 +54,29 @@ jobs:
         run: nix develop --command cargo test --locked --features drm
 
       - name: e2e (headless weston)
+        # ハングしても無限に待たないよう上限を設ける。
+        timeout-minutes: 20
         run: |
           nix develop --command bash -euo pipefail -c '
             export LIBGL_ALWAYS_SOFTWARE=1
             # 念のため incremental キャッシュを捨てて空きを作る。
             rm -rf target/debug/incremental
-            weston --backend=headless-backend.so --socket=wayland-1 --width=1920 --height=1080 &
+            # 出力はファイルへ逃がす。バックグラウンドプロセス (weston等) に
+            # runner の stdout/stderr パイプを掴ませると、ジョブが
+            # "Complete job" 後も終了できなくなる。
+            weston --backend=headless-backend.so --socket=wayland-1 --width=1920 --height=1080 >/tmp/weston-ci.log 2>&1 &
             WESTON_PID=$!
-            trap "kill $WESTON_PID 2>/dev/null || true" EXIT
+            cleanup() {
+              kill "$WESTON_PID" 2>/dev/null || true
+              wait "$WESTON_PID" 2>/dev/null || true
+              # 取り残した可能性のあるプロセスを掃除する (パイプ解放)。
+              pkill -x Xwayland 2>/dev/null || true
+              pkill -x nexus-compositor 2>/dev/null || true
+              pkill -x swaybg 2>/dev/null || true
+              pkill -x foot 2>/dev/null || true
+              true
+            }
+            trap cleanup EXIT
             # westonのソケットができるまで待つ (固定sleepより確実)
             for _ in $(seq 1 100); do
               [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/wayland-1" ] && break
