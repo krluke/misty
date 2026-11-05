@@ -1092,6 +1092,11 @@ fn spawn_argv(state: &mut NexusState, argv: &[String]) {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
+    // 作業ディレクトリがコンポジタ起動時の場所 (リポジトリ等) になるのを避け、
+    // 端末等をホームで開く。HOME未設定なら継承する。
+    if let Some(home) = std::env::var_os("HOME") {
+        command.current_dir(home);
+    }
     // XWayland稼働中はX11クライアントが繋げるよう DISPLAY/XAUTHORITY を渡す。
     if let Some(x11) = state.xwayland.as_ref() {
         command.env("DISPLAY", x11.display_string());

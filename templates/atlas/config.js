@@ -64,6 +64,8 @@
   const SUPER = Nexus.env("NEXUS_SUPER") === "1";
   const MOD1 = SUPER ? ["logo"] : ["ctrl", "alt"];
   const MOD2 = SUPER ? ["logo", "shift"] : ["ctrl", "alt", "shift"];
+  // ヒント表示用の修飾キー名 (実機=Super / ネスト=Ctrl+Alt)。
+  const MODLABEL = SUPER ? "Super" : "Ctrl+Alt";
 
   const gridRows = () => ROWS;
 
@@ -653,6 +655,8 @@
     applyWs(i);
     mode = "ws";
     menuSel = curWs;
+    // 入室直後だけキー操作ヒント (戻り方含む) を数秒表示する。
+    showWsHint();
   };
 
   const toMenu = () => {
@@ -750,17 +754,32 @@
   let marksCam = null;
   let lastGrid = "";
   let lastOverlayMode = "";
+  // 直近にオーバーレイを表示すべき状態だったか (menu 以外でもヒント表示中は on)。
+  let lastOverlayWant = false;
+  // ワークスペース入室時にキーヒントを出す期限 (Date.now ミリ秒)。
+  let wsHintUntil = 0;
+
+  const wsHintHtml = () =>
+    `<div style="position:fixed;left:0;right:0;bottom:28px;display:flex;justify-content:center;pointer-events:none">` +
+    `<div style="background:#0b0b0bdd;color:#dcdcdc;padding:8px 16px;border-radius:10px;font-size:13px;letter-spacing:.5px;border:1px solid #333">` +
+    `${MODLABEL}+M メニュー  ·  ${MODLABEL}+O 全体  ·  ${MODLABEL}+←↑↓→ 移動  ·  ${MODLABEL}+Enter 追加` +
+    `</div></div>`;
 
   const updateOverlay = () => {
     const out = Nexus.output();
-    // モード切替時のみオーバーレイON/OFFを切り替える (作業空間では非表示)
-    if (mode !== lastOverlayMode) {
+    // ワークスペース入室直後は操作ヒントを一時表示する (戻り方も明示)。
+    const hint = mode === "ws" && Date.now() < wsHintUntil;
+    const wantOverlay = mode === "menu" || hint;
+    if (mode !== lastOverlayMode || wantOverlay !== lastOverlayWant) {
       lastOverlayMode = mode;
-      Nexus.configure({ overlay: mode === "menu" });
+      lastOverlayWant = wantOverlay;
+      Nexus.configure({ overlay: wantOverlay });
     }
     if (mode === "menu") {
       updateMenu(out);
     } else {
+      // ヒント本文は showWsHint が一度だけ設定する (ここで setOverlay すると
+      // 直後の updateBar の marks を上書きしてしまう)。
       updateBar(out);
     }
     // 方眼+市松: 作業空間のみ (タイル割を薄表示)。メニューでは消す
@@ -781,6 +800,20 @@
         Nexus.configure({ grid: { show: false, step: 0 } });
       }
     }
+  };
+
+  // ワークスペース入室時に操作ヒントを数秒表示する。
+  const showWsHint = () => {
+    wsHintUntil = Date.now() + 2600;
+    // 先に本文を設定し、その後 updateOverlay で marks (空タイル塗り) を上書きさせる。
+    Nexus.setOverlay(wsHintHtml());
+    const off = Nexus.onFrame(() => {
+      if (Date.now() >= wsHintUntil) {
+        off();
+        updateOverlay();
+      }
+    });
+    updateOverlay();
   };
 
   // 初期画面。行の位置とMarksを同じ layout から作る。
@@ -877,7 +910,7 @@
   // - 空きタイルのみ暗いグレーで塗る (窓が重なるタイルは塗らない)
   // - フォーカス中タイルは白枠で示す
   const updateBar = (out) => {
-    Nexus.configure({ overlay: false });
+    // オーバーレイのON/OFFは updateOverlay が一元管理する (ヒント表示のため)。
     // 出力サイズ確定前はMarksに触らない (空表で上書きしない)
     if (out.w < 100 || out.h < 100) return;
     if (tiles.length === 0) {
@@ -1047,19 +1080,19 @@
   // 矢印: Left=113 Right=114 Up=111 Down=116
   // (コードが合わない場合はログの hotkey candidate: code=N で実測すること)
   await Nexus.setKeybinds([
-    { mods: MOD1, code: 28, action: "spawn:foot" },
+    { mods: MOD1, code: 28, action: "spawn:foot", repeat: false },
     // アプリランチャー (外部 wofi drun)。A=38
-    { mods: MOD1, code: 38, action: "spawn:wofi --show drun" },
+    { mods: MOD1, code: 38, action: "spawn:wofi --show drun", repeat: false },
     // Enter: 端末タイルを1つ追加 (連続実行しない)。Shift併用で空タイル。
     { mods: MOD1, code: 36, action: "emit:tile-add", repeat: false },
     { mods: MOD2, code: 36, action: "emit:tile-add-empty", repeat: false },
     // Q: フォーカス中タイルを削除 (タイルが無ければ窓を閉じる)
     { mods: MOD1, code: 24, action: "emit:tile-del", repeat: false },
-    { mods: MOD1, code: 58, action: "emit:menu" },
+    { mods: MOD1, code: 58, action: "emit:menu", repeat: false },
     { mods: MOD1, code: 20, action: "emit:zoom-out" },
     { mods: MOD1, code: 21, action: "emit:zoom-in" },
-    { mods: MOD1, code: 32, action: "emit:overview" },
-    { mods: MOD1, code: 42, action: "emit:overview" },
+    { mods: MOD1, code: 32, action: "emit:overview", repeat: false },
+    { mods: MOD1, code: 42, action: "emit:overview", repeat: false },
     { mods: MOD2, code: 46, action: "emit:grow-w" },
     { mods: MOD2, code: 43, action: "emit:shrink-w" },
     { mods: MOD2, code: 44, action: "emit:grow-h" },
@@ -1073,13 +1106,13 @@
     { mods: MOD1, code: 51, action: "emit:tile-split", repeat: false },
     { mods: MOD1, code: 34, action: "emit:tile-merge-v", repeat: false },
     { mods: MOD1, code: 35, action: "emit:tile-merge-h", repeat: false },
-    { mods: MOD1, code: 10, action: "emit:ws-1" },
-    { mods: MOD1, code: 11, action: "emit:ws-2" },
-    { mods: MOD1, code: 12, action: "emit:ws-3" },
-    { mods: MOD1, code: 13, action: "emit:ws-4" },
-    { mods: MOD1, code: 57, action: "emit:ws-new" },
-    { mods: MOD1, code: 25, action: "emit:ws-del" },
-    { mods: MOD1, code: 40, action: "emit:menu-del" },
+    { mods: MOD1, code: 10, action: "emit:ws-1", repeat: false },
+    { mods: MOD1, code: 11, action: "emit:ws-2", repeat: false },
+    { mods: MOD1, code: 12, action: "emit:ws-3", repeat: false },
+    { mods: MOD1, code: 13, action: "emit:ws-4", repeat: false },
+    { mods: MOD1, code: 57, action: "emit:ws-new", repeat: false },
+    { mods: MOD1, code: 25, action: "emit:ws-del", repeat: false },
+    { mods: MOD1, code: 40, action: "emit:menu-del", repeat: false },
   ]);
 
   // 移動・ズームはタイル同様にアニメーションさせる (出現は即時=タイルと同じ)。

@@ -1188,10 +1188,60 @@ pub(crate) fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJ
 /// 合成キーを実キーボードと同じ [`smithay::input::keyboard::KeyboardHandle::input`]
 /// 経路へ流す。IMEがキーボードをgrab中ならIMEへ、そうでなければ
 /// オーバーレイのテキスト入力へ配送する。
+/// 合成キーでも compositor のキーバインドを発火させる (テスト・自動化用)。
+/// 実入力と同じ `resolve_hotkey`/`run_key_action` を通す。消費したら true。
+fn synthetic_hotkey(state: &mut NexusState, code: u32, pressed: bool) -> bool {
+    let mods = state
+        .seat
+        .get_keyboard()
+        .map(|kb| kb.modifier_state())
+        .unwrap_or_default();
+    if !pressed {
+        if state.held_hotkey.as_ref().map(|h| h.code) == Some(code) {
+            state.held_hotkey = None;
+            return true;
+        }
+        return false;
+    }
+    if state.held_hotkey.as_ref().map(|h| h.code) == Some(code) {
+        return true;
+    }
+    let hotkey_mod = mods.logo || (mods.ctrl && mods.alt);
+    if !hotkey_mod || shortcuts_inhibited(state) {
+        return false;
+    }
+    let held = KeyMods {
+        logo: mods.logo,
+        ctrl: mods.ctrl,
+        alt: mods.alt,
+        shift: mods.shift,
+        caps: mods.caps_lock,
+        num: mods.num_lock,
+        altgr: mods.iso_level3_shift,
+    };
+    if let Some((action, repeat)) = resolve_hotkey(state, code, &held) {
+        tracing::debug!("hotkey (synthetic): code={code}");
+        run_key_action(state, &action);
+        let repeat = repeat && action.is_repeatable();
+        state.held_hotkey = Some(HeldHotkey {
+            code,
+            action,
+            repeat,
+            next: std::time::Instant::now() + HOTKEY_REPEAT_DELAY,
+        });
+        return true;
+    }
+    false
+}
+
 fn synthetic_key(state: &mut NexusState, ev: &serde_json::Value) {
     use smithay::backend::input::{KeyState, Keycode};
     let code = ev["code"].as_u64().unwrap_or(0) as u32;
     let pressed = ev["pressed"].as_bool().unwrap_or(true);
+    // まず compositor のキーバインドを試す (実入力と同じ経路)。
+    if synthetic_hotkey(state, code, pressed) {
+        return;
+    }
     let key_state = if pressed {
         KeyState::Pressed
     } else {

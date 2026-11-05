@@ -662,6 +662,14 @@ if [ "$booted" -eq 1 ]; then pass "atlas boot (bridge up)"; else fail "atlas boo
 sleep 1
 if grep -a 'JS config failed' "$LOG" >/dev/null 2>&1; then fail "atlas config (load error)"; else pass "atlas config (loaded)"; fi
 if wait_log '\[atlas\] ready'; then pass "atlas config (ready log)"; else fail "atlas config (no ready log)"; fi
+# キーバインド: 合成 Ctrl+Alt+O が overview emit として JS へ届くこと
+# (合成キーも実入力と同じホットキー経路を通る)。
+kbkey() { post -d "{\"type\":\"key\",\"code\":$1,\"pressed\":$2,\"forward\":true}" "$BASE/api/input" >/dev/null 2>&1; }
+kbkey 37 true; kbkey 64 true
+kbkey 32 true
+kbkey 32 false
+kbkey 64 false; kbkey 37 false
+if wait_log '\[atlas\] key=overview'; then pass "atlas keybind (Ctrl+Alt+O)"; else fail "atlas keybind (Ctrl+Alt+O)"; fi
 # メニュー表示中はmarksに作成行がある
 nmarks=$(curl -sf --max-time 5 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
 hasnew=$(curl -sf --max-time 5 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(any(m.get("name")=="menu:new" for m in json.load(sys.stdin)))' 2>/dev/null)
