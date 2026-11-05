@@ -1051,10 +1051,40 @@ delegate_input_method_manager!(NexusState);
 /// 内蔵HTMLオーバーレイのHTMLを組み立てる (v1: タスクバー風バー)。
 /// ルートは出力サイズのpx指定が必須 (%は親不定のため潰れる)。
 fn overlay_html(window_count: usize, viewport_w: i32, viewport_h: i32) -> String {
+    // 設定JSが失敗した場合、無言フォールバックにならないようエラーを可視化する。
+    let errors = js::error_messages();
+    let err_html = if errors.is_empty() {
+        String::new()
+    } else {
+        let mut s = String::from(
+            "<div style=\"margin:0 12px 12px;padding:8px 14px;background:#3a1414ee;border:1px solid #7a2b2b;border-radius:12px;color:#ffd7d7;font-size:13px\">",
+        );
+        s.push_str("<div style=\"font-weight:bold;margin-bottom:4px\">config error</div>");
+        for e in &errors {
+            s.push_str(&format!("<div>{}</div>", html_escape(e)));
+        }
+        s.push_str("</div>");
+        s
+    };
     format!(
-        r#"<div style="display:flex;flex-direction:column;justify-content:flex-end;width:{viewport_w}px;height:{viewport_h}px"><div style="display:flex;flex-direction:row;align-items:center;gap:10px;margin:12px;padding:8px 14px;background:#0d1122dd;border-radius:14px;color:#e8ecf8;font-size:14px"><span>⬢ Nexus</span><span>{window_count} window(s)</span><span>{}</span></div></div>"#,
+        r#"<div style="display:flex;flex-direction:column;justify-content:flex-end;width:{viewport_w}px;height:{viewport_h}px">{err_html}<div style="display:flex;flex-direction:row;align-items:center;gap:10px;margin:12px;padding:8px 14px;background:#0d1122dd;border-radius:14px;color:#e8ecf8;font-size:14px"><span>⬢ Nexus</span><span>{window_count} window(s)</span><span>{}</span></div></div>"#,
         current_jst_hhmm()
     )
+}
+
+/// 最小のHTMLエスケープ (overlayのエラー表示用)。
+fn html_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// 時刻表示用 (JST固定。日本にDSTなし)。

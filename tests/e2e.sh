@@ -1625,6 +1625,21 @@ if [ "$ws" = "2" ]; then pass "session: restores active workspace"; else fail "s
 rm -f "$SESSION_FILE"
 unset NEXUS_SESSION_RESTORE NEXUS_SESSION_FILE
 
+echo "== template check =="
+if "$BIN" --check-template atlas >/tmp/nexus-check.log 2>&1; then
+    pass "check-template atlas"
+else
+    fail "check-template atlas ($(cat /tmp/nexus-check.log 2>/dev/null | head -n 2 | tr '\n' ' '))"
+fi
+badjs="$(mktemp /tmp/nexus-bad-XXXXXX.js)"
+printf 'Nexus.nopeApi();\n' >"$badjs"
+if "$BIN" --check-template "$badjs" >/dev/null 2>&1; then
+    fail "check-template rejects unknown API"
+else
+    pass "check-template rejects unknown API"
+fi
+rm -f "$badjs"
+
 echo "== ui pixel test =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
