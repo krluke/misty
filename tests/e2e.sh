@@ -122,7 +122,7 @@ cargo build --example fake-ime --quiet || exit 2
 cargo build --example fake-output-mgmt --quiet || exit 2
 
 echo "== boot =="
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 # 第一段は内蔵グリッド検証のためgrid設定で起動 (素のcargo runはAtlas既定)
 NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >"$LOG" 2>&1 &
 NEXUS_PID=$!
@@ -510,7 +510,7 @@ echo "== per-window style + input policy =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_CONFIG="$ROOT/examples/style-input-example.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
@@ -565,7 +565,7 @@ echo "== raw input + hit-test =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_CONFIG="$ROOT/examples/input-example.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
@@ -658,7 +658,7 @@ echo "== atlas config =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_TILES_ONLY=1 NEXUS_CONFIG="$ROOT/templates/atlas/config.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
@@ -756,7 +756,7 @@ echo "== atlas tiles =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 log_start=$(wc -l < "$LOG" 2>/dev/null || echo 0)
 NEXUS_TILES_ONLY=1 NEXUS_CONFIG="$ROOT/templates/atlas/config.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
@@ -1185,7 +1185,7 @@ echo "== atlas terminal tiles =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 log_start=$(wc -l < "$LOG" 2>/dev/null || echo 0)
 NEXUS_CONFIG="$ROOT/templates/atlas/config.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
@@ -1250,7 +1250,7 @@ echo "== atlas tile split =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 log_start=$(wc -l < "$LOG" 2>/dev/null || echo 0)
 NEXUS_CONFIG="$ROOT/templates/atlas/config.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
@@ -1307,7 +1307,7 @@ echo "== window flags =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
@@ -1440,7 +1440,7 @@ echo "== window rules / layout v2 =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
@@ -1505,7 +1505,7 @@ if command -v Xwayland >/dev/null 2>&1 && command -v xeyes >/dev/null 2>&1; then
     kill "$NEXUS_PID" 2>/dev/null || true
     wait "$NEXUS_PID" 2>/dev/null || true
     sleep 1
-    rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+    rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
     NEXUS_NO_FULLSCREEN=1 NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
     NEXUS_PID=$!
     booted=0
@@ -1604,7 +1604,7 @@ wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
 SESSION_FILE="/tmp/nexus-e2e-session-$$.json"
 printf '%s\n' '{"activeWorkspace":2,"windows":[{"appId":"foot","title":"restored","cmd":"foot","argv":["foot","--title=nexus-argv-restored"],"floating":{"x":210,"y":130,"w":460,"h":300},"minimized":false,"alwaysOnTop":false,"workspace":2}]}' > "$SESSION_FILE"
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_SESSION_RESTORE=1 NEXUS_SESSION_FILE="$SESSION_FILE" \
     NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
@@ -1668,7 +1668,7 @@ kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
 rm -f /tmp/nexus-ui-test.png /tmp/nexus-ui-test-custom.png
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_UI_TEST=1 NEXUS_UI_TEST_HTML='<div style="width:64px;height:64px;background:#ff0000"></div>' "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 for _ in $(seq 1 60); do
@@ -1697,7 +1697,7 @@ echo "== overlay IME =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 IME_CONFIG="$(mktemp /tmp/nexus-ime-XXXXXX.js)"
 cat > "$IME_CONFIG" <<'JS'
 Nexus.setOverlay('<style>body{margin:0}#q{width:240px;height:40px;font-size:20px;background:#222;color:#fff}</style><input id="q" data-nexus="q" placeholder="type here">');
@@ -1737,7 +1737,7 @@ echo "== frame pixel regression =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 for _ in $(seq 1 50); do
@@ -1841,7 +1841,7 @@ sleep 1
 echo "== config hot reload =="
 HOT_CONFIG="$(mktemp /tmp/nexus-hot.XXXXXX.js)"
 printf 'Nexus.configure({grid:{show:true,stepX:32,stepY:32}});\nconsole.log("[hotreload] v1");\n' > "$HOT_CONFIG"
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_CONFIG="$HOT_CONFIG" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
@@ -1885,7 +1885,7 @@ sleep 1
 
 echo "== standard config =="
 # 既定 (standard.js): 最小タイリング + 外部ランチャー。窓は自動で格子配置。
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_CONFIG="$ROOT/templates/standard/config.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
@@ -1930,7 +1930,7 @@ echo "== layout helpers =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_CONFIG="$ROOT/examples/layout-example.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
@@ -1974,7 +1974,7 @@ else
     expect_w=1536
     expect_h=960
 fi
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_SCALE=1.25 "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0

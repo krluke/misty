@@ -30,6 +30,16 @@ NEXUS_SUPER=1 NEXUS_BACKEND=drm ./target/release/nexus-compositor
 ネスト実行では親コンポジタがSuperを横取りするため、既定は Ctrl+Alt。
 実機でSuper運用するには `NEXUS_SUPER=1` を設定する。
 
+## 構成 (config.js + lib/)
+
+`config.js` は起動/キーバインド/フックを担当し、大きい処理は `lib/` に分割
+(`//@nexus-import` で読み込み時に展開)。WS名とカメラ位置は `Nexus.saveState` で
+永続化し、次回起動時に復元する (タイル/窓は復元しない)。
+
+- `lib/tiling.js` … タイル操作・窓↔タイル統合・ゾーン配置・WS適用
+- `lib/menu.js` … メニュー/作業空間バーの HTML と Marks 描画
+- `lib/system.js` … システム状態 (CPU/メモリ/バッテリ/ネット) の取得
+
 ## キーバインド
 
 | キー | 動作 |
