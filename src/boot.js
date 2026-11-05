@@ -68,8 +68,12 @@
     },
     // 環境変数を読む (未設定は null)。設定スクリプトの挙動切替に使う。
     env(name) {
-      const v = ops.op_nexus_env(String(name));
-      return v === "" ? null : v;
+      return ops.op_nexus_env(String(name ?? ""));
+    },
+    // 視差効果を減らす設定 (`NEXUS_REDUCE_MOTION=1`)。
+    // テンプレートはアニメ/トランジションを抑制する判断に使う。
+    reducedMotion() {
+      return ops.op_nexus_env("NEXUS_REDUCE_MOTION") === "1";
     },
     // -- 同期スナップショット --
     windows() {
@@ -280,6 +284,19 @@
           ? { marks: marks ?? [], camera: opts.camera }
           : (marks ?? []);
       return immediate(ops.op_nexus_marks(JSON.stringify(payload)));
+    },
+    // テンプレート固有状態の永続化 (`$XDG_STATE_HOME/nexus/<template>.json`)。
+    saveState(obj) {
+      return immediate(ops.op_nexus_state_save(JSON.stringify(obj ?? {})));
+    },
+    loadState() {
+      const s = ops.op_nexus_state_load();
+      if (!s) return null;
+      try {
+        return JSON.parse(s);
+      } catch {
+        return null;
+      }
     },
     // -- 18. レイアウトヘルパ (`__nexus_on_layout` のボイラープレート削減) --
     // 使い方:

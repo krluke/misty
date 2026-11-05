@@ -19,6 +19,7 @@ await Nexus.capabilities();  // ["windows","spawn","layout",...] 使える機能
 await Nexus.ready();         // ブリッジ接続完了 (compositor内では即時)
 Nexus.log(level, ...args);   // Rust側ログに流す (levelは将来用。現状info扱い)
 Nexus.env("NAME");           // 環境変数を読む (未設定は null)。設定の挙動切替用
+Nexus.reducedMotion();       // true ならアニメ/トランジションを抑制 (NEXUS_REDUCE_MOTION=1)
 ```
 
 ## 1. ウィンドウ
@@ -369,6 +370,23 @@ Nexus.on("mark", (e) => { /* e.name === "ws:0" */ });
   (滑らか・滲みなし。負荷高め)。大きなMarksは生成解像度を長辺512pxに抑え描画時に
   拡大する (毎フレーム生成のコスト抑制)。静止フレームは等倍キャッシュで描く。
   平行移動は`medium`と同じ等倍描画。
+
+## Nexus.saveState(obj) / Nexus.loadState() -> obj|null
+
+テンプレート固有の状態 (ワークスペース/カメラ/独自設定など) を永続化します。
+保存先は `$XDG_STATE_HOME/nexus/<template>.json` (無ければ
+`~/.local/state/nexus/<template>.json`)。キーはアクティブなテンプレート名で、
+`--config` で単一ファイルを指定した場合は `default` になります。
+
+```js
+const saved = Nexus.loadState();
+if (saved) Object.assign(state, saved);
+// 変更時に保存 (頻繁なら間引く)
+Nexus.saveState({ workspaces, curWs, camera: { cx: cam.cx, cy: cam.cy, z: cam.z } });
+```
+
+- `saveState` は同期で `true`/`false` を返す (原子的に書き込み)。
+- `loadState` は未保存/壊れている場合 `null` を返す。
 
 ## Nexus.configure({grid})
 

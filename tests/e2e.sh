@@ -65,6 +65,9 @@ cleanup() {
     if [ -n "${NEXUS_BRIDGE_SOCK:-}" ]; then
         rm -f "$NEXUS_BRIDGE_SOCK"
     fi
+    if [ -n "${XDG_STATE_HOME:-}" ]; then
+        rm -rf "$XDG_STATE_HOME"
+    fi
     if [ -n "${SESSION_FILE:-}" ]; then
         rm -f "$SESSION_FILE"
     fi
@@ -104,6 +107,8 @@ BASE="http://127.0.0.1:$E2E_PORT"
 export NEXUS_SOCKET="$SOCK"
 export NEXUS_BRIDGE_PORT="$E2E_PORT"
 export NEXUS_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-$$-e2e.sock"
+# テンプレート状態の永続化テストがホームを汚さないよう分離する。
+export XDG_STATE_HOME="$RUNTIME_DIR/nexus-e2e-state-$$"
 # IME系グローバルは実行ファイル名の許可リスト制。e2eで使う
 # wayland-info (グローバル広告確認) と fake-ime (overlay IME 検証) を許可する。
 export NEXUS_IME_CLIENTS="fake-ime,wayland-info"
@@ -233,6 +238,10 @@ if echo "$ea" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("re
 # Nexus.ui: 共通UI部品
 ui=$(post -d '{"code":"[typeof Nexus.ui.button, Nexus.ui.style({fontSize:12,borderRadius:4})]"}' "$BASE/api/eval" 2>/dev/null)
 if echo "$ui" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result"); sys.exit(0 if d.get("ok") and r and r[0]=="function" and r[1]=="font-size:12px;border-radius:4px" else 1)' 2>/dev/null; then pass "Nexus.ui components"; else fail "Nexus.ui components ($ui)"; fi
+post -d '{"code":"Nexus.saveState({probe:42})"}' "$BASE/api/eval" >/dev/null 2>&1
+sleep 0.2
+st=$(post -d '{"code":"Nexus.loadState()"}' "$BASE/api/eval" 2>/dev/null)
+if echo "$st" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("result",{}).get("probe")==42 else 1)' 2>/dev/null; then pass "state persistence (save/load)"; else fail "state persistence ($st)"; fi
 errs=$(curl -sf --max-time 2 "$BASE/api/errors" 2>/dev/null)
 if echo "$errs" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("count",0) >= 1 and "boom" in str(d.get("errors")) else 1)' 2>/dev/null; then pass "api/errors captured"; else fail "api/errors captured ($errs)"; fi
 post -d '{}' "$BASE/api/errors/clear" >/dev/null 2>&1

@@ -930,6 +930,42 @@ fn op_nexus_set_workspace(index: u32) -> bool {
     true
 }
 
+/// テンプレート状態の保存先 (`$XDG_STATE_HOME/nexus/<template>.json`)。
+fn state_file_path() -> Option<PathBuf> {
+    let name = active_template()
+        .map(|t| t.name)
+        .unwrap_or_else(|| "default".to_string());
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
+    Some(base.join("nexus").join(format!("{name}.json")))
+}
+
+/// `Nexus.saveState(obj)` — テンプレート固有状態を保存する (WS/タイル/カメラ等)。
+#[op2(fast)]
+fn op_nexus_state_save(#[string] json: String) -> bool {
+    let Some(path) = state_file_path() else {
+        return false;
+    };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, json.as_bytes()).is_err() {
+        return false;
+    }
+    std::fs::rename(&tmp, &path).is_ok()
+}
+
+/// `Nexus.loadState()` — 保存済みテンプレート状態 (無ければ "")。
+#[op2]
+#[string]
+fn op_nexus_state_load() -> String {
+    state_file_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default()
+}
+
 /// `Nexus.hitTest(x, y)`。直近レイアウトのシーンから最前面の窓と
 /// 最前面の名前付きMarkを返す (同期)。座標は論理px。
 #[op2]
@@ -1021,6 +1057,8 @@ extension!(
         op_nexus_keybinds,
         op_nexus_relayout,
         op_nexus_marks,
+        op_nexus_state_save,
+        op_nexus_state_load,
         op_nexus_version,
         op_nexus_capabilities,
         op_nexus_apps,
@@ -1676,6 +1714,7 @@ const KNOWN_NEXUS_MEMBERS: &[&str] = &[
     "ready",
     "log",
     "env",
+    "reducedMotion",
     "windows",
     "output",
     "outputs",
@@ -1702,6 +1741,8 @@ const KNOWN_NEXUS_MEMBERS: &[&str] = &[
     "hitTest",
     "relayout",
     "setMarks",
+    "saveState",
+    "loadState",
     "layout",
     "apps",
     "theme",
