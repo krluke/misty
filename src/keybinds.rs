@@ -53,15 +53,29 @@ pub(crate) fn resolve_hotkey(
     held: &KeyMods,
 ) -> Option<(KeyAction, bool)> {
     if !state.keybinds.is_empty() {
-        return state
-            .keybinds
-            .iter()
-            .find(|kb| {
-                kb.code == code
-                    && mods_match(&kb.mods, held)
-                    && kb.when.as_ref().map(|w| w.matches(state)).unwrap_or(true)
-            })
-            .map(|kb| (kb.action.clone(), kb.repeat));
+        // 複数マッチ時は「要求修飾キーが多い (より限定的な)」ものを優先する。
+        // 例: MOD1+Enter(tile-add) と MOD2+Enter(tile-add-empty) は
+        // Shift 併用時に両方マッチするが、後者を選ぶ。
+        let count = |m: &KeyMods| -> u32 {
+            [m.logo, m.ctrl, m.alt, m.shift, m.caps, m.num, m.altgr]
+                .iter()
+                .filter(|b| **b)
+                .count() as u32
+        };
+        let mut best: Option<(&Keybind, u32)> = None;
+        for kb in &state.keybinds {
+            if kb.code != code
+                || !mods_match(&kb.mods, held)
+                || !kb.when.as_ref().map(|w| w.matches(state)).unwrap_or(true)
+            {
+                continue;
+            }
+            let spec = count(&kb.mods);
+            if best.map(|(_, s)| spec > s).unwrap_or(true) {
+                best = Some((kb, spec));
+            }
+        }
+        return best.map(|(kb, _)| (kb.action.clone(), kb.repeat));
     }
     // 内蔵既定 (XKBコード = evdev + 8)
     const KEY_ENTER: u32 = 36;

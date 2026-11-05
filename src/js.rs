@@ -9,7 +9,7 @@
 //! スレッド: JsRuntimeは!Sendのため、生成・実行ともメインスレッドのみ。
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     hash::{Hash, Hasher},
     path::PathBuf,
     sync::{
@@ -449,6 +449,8 @@ pub(crate) fn capabilities_json() -> String {
         "apps",
         "theme",
         "stats",
+        "battery",
+        "network",
         "bridge",
         "animations",
         "effects",
@@ -878,6 +880,159 @@ fn op_nexus_stats_memory() -> String {
     stats_memory_json()
 }
 
+/// sysfsの値を1行で読む (改行・空白を除去)。
+fn read_sysfs(path: &std::path::Path) -> Option<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// バッテリー状態 (`/sys/class/power_supply`)。デスクトップ等で無い場合は
+/// `present:false` を返す。複数バッテリーは容量を平均する。
+pub(crate) fn stats_battery_json() -> String {
+    let mut present = false;
+    let mut capacity_sum = 0u32;
+    let mut capacity_n = 0u32;
+    let mut status = String::new();
+    let mut ac = false;
+
+    if let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") {
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            match read_sysfs(&dir.join("type")).as_deref() {
+                Some("Battery") => {
+                    present = true;
+                    if let Some(cap) =
+                        read_sysfs(&dir.join("capacity")).and_then(|s| s.parse::<u32>().ok())
+                    {
+                        capacity_sum += cap.min(100);
+                        capacity_n += 1;
+                    }
+                    let st = read_sysfs(&dir.join("status")).unwrap_or_default();
+                    // Charging を優先表示する (複数バッテリー時)。
+                    if status.is_empty() || st == "Charging" {
+                        status = st;
+                    }
+                }
+                Some("Mains" | "AC" | "USB" | "USB_C")
+                    if read_sysfs(&dir.join("online")).as_deref() == Some("1") =>
+                {
+                    ac = true;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let capacity = capacity_sum.checked_div(capacity_n).map(|c| c as u8);
+    serde_json::to_string(&json!({
+        "present": present,
+        "capacity": capacity,
+        "status": status,
+        "ac": ac,
+    }))
+    .unwrap_or_else(|_| "{}".into())
+}
+
+#[op2]
+#[string]
+fn op_nexus_stats_battery() -> String {
+    stats_battery_json()
+}
+
+/// `/proc/net/wireless` の link quality (0..100) をインターフェース名で返す。
+fn parse_wireless_signal(text: &str) -> HashMap<String, f64> {
+    let mut out = HashMap::new();
+    for line in text.lines().skip(2) {
+        let Some((iface, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let iface = iface.trim();
+        if iface.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = rest.split_whitespace().collect();
+        // fields = [status, link, level, noise, ...]
+        if let Some(link) = fields
+            .get(1)
+            .and_then(|s| s.trim_end_matches('.').parse::<f64>().ok())
+        {
+            out.insert(iface.to_string(), link.clamp(0.0, 100.0));
+        }
+    }
+    out
+}
+
+/// Wi-Fi / 有線ネットワークの状態。Wi-Fi はインターフェースの有無・接続・
+/// 電波強度を返す (SSIDは取得しない)。
+pub(crate) fn stats_network_json() -> String {
+    let signals = std::fs::read_to_string("/proc/net/wireless")
+        .map(|s| parse_wireless_signal(&s))
+        .unwrap_or_default();
+
+    let mut wifi = false;
+    let mut wifi_iface = String::new();
+    let mut connected_iface = String::new();
+    let mut wifi_connected = false;
+    let mut wired = false;
+
+    if let Ok(entries) = std::fs::read_dir("/sys/class/net") {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name == "lo" {
+                continue;
+            }
+            let dir = entry.path();
+            let is_wifi = dir.join("wireless").is_dir() || dir.join("phy80211").is_dir();
+            let up = read_sysfs(&dir.join("operstate")).as_deref() == Some("up");
+            let carrier = read_sysfs(&dir.join("carrier")).as_deref() == Some("1");
+            if is_wifi {
+                wifi = true;
+                if wifi_iface.is_empty() {
+                    wifi_iface = name.clone();
+                }
+                if up && carrier {
+                    wifi_connected = true;
+                    connected_iface = name;
+                }
+            } else if up && carrier && dir.join("device").is_dir() {
+                // 物理イーサネットのみ (bridge/veth等の仮想IFを除外)。
+                wired = true;
+            }
+        }
+    }
+
+    let signal_iface = if connected_iface.is_empty() {
+        &wifi_iface
+    } else {
+        &connected_iface
+    };
+    let signal = signals.get(signal_iface).copied();
+    let iface = if connected_iface.is_empty() {
+        wifi_iface
+    } else {
+        connected_iface
+    };
+    let online = wifi_connected || wired;
+
+    serde_json::to_string(&json!({
+        "wifi": wifi,
+        "connected": wifi_connected,
+        "interface": iface,
+        "signal": signal,
+        "wired": wired,
+        "online": online,
+    }))
+    .unwrap_or_else(|_| "{}".into())
+}
+
+#[op2]
+#[string]
+fn op_nexus_stats_network() -> String {
+    stats_network_json()
+}
+
 /// __nexus_request_layout (boot.js) が結果を返すためのop。
 #[op2(fast)]
 fn op_nexus_layout_result(#[string] json: String) {
@@ -1076,6 +1231,8 @@ extension!(
         op_nexus_theme,
         op_nexus_stats_cpu,
         op_nexus_stats_memory,
+        op_nexus_stats_battery,
+        op_nexus_stats_network,
     ]
 );
 
@@ -2250,7 +2407,7 @@ impl NexusJs {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean_exec, parse_desktop, split_argv, Placement};
+    use super::{clean_exec, parse_desktop, parse_wireless_signal, split_argv, Placement};
 
     #[test]
     fn placement_extended_fields() {
@@ -2327,6 +2484,19 @@ mod tests {
         assert_eq!(split_argv("foot -e sh"), vec!["foot", "-e", "sh"]);
         assert_eq!(split_argv("prog \"a b\" c"), vec!["prog", "a b", "c"]);
         assert_eq!(split_argv("  "), Vec::<String>::new());
+    }
+
+    #[test]
+    fn wireless_signal_parse() {
+        let text = "\
+Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
+ face | tus | link level noise |  nwid  crypt   frag  retry   misc | beacon | 22
+ wlan0: 0000   54.  -46.  -256        0      0      0      0      0        0
+ wlan1: 0000    0.  -90.  -256        0      0      0      0      0        0
+";
+        let map = parse_wireless_signal(text);
+        assert_eq!(map.get("wlan0").copied(), Some(54.0));
+        assert_eq!(map.get("wlan1").copied(), Some(0.0));
     }
 
     #[test]

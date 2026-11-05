@@ -8,7 +8,7 @@ Nexus Compositor は「Compositor は最小限」に保ち、見た目・操作�
 
 ```
 templates/
-  atlas/            # 既定テンプレート (ゲームメニュー風ワークスペース)
+  atlas/            # 既定テンプレート (白黒ダッシュボード + ワークスペース)
     config.js
     README.md
     ui/             # 任意: `/ui/` で配信される資産 (ブラウザUI用)

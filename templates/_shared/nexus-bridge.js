@@ -209,6 +209,22 @@
     stats: {
       cpu: () => getJson("/api/stats/cpu", { usage: 0 }),
       memory: () => getJson("/api/stats/memory", { totalKb: 0, availKb: 0 }),
+      battery: () =>
+        getJson("/api/stats/battery", {
+          present: false,
+          capacity: null,
+          status: "",
+          ac: false,
+        }),
+      network: () =>
+        getJson("/api/stats/network", {
+          wifi: false,
+          connected: false,
+          interface: "",
+          signal: null,
+          wired: false,
+          online: false,
+        }),
     },
     on,
   };

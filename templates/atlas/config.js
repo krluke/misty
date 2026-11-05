@@ -64,6 +64,10 @@
   const SUPER = Nexus.env("NEXUS_SUPER") === "1";
   const MOD1 = SUPER ? ["logo"] : ["ctrl", "alt"];
   const MOD2 = SUPER ? ["logo", "shift"] : ["ctrl", "alt", "shift"];
+  // ヒント表示用の修飾キー名 (実機=Super / ネスト=Ctrl+Alt)。
+  const MODLABEL = SUPER ? "Super" : "Ctrl+Alt";
+  // 視差効果を減らす設定 (NEXUS_REDUCE_MOTION=1) ならアニメを切る。
+  const REDUCE = Nexus.reducedMotion();
 
   const gridRows = () => ROWS;
 
@@ -653,6 +657,8 @@
     applyWs(i);
     mode = "ws";
     menuSel = curWs;
+    // 入室直後だけキー操作ヒント (戻り方含む) を数秒表示する。
+    showWsHint();
   };
 
   const toMenu = () => {
@@ -660,31 +666,122 @@
     menuSel = curWs;
   };
 
-  const nowHHMM = () => {
-    const d = new Date(Date.now() + 9 * 3600 * 1000);
-    const p = (n) => String(n).padStart(2, "0");
-    return `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+  // ---- メニュー (初期画面) ----
+  // 白黒基調の最小ダッシュボード。日付/時刻/Workspace/システム状態だけを出す。
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const WEEK = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+  const nowParts = () => {
+    const d = new Date();
+    return {
+      time: `${pad2(d.getHours())}:${pad2(d.getMinutes())}`,
+      date: `${d.getFullYear()}.${pad2(d.getMonth() + 1)}.${pad2(d.getDate())} ${WEEK[d.getDay()]}`,
+    };
+  };
+  const esc = (s) =>
+    String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+  // システム状態は5秒ごとに更新する。取得できない環境では「—」を出す。
+  const sys = { cpu: null, mem: null, battery: null, network: null };
+  let sysRefreshing = false;
+  const refreshSystem = async () => {
+    if (sysRefreshing) return;
+    sysRefreshing = true;
+    try {
+      const [cpu, mem] = await Promise.all([Nexus.stats.cpu(), Nexus.stats.memory()]);
+      sys.cpu = cpu;
+      sys.mem = mem;
+      if (typeof Nexus.stats.battery === "function") sys.battery = await Nexus.stats.battery();
+      if (typeof Nexus.stats.network === "function") sys.network = await Nexus.stats.network();
+    } catch (e) {
+      // 取得失敗時は前回値を維持する (未取得は「—」)。
+    } finally {
+      sysRefreshing = false;
+    }
+    if (mode === "menu") updateOverlay();
   };
 
-  // ---- 描画 (センタータイル=メニュー / 作業空間バー) ----
-  const ROW_H = 72;
-  const HEADER_H = 180;
-  let lastGrid = "";
+  const MENU = {
+    padX: 48,
+    padY: 28,
+    headerH: 204,
+    listGap: 20,
+    footerH: 44,
+    rowMax: 62,
+    rowMin: 36,
+    gap: 8,
+    maxW: 760,
+  };
+  const menuLayout = (out, count) => {
+    const w = Math.max(320, Math.min(MENU.maxW, out.w - MENU.padX * 2));
+    const x = Math.round((out.w - w) / 2);
+    const top = MENU.padY + MENU.headerH + MENU.listGap;
+    const available = out.h - top - MENU.footerH - MENU.padY;
+    const n = Math.max(1, count);
+    const rowH = Math.max(
+      MENU.rowMin,
+      Math.min(MENU.rowMax, Math.floor((available - (n - 1) * MENU.gap) / n)),
+    );
+    return { x, w, top, rowH, gap: MENU.gap };
+  };
+  const statusPill = (label, value) =>
+    `<div style="display:flex;flex-direction:row;align-items:center;gap:6px;padding:6px 10px;border:1px solid #2a2a2a;border-radius:999px;background:#0b0b0b;">` +
+    `<span style="font-size:9px;letter-spacing:1px;color:#6f6f6f;">${label}</span>` +
+    `<span style="font-size:11px;color:#ededed;">${value}</span></div>`;
 
-  let lastOverlayMode = "";
+  const menuRow = (index, label, selected, layout, isNew) => {
+    const bg = selected ? "#f2f2f2" : "transparent";
+    const fg = selected ? "#080808" : "#ededed";
+    const dim = selected ? "#4a4a4a" : "#7a7a7a";
+    const border = selected
+      ? "1px solid #f2f2f2"
+      : isNew
+        ? "1px dashed #3a3a3a"
+        : "1px solid #242424";
+    const left = isNew
+      ? `<span style="font-size:18px;color:${dim};">+</span>`
+      : `<span style="font-size:11px;letter-spacing:1px;color:${dim};">${pad2(index + 1)}</span>`;
+    const hint = selected ? "ENTER" : isNew ? "N" : "";
+    return (
+      `<div style="display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:16px;height:${layout.rowH}px;padding:0 20px;background:${bg};border:${border};border-radius:12px;">` +
+      `<div style="display:flex;flex-direction:row;align-items:center;gap:16px;">${left}` +
+      `<span style="font-size:${isNew ? 14 : 17}px;letter-spacing:${isNew ? 1 : 0}px;color:${fg};">${esc(label)}</span></div>` +
+      `<span style="font-size:10px;letter-spacing:1px;color:${dim};">${hint}</span></div>`
+    );
+  };
+
+  let lastMenuHtml = "";
+
   // 直近にMarksを登録したときのカメラ。カメラ移動時に前フレーム位置へ戻すための
   // 変換 (affine) を Rust に渡し、全タイルをまとめて補間させる。
   let marksCam = null;
+  let lastGrid = "";
+  let lastOverlayMode = "";
+  // 直近にオーバーレイを表示すべき状態だったか (menu 以外でもヒント表示中は on)。
+  let lastOverlayWant = false;
+  // ワークスペース入室時にキーヒントを出す期限 (Date.now ミリ秒)。
+  let wsHintUntil = 0;
+
+  const wsHintHtml = () =>
+    `<div style="position:fixed;left:0;right:0;bottom:28px;display:flex;justify-content:center;pointer-events:none">` +
+    `<div style="background:#0b0b0bdd;color:#dcdcdc;padding:8px 16px;border-radius:10px;font-size:13px;letter-spacing:.5px;border:1px solid #333">` +
+    `${MODLABEL}+M メニュー  ·  ${MODLABEL}+O 全体  ·  ${MODLABEL}+←↑↓→ 移動  ·  ${MODLABEL}+Enter 追加  ·  ${MODLABEL}+I 検査` +
+    `</div></div>`;
+
   const updateOverlay = () => {
     const out = Nexus.output();
-    // モード切替時のみオーバーレイON/OFFを切り替える (作業空間では非表示)
-    if (mode !== lastOverlayMode) {
+    // ワークスペース入室直後は操作ヒントを一時表示する (戻り方も明示)。
+    const hint = mode === "ws" && Date.now() < wsHintUntil;
+    const wantOverlay = mode === "menu" || hint;
+    if (mode !== lastOverlayMode || wantOverlay !== lastOverlayWant) {
       lastOverlayMode = mode;
-      Nexus.configure({ overlay: mode === "menu" });
+      lastOverlayWant = wantOverlay;
+      Nexus.configure({ overlay: wantOverlay });
     }
     if (mode === "menu") {
       updateMenu(out);
     } else {
+      // ヒント本文は showWsHint が一度だけ設定する (ここで setOverlay すると
+      // 直後の updateBar の marks を上書きしてしまう)。
       updateBar(out);
     }
     // 方眼+市松: 作業空間のみ (タイル割を薄表示)。メニューでは消す
@@ -697,8 +794,8 @@
             show: true,
             stepX: Math.max(20, Math.round(out.w / vw())),
             stepY: Math.max(20, Math.round(out.h / vh())),
-            color: "#ffffff", alpha: 0.16,
-            fill: "#4a5fb0", fillAlpha: 0.22,
+            color: "#ffffff", alpha: 0.14,
+            fill: "#ffffff", fillAlpha: 0.06,
           },
         });
       } else {
@@ -707,39 +804,104 @@
     }
   };
 
-  // センタータイル: シンプルな中央メニュー (行確定でMarksと一致)。
-  // 要素は名前・時刻・選択のみに絞る。
-  const updateMenu = (out) => {
-    const row = (inner, sel, color) =>
-      `<div style="display:flex;flex-direction:row;align-items:center;gap:14px;margin:0 140px;padding:0 22px;height:${ROW_H}px;background:${sel ? "#2a3358" : "#0d1122aa"};border-radius:14px;color:${color};font-size:22px">` +
-      `<span>${sel ? "▶" : " "} ${inner}</span></div>`;
-    const rows = workspaces
-      .map((w, i) => row(`[${i + 1}] ${w.name}`, i === menuSel, "#e8ecf8"))
-      .join("");
-    const ni = workspaces.length;
-    const newRow = row("+ New Workspace", menuSel === ni, "#9fe6a0");
-    const html =
-      `<div style="display:flex;flex-direction:column;width:100%;height:100%">` +
-      `<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:${HEADER_H}px">` +
-      `<span style="color:#e8ecf8;font-size:48px">⬢ Nexus</span>` +
-      `<span style="color:#9aa3c0;font-size:26px">${nowHHMM()}</span></div>` +
-      rows + newRow +
-      `<div style="display:flex;flex-direction:row;align-items:center;justify-content:center;margin:14px;color:#9aa3c0;font-size:14px">` +
-      `<span>M open · N new · D delete</span></div>` +
-      `</div>`;
-    Nexus.setOverlay(html);
-
-    // Marks: 行と1対1 (header分オフセット)。クリックで入室・作成
-    const marks = [];
-    workspaces.forEach((w, i) => {
-      marks.push({
-        x: 140, y: HEADER_H + i * ROW_H, w: Math.max(10, out.w - 280), h: ROW_H,
-        name: `menu:ws:${i}`,
-      });
+  // ワークスペース入室時に操作ヒントを数秒表示する。
+  const showWsHint = () => {
+    wsHintUntil = Date.now() + 2600;
+    // 先に本文を設定し、その後 updateOverlay で marks (空タイル塗り) を上書きさせる。
+    Nexus.setOverlay(wsHintHtml());
+    const off = Nexus.onFrame(() => {
+      if (Date.now() >= wsHintUntil) {
+        off();
+        updateOverlay();
+      }
     });
+    updateOverlay();
+  };
+
+  // 初期画面。行の位置とMarksを同じ layout から作る。
+  const updateMenu = (out) => {
+    if (!out || out.w < 200 || out.h < 200) return;
+    const { time, date } = nowParts();
+    const cpu = sys.cpu && Number.isFinite(sys.cpu.usage)
+      ? `${Math.round(sys.cpu.usage)}%`
+      : "—";
+    const memUsed =
+      sys.mem && sys.mem.totalKb > 0
+        ? Math.round(((sys.mem.totalKb - sys.mem.availKb) / sys.mem.totalKb) * 100)
+        : null;
+    const mem = memUsed == null ? "—" : `${memUsed}%`;
+    const battery = (() => {
+      const b = sys.battery;
+      if (!b) return "—";
+      if (!b.present) return b.ac ? "AC" : "—";
+      const cap = b.capacity == null ? "—" : `${b.capacity}%`;
+      return b.status === "Charging" ? `${cap}+` : cap;
+    })();
+    const network = (() => {
+      const n = sys.network;
+      if (!n) return "—";
+      if (n.wifi && n.connected) return n.signal == null ? "ON" : `${Math.round(n.signal)}%`;
+      if (n.wired) return "LAN";
+      if (n.wifi) return "OFF";
+      return "—";
+    })();
+
+    const layout = menuLayout(out, workspaces.length + 1);
+    const rows = workspaces
+      .map((w, i) => menuRow(i, w.name, i === menuSel, layout, false))
+      .join("");
+    const newRow = menuRow(
+      workspaces.length,
+      "NEW WORKSPACE",
+      menuSel === workspaces.length,
+      layout,
+      true,
+    );
+    const html =
+      `<style>html,body{margin:0;padding:0;width:100%;height:100%;}</style>` +
+      `<div style="width:100%;height:100%;padding:${MENU.padY}px ${MENU.padX}px;box-sizing:border-box;display:flex;flex-direction:column;background:#050505;font-family:sans-serif;">` +
+      `<div style="display:flex;flex-direction:column;height:${MENU.headerH}px;justify-content:space-between;">` +
+      `<div style="display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:16px;">` +
+      `<div style="display:flex;flex-direction:row;align-items:baseline;gap:12px;">` +
+      `<span style="font-size:12px;letter-spacing:4px;color:#f2f2f2;">ATLAS</span>` +
+      `<span style="font-size:10px;letter-spacing:2px;color:#6f6f6f;">WORKSPACE MENU</span></div>` +
+      `<div style="display:flex;flex-direction:row;align-items:center;gap:8px;">` +
+      statusPill("BAT", battery) +
+      statusPill("CPU", cpu) +
+      statusPill("MEM", mem) +
+      statusPill("WIFI", network) +
+      `</div></div>` +
+      `<div style="display:flex;flex-direction:column;gap:4px;">` +
+      `<span style="font-size:72px;line-height:1;color:#f5f5f5;letter-spacing:1px;">${time}</span>` +
+      `<span style="font-size:13px;letter-spacing:2px;color:#8a8a8a;">${date}</span></div>` +
+      `<div style="height:1px;background:#242424;"></div></div>` +
+      `<div style="display:flex;flex-direction:column;gap:${layout.gap}px;margin-top:${MENU.listGap}px;">` +
+      rows +
+      newRow +
+      `</div>` +
+      `<div style="flex-grow:1;"></div>` +
+      `<div style="height:${MENU.footerH}px;display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:16px;color:#5f5f5f;font-size:10px;letter-spacing:1px;">` +
+      `<span>↑↓ SELECT · ENTER OPEN · 1-4 OPEN · N NEW · D DELETE</span>` +
+      `<span>CLICK TO OPEN</span></div></div>`;
+    if (html !== lastMenuHtml) {
+      lastMenuHtml = html;
+      Nexus.setOverlay(html);
+    }
+
+    // Marks: 行と1対1。高さ・位置は menuLayout と一致させる。
+    const marks = workspaces.map((_, i) => ({
+      x: layout.x,
+      y: layout.top + i * (layout.rowH + layout.gap),
+      w: layout.w,
+      h: layout.rowH,
+      name: `menu:ws:${i}`,
+    }));
     marks.push({
-      x: 140, y: HEADER_H + ni * ROW_H, w: Math.max(10, out.w - 280), h: ROW_H,
-      border: "#9fe6a0", border_width: 2, name: "menu:new",
+      x: layout.x,
+      y: layout.top + workspaces.length * (layout.rowH + layout.gap),
+      w: layout.w,
+      h: layout.rowH,
+      name: "menu:new",
     });
     Nexus.setMarks(marks);
     marksCam = null;
@@ -747,10 +909,10 @@
 
   // 作業空間ではバー非表示。タイル基盤を描く。
   // - タイルが無ければ何も出さない (WSを開いた直後はタイル非表示)
-  // - 空きタイルのみ不透明クリーム色で塗る (窓が重なるタイルは塗らない)
-  // - フォーカス中タイルは青枠で示す
+  // - 空きタイルのみ暗いグレーで塗る (窓が重なるタイルは塗らない)
+  // - フォーカス中タイルは白枠で示す
   const updateBar = (out) => {
-    Nexus.configure({ overlay: false });
+    // オーバーレイのON/OFFは updateOverlay が一元管理する (ヒント表示のため)。
     // 出力サイズ確定前はMarksに触らない (空表で上書きしない)
     if (out.w < 100 || out.h < 100) return;
     if (tiles.length === 0) {
@@ -800,7 +962,7 @@
           );
         });
         if (!covered) {
-          m.fill = "#f3ebe0";
+          m.fill = "#161616";
           m.fill_alpha = 1.0;
         }
       }
@@ -816,7 +978,7 @@
             m.w += 6;
             m.h += 6;
           }
-          m.border = "#6ea8ff";
+          m.border = "#ffffff";
           m.border_width = 3;
         }
       }
@@ -909,9 +1071,10 @@
     enterWs(workspaces.length - 1);
   };
 
-  // 時刻の生更新 (20秒毎。内容不変時はcompositor側で再描画スキップ)
+  // 時計・システム状態の更新 (5秒毎)。内容不変時は再描画をスキップする。
   // setInterval はリロード時に自動停止される (旧設定のループ蓄積を防ぐ)。
-  Nexus.setInterval(() => updateOverlay(), 20000);
+  refreshSystem();
+  Nexus.setInterval(refreshSystem, 5000);
 
   // ネスト時はCtrl+Alt (実機では ["logo"] 置換でSuper運用)。
   // XKBコード: T=28 Enter=36 Q=24 M=58 N=57 W=25 D=40 O=32 G=42
@@ -919,19 +1082,21 @@
   // 矢印: Left=113 Right=114 Up=111 Down=116
   // (コードが合わない場合はログの hotkey candidate: code=N で実測すること)
   await Nexus.setKeybinds([
-    { mods: MOD1, code: 28, action: "spawn:foot" },
+    { mods: MOD1, code: 28, action: "spawn:foot", repeat: false },
     // アプリランチャー (外部 wofi drun)。A=38
-    { mods: MOD1, code: 38, action: "spawn:wofi --show drun" },
+    { mods: MOD1, code: 38, action: "spawn:wofi --show drun", repeat: false },
     // Enter: 端末タイルを1つ追加 (連続実行しない)。Shift併用で空タイル。
     { mods: MOD1, code: 36, action: "emit:tile-add", repeat: false },
     { mods: MOD2, code: 36, action: "emit:tile-add-empty", repeat: false },
     // Q: フォーカス中タイルを削除 (タイルが無ければ窓を閉じる)
     { mods: MOD1, code: 24, action: "emit:tile-del", repeat: false },
-    { mods: MOD1, code: 58, action: "emit:menu" },
+    { mods: MOD1, code: 58, action: "emit:menu", repeat: false },
     { mods: MOD1, code: 20, action: "emit:zoom-out" },
     { mods: MOD1, code: 21, action: "emit:zoom-in" },
-    { mods: MOD1, code: 32, action: "emit:overview" },
-    { mods: MOD1, code: 42, action: "emit:overview" },
+    { mods: MOD1, code: 32, action: "emit:overview", repeat: false },
+    { mods: MOD1, code: 42, action: "emit:overview", repeat: false },
+    // I: 開発用インスペクタHUD (窓/marks/エラー) の切替
+    { mods: MOD1, code: 31, action: "inspect", repeat: false },
     { mods: MOD2, code: 46, action: "emit:grow-w" },
     { mods: MOD2, code: 43, action: "emit:shrink-w" },
     { mods: MOD2, code: 44, action: "emit:grow-h" },
@@ -945,18 +1110,19 @@
     { mods: MOD1, code: 51, action: "emit:tile-split", repeat: false },
     { mods: MOD1, code: 34, action: "emit:tile-merge-v", repeat: false },
     { mods: MOD1, code: 35, action: "emit:tile-merge-h", repeat: false },
-    { mods: MOD1, code: 10, action: "emit:ws-1" },
-    { mods: MOD1, code: 11, action: "emit:ws-2" },
-    { mods: MOD1, code: 12, action: "emit:ws-3" },
-    { mods: MOD1, code: 13, action: "emit:ws-4" },
-    { mods: MOD1, code: 57, action: "emit:ws-new" },
-    { mods: MOD1, code: 25, action: "emit:ws-del" },
-    { mods: MOD1, code: 40, action: "emit:menu-del" },
+    { mods: MOD1, code: 10, action: "emit:ws-1", repeat: false },
+    { mods: MOD1, code: 11, action: "emit:ws-2", repeat: false },
+    { mods: MOD1, code: 12, action: "emit:ws-3", repeat: false },
+    { mods: MOD1, code: 13, action: "emit:ws-4", repeat: false },
+    { mods: MOD1, code: 57, action: "emit:ws-new", repeat: false },
+    { mods: MOD1, code: 25, action: "emit:ws-del", repeat: false },
+    { mods: MOD1, code: 40, action: "emit:menu-del", repeat: false },
   ]);
 
   // 移動・ズームはタイル同様にアニメーションさせる (出現は即時=タイルと同じ)。
   await Nexus.configure({
     animations: {
+      enabled: !REDUCE,
       duration: 220, easing: "cubic-out", fade: true, slide: true,
       // 拡大縮小は端末の文字が伸びるため標準モードでは即時 (reflow)。
       // タイリング確認モードでは従来のズーム演出を維持する。
@@ -981,9 +1147,20 @@
     console.log(`[atlas] key=${e.name} mode=${mode} cam=(${cam.cx},${cam.cy})${vw()}x${vh()}`);
     if (mode === "menu") {
       switch (e.name) {
+        // Enter (または行クリック) で選択中の行を開く。
         case "menu":
+        case "tile-add":
           if (menuSel >= workspaces.length) createWs();
           else enterWs(menuSel);
+          break;
+        // 矢印/左右上下で行を選択する。
+        case "tile-up":
+        case "tile-left":
+          menuSel = (menuSel + workspaces.length) % (workspaces.length + 1);
+          break;
+        case "tile-down":
+        case "tile-right":
+          menuSel = (menuSel + 1) % (workspaces.length + 1);
           break;
         case "ws-next": menuSel = (menuSel + 1) % (workspaces.length + 1); break;
         case "ws-prev": menuSel = (menuSel + workspaces.length) % (workspaces.length + 1); break;
@@ -1319,5 +1496,20 @@
   };
 
   updateOverlay();
+  // 出力サイズが確定する前に updateOverlay すると menu はレイアウトできない
+  // (out.w < 200 で return)。確定した最初のフレームで一度だけ描き直す。
+  // (window-opened等のイベントが来るまで menu が空のままになるのを防ぐ)
+  const bootOut = Nexus.output();
+  if (!bootOut || bootOut.w < 200 || bootOut.h < 200) {
+    let bootTries = 0;
+    const off = Nexus.onFrame(() => {
+      bootTries += 1;
+      const out = Nexus.output();
+      if ((out && out.w >= 200 && out.h >= 200) || bootTries > 180) {
+        off();
+        updateOverlay();
+      }
+    });
+  }
   console.log("[atlas] ready (menu + workspaces)");
 })();
