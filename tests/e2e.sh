@@ -65,6 +65,9 @@ cleanup() {
     if [ -n "${NEXUS_BRIDGE_SOCK:-}" ]; then
         rm -f "$NEXUS_BRIDGE_SOCK"
     fi
+    if [ -n "${XDG_STATE_HOME:-}" ]; then
+        rm -rf "$XDG_STATE_HOME"
+    fi
     if [ -n "${SESSION_FILE:-}" ]; then
         rm -f "$SESSION_FILE"
     fi
@@ -104,6 +107,8 @@ BASE="http://127.0.0.1:$E2E_PORT"
 export NEXUS_SOCKET="$SOCK"
 export NEXUS_BRIDGE_PORT="$E2E_PORT"
 export NEXUS_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-$$-e2e.sock"
+# テンプレート状態の永続化テストがホームを汚さないよう分離する。
+export XDG_STATE_HOME="$RUNTIME_DIR/nexus-e2e-state-$$"
 # IME系グローバルは実行ファイル名の許可リスト制。e2eで使う
 # wayland-info (グローバル広告確認) と fake-ime (overlay IME 検証) を許可する。
 export NEXUS_IME_CLIENTS="fake-ime,wayland-info"
@@ -233,6 +238,12 @@ if echo "$ea" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("re
 # Nexus.ui: 共通UI部品
 ui=$(post -d '{"code":"[typeof Nexus.ui.button, Nexus.ui.style({fontSize:12,borderRadius:4})]"}' "$BASE/api/eval" 2>/dev/null)
 if echo "$ui" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result"); sys.exit(0 if d.get("ok") and r and r[0]=="function" and r[1]=="font-size:12px;border-radius:4px" else 1)' 2>/dev/null; then pass "Nexus.ui components"; else fail "Nexus.ui components ($ui)"; fi
+post -d '{"code":"Nexus.saveState({probe:42})"}' "$BASE/api/eval" >/dev/null 2>&1
+sleep 0.2
+st=$(post -d '{"code":"Nexus.loadState()"}' "$BASE/api/eval" 2>/dev/null)
+if echo "$st" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("result",{}).get("probe")==42 else 1)' 2>/dev/null; then pass "state persistence (save/load)"; else fail "state persistence ($st)"; fi
+rvt=$(post -d '{"code":"(()=>{const s=Nexus.ui.store({n:1}); let seen=0; const off=s.subscribe(()=>seen++); s.set({n:2}); off(); s.set({n:3}); return [s.get().n, seen];})()"}' "$BASE/api/eval" 2>/dev/null)
+if echo "$rvt" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result"); sys.exit(0 if r==[3,1] else 1)' 2>/dev/null; then pass "ui.store reactive"; else fail "ui.store reactive ($rvt)"; fi
 errs=$(curl -sf --max-time 2 "$BASE/api/errors" 2>/dev/null)
 if echo "$errs" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("count",0) >= 1 and "boom" in str(d.get("errors")) else 1)' 2>/dev/null; then pass "api/errors captured"; else fail "api/errors captured ($errs)"; fi
 post -d '{}' "$BASE/api/errors/clear" >/dev/null 2>&1
@@ -1637,6 +1648,21 @@ if [ "$ws" = "2" ]; then pass "session: restores active workspace"; else fail "s
 rm -f "$SESSION_FILE"
 unset NEXUS_SESSION_RESTORE NEXUS_SESSION_FILE
 
+echo "== template check =="
+if "$BIN" --check-template atlas >/tmp/nexus-check.log 2>&1; then
+    pass "check-template atlas"
+else
+    fail "check-template atlas ($(cat /tmp/nexus-check.log 2>/dev/null | head -n 2 | tr '\n' ' '))"
+fi
+badjs="$(mktemp /tmp/nexus-bad-XXXXXX.js)"
+printf 'Nexus.nopeApi();\n' >"$badjs"
+if "$BIN" --check-template "$badjs" >/dev/null 2>&1; then
+    fail "check-template rejects unknown API"
+else
+    pass "check-template rejects unknown API"
+fi
+rm -f "$badjs"
+
 echo "== ui pixel test =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
@@ -1899,6 +1925,41 @@ if [ "$vis" = "True" ]; then pass "standard: two windows tiled"; else fail "stan
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
+
+echo "== layout helpers =="
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+sleep 1
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+NEXUS_CONFIG="$ROOT/examples/layout-example.js" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
+booted=0
+for _ in $(seq 1 50); do
+    if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
+    sleep 0.2
+done
+if [ "$booted" -eq 1 ]; then pass "layout boot (bridge up)"; else fail "layout boot (bridge up)"; fi
+post -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
+post -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
+lcount=""
+for _ in $(seq 1 75); do
+    lcount=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
+    [ "$lcount" = "2" ] && break
+    sleep 0.2
+done
+if [ "$lcount" = "2" ]; then pass "layout: 2 windows"; else fail "layout: 2 windows (got $lcount)"; fi
+lgeom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
+vals=$(echo "$lgeom" | python3 -c 'import json,sys
+w=sorted(json.load(sys.stdin), key=lambda a:a.get("x",0))
+print(w[0]["x"], w[0]["w"], w[1]["x"], w[1]["w"])' 2>/dev/null)
+set -- $vals
+gx1=${1:-0}; gw1=${2:-0}; gx2=${3:-0}; gw2=${4:-0}
+lok=$(python3 -c "print(${gx2} > ${gx1} and abs(${gw1}-${gw2}) <= 4)" 2>/dev/null)
+if [ "$lok" = "True" ]; then pass "layout: columns side by side"; else fail "layout: columns side by side (x=$gx1/$gx2 w=$gw1/$gw2)"; fi
+# 後続節が compositor を再起動できるよう停止しておく。
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+NEXUS_PID=""
 
 echo "== fractional scale =="
 # 親コンポジタの出力サイズを取得し、fullscreen後の物理サイズから期待する

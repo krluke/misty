@@ -844,6 +844,8 @@ struct NexusState {
     overlay: OverlayState,
     /// 何らかの視覚変化があり次フレームの描画が必要 (P2: 無変化時は描画スキップ)
     redraw_dirty: bool,
+    /// 開発用インスペクタ HUD を表示中か (`NEXUS_INSPECT=1` / `Nexus.setInspect`)
+    inspect: bool,
     /// Phase 4: ウィンドウトランジション管理と設定
     anim: anim::AnimManager,
     anim_config: anim::AnimConfig,
@@ -1051,10 +1053,104 @@ delegate_input_method_manager!(NexusState);
 /// 内蔵HTMLオーバーレイのHTMLを組み立てる (v1: タスクバー風バー)。
 /// ルートは出力サイズのpx指定が必須 (%は親不定のため潰れる)。
 fn overlay_html(window_count: usize, viewport_w: i32, viewport_h: i32) -> String {
+    // 設定JSが失敗した場合、無言フォールバックにならないようエラーを可視化する。
+    let errors = js::error_messages();
+    let err_html = if errors.is_empty() {
+        String::new()
+    } else {
+        let mut s = String::from(
+            "<div style=\"margin:0 12px 12px;padding:8px 14px;background:#3a1414ee;border:1px solid #7a2b2b;border-radius:12px;color:#ffd7d7;font-size:13px\">",
+        );
+        s.push_str("<div style=\"font-weight:bold;margin-bottom:4px\">config error</div>");
+        for e in &errors {
+            s.push_str(&format!("<div>{}</div>", html_escape(e)));
+        }
+        s.push_str("</div>");
+        s
+    };
     format!(
-        r#"<div style="display:flex;flex-direction:column;justify-content:flex-end;width:{viewport_w}px;height:{viewport_h}px"><div style="display:flex;flex-direction:row;align-items:center;gap:10px;margin:12px;padding:8px 14px;background:#0d1122dd;border-radius:14px;color:#e8ecf8;font-size:14px"><span>⬢ Nexus</span><span>{window_count} window(s)</span><span>{}</span></div></div>"#,
+        r#"<div style="display:flex;flex-direction:column;justify-content:flex-end;width:{viewport_w}px;height:{viewport_h}px">{err_html}<div style="display:flex;flex-direction:row;align-items:center;gap:10px;margin:12px;padding:8px 14px;background:#0d1122dd;border-radius:14px;color:#e8ecf8;font-size:14px"><span>⬢ Nexus</span><span>{window_count} window(s)</span><span>{}</span></div></div>"#,
         current_jst_hhmm()
     )
+}
+
+/// 開発用インスペクタ HUD のHTML (`NEXUS_INSPECT=1` / `Nexus.setInspect`)。
+fn inspect_html(state: &NexusState, w: i32, h: i32) -> String {
+    let mut rows = String::new();
+    let out = crate::layout::active_output(state);
+    let oname = out.as_ref().map(|o| o.name()).unwrap_or_else(|| "?".into());
+    let oscale = out.as_ref().map(crate::outputs::scale).unwrap_or(1.0);
+    rows.push_str(&format!(
+        "<div>output {} scale {oscale:.2} size {w}x{h}</div>",
+        html_escape(&oname)
+    ));
+    rows.push_str(&format!(
+        "<div>pointer ({:.0}, {:.0})</div>",
+        state.pointer_pos.x, state.pointer_pos.y
+    ));
+    rows.push_str("<div style=\"margin-top:6px;font-weight:bold\">windows</div>");
+    for win in state.space.elements() {
+        let Some(surf) = window_wl_surface(win) else {
+            continue;
+        };
+        let id = state.windows.window_ids.get(&surf).copied().unwrap_or(0);
+        let (title, app) = window_title_appid(win);
+        let (lx, ly) = state
+            .space
+            .element_location(win)
+            .map(|p| (p.x, p.y))
+            .unwrap_or((0, 0));
+        let (dw, dh) = state
+            .windows
+            .window_display
+            .get(&surf)
+            .copied()
+            .unwrap_or((0, 0));
+        rows.push_str(&format!(
+            "<div>#{id} [{}] {} @{lx},{ly} {dw}x{dh}</div>",
+            html_escape(&app),
+            html_escape(&title)
+        ));
+    }
+    rows.push_str("<div style=\"margin-top:6px;font-weight:bold\">marks</div>");
+    for m in &state.marks {
+        rows.push_str(&format!(
+            "<div>{} @{},{} {}x{}</div>",
+            html_escape(m.name.as_deref().unwrap_or("-")),
+            m.x,
+            m.y,
+            m.w,
+            m.h
+        ));
+    }
+    let errs = js::error_messages();
+    if !errs.is_empty() {
+        rows.push_str("<div style=\"margin-top:6px;font-weight:bold;color:#ffb4b4\">errors</div>");
+        for e in &errs {
+            rows.push_str(&format!(
+                "<div style=\"color:#ffd7d7\">{}</div>",
+                html_escape(e)
+            ));
+        }
+    }
+    format!(
+        "<div style=\"position:fixed;left:12px;top:12px;padding:10px 14px;background:#000000dd;color:#dcdcdc;font-size:12px;border:1px solid #444;border-radius:10px;max-width:70%\"><div style=\"font-weight:bold;color:#9fe6a0\">INSPECT (Super/Ctrl+Alt+I で切替)</div>{rows}</div>"
+    )
+}
+
+/// 最小のHTMLエスケープ (overlayのエラー表示用)。
+fn html_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// 時刻表示用 (JST固定。日本にDSTなし)。
@@ -1992,6 +2088,12 @@ fn pump_js(state: &mut NexusState, js: &mut js::NexusJs) -> bool {
                     state.redraw_dirty = true;
                 }
                 js::JsRequest::ReloadConfig => {}
+                js::JsRequest::Inspect(on) => {
+                    state.inspect = on;
+                    state.overlay.dirty = true;
+                    state.redraw_dirty = true;
+                    tracing::info!("inspector HUD: {}", if on { "on" } else { "off" });
+                }
                 js::JsRequest::RequestLayout => {
                     state.layout_dirty = true;
                 }

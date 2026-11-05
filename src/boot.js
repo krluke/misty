@@ -68,8 +68,12 @@
     },
     // 環境変数を読む (未設定は null)。設定スクリプトの挙動切替に使う。
     env(name) {
-      const v = ops.op_nexus_env(String(name));
-      return v === "" ? null : v;
+      return ops.op_nexus_env(String(name ?? ""));
+    },
+    // 視差効果を減らす設定 (`NEXUS_REDUCE_MOTION=1`)。
+    // テンプレートはアニメ/トランジションを抑制する判断に使う。
+    reducedMotion() {
+      return ops.op_nexus_env("NEXUS_REDUCE_MOTION") === "1";
     },
     // -- 同期スナップショット --
     windows() {
@@ -280,6 +284,139 @@
           ? { marks: marks ?? [], camera: opts.camera }
           : (marks ?? []);
       return immediate(ops.op_nexus_marks(JSON.stringify(payload)));
+    },
+    // 開発用インスペクタ HUD の表示切替 (テンプレートのデバッグ用)。
+    setInspect(enabled) {
+      return immediate(ops.op_nexus_set_inspect(enabled ? 1 : 0));
+    },
+    // テンプレート固有状態の永続化 (`$XDG_STATE_HOME/nexus/<template>.json`)。
+    saveState(obj) {
+      return immediate(ops.op_nexus_state_save(JSON.stringify(obj ?? {})));
+    },
+    loadState() {
+      const s = ops.op_nexus_state_load();
+      if (!s) return null;
+      try {
+        return JSON.parse(s);
+      } catch {
+        return null;
+      }
+    },
+    // -- 18. レイアウトヘルパ (`__nexus_on_layout` のボイラープレート削減) --
+    // 使い方:
+    //   globalThis.__nexus_on_layout = (w, out) => Nexus.layout.columns(w, out, { gap: 8 });
+    layout: {
+      _p(w, x, y, ww, hh) {
+        return {
+          id: w.id,
+          x: Math.round(x),
+          y: Math.round(y),
+          w: Math.max(1, Math.round(ww)),
+          h: Math.max(1, Math.round(hh)),
+        };
+      },
+      // グリッドの1セル矩形 (col,row は 0..cols-1 / 0..rows-1)。
+      // Marks や配置計算の共通化に使う: {x,y,w,h}。
+      cell(col, row, opts, output) {
+        const m = opts.margin ?? 0;
+        const gap = opts.gap ?? 0;
+        const cols = Math.max(1, opts.cols ?? 1);
+        const rows = Math.max(1, opts.rows ?? 1);
+        const cw = (output.w - 2 * m - gap * (cols - 1)) / cols;
+        const ch = (output.h - 2 * m - gap * (rows - 1)) / rows;
+        return {
+          x: Math.round(m + col * (cw + gap)),
+          y: Math.round(m + row * (ch + gap)),
+          w: Math.max(1, Math.round(cw)),
+          h: Math.max(1, Math.round(ch)),
+        };
+      },
+      // 全セルの矩形配列 [{col,row,x,y,w,h}]。
+      cells(opts, output) {
+        const cols = Math.max(1, opts.cols ?? 1);
+        const rows = Math.max(1, opts.rows ?? 1);
+        const out = [];
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            out.push({ col: c, row: r, ...Nexus.layout.cell(c, r, { ...opts, cols, rows }, output) });
+          }
+        }
+        return out;
+      },
+      // 全窓を出力全面 (margin差し引き) に重ねる。
+      fullscreen(windows, output, opts = {}) {
+        const m = opts.margin ?? 0;
+        return (windows || []).map((w) =>
+          Nexus.layout._p(w, m, m, output.w - 2 * m, output.h - 2 * m),
+        );
+      },
+      // 縦に等分。
+      rows(windows, output, opts = {}) {
+        const m = opts.margin ?? 0;
+        const gap = opts.gap ?? 0;
+        const n = Math.max(1, (windows || []).length);
+        const h = (output.h - 2 * m - gap * (n - 1)) / n;
+        return (windows || []).map((w, i) =>
+          Nexus.layout._p(w, m, m + i * (h + gap), output.w - 2 * m, h),
+        );
+      },
+      // 横に等分。
+      columns(windows, output, opts = {}) {
+        const m = opts.margin ?? 0;
+        const gap = opts.gap ?? 0;
+        const n = Math.max(1, (windows || []).length);
+        const cw = (output.w - 2 * m - gap * (n - 1)) / n;
+        return (windows || []).map((w, i) =>
+          Nexus.layout._p(w, m + i * (cw + gap), m, cw, output.h - 2 * m),
+        );
+      },
+      // グリッド (既定 cols = ceil(sqrt(n)))。
+      grid(windows, output, opts = {}) {
+        const m = opts.margin ?? 0;
+        const gap = opts.gap ?? 0;
+        const list = windows || [];
+        const cols = Math.max(
+          1,
+          Math.min(opts.cols ?? Math.ceil(Math.sqrt(list.length || 1)), list.length || 1),
+        );
+        const rows = Math.ceil((list.length || 1) / cols);
+        const cw = (output.w - 2 * m - gap * (cols - 1)) / cols;
+        const ch = (output.h - 2 * m - gap * (rows - 1)) / rows;
+        return list.map((w, i) =>
+          Nexus.layout._p(
+            w,
+            m + (i % cols) * (cw + gap),
+            m + Math.floor(i / cols) * (ch + gap),
+            cw,
+            ch,
+          ),
+        );
+      },
+      // 左にマスター (ratio)、右に残りを縦積み。
+      masterStack(windows, output, opts = {}) {
+        const m = opts.margin ?? 0;
+        const gap = opts.gap ?? 0;
+        const list = windows || [];
+        if (list.length === 0) return [];
+        const ratio = Math.min(0.9, Math.max(0.1, opts.ratio ?? 0.6));
+        const mw = (output.w - 2 * m - gap) * ratio;
+        const [first, ...rest] = list;
+        const out = [Nexus.layout._p(first, m, m, mw, output.h - 2 * m)];
+        const n = Math.max(1, rest.length);
+        const sh = (output.h - 2 * m - gap * (n - 1)) / n;
+        rest.forEach((w, i) =>
+          out.push(
+            Nexus.layout._p(
+              w,
+              m + mw + gap,
+              m + i * (sh + gap),
+              output.w - 2 * m - mw - gap,
+              sh,
+            ),
+          ),
+        );
+        return out;
+      },
     },
     // -- 3. アプリ --
     apps: {

@@ -231,6 +231,40 @@
     );
   }
 
+  // 購読式の最小状態ストア (リアクティブ風)。差分検出はしない粗粒度。
+  function store(initial) {
+    let state = { ...(initial || {}) };
+    const subs = new Set();
+    return {
+      get: () => ({ ...state }),
+      set(partial) {
+        const next =
+          typeof partial === "function" ? partial({ ...state }) : partial;
+        state = { ...state, ...(next || {}) };
+        for (const fn of subs) {
+          try {
+            fn(state);
+          } catch (err) {
+            console.error("[Nexus.ui.store] subscriber error:", err);
+          }
+        }
+        return state;
+      },
+      subscribe(fn) {
+        subs.add(fn);
+        return () => subs.delete(fn);
+      },
+    };
+  }
+
+  // store を購読して render(state) の結果を overlay に流す。
+  // 変更は概ね即座に反映される (過剰描画を避けたい場合はデバウンスを検討)。
+  function mount(st, render) {
+    const draw = (s) => Nexus.setOverlay(render(s));
+    draw(st.get());
+    return st.subscribe(draw);
+  }
+
   Nexus.ui = {
     theme,
     style,
@@ -244,5 +278,7 @@
     menu,
     spacer,
     progress,
+    store,
+    mount,
   };
 })();

@@ -71,8 +71,43 @@ nexus-compositor --new-template my-theme
 
 - `template.json` … `{ "name", "displayName", "description", "author", "version" }`。
   `GET /api/templates` の `items` に載り、NixOS module の表示名にも使えます。
+  任意で `requires` を書けます (`--check-template` が互換性を検証):
+  `{ "requires": { "api": 1, "minVersion": "0.1.0" } }`。
 - `ui/index.html` … UI本体 (Blitzで描画される本物のHTML/CSS)。`ui/` 配下の
   画像/CSSは `<img src="/ui/x.png">` / `<link href="/ui/x.css">` で参照できます。
+
+## JS を分割する (`//@nexus-import`)
+
+`config.js` が大きくなったら、行頭ディレクティブで同ディレクトリの JS を
+取り込めます (ビルド手順は不要。読み込み時に再帰展開されます)。
+
+```js
+// config.js
+//@nexus-import "./lib/state.js"
+//@nexus-import "./lib/tiling.js"
+//@nexus-import "./lib/menu.js"
+```
+
+- パスはそのファイルからの相対。`lib/` などに分けて 1 ファイル 1 責務に。
+- 循環参照は自動でスキップ、深さ上限は 16。見つからない参照は警告＋エラー記録。
+- 展開は**ファイル設定でのみ**有効です (バイナリ内蔵の既定 Atlas には効きません)。
+
+## 検証する (`--check-template`)
+
+Compositor を起動せずに、テンプレート/設定 JS を検証できます。
+
+```sh
+nexus-compositor --check-template atlas          # テンプレート名
+nexus-compositor --check-template ./my/config.js # ファイルパス
+```
+
+- **構文エラー** (実行はせず `new Function` でコンパイル検証)
+- **未知の API** (`Nexus.<name>` が既知のAPI一覧に無い)
+- `template.json` の不備 (テンプレート名指定時)
+
+問題があれば内容を出力し **終了コード 2** で終了します。CI やエディタの保存時
+フックに使えます。設定が起動時に失敗した場合は、内蔵フォールバック overlay に
+直近のエラーが赤字で表示されます (無言で消えない)。
 
 ## HTML/CSS をどこまで使えるか
 

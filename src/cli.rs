@@ -7,10 +7,15 @@ use crate::js;
 /// CLI で受け付ける操作。環境変数へ反映するか、ヘルプ/バージョン表示。
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CliAction {
-    Set { key: &'static str, value: String },
+    Set {
+        key: &'static str,
+        value: String,
+    },
     Help,
     Version,
     NewTemplate(String),
+    /// テンプレート/設定JSを起動せずに検証する (`--check-template`)。
+    CheckTemplate(String),
 }
 
 pub(crate) const USAGE: &str = "\
@@ -22,6 +27,7 @@ Options:
   -b, --backend <winit|drm|headless|auto>  バックエンド (既定: 自動判定)
   -t, --template <name>                    テンプレート名 (NEXUS_TEMPLATE、既定 atlas)
       --new-template <name>                 templates/<name>/ を雛形から生成して終了
+      --check-template <name|path>          テンプレート/設定JSを検証して終了 (終了コード)
   -c, --config <path>                      JS設定ファイル (NEXUS_CONFIG)
   -s, --socket <name>                      Waylandソケット名 (NEXUS_SOCKET)
       --output <spec>                      使用出力 (NEXUS_OUTPUT)
@@ -64,6 +70,10 @@ pub(crate) fn parse_cli_args<I: IntoIterator<Item = String>>(
             "--new-template" => {
                 let v = take(&arg, &mut it)?;
                 out.push(CliAction::NewTemplate(v))
+            }
+            "--check-template" => {
+                let v = take(&arg, &mut it)?;
+                out.push(CliAction::CheckTemplate(v))
             }
             "-c" | "--config" => {
                 let v = take(&arg, &mut it)?;
@@ -148,6 +158,19 @@ pub(crate) fn apply_cli_args() {
                     std::process::exit(2);
                 }
             },
+            CliAction::CheckTemplate(target) => match js::check_template(&target) {
+                Ok(()) => {
+                    println!("ok: {target}");
+                    std::process::exit(0);
+                }
+                Err(issues) => {
+                    eprintln!("check failed: {target}");
+                    for i in &issues {
+                        eprintln!("  - {i}");
+                    }
+                    std::process::exit(2);
+                }
+            },
         }
     }
 }
@@ -158,6 +181,14 @@ mod cli_tests {
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn check_template_maps_to_action() {
+        assert_eq!(
+            parse_cli_args(args(&["--check-template", "atlas"])).unwrap(),
+            vec![CliAction::CheckTemplate("atlas".to_string())]
+        );
     }
 
     #[test]

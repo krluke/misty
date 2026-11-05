@@ -19,6 +19,7 @@ await Nexus.capabilities();  // ["windows","spawn","layout",...] 使える機能
 await Nexus.ready();         // ブリッジ接続完了 (compositor内では即時)
 Nexus.log(level, ...args);   // Rust側ログに流す (levelは将来用。現状info扱い)
 Nexus.env("NAME");           // 環境変数を読む (未設定は null)。設定の挙動切替用
+Nexus.reducedMotion();       // true ならアニメ/トランジションを抑制 (NEXUS_REDUCE_MOTION=1)
 ```
 
 ## 1. ウィンドウ
@@ -373,6 +374,36 @@ Nexus.on("mark", (e) => { /* e.name === "ws:0" */ });
   拡大する (毎フレーム生成のコスト抑制)。静止フレームは等倍キャッシュで描く。
   平行移動は`medium`と同じ等倍描画。
 
+## Nexus.setInspect(bool) / インスペクタ HUD
+
+テンプレート開発用の HUD（出力/ポインタ/窓一覧/marks/直近エラー）を表示切替します。
+`NEXUS_INSPECT=1` で起動時から表示。キーバインドで切り替える場合は
+`{ ..., action: "inspect" }` を使います。
+
+```js
+Nexus.setInspect(true); // HUD を出す (テンプレートの overlay より優先)
+```
+
+HUD はテンプレートの `Nexus.setOverlay` を置き換えて表示するため、デバッグ用途を
+想定しています（通常は切ったままに）。
+
+## Nexus.saveState(obj) / Nexus.loadState() -> obj|null
+
+テンプレート固有の状態 (ワークスペース/カメラ/独自設定など) を永続化します。
+保存先は `$XDG_STATE_HOME/nexus/<template>.json` (無ければ
+`~/.local/state/nexus/<template>.json`)。キーはアクティブなテンプレート名で、
+`--config` で単一ファイルを指定した場合は `default` になります。
+
+```js
+const saved = Nexus.loadState();
+if (saved) Object.assign(state, saved);
+// 変更時に保存 (頻繁なら間引く)
+Nexus.saveState({ workspaces, curWs, camera: { cx: cam.cx, cy: cam.cy, z: cam.z } });
+```
+
+- `saveState` は同期で `true`/`false` を返す (原子的に書き込み)。
+- `loadState` は未保存/壊れている場合 `null` を返す。
+
 ## Nexus.configure({grid})
 
 方眼グリッド表示 (Atlasのズーム・全体表示用)。
@@ -491,6 +522,28 @@ Nexus.setKeybinds([
   (Atlas等のJS駆動操作用。`Nexus.on("key", e => ...)` で受ける)
 - 不正エントリは警告して捨てる。表が空でない間はRust内蔵表は使われない
   (Esc終了は安全のため常時有効)
+
+## Nexus.layout.* (窓配置ヘルパ)
+
+`__nexus_on_layout` の座標計算を共通化する純関数群。`placements` 配列を返します。
+
+```js
+globalThis.__nexus_on_layout = (wins, out) =>
+  Nexus.layout.columns(wins, out, { gap: 8, margin: 8 });
+```
+
+| 関数 | 説明 |
+|---|---|
+| `Nexus.layout.fullscreen(windows, output, {margin})` | 全窓を出力全面に重ねる |
+| `Nexus.layout.rows(windows, output, {gap,margin})` | 縦に等分 |
+| `Nexus.layout.columns(windows, output, {gap,margin})` | 横に等分 |
+| `Nexus.layout.grid(windows, output, {cols,gap,margin})` | グリッド (既定 `cols=ceil(sqrt(n))`) |
+| `Nexus.layout.masterStack(windows, output, {ratio,gap,margin})` | 左マスター＋右縦積み |
+| `Nexus.layout.cell(col, row, {cols,rows,gap,margin}, output)` | グリッド1セルの矩形 `{x,y,w,h}` |
+| `Nexus.layout.cells({cols,rows,gap,margin}, output)` | 全セル `[{col,row,x,y,w,h}]` |
+
+- `windows` は `Nexus.windows()` の配列 (`{id,...}`)、`output` は `Nexus.output()`。
+- 端数は丸め、各辺は最小1px。`opts` は省略可。
 
 ## __nexus_on_layout(windows, output, outputs) -> placements | v2 object | null
 

@@ -68,6 +68,8 @@ pub enum JsRequest {
     Eval(String, mpsc::Sender<Result<String, String>>),
     /// 指定IDの窓を閉じる (`Nexus.close(id)`)
     Close(u32),
+    /// 開発用インスペクタ HUD の表示切替 (`Nexus.setInspect`)
+    Inspect(bool),
 }
 
 /// JSに公開するウィンドウの幾何情報スナップショット1件。
@@ -275,6 +277,21 @@ pub(crate) fn errors_json() -> String {
 
 pub(crate) fn clear_errors() {
     bridge().errors.clear();
+}
+
+/// 直近のエラーメッセージ (新しい順に最大3件)。フォールバックoverlay表示用。
+pub(crate) fn error_messages() -> Vec<String> {
+    bridge()
+        .errors
+        .iter()
+        .rev()
+        .take(3)
+        .filter_map(|v| {
+            v.get("message")
+                .and_then(|m| m.as_str())
+                .map(|s| s.to_string())
+        })
+        .collect()
 }
 
 pub(crate) fn set_state_status(json: String) {
@@ -1063,11 +1080,54 @@ fn op_nexus_window_flags(#[string] json: String) -> bool {
     true
 }
 
+/// `Nexus.setInspect(bool)` — 開発用インスペクタ HUD の切替。
+#[op2(fast)]
+fn op_nexus_set_inspect(enabled: u32) -> bool {
+    bridge().requests.push(JsRequest::Inspect(enabled != 0));
+    true
+}
+
 /// `Nexus.setWorkspace(n)` を受け取り、そのままRust側へ渡す。
 #[op2(fast)]
 fn op_nexus_set_workspace(index: u32) -> bool {
     bridge().requests.push(JsRequest::Workspace(index));
     true
+}
+
+/// テンプレート状態の保存先 (`$XDG_STATE_HOME/nexus/<template>.json`)。
+fn state_file_path() -> Option<PathBuf> {
+    let name = active_template()
+        .map(|t| t.name)
+        .unwrap_or_else(|| "default".to_string());
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
+    Some(base.join("nexus").join(format!("{name}.json")))
+}
+
+/// `Nexus.saveState(obj)` — テンプレート固有状態を保存する (WS/タイル/カメラ等)。
+#[op2(fast)]
+fn op_nexus_state_save(#[string] json: String) -> bool {
+    let Some(path) = state_file_path() else {
+        return false;
+    };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, json.as_bytes()).is_err() {
+        return false;
+    }
+    std::fs::rename(&tmp, &path).is_ok()
+}
+
+/// `Nexus.loadState()` — 保存済みテンプレート状態 (無ければ "")。
+#[op2]
+#[string]
+fn op_nexus_state_load() -> String {
+    state_file_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default()
 }
 
 /// `Nexus.hitTest(x, y)`。直近レイアウトのシーンから最前面の窓と
@@ -1161,6 +1221,9 @@ extension!(
         op_nexus_keybinds,
         op_nexus_relayout,
         op_nexus_marks,
+        op_nexus_set_inspect,
+        op_nexus_state_save,
+        op_nexus_state_load,
         op_nexus_version,
         op_nexus_capabilities,
         op_nexus_apps,
@@ -1750,6 +1813,237 @@ pub fn config_signature() -> Option<(PathBuf, u64)> {
     Some((path, hasher.finish()))
 }
 
+/// テンプレートJSの `//@nexus-import "./x.js"` を再帰展開する。
+///
+/// ディレクティブ行を参照先ファイルの内容で置き換える (ビルド手順不要の
+/// モジュール化)。参照パスはそのファイルからの相対。循環はスキップ、
+/// 深さ上限16。展開できなかった参照はエラーとして返す。
+fn resolve_template_imports(base: &std::path::Path, code: &str) -> (String, Vec<String>) {
+    let mut errors = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let out = expand_imports(base, code, 0, &mut seen, &mut errors);
+    (out, errors)
+}
+
+fn expand_imports(
+    base: &std::path::Path,
+    code: &str,
+    depth: usize,
+    seen: &mut std::collections::HashSet<PathBuf>,
+    errors: &mut Vec<String>,
+) -> String {
+    if depth > 16 {
+        errors.push("nexus-import: depth limit exceeded".to_string());
+        return String::new();
+    }
+    let mut out = String::with_capacity(code.len());
+    for line in code.lines() {
+        let t = line.trim_start();
+        if let Some(rest) = t.strip_prefix("//@nexus-import") {
+            let rel = rest.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+            if rel.is_empty() {
+                errors.push("nexus-import: missing path".to_string());
+                out.push('\n');
+                continue;
+            }
+            let path = base.join(rel);
+            let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
+            if !seen.insert(canon) {
+                // 既読 (循環含む) はスキップ。
+                out.push('\n');
+                continue;
+            }
+            match std::fs::read_to_string(&path) {
+                Ok(src) => {
+                    let sub_base = path.parent().unwrap_or(base).to_path_buf();
+                    out.push_str(&expand_imports(&sub_base, &src, depth + 1, seen, errors));
+                    if !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                }
+                Err(e) => {
+                    errors.push(format!("nexus-import not found: {} ({e})", path.display()));
+                    out.push('\n');
+                }
+            }
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// 既知の `Nexus.*` メンバ (boot.js / ui.js)。静的検証で未知APIを弾く。
+const KNOWN_NEXUS_MEMBERS: &[&str] = &[
+    "version",
+    "capabilities",
+    "ready",
+    "log",
+    "env",
+    "reducedMotion",
+    "windows",
+    "output",
+    "outputs",
+    "modifiers",
+    "spawn",
+    "closeActive",
+    "close",
+    "focus",
+    "blur",
+    "configure",
+    "sleep",
+    "setInterval",
+    "onFrame",
+    "ease",
+    "tween",
+    "setKeybinds",
+    "dom",
+    "setOverlay",
+    "setInputPolicy",
+    "setInputCapture",
+    "setWindowRules",
+    "setWindowFlags",
+    "setWorkspace",
+    "hitTest",
+    "relayout",
+    "setMarks",
+    "setInspect",
+    "saveState",
+    "loadState",
+    "layout",
+    "apps",
+    "theme",
+    "stats",
+    "on",
+    "ui",
+];
+
+/// `Nexus.<ident>` の識別子を列挙する (最初の `Nexus.` 出現のみ)。
+fn scan_nexus_members(code: &str) -> Vec<String> {
+    let bytes = code.as_bytes();
+    let needle = b"Nexus.";
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + needle.len() < bytes.len() {
+        if &bytes[i..i + needle.len()] == needle {
+            let mut j = i + needle.len();
+            while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                j += 1;
+            }
+            if j > i + needle.len() {
+                out.push(code[i + needle.len()..j].to_string());
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// `new Function` でコンパイルだけ行い構文を検証する (実行はしない)。
+fn syntax_check(code: &str) -> Result<(), String> {
+    let mut rt = deno_core::JsRuntime::new(deno_core::RuntimeOptions::default());
+    let src = serde_json::to_string(code).map_err(|e| e.to_string())?;
+    rt.execute_script("nexus:check-syntax", format!("new Function({src});"))
+        .map(|_| ())
+        .map_err(|e| e.exception_message)
+}
+
+/// `--check-template` の対象を解決する。
+/// 代表: パス (`./x.js`) か テンプレート名 (`atlas`)。
+fn resolve_check_target(target: &str) -> Option<(PathBuf, Option<PathBuf>)> {
+    let p = std::path::Path::new(target);
+    if target.ends_with(".js") || target.contains('/') {
+        return p
+            .is_file()
+            .then(|| (p.to_path_buf(), p.parent().map(|d| d.to_path_buf())));
+    }
+    for root in template_search_roots() {
+        let dir = root.join(target);
+        let cfg = dir.join("config.js");
+        if cfg.is_file() {
+            return Some((cfg, Some(dir)));
+        }
+    }
+    None
+}
+
+/// ざっくりした semver 比較 (`a < b` なら true)。数値以外は0扱い。
+fn semver_lt(a: &str, b: &str) -> bool {
+    let pa: Vec<u64> = a.split('.').map(|s| s.parse().unwrap_or(0)).collect();
+    let pb: Vec<u64> = b.split('.').map(|s| s.parse().unwrap_or(0)).collect();
+    for i in 0..pa.len().max(pb.len()) {
+        let x = pa.get(i).copied().unwrap_or(0);
+        let y = pb.get(i).copied().unwrap_or(0);
+        if x != y {
+            return x < y;
+        }
+    }
+    false
+}
+
+/// テンプレート/設定JSを起動せずに検証する。
+/// 構文エラー、未知の `Nexus.*`、`template.json` の不備を報告する。
+pub fn check_template(target: &str) -> Result<(), Vec<String>> {
+    let (config_path, template_dir) = resolve_check_target(target)
+        .ok_or_else(|| vec![format!("template/config not found: {target}")])?;
+    let raw = std::fs::read_to_string(&config_path)
+        .map_err(|e| vec![format!("read {}: {e}", config_path.display())])?;
+    let base = config_path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let (code, mut issues) = resolve_template_imports(base, &raw);
+    if let Err(e) = syntax_check(&code) {
+        issues.push(format!("syntax error: {e}"));
+    }
+    for name in scan_nexus_members(&code) {
+        if !KNOWN_NEXUS_MEMBERS.contains(&name.as_str()) {
+            issues.push(format!("unknown API: Nexus.{name}"));
+        }
+    }
+    if let Some(dir) = &template_dir {
+        let tj = dir.join("template.json");
+        if tj.is_file() {
+            match std::fs::read_to_string(&tj)
+                .ok()
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            {
+                Some(v) => {
+                    if v.get("name").and_then(|x| x.as_str()).is_none() {
+                        issues.push("template.json: missing \"name\"".to_string());
+                    }
+                    // 任意: requires { api, minVersion } の互換チェック。
+                    if let Some(req) = v.get("requires") {
+                        if let Some(api) = req.get("api") {
+                            if api.as_i64() != Some(1) {
+                                issues.push(format!(
+                                    "template.json: requires api {api}, compositor api is 1"
+                                ));
+                            }
+                        }
+                        if let Some(minv) = req.get("minVersion").and_then(|x| x.as_str()) {
+                            if semver_lt(env!("CARGO_PKG_VERSION"), minv) {
+                                issues.push(format!(
+                                    "template.json: requires compositor >= {minv}, got {}",
+                                    env!("CARGO_PKG_VERSION")
+                                ));
+                            }
+                        }
+                    }
+                }
+                None => issues.push("template.json: invalid JSON".to_string()),
+            }
+        }
+    }
+    if issues.is_empty() {
+        Ok(())
+    } else {
+        Err(issues)
+    }
+}
+
 fn run_config_code(js: &mut NexusJs, name: &'static str, code: String) {
     // 購読の重複登録を避けるため、設定実行前にリセットする
     if js
@@ -1876,7 +2170,19 @@ impl NexusJs {
         }
         match config_path() {
             Some(path) => match std::fs::read_to_string(&path) {
-                Ok(code) => run_config_code(self, "nexus:config", code),
+                Ok(code) => {
+                    // `//@nexus-import` を展開してから評価する (テンプレートの分割)。
+                    let base = path
+                        .parent()
+                        .unwrap_or_else(|| std::path::Path::new("."))
+                        .to_path_buf();
+                    let (code, errs) = resolve_template_imports(&base, &code);
+                    for e in errs {
+                        tracing::warn!("{e}");
+                        record_error(e);
+                    }
+                    run_config_code(self, "nexus:config", code)
+                }
                 Err(e) => {
                     tracing::warn!("JS config read failed ({path:?}): {e}");
                     record_error(format!("config read failed ({path:?}): {e}"));
@@ -2221,5 +2527,40 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
         assert!(names.iter().any(|n| n == "standard"), "{names:?}");
         // 先頭が `_` の共有ディレクトリは除外される。
         assert!(!names.iter().any(|n| n.starts_with('_')));
+    }
+
+    #[test]
+    fn shipped_templates_pass_check() {
+        // 同梱テンプレートの構文/未知APIを cargo test で常時検証する。
+        for name in super::list_templates() {
+            if let Err(issues) = super::check_template(&name) {
+                panic!("template '{name}' failed --check-template: {issues:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn template_imports_expand_recursively_and_skip_cycles() {
+        use super::resolve_template_imports;
+        let dir = std::env::temp_dir().join(format!("nexus-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("lib")).expect("mkdir");
+        std::fs::write(dir.join("lib/a.js"), "const A = 1;\n").expect("a");
+        std::fs::write(
+            dir.join("lib/b.js"),
+            "//@nexus-import \"./a.js\"\nconst B = 2;\n",
+        )
+        .expect("b");
+        let main = "//@nexus-import \"./lib/b.js\"\n//@nexus-import \"./lib/a.js\"\nuse();\n";
+        let (out, errs) = resolve_template_imports(&dir, main);
+        assert!(errs.is_empty(), "{errs:?}");
+        assert!(out.contains("const B = 2;"), "{out}");
+        assert!(out.contains("use();"));
+        // a は b 経由で展開済みなので2回目は循環スキップされる。
+        assert_eq!(out.matches("const A = 1;").count(), 1, "{out}");
+        // 存在しない参照はエラーになる。
+        let (_, errs) = resolve_template_imports(&dir, "//@nexus-import \"./nope.js\"\n");
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

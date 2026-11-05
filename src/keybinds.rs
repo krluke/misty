@@ -254,6 +254,7 @@ pub(crate) fn parse_keybinds(json: &str) -> Vec<Keybind> {
                 "focus-next" => KeyAction::FocusNext,
                 "focus-prev" => KeyAction::FocusPrev,
                 "reload" => KeyAction::Reload,
+                "inspect" => KeyAction::ToggleInspect,
                 "quit" => KeyAction::Quit,
                 other => {
                     tracing::warn!("keybinds: unknown action '{other}', entry skipped");
@@ -290,6 +291,15 @@ pub(crate) fn run_key_action(state: &mut NexusState, action: &KeyAction) {
         KeyAction::FocusNext => cycle_focus(state, 1),
         KeyAction::FocusPrev => cycle_focus(state, -1),
         KeyAction::Reload => js::request_reload(),
+        KeyAction::ToggleInspect => {
+            state.inspect = !state.inspect;
+            state.overlay.dirty = true;
+            state.redraw_dirty = true;
+            tracing::info!(
+                "inspector HUD: {}",
+                if state.inspect { "on" } else { "off" }
+            );
+        }
         KeyAction::Emit(name) => js::emit_key(name),
         KeyAction::Quit => {
             tracing::info!("quit requested via keybind");
@@ -395,6 +405,8 @@ pub(crate) enum KeyAction {
     FocusPrev,
     Reload,
     Quit,
+    /// 開発用インスペクタ HUD の切替
+    ToggleInspect,
     /// JSへ `key` イベント配送 (`Nexus.on("key", ...)` で受けるAtlas用)
     Emit(String),
 }
