@@ -63,6 +63,8 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | `NEXUS_XKB_LAYOUT` / `_VARIANT` / `_OPTIONS` / `_MODEL` / `_RULES` | 起動時のXKB設定。未設定は `XKB_DEFAULT_*` に委ねる |
 | `NEXUS_KEY_REPEAT_DELAY` / `_RATE` | キーリピートの開始ms (既定200) と周波数Hz (既定25) |
 | `NEXUS_ALLOW_EVAL` | `1` で `/api/eval` を許可 (既定は無効。任意JS実行のため本番では有効化しない) |
+| `NEXUS_INSPECT` | `1` でテンプレート開発用インスペクタ HUD を表示 (窓/marks/エラー等) |
+| `NEXUS_REDUCE_MOTION` | `1` で `Nexus.reducedMotion()` が true (テンプレートがアニメを抑制) |
 | `NEXUS_IME_CLIENTS` | 外部IMEとして許可する実行ファイル名 (カンマ区切り。既定 `fcitx5,fcitx,ibus-daemon,ibus`)。空でIME無効 |
 | `NEXUS_DATA_CONTROL_CLIENTS` | 設定時、data-control (クリップボード非フォーカス読取) を許可する実行ファイル名 (既定は制限なし) |
 | `NEXUS_SESSION_LOCK_CLIENTS` | 設定時、session-lock を許可する実行ファイル名 (既定は制限なし) |

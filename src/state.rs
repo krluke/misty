@@ -535,6 +535,8 @@ impl NexusState {
                 ..Default::default()
             },
             redraw_dirty: true,
+            // 開発用インスペクタ HUD (env で既定ON)。
+            inspect: std::env::var_os("NEXUS_INSPECT").is_some(),
             anim: anim::AnimManager::new(),
             anim_config: anim::AnimConfig::default(),
             mark_anim: anim::RectAnim::new(),

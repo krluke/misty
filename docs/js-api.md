@@ -371,6 +371,19 @@ Nexus.on("mark", (e) => { /* e.name === "ws:0" */ });
   拡大する (毎フレーム生成のコスト抑制)。静止フレームは等倍キャッシュで描く。
   平行移動は`medium`と同じ等倍描画。
 
+## Nexus.setInspect(bool) / インスペクタ HUD
+
+テンプレート開発用の HUD（出力/ポインタ/窓一覧/marks/直近エラー）を表示切替します。
+`NEXUS_INSPECT=1` で起動時から表示。キーバインドで切り替える場合は
+`{ ..., action: "inspect" }` を使います。
+
+```js
+Nexus.setInspect(true); // HUD を出す (テンプレートの overlay より優先)
+```
+
+HUD はテンプレートの `Nexus.setOverlay` を置き換えて表示するため、デバッグ用途を
+想定しています（通常は切ったままに）。
+
 ## Nexus.saveState(obj) / Nexus.loadState() -> obj|null
 
 テンプレート固有の状態 (ワークスペース/カメラ/独自設定など) を永続化します。
@@ -523,6 +536,8 @@ globalThis.__nexus_on_layout = (wins, out) =>
 | `Nexus.layout.columns(windows, output, {gap,margin})` | 横に等分 |
 | `Nexus.layout.grid(windows, output, {cols,gap,margin})` | グリッド (既定 `cols=ceil(sqrt(n))`) |
 | `Nexus.layout.masterStack(windows, output, {ratio,gap,margin})` | 左マスター＋右縦積み |
+| `Nexus.layout.cell(col, row, {cols,rows,gap,margin}, output)` | グリッド1セルの矩形 `{x,y,w,h}` |
+| `Nexus.layout.cells({cols,rows,gap,margin}, output)` | 全セル `[{col,row,x,y,w,h}]` |
 
 - `windows` は `Nexus.windows()` の配列 (`{id,...}`)、`output` は `Nexus.output()`。
 - 端数は丸め、各辺は最小1px。`opts` は省略可。

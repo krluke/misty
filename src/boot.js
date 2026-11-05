@@ -285,6 +285,10 @@
           : (marks ?? []);
       return immediate(ops.op_nexus_marks(JSON.stringify(payload)));
     },
+    // 開発用インスペクタ HUD の表示切替 (テンプレートのデバッグ用)。
+    setInspect(enabled) {
+      return immediate(ops.op_nexus_set_inspect(enabled ? 1 : 0));
+    },
     // テンプレート固有状態の永続化 (`$XDG_STATE_HOME/nexus/<template>.json`)。
     saveState(obj) {
       return immediate(ops.op_nexus_state_save(JSON.stringify(obj ?? {})));
@@ -310,6 +314,34 @@
           w: Math.max(1, Math.round(ww)),
           h: Math.max(1, Math.round(hh)),
         };
+      },
+      // グリッドの1セル矩形 (col,row は 0..cols-1 / 0..rows-1)。
+      // Marks や配置計算の共通化に使う: {x,y,w,h}。
+      cell(col, row, opts, output) {
+        const m = opts.margin ?? 0;
+        const gap = opts.gap ?? 0;
+        const cols = Math.max(1, opts.cols ?? 1);
+        const rows = Math.max(1, opts.rows ?? 1);
+        const cw = (output.w - 2 * m - gap * (cols - 1)) / cols;
+        const ch = (output.h - 2 * m - gap * (rows - 1)) / rows;
+        return {
+          x: Math.round(m + col * (cw + gap)),
+          y: Math.round(m + row * (ch + gap)),
+          w: Math.max(1, Math.round(cw)),
+          h: Math.max(1, Math.round(ch)),
+        };
+      },
+      // 全セルの矩形配列 [{col,row,x,y,w,h}]。
+      cells(opts, output) {
+        const cols = Math.max(1, opts.cols ?? 1);
+        const rows = Math.max(1, opts.rows ?? 1);
+        const out = [];
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            out.push({ col: c, row: r, ...Nexus.layout.cell(c, r, { ...opts, cols, rows }, output) });
+          }
+        }
+        return out;
       },
       // 全窓を出力全面 (margin差し引き) に重ねる。
       fullscreen(windows, output, opts = {}) {

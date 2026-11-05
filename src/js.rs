@@ -68,6 +68,8 @@ pub enum JsRequest {
     Eval(String, mpsc::Sender<Result<String, String>>),
     /// 指定IDの窓を閉じる (`Nexus.close(id)`)
     Close(u32),
+    /// 開発用インスペクタ HUD の表示切替 (`Nexus.setInspect`)
+    Inspect(bool),
 }
 
 /// JSに公開するウィンドウの幾何情報スナップショット1件。
@@ -923,6 +925,13 @@ fn op_nexus_window_flags(#[string] json: String) -> bool {
     true
 }
 
+/// `Nexus.setInspect(bool)` — 開発用インスペクタ HUD の切替。
+#[op2(fast)]
+fn op_nexus_set_inspect(enabled: u32) -> bool {
+    bridge().requests.push(JsRequest::Inspect(enabled != 0));
+    true
+}
+
 /// `Nexus.setWorkspace(n)` を受け取り、そのままRust側へ渡す。
 #[op2(fast)]
 fn op_nexus_set_workspace(index: u32) -> bool {
@@ -1057,6 +1066,7 @@ extension!(
         op_nexus_keybinds,
         op_nexus_relayout,
         op_nexus_marks,
+        op_nexus_set_inspect,
         op_nexus_state_save,
         op_nexus_state_load,
         op_nexus_version,
@@ -1741,6 +1751,7 @@ const KNOWN_NEXUS_MEMBERS: &[&str] = &[
     "hitTest",
     "relayout",
     "setMarks",
+    "setInspect",
     "saveState",
     "loadState",
     "layout",

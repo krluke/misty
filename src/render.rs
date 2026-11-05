@@ -313,9 +313,14 @@ fn prepare_scene(
             || state.overlay.tex.is_none()
             || state.overlay.frame.is_multiple_of(60);
         if new_overlay.is_none() && due && state.overlay.trans.is_none() {
-            let html: String = match state.overlay.custom.clone() {
-                Some(custom) if !custom.is_empty() => custom,
-                _ => overlay_html(state.windows.window_ids.len(), size.w, size.h),
+            let html: String = if state.inspect {
+                // 開発用インスペクタ HUD はテンプレートのオーバーレイに優先する。
+                inspect_html(state, size.w, size.h)
+            } else {
+                match state.overlay.custom.clone() {
+                    Some(custom) if !custom.is_empty() => custom,
+                    _ => overlay_html(state.windows.window_ids.len(), size.w, size.h),
+                }
             };
             let hash = {
                 use std::hash::{Hash, Hasher};
