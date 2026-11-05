@@ -42,6 +42,7 @@ NEXUS_SUPER=1 NEXUS_BACKEND=drm ./target/release/nexus-compositor
 | Ctrl+Alt+1..4 | ワークスペース選択 |
 | Ctrl+Alt+-/+ / スクロール | ズーム (全体→1/2→1/3→1/4→単一セル) |
 | Ctrl+Alt+O / G | 単一セル⇔グリッド全体 |
+| Ctrl+Alt+I | 開発用インスペクタ HUD (窓/marks/エラー) の切替 |
 | Ctrl+Alt+Shift+Enter | 空タイル追加 (タイリング確認用) |
 | Ctrl+Alt+←→↑↓ | タイルのフォーカス移動 (可視端で無限キャンバスをパン) |
 | Ctrl+Alt+`\` / `[` / `]` | 長辺分割 / 縦合成 / 横合成 |

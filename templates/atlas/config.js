@@ -66,6 +66,8 @@
   const MOD2 = SUPER ? ["logo", "shift"] : ["ctrl", "alt", "shift"];
   // ヒント表示用の修飾キー名 (実機=Super / ネスト=Ctrl+Alt)。
   const MODLABEL = SUPER ? "Super" : "Ctrl+Alt";
+  // 視差効果を減らす設定 (NEXUS_REDUCE_MOTION=1) ならアニメを切る。
+  const REDUCE = Nexus.reducedMotion();
 
   const gridRows = () => ROWS;
 
@@ -762,7 +764,7 @@
   const wsHintHtml = () =>
     `<div style="position:fixed;left:0;right:0;bottom:28px;display:flex;justify-content:center;pointer-events:none">` +
     `<div style="background:#0b0b0bdd;color:#dcdcdc;padding:8px 16px;border-radius:10px;font-size:13px;letter-spacing:.5px;border:1px solid #333">` +
-    `${MODLABEL}+M メニュー  ·  ${MODLABEL}+O 全体  ·  ${MODLABEL}+←↑↓→ 移動  ·  ${MODLABEL}+Enter 追加` +
+    `${MODLABEL}+M メニュー  ·  ${MODLABEL}+O 全体  ·  ${MODLABEL}+←↑↓→ 移動  ·  ${MODLABEL}+Enter 追加  ·  ${MODLABEL}+I 検査` +
     `</div></div>`;
 
   const updateOverlay = () => {
@@ -1093,6 +1095,8 @@
     { mods: MOD1, code: 21, action: "emit:zoom-in" },
     { mods: MOD1, code: 32, action: "emit:overview", repeat: false },
     { mods: MOD1, code: 42, action: "emit:overview", repeat: false },
+    // I: 開発用インスペクタHUD (窓/marks/エラー) の切替
+    { mods: MOD1, code: 31, action: "inspect", repeat: false },
     { mods: MOD2, code: 46, action: "emit:grow-w" },
     { mods: MOD2, code: 43, action: "emit:shrink-w" },
     { mods: MOD2, code: 44, action: "emit:grow-h" },
@@ -1118,6 +1122,7 @@
   // 移動・ズームはタイル同様にアニメーションさせる (出現は即時=タイルと同じ)。
   await Nexus.configure({
     animations: {
+      enabled: !REDUCE,
       duration: 220, easing: "cubic-out", fade: true, slide: true,
       // 拡大縮小は端末の文字が伸びるため標準モードでは即時 (reflow)。
       // タイリング確認モードでは従来のズーム演出を維持する。
