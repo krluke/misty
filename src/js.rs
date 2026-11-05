@@ -886,8 +886,8 @@ pub(crate) fn stats_battery_json() -> String {
             match read_sysfs(&dir.join("type")).as_deref() {
                 Some("Battery") => {
                     present = true;
-                    if let Some(cap) = read_sysfs(&dir.join("capacity"))
-                        .and_then(|s| s.parse::<u32>().ok())
+                    if let Some(cap) =
+                        read_sysfs(&dir.join("capacity")).and_then(|s| s.parse::<u32>().ok())
                     {
                         capacity_sum += cap.min(100);
                         capacity_n += 1;
@@ -898,21 +898,17 @@ pub(crate) fn stats_battery_json() -> String {
                         status = st;
                     }
                 }
-                Some("Mains" | "AC" | "USB" | "USB_C") => {
-                    if read_sysfs(&dir.join("online")).as_deref() == Some("1") {
-                        ac = true;
-                    }
+                Some("Mains" | "AC" | "USB" | "USB_C")
+                    if read_sysfs(&dir.join("online")).as_deref() == Some("1") =>
+                {
+                    ac = true;
                 }
                 _ => {}
             }
         }
     }
 
-    let capacity = if capacity_n > 0 {
-        Some((capacity_sum / capacity_n) as u8)
-    } else {
-        None
-    };
+    let capacity = capacity_sum.checked_div(capacity_n).map(|c| c as u8);
     serde_json::to_string(&json!({
         "present": present,
         "capacity": capacity,
