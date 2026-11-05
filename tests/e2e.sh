@@ -800,9 +800,13 @@ wait_maxh_near() {
 }
 # 2x2 (グリッド数4) にズームアウトし、Ctrl+Alt+Enter x2 → 左右に縦長タイル (各1x2)
 post -d '{"name":"ws-1"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.3
 post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.3
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.3
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
+sleep 0.3
 n=$(wait_fills 2)
 if [ "$n" = "2" ]; then pass "tiles: 2 tall tiles side by side"; else fail "tiles: 2 tall tiles (got $n)"; fi
 # 2x2表示なので各タイルは出力の半幅・全高から窓余白ぶん内側 (窓と同じ形)。

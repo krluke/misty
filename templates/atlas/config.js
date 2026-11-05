@@ -1458,5 +1458,20 @@
   };
 
   updateOverlay();
+  // 出力サイズが確定する前に updateOverlay すると menu はレイアウトできない
+  // (out.w < 200 で return)。確定した最初のフレームで一度だけ描き直す。
+  // (window-opened等のイベントが来るまで menu が空のままになるのを防ぐ)
+  const bootOut = Nexus.output();
+  if (!bootOut || bootOut.w < 200 || bootOut.h < 200) {
+    let bootTries = 0;
+    const off = Nexus.onFrame(() => {
+      bootTries += 1;
+      const out = Nexus.output();
+      if ((out && out.w >= 200 && out.h >= 200) || bootTries > 180) {
+        off();
+        updateOverlay();
+      }
+    });
+  }
   console.log("[atlas] ready (menu + workspaces)");
 })();
