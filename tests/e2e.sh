@@ -1903,6 +1903,41 @@ kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
 
+echo "== layout helpers =="
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+sleep 1
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+NEXUS_CONFIG="$ROOT/examples/layout-example.js" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
+booted=0
+for _ in $(seq 1 50); do
+    if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
+    sleep 0.2
+done
+if [ "$booted" -eq 1 ]; then pass "layout boot (bridge up)"; else fail "layout boot (bridge up)"; fi
+post -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
+post -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
+lcount=""
+for _ in $(seq 1 75); do
+    lcount=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
+    [ "$lcount" = "2" ] && break
+    sleep 0.2
+done
+if [ "$lcount" = "2" ]; then pass "layout: 2 windows"; else fail "layout: 2 windows (got $lcount)"; fi
+lgeom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
+vals=$(echo "$lgeom" | python3 -c 'import json,sys
+w=sorted(json.load(sys.stdin), key=lambda a:a.get("x",0))
+print(w[0]["x"], w[0]["w"], w[1]["x"], w[1]["w"])' 2>/dev/null)
+set -- $vals
+gx1=${1:-0}; gw1=${2:-0}; gx2=${3:-0}; gw2=${4:-0}
+lok=$(python3 -c "print(${gx2} > ${gx1} and abs(${gw1}-${gw2}) <= 4)" 2>/dev/null)
+if [ "$lok" = "True" ]; then pass "layout: columns side by side"; else fail "layout: columns side by side (x=$gx1/$gx2 w=$gw1/$gw2)"; fi
+# 後続節が compositor を再起動できるよう停止しておく。
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+NEXUS_PID=""
+
 echo "== fractional scale =="
 # 親コンポジタの出力サイズを取得し、fullscreen後の物理サイズから期待する
 # 論理サイズを計算する (CIのwestonは1920x1080、ローカルは1920x1200等)。

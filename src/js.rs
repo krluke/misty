@@ -1702,6 +1702,7 @@ const KNOWN_NEXUS_MEMBERS: &[&str] = &[
     "hitTest",
     "relayout",
     "setMarks",
+    "layout",
     "apps",
     "theme",
     "stats",

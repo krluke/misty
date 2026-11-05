@@ -489,6 +489,26 @@ Nexus.setKeybinds([
 - 不正エントリは警告して捨てる。表が空でない間はRust内蔵表は使われない
   (Esc終了は安全のため常時有効)
 
+## Nexus.layout.* (窓配置ヘルパ)
+
+`__nexus_on_layout` の座標計算を共通化する純関数群。`placements` 配列を返します。
+
+```js
+globalThis.__nexus_on_layout = (wins, out) =>
+  Nexus.layout.columns(wins, out, { gap: 8, margin: 8 });
+```
+
+| 関数 | 説明 |
+|---|---|
+| `Nexus.layout.fullscreen(windows, output, {margin})` | 全窓を出力全面に重ねる |
+| `Nexus.layout.rows(windows, output, {gap,margin})` | 縦に等分 |
+| `Nexus.layout.columns(windows, output, {gap,margin})` | 横に等分 |
+| `Nexus.layout.grid(windows, output, {cols,gap,margin})` | グリッド (既定 `cols=ceil(sqrt(n))`) |
+| `Nexus.layout.masterStack(windows, output, {ratio,gap,margin})` | 左マスター＋右縦積み |
+
+- `windows` は `Nexus.windows()` の配列 (`{id,...}`)、`output` は `Nexus.output()`。
+- 端数は丸め、各辺は最小1px。`opts` は省略可。
+
 ## __nexus_on_layout(windows, output, outputs) -> placements | v2 object | null
 
 設定がこの関数を定義するとレイアウト計算を担当する。
