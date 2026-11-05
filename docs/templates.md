@@ -71,6 +71,8 @@ nexus-compositor --new-template my-theme
 
 - `template.json` … `{ "name", "displayName", "description", "author", "version" }`。
   `GET /api/templates` の `items` に載り、NixOS module の表示名にも使えます。
+  任意で `requires` を書けます (`--check-template` が互換性を検証):
+  `{ "requires": { "api": 1, "minVersion": "0.1.0" } }`。
 - `ui/index.html` … UI本体 (Blitzで描画される本物のHTML/CSS)。`ui/` 配下の
   画像/CSSは `<img src="/ui/x.png">` / `<link href="/ui/x.css">` で参照できます。
 

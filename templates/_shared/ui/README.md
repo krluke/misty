@@ -41,6 +41,8 @@ Nexus.setOverlay(
 | `Nexus.ui.menu(items, { selected })` | 縦メニュー (選択ハイライト) |
 | `Nexus.ui.spacer(opts?)` | 伸縮スペーサ |
 | `Nexus.ui.progress(value, opts?)` | プログレスバー (0..1) |
+| `Nexus.ui.store(initial)` | 購読式の最小状態ストア (`get`/`set`/`subscribe`) |
+| `Nexus.ui.mount(store, render)` | store変更時に `Nexus.setOverlay(render(state))` を呼ぶ |
 
 `opts` は `Nexus.ui.style` に渡すスタイル (camelCase) をそのまま受け付けます。
 

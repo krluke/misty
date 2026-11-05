@@ -242,6 +242,8 @@ post -d '{"code":"Nexus.saveState({probe:42})"}' "$BASE/api/eval" >/dev/null 2>&
 sleep 0.2
 st=$(post -d '{"code":"Nexus.loadState()"}' "$BASE/api/eval" 2>/dev/null)
 if echo "$st" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("result",{}).get("probe")==42 else 1)' 2>/dev/null; then pass "state persistence (save/load)"; else fail "state persistence ($st)"; fi
+rvt=$(post -d '{"code":"(()=>{const s=Nexus.ui.store({n:1}); let seen=0; const off=s.subscribe(()=>seen++); s.set({n:2}); off(); s.set({n:3}); return [s.get().n, seen];})()"}' "$BASE/api/eval" 2>/dev/null)
+if echo "$rvt" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result"); sys.exit(0 if r==[3,1] else 1)' 2>/dev/null; then pass "ui.store reactive"; else fail "ui.store reactive ($rvt)"; fi
 errs=$(curl -sf --max-time 2 "$BASE/api/errors" 2>/dev/null)
 if echo "$errs" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("count",0) >= 1 and "boom" in str(d.get("errors")) else 1)' 2>/dev/null; then pass "api/errors captured"; else fail "api/errors captured ($errs)"; fi
 post -d '{}' "$BASE/api/errors/clear" >/dev/null 2>&1

@@ -1802,6 +1802,20 @@ fn resolve_check_target(target: &str) -> Option<(PathBuf, Option<PathBuf>)> {
     None
 }
 
+/// ざっくりした semver 比較 (`a < b` なら true)。数値以外は0扱い。
+fn semver_lt(a: &str, b: &str) -> bool {
+    let pa: Vec<u64> = a.split('.').map(|s| s.parse().unwrap_or(0)).collect();
+    let pb: Vec<u64> = b.split('.').map(|s| s.parse().unwrap_or(0)).collect();
+    for i in 0..pa.len().max(pb.len()) {
+        let x = pa.get(i).copied().unwrap_or(0);
+        let y = pb.get(i).copied().unwrap_or(0);
+        if x != y {
+            return x < y;
+        }
+    }
+    false
+}
+
 /// テンプレート/設定JSを起動せずに検証する。
 /// 構文エラー、未知の `Nexus.*`、`template.json` の不備を報告する。
 pub fn check_template(target: &str) -> Result<(), Vec<String>> {
@@ -1831,6 +1845,24 @@ pub fn check_template(target: &str) -> Result<(), Vec<String>> {
                 Some(v) => {
                     if v.get("name").and_then(|x| x.as_str()).is_none() {
                         issues.push("template.json: missing \"name\"".to_string());
+                    }
+                    // 任意: requires { api, minVersion } の互換チェック。
+                    if let Some(req) = v.get("requires") {
+                        if let Some(api) = req.get("api") {
+                            if api.as_i64() != Some(1) {
+                                issues.push(format!(
+                                    "template.json: requires api {api}, compositor api is 1"
+                                ));
+                            }
+                        }
+                        if let Some(minv) = req.get("minVersion").and_then(|x| x.as_str()) {
+                            if semver_lt(env!("CARGO_PKG_VERSION"), minv) {
+                                issues.push(format!(
+                                    "template.json: requires compositor >= {minv}, got {}",
+                                    env!("CARGO_PKG_VERSION")
+                                ));
+                            }
+                        }
                     }
                 }
                 None => issues.push("template.json: invalid JSON".to_string()),
@@ -2314,6 +2346,16 @@ mod tests {
         assert!(names.iter().any(|n| n == "standard"), "{names:?}");
         // 先頭が `_` の共有ディレクトリは除外される。
         assert!(!names.iter().any(|n| n.starts_with('_')));
+    }
+
+    #[test]
+    fn shipped_templates_pass_check() {
+        // 同梱テンプレートの構文/未知APIを cargo test で常時検証する。
+        for name in super::list_templates() {
+            if let Err(issues) = super::check_template(&name) {
+                panic!("template '{name}' failed --check-template: {issues:?}");
+            }
+        }
     }
 
     #[test]
