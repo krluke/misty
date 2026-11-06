@@ -46,15 +46,16 @@ NEXUS_SUPER=1 NEXUS_BACKEND=drm ./target/release/nexus-compositor
 |---|---|
 | Ctrl+Alt+A | アプリランチャー (外部 wofi `--show drun`) |
 | Ctrl+Alt+M | メニュー⇔作業空間 |
+| Ctrl+Alt+バッククォート (`\`) | 作業空間→メニュー (初期画面) |
 | Ctrl+Alt+↑↓ / ←→ | (メニュー) 行を選択 |
 | Ctrl+Alt+Enter | (メニュー) 選択中の行を開く / (作業空間) 端末タイル追加 |
 | Ctrl+Alt+N / D | (メニュー) ワークスペース作成 / 削除 |
-| Ctrl+Alt+1..4 | ワークスペース選択 |
+| Ctrl+Alt+1..9 | ワークスペース選択 |
 | Ctrl+Alt+-/+ / スクロール | ズーム (全体→1/2→1/3→1/4→単一セル) |
 | Ctrl+Alt+O / G | 単一セル⇔グリッド全体 |
 | Ctrl+Alt+I | 開発用インスペクタ HUD (窓/marks/エラー) の切替 |
 | Ctrl+Alt+Shift+Enter | 空タイル追加 (タイリング確認用) |
-| Ctrl+Alt+←→↑↓ | タイルのフォーカス移動 (可視端で無限キャンバスをパン) |
+| Ctrl+Alt+←→↑↓ | タイルのフォーカス移動 (画面は動かない。端でもパンしない) |
 | Ctrl+Alt+`\` / `[` / `]` | 長辺分割 / 縦合成 / 横合成 |
 | Ctrl+Alt+Shift+hjkl | 窓サイズ (±1セル) |
 | Ctrl+Alt+左ドラッグ | 窓を掴んで移動、離した位置のセルへスナップ |

@@ -256,6 +256,8 @@
     // Q: フォーカス中タイルを削除 (タイルが無ければ窓を閉じる)
     { mods: MOD1, code: 24, action: "emit:tile-del", repeat: false },
     { mods: MOD1, code: 58, action: "emit:menu", repeat: false },
+    // ` (grave): 作業空間からメニュー(初期画面)へ戻る
+    { mods: MOD1, code: 49, action: "emit:go-menu", repeat: false },
     { mods: MOD1, code: 20, action: "emit:zoom-out" },
     { mods: MOD1, code: 21, action: "emit:zoom-in" },
     { mods: MOD1, code: 32, action: "emit:overview", repeat: false },
@@ -279,6 +281,11 @@
     { mods: MOD1, code: 11, action: "emit:ws-2", repeat: false },
     { mods: MOD1, code: 12, action: "emit:ws-3", repeat: false },
     { mods: MOD1, code: 13, action: "emit:ws-4", repeat: false },
+    { mods: MOD1, code: 14, action: "emit:ws-5", repeat: false },
+    { mods: MOD1, code: 15, action: "emit:ws-6", repeat: false },
+    { mods: MOD1, code: 16, action: "emit:ws-7", repeat: false },
+    { mods: MOD1, code: 17, action: "emit:ws-8", repeat: false },
+    { mods: MOD1, code: 18, action: "emit:ws-9", repeat: false },
     { mods: MOD1, code: 57, action: "emit:ws-new", repeat: false },
     { mods: MOD1, code: 25, action: "emit:ws-del", repeat: false },
     { mods: MOD1, code: 40, action: "emit:menu-del", repeat: false },
@@ -329,7 +336,7 @@
           break;
         case "ws-next": menuSel = (menuSel + 1) % (workspaces.length + 1); break;
         case "ws-prev": menuSel = (menuSel + workspaces.length) % (workspaces.length + 1); break;
-      case "ws-1": case "ws-2": case "ws-3": case "ws-4": {
+      case "ws-1": case "ws-2": case "ws-3": case "ws-4": case "ws-5": case "ws-6": case "ws-7": case "ws-8": case "ws-9": {
         reflow = false;
         const i = Number(e.name.slice(3)) - 1;
         if (i < workspaces.length) enterWs(i);
@@ -354,7 +361,8 @@
     }
     // 作業空間モード
     switch (e.name) {
-      case "menu": {
+      case "menu":
+      case "go-menu": {
         workspaces[curWs].cx = cam.cx;
         workspaces[curWs].cy = cam.cy;
         workspaces[curWs].z = cam.z;
@@ -455,7 +463,7 @@
         }
         break;
       }
-      case "ws-1": case "ws-2": case "ws-3": case "ws-4": {
+      case "ws-1": case "ws-2": case "ws-3": case "ws-4": case "ws-5": case "ws-6": case "ws-7": case "ws-8": case "ws-9": {
         overviewSaved = null;
         reflow = false;
         const i = Number(e.name.slice(3)) - 1;

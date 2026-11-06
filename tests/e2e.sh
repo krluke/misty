@@ -681,6 +681,12 @@ kbkey 32 true
 kbkey 32 false
 kbkey 64 false; kbkey 37 false
 if wait_log '\[atlas\] key=overview'; then pass "atlas keybind (Ctrl+Alt+O)"; else fail "atlas keybind (Ctrl+Alt+O)"; fi
+# ` (grave): メニューへ戻る emit が届くこと
+kbkey 37 true; kbkey 64 true
+kbkey 49 true
+kbkey 49 false
+kbkey 64 false; kbkey 37 false
+if wait_log '\[atlas\] key=go-menu'; then pass "atlas keybind (Ctrl+Alt+grave)"; else fail "atlas keybind (Ctrl+Alt+grave)"; fi
 # メニュー表示中はmarksに作成行がある
 nmarks=$(curl -sf --max-time 5 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
 hasnew=$(curl -sf --max-time 5 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(any(m.get("name")=="menu:new" for m in json.load(sys.stdin)))' 2>/dev/null)
@@ -1027,22 +1033,21 @@ post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
 post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.6
-# タイルは可視領域の左上端。左端で←→ ビューポートが左へパンし、窓は右端へ移る
+# 端で方向キーを押しても画面は動かない (パン廃止)。窓位置もフォーカスも不変。
 bx=$(tile_x)
-post -d '{"name":"tile-left"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.6
-ax=$(tile_x)
-ok=$(python3 -c "print(abs((${ax:--1}-${bx:--1})-(${ow:-0}/2)) <= 12)" 2>/dev/null)
-if [ "$ok" = "True" ]; then pass "edge pan: left pans viewport, window to right ($bx->$ax)"; else fail "edge pan: left ($bx->$ax, ow=$ow)"; fi
-n=$(tcount)
-if [ "$n" = "1" ]; then pass "edge pan: focus tile unchanged"; else fail "edge pan: focus tile changed ($n)"; fi
-# 上端で↑→ ビューポートが上へパンし、窓は下端へ移る
 by=$(tile_y)
+post -d '{"name":"tile-left"}' "$BASE/api/emit" >/dev/null 2>&1
 post -d '{"name":"tile-up"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.6
+ax=$(tile_x)
 ay=$(tile_y)
-ok=$(python3 -c "print(abs((${ay:--1}-${by:--1})-(${oh:-0}/2)) <= 12)" 2>/dev/null)
-if [ "$ok" = "True" ]; then pass "edge pan: up pans viewport, window to bottom ($by->$ay)"; else fail "edge pan: up ($by->$ay, oh=$oh)"; fi
+if [ "$ax" = "$bx" ] && [ "$ay" = "$by" ]; then
+    pass "no edge pan: arrows keep viewport ($bx,$by)"
+else
+    fail "no edge pan: viewport moved ($bx,$by -> $ax,$ay)"
+fi
+n=$(tcount)
+if [ "$n" = "1" ]; then pass "edge pan: focus tile unchanged"; else fail "edge pan: focus tile changed ($n)"; fi
 
 # 通常移動 (可視領域内) ではカメラが動かずフォーカスだけ移る
 post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1

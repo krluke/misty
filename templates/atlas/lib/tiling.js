@@ -399,34 +399,16 @@
   //  - 1x1表示・全体表示: 常に通常移動 (カメラはフォーカスへ追従)。
   // 画面外へ出るタイルはMarksに残るため、カメラ移動のアフィン補間で滑らかに
   // 画面外へ/からスライドする (即時クリップはしない)。
+  // 矢印キーはフォーカス移動のみ。カメラ(画面)は動かさない (拡大縮小は
+  // Ctrl+Alt+-/+ のみ)。端で押してもパンしない。
   const moveSel = (dx, dy) => {
     const t = selTile();
     if (!t) {
       if (tiles.length) sel = 0;
       focusSel();
-      centerOnSel();
       return;
     }
     const b = baseOf(t);
-    const panMode = cam.z > 0 && (vw() > 1 || vh() > 1);
-    const atEdge =
-      dx > 0
-        ? t.col + b.cs >= cam.cx + vw()
-        : dx < 0
-          ? t.col <= cam.cx
-          : dy > 0
-            ? t.row + b.rs >= cam.cy + vh()
-            : t.row <= cam.cy;
-    if (panMode && atEdge) {
-      if (dx > 0) cam.cx += Math.max(1, vw() - b.cs);
-      else if (dx < 0) cam.cx -= Math.max(1, vw() - b.cs);
-      else if (dy > 0) cam.cy += Math.max(1, vh() - b.rs);
-      else cam.cy -= Math.max(1, vh() - b.rs);
-      clampCam();
-      overviewSaved = null;
-      reflow = false;
-      return;
-    }
     const tcx = t.col + b.cs / 2;
     const tcy = t.row + b.rs / 2;
     let best = -1;
@@ -449,8 +431,6 @@
     });
     if (best >= 0) sel = best;
     focusSel();
-    // 通常移動では中央寄せしない。1x1/全体、または目標が画面外のときだけ追従する。
-    if (!panMode || (best >= 0 && !tileInView(tiles[best]))) centerOnSel();
   };
 
   const occupied = (col, row, exceptId) => {
