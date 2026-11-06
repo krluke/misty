@@ -140,16 +140,8 @@
     cam.cy = Math.max(0, Math.min(gridRows() - vh(), cam.cy));
   };
 
-  // フォーカス中 (選択中) タイルを画面中央へ。タイルが無ければ現在の中心を保つ。
-  // ズーム・フォーカス移動のたびに呼ぶことで、常にフォーカスが中央に来る。
-  const centerOnSel = () => {
-    const t = selTile();
-    const fx = t ? t.col + t.cs / 2 : cam.cx + vw() / 2;
-    const fy = t ? t.row + t.rs / 2 : cam.cy + vh() / 2;
-    cam.cx = Math.round(fx - vw() / 2);
-    cam.cy = Math.round(fy - vh() / 2);
-    clampCam();
-  };
+  // カメラ枠 (cam.cx/cy) はフォーカスに関係なく固定する。中央寄せはしない。
+  // 画面の変更は Ctrl+Alt+-/+ のズームのみ。
 
   // グリッド中央の単一セルへ (新規WS・入室時の起点。タイルはここに置かれる)
   const centerCam = () => {
@@ -178,8 +170,7 @@
         sel = ti;
         saveWs();
       }
-      // 画面外のタイルへフォーカスが移った時だけ追従する (通常は動かさない)
-      ensureSelVisible();
+      // カメラ枠は固定。フォーカスが変わっても画面は動かさない。
     }
     if (mode === "ws") updateOverlay();
   });
@@ -193,7 +184,6 @@
         if (i >= 0 && i < tiles.length) {
           sel = i;
           focusSel();
-          ensureSelVisible();
           updateOverlay();
           Nexus.relayout();
         }
@@ -376,18 +366,17 @@
         overviewSaved = null;
         reflow = false;
         if (cam.z > 0) cam.z--;
-        // 縮小: 各タイルを本来の大きさへ戻し、フォーカスタイル中心に表示
+        // 縮小: 各タイル表示サイズを追従させる。カメラ枠は固定 (中心寄せしない)。
+        // → フォーカスに関係なく框架 (cam.cx/cy) はそのまま。画面外の要素も保持。
         applyTilesFit();
-        centerOnSel();
         break;
       }
       case "zoom-in": {
         overviewSaved = null;
         reflow = false;
         if (cam.z < ZMAX) cam.z++;
-        // 拡大: 各タイルを表示領域に収める (元サイズはbaseに保持)
+        // 拡大: 各タイルを表示領域に収める (元サイズはbaseに保持)。カメラ枠は固定。
         applyTilesFit();
-        centerOnSel();
         break;
       }
       case "overview":

@@ -51,7 +51,7 @@ NEXUS_SUPER=1 NEXUS_BACKEND=drm ./target/release/nexus-compositor
 | Ctrl+Alt+Enter | (メニュー) 選択中の行を開く / (作業空間) 端末タイル追加 |
 | Ctrl+Alt+N / D | (メニュー) ワークスペース作成 / 削除 |
 | Ctrl+Alt+1..9 | ワークスペース選択 |
-| Ctrl+Alt+-/+ / スクロール | ズーム (全体→1/2→1/3→1/4→単一セル) |
+| Ctrl+Alt+-/+ / スクロール | ズーム (全体→1/2→1/3→1/4→単一セル)。カメラ枠は固定で中央寄せしない |
 | Ctrl+Alt+O / G | 単一セル⇔グリッド全体 |
 | Ctrl+Alt+I | 開発用インスペクタ HUD (窓/marks/エラー) の切替 |
 | Ctrl+Alt+Shift+Enter | 空タイル追加 (タイリング確認用) |

@@ -943,10 +943,11 @@ sleep 0.6
 zw3=$(markw)
 ok=$(python3 -c "print(abs(${zw3:-0}-(${ow:-0}/3-2*${wm:-0})) <= 8)" 2>/dev/null)
 if [ "$ok" = "True" ]; then pass "zoom: 3x3 level (tile w=$zw3)"; else fail "zoom: 3x3 level ($zw3/$ow)"; fi
-# フォーカスタイルが画面中央に表示される (mark中心x ≈ out/2)
-fcx=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(round(m[0]["x"]+m[0]["w"]/2) if m else -1)' 2>/dev/null)
-ok=$(python3 -c "print(abs(${fcx:-0}-(${ow:-0}/2)) <= 8)" 2>/dev/null)
-if [ "$ok" = "True" ]; then pass "zoom: focus centered ($fcx/$ow)"; else fail "zoom: focus centered ($fcx/$ow)"; fi
+# カメラ枠は固定 (中心寄せしない)。フォーカスタイルは左上寄りに留まる。
+fcx=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(m[0]["x"] if m else -1)' 2>/dev/null)
+fcy=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(m[0]["y"] if m else -1)' 2>/dev/null)
+ok=$(python3 -c "print(${fcx:-999} <= 24 and ${fcy:-999} <= 24)" 2>/dev/null)
+if [ "$ok" = "True" ]; then pass "zoom: frame fixed, focus top-left ($fcx,$fcy)"; else fail "zoom: frame fixed ($fcx,$fcy/$ow)"; fi
 
 echo "== atlas add into free cell =="
 # 3x3表示で最初のタイルを左上に置き、その下の空きセルへ追加できること
@@ -958,11 +959,7 @@ post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
 post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.6
-# 単一セル追加のタイルを可視領域の左上へ寄せる (ズームは選択タイル中心に寄るため)
-post -d '{"name":"pan-right"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.4
-post -d '{"name":"pan-down"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.4
+# カメラ枠は固定なので、タイルは既に可視領域の左上に来ている (補正パン不要)。
 before=$(tcount)
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
@@ -991,11 +988,7 @@ post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
 post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.6
-# 3x3の左上へ寄せる
-post -d '{"name":"pan-right"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.4
-post -d '{"name":"pan-down"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.4
+# カメラ枠は固定なので、タイルは既に可視領域の左上に来ている (補正パン不要)。
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
