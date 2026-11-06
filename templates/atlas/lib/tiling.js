@@ -475,7 +475,8 @@
     const w = workspaces[curWs];
     cam.cx = w.cx;
     cam.cy = w.cy;
-    cam.z = Math.max(0, Math.min(ZMAX, w.z ?? ZMAX));
+    // ワークスペースを開いた直後は必ず単一セル (1x1) 表示にする。
+    cam.z = ZMAX;
     clampCam();
     focusTile.col = cam.cx;
     focusTile.row = cam.cy;
