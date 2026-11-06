@@ -62,7 +62,7 @@
   const wsHintHtml = () =>
     `<div style="position:fixed;left:0;right:0;bottom:28px;display:flex;justify-content:center;pointer-events:none">` +
     `<div style="background:#0b0b0bdd;color:#dcdcdc;padding:8px 16px;border-radius:10px;font-size:13px;letter-spacing:.5px;border:1px solid #333">` +
-    `${MODLABEL}+M/\` メニュー  ·  ${MODLABEL}+1-9 WS  ·  ${MODLABEL}+O 全体  ·  ${MODLABEL}+←↑↓→ 移動  ·  ${MODLABEL}+Enter 追加  ·  ${MODLABEL}+I 検査` +
+    `${MODLABEL}+M/\` メニュー  ·  ${MODLABEL}+1-9 WS  ·  ${MODLABEL}+←↑↓→ 移動  ·  ${MODLABEL}+Enter 追加  ·  ${MODLABEL}+I 検査` +
     `</div></div>`;
 
   const updateOverlay = () => {

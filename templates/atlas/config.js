@@ -51,6 +51,8 @@
     { c: 1, r: 1 },
   ];
   const ZMAX = ZOOMS.length - 1;
+  // 縮小の下限 (3x3)。これ以上は引かせない。
+  const ZMIN = Math.max(0, ZOOMS.findIndex((z) => z.c <= 3));
   // 窓の形。タイル基盤 (空きタイルの塗り・選択枠) も同じ余白・角丸で描き、
   // 実ウィンドウと見分けが付かないようにする (Rust側 window.margin と一致させる)
   const WIN_MARGIN = 8;
@@ -250,8 +252,6 @@
     { mods: MOD1, code: 49, action: "emit:go-menu", repeat: false },
     { mods: MOD1, code: 20, action: "emit:zoom-out" },
     { mods: MOD1, code: 21, action: "emit:zoom-in" },
-    { mods: MOD1, code: 32, action: "emit:overview", repeat: false },
-    { mods: MOD1, code: 42, action: "emit:overview", repeat: false },
     // I: 開発用インスペクタHUD (窓/marks/エラー) の切替
     { mods: MOD1, code: 31, action: "inspect", repeat: false },
     { mods: MOD2, code: 46, action: "emit:grow-w" },
@@ -365,9 +365,8 @@
       case "zoom-out": {
         overviewSaved = null;
         reflow = false;
-        if (cam.z > 0) cam.z--;
-        // 縮小: 各タイル表示サイズを追従させる。カメラ枠は固定 (中心寄せしない)。
-        // → フォーカスに関係なく框架 (cam.cx/cy) はそのまま。画面外の要素も保持。
+        // 縮小は 3x3 まで (ZMIN)。カメラ枠は固定 (中心寄せしない)。
+        if (cam.z > ZMIN) cam.z--;
         applyTilesFit();
         break;
       }
@@ -379,22 +378,6 @@
         applyTilesFit();
         break;
       }
-      case "overview":
-        // 単一セル⇔グリッド全体をトグル (2回目で元の単セルに戻る)
-        if (overviewSaved) {
-          cam.cx = overviewSaved.cx;
-          cam.cy = overviewSaved.cy;
-          cam.z = overviewSaved.z;
-          overviewSaved = null;
-        } else {
-          overviewSaved = { cx: cam.cx, cy: cam.cy, z: cam.z };
-          cam.cx = 0;
-          cam.cy = 0;
-          cam.z = 0;
-        }
-        applyTilesFit();
-        reflow = false;
-        break;
       // カメラ移動 (e2e・デバッグ用の内部emit。キーには割り当てない)
       case "pan-left": overviewSaved = null; reflow = false; cam.cx--; break;
       case "pan-right": overviewSaved = null; reflow = false; cam.cx++; break;
