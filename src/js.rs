@@ -1096,8 +1096,19 @@ fn op_nexus_set_workspace(index: u32) -> bool {
 
 /// テンプレート状態の保存先 (`$XDG_STATE_HOME/nexus/<template>.json`)。
 fn state_file_path() -> Option<PathBuf> {
+    // 状態キー: アクティブテンプレート名。`--config` 指定でも
+    // `templates/<name>/config.js` ならその名前を使う (キー衝突を避ける)。
     let name = active_template()
         .map(|t| t.name)
+        .or_else(|| {
+            let cfg = config_path()?;
+            let parent = cfg.parent()?;
+            if parent.parent()?.file_name()? == "templates" {
+                parent.file_name().map(|s| s.to_string_lossy().into_owned())
+            } else {
+                None
+            }
+        })
         .unwrap_or_else(|| "default".to_string());
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)

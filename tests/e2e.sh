@@ -122,7 +122,7 @@ cargo build --example fake-ime --quiet || exit 2
 cargo build --example fake-output-mgmt --quiet || exit 2
 
 echo "== boot =="
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 # 第一段は内蔵グリッド検証のためgrid設定で起動 (素のcargo runはAtlas既定)
 NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >"$LOG" 2>&1 &
 NEXUS_PID=$!
@@ -510,7 +510,7 @@ echo "== per-window style + input policy =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_CONFIG="$ROOT/examples/style-input-example.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
@@ -565,7 +565,7 @@ echo "== raw input + hit-test =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_CONFIG="$ROOT/examples/input-example.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
@@ -658,7 +658,7 @@ echo "== atlas config =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_TILES_ONLY=1 NEXUS_CONFIG="$ROOT/templates/atlas/config.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
@@ -673,14 +673,14 @@ if [ "$booted" -eq 1 ]; then pass "atlas boot (bridge up)"; else fail "atlas boo
 sleep 1
 if grep -a 'JS config failed' "$LOG" >/dev/null 2>&1; then fail "atlas config (load error)"; else pass "atlas config (loaded)"; fi
 if wait_log '\[atlas\] ready'; then pass "atlas config (ready log)"; else fail "atlas config (no ready log)"; fi
-# キーバインド: 合成 Ctrl+Alt+O が overview emit として JS へ届くこと
-# (合成キーも実入力と同じホットキー経路を通る)。
+# キーバインド検証 (合成キーも実入力と同じホットキー経路を通る)。
 kbkey() { post -d "{\"type\":\"key\",\"code\":$1,\"pressed\":$2,\"forward\":true}" "$BASE/api/input" >/dev/null 2>&1; }
+# ` (grave): メニューへ戻る emit が届くこと
 kbkey 37 true; kbkey 64 true
-kbkey 32 true
-kbkey 32 false
+kbkey 49 true
+kbkey 49 false
 kbkey 64 false; kbkey 37 false
-if wait_log '\[atlas\] key=overview'; then pass "atlas keybind (Ctrl+Alt+O)"; else fail "atlas keybind (Ctrl+Alt+O)"; fi
+if wait_log '\[atlas\] key=go-menu'; then pass "atlas keybind (Ctrl+Alt+grave)"; else fail "atlas keybind (Ctrl+Alt+grave)"; fi
 # メニュー表示中はmarksに作成行がある
 nmarks=$(curl -sf --max-time 5 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
 hasnew=$(curl -sf --max-time 5 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(any(m.get("name")=="menu:new" for m in json.load(sys.stdin)))' 2>/dev/null)
@@ -719,26 +719,7 @@ if [ "$vis" = "True" ]; then pass "atlas ws visible"; else fail "atlas ws visibl
 sleep 1
 hasfill=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(any(m.get("fill") for m in json.load(sys.stdin)))' 2>/dev/null)
 if [ "$hasfill" = "False" ]; then pass "atlas tile hidden when occupied"; else fail "atlas tile hidden when occupied"; fi
-# overview疑似発火 → グリッド全体 (1タイル=1/8幅)
-post \
-    -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 1
-geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
-ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("w",0))' 2>/dev/null)
-ww=$(echo "$geom" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0].get("w",0))' 2>/dev/null)
-# Atlas既定の窓余白8px分を差し引いて比較 (タイル=out/8、両側8px)
-ok=$(python3 -c "print(abs((${ww:-0}+16)*8-${ow:-0}) <= 24)" 2>/dev/null)
-if [ "$ok" = "True" ]; then pass "atlas overview (w=$ww/out=$ow)"; else fail "atlas overview (w=$ww/out=$ow)"; fi
-# 光学ズーム: canvas維持でGPUスケール (再configureなし)
-if wait_log 'layout: optical'; then pass "atlas optical zoom"; else fail "atlas optical zoom (missing)"; fi
-# もう一度で単一セルに戻る (窓w=出力w)
-post \
-    -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 1
-geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
-ww=$(echo "$geom" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0].get("w",0))' 2>/dev/null)
-want=$(python3 -c "print(${ow:-0}-16)" 2>/dev/null)
-if [ -n "$ww" ] && [ "$ww" = "$want" ] 2>/dev/null; then pass "atlas overview back (w=$ww)"; else fail "atlas overview back (w=$ww/out=$ow)"; fi
+# 単一セル表示でのグリッド。overview (全体表示) は廃止した。
 if wait_log 'grid shown'; then pass "atlas grid rendered"; else fail "atlas grid rendered (missing)"; fi
 # 単一セル表示ではグリッド刻みが出力寸法と一致 (アスペクト維持)
 ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("w",0))' 2>/dev/null)
@@ -756,7 +737,7 @@ echo "== atlas tiles =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 log_start=$(wc -l < "$LOG" 2>/dev/null || echo 0)
 NEXUS_TILES_ONLY=1 NEXUS_CONFIG="$ROOT/templates/atlas/config.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
@@ -858,16 +839,6 @@ else
     fail "tiles: arrow focus keys delivered"
 fi
 
-# 全体表示 (Ctrl+Alt+O) ではタイルを生成しない
-post -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
-before=$(tcount)
-post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
-after=$(tcount)
-if [ "$before" = "$after" ]; then pass "tiles: add disabled in overview ($before)"; else fail "tiles: add disabled in overview ($before->$after)"; fi
-post -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
 # ズームでタイルが表示領域に追従: 2x2表示の縦長(1x2)→単一セル表示で1x1→縮小で1x2へ戻る
 want2x2=$(python3 -c "print(int(${ow:-0}/2-2*${wm:-0}))")
 want1x1=$(python3 -c "print(int(${ow:-0}-2*${wm:-0}))")
@@ -906,15 +877,17 @@ if [ "$n" = "3" ]; then pass "tiles: vertical merge leaves 3"; else fail "tiles:
 post -d '{"name":"zoom-in"}' "$BASE/api/emit" >/dev/null 2>&1
 post -d '{"name":"tile-right"}' "$BASE/api/emit" >/dev/null 2>&1
 post -d '{"name":"tile-merge-h"}' "$BASE/api/emit" >/dev/null 2>&1
-# 全グリッド表示にすれば全タイルが描画される (単一セル表示はcullingで1つだけ)
-post -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1
+# 縮小して 3x3 表示まで戻し、全タイルを描画させる (culling回避)。
+for _ in $(seq 1 5); do post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1; done
+sleep 0.6
 n=$(wait_fills 3)
 if [ "$n" = "3" ]; then pass "tiles: no invalid merge across a merged tile"; else fail "tiles: invalid merge happened (got $n)"; fi
+# 3x3表示の縦長(1x2)タイル高 = 2*(oh/3) - 2*margin
 oh=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("h",0))' 2>/dev/null)
-want_mh=$(python3 -c "print(int(${oh:-0}/4-2*${wm:-0}))")
+want_mh=$(python3 -c "print(int(2*${oh:-0}/3-2*${wm:-0}))")
 mh=$(wait_maxh_near "$want_mh" 10)
-ok=$(python3 -c "print(abs(${mh:-0}-(${oh:-0}/4-2*${wm:-0})) <= 10)" 2>/dev/null)
-if [ "$ok" = "True" ]; then pass "tiles: merged tile stays 1x2 in overview (h=$mh)"; else fail "tiles: merged tile height ($mh/$oh)"; fi
+ok=$(python3 -c "print(abs(${mh:-0}-(2*${oh:-0}/3-2*${wm:-0})) <= 12)" 2>/dev/null)
+if [ "$ok" = "True" ]; then pass "tiles: merged tile stays 1x2 at 3x3 (h=$mh)"; else fail "tiles: merged tile height ($mh/$oh)"; fi
 ovl=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c '
 import json,sys
 m=[x for x in json.load(sys.stdin) if x.get("fill")]
@@ -937,10 +910,11 @@ sleep 0.6
 zw3=$(markw)
 ok=$(python3 -c "print(abs(${zw3:-0}-(${ow:-0}/3-2*${wm:-0})) <= 8)" 2>/dev/null)
 if [ "$ok" = "True" ]; then pass "zoom: 3x3 level (tile w=$zw3)"; else fail "zoom: 3x3 level ($zw3/$ow)"; fi
-# フォーカスタイルが画面中央に表示される (mark中心x ≈ out/2)
-fcx=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(round(m[0]["x"]+m[0]["w"]/2) if m else -1)' 2>/dev/null)
-ok=$(python3 -c "print(abs(${fcx:-0}-(${ow:-0}/2)) <= 8)" 2>/dev/null)
-if [ "$ok" = "True" ]; then pass "zoom: focus centered ($fcx/$ow)"; else fail "zoom: focus centered ($fcx/$ow)"; fi
+# カメラ枠は固定 (中心寄せしない)。フォーカスタイルは左上寄りに留まる。
+fcx=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(m[0]["x"] if m else -1)' 2>/dev/null)
+fcy=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(m[0]["y"] if m else -1)' 2>/dev/null)
+ok=$(python3 -c "print(${fcx:-999} <= 24 and ${fcy:-999} <= 24)" 2>/dev/null)
+if [ "$ok" = "True" ]; then pass "zoom: frame fixed, focus top-left ($fcx,$fcy)"; else fail "zoom: frame fixed ($fcx,$fcy/$ow)"; fi
 
 echo "== atlas add into free cell =="
 # 3x3表示で最初のタイルを左上に置き、その下の空きセルへ追加できること
@@ -952,11 +926,7 @@ post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
 post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.6
-# 単一セル追加のタイルを可視領域の左上へ寄せる (ズームは選択タイル中心に寄るため)
-post -d '{"name":"pan-right"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.4
-post -d '{"name":"pan-down"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.4
+# カメラ枠は固定なので、タイルは既に可視領域の左上に来ている (補正パン不要)。
 before=$(tcount)
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
@@ -985,11 +955,7 @@ post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
 post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.6
-# 3x3の左上へ寄せる
-post -d '{"name":"pan-right"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.4
-post -d '{"name":"pan-down"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.4
+# カメラ枠は固定なので、タイルは既に可視領域の左上に来ている (補正パン不要)。
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
@@ -1027,22 +993,21 @@ post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
 post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.6
-# タイルは可視領域の左上端。左端で←→ ビューポートが左へパンし、窓は右端へ移る
+# 端で方向キーを押しても画面は動かない (パン廃止)。窓位置もフォーカスも不変。
 bx=$(tile_x)
-post -d '{"name":"tile-left"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.6
-ax=$(tile_x)
-ok=$(python3 -c "print(abs((${ax:--1}-${bx:--1})-(${ow:-0}/2)) <= 12)" 2>/dev/null)
-if [ "$ok" = "True" ]; then pass "edge pan: left pans viewport, window to right ($bx->$ax)"; else fail "edge pan: left ($bx->$ax, ow=$ow)"; fi
-n=$(tcount)
-if [ "$n" = "1" ]; then pass "edge pan: focus tile unchanged"; else fail "edge pan: focus tile changed ($n)"; fi
-# 上端で↑→ ビューポートが上へパンし、窓は下端へ移る
 by=$(tile_y)
+post -d '{"name":"tile-left"}' "$BASE/api/emit" >/dev/null 2>&1
 post -d '{"name":"tile-up"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.6
+ax=$(tile_x)
 ay=$(tile_y)
-ok=$(python3 -c "print(abs((${ay:--1}-${by:--1})-(${oh:-0}/2)) <= 12)" 2>/dev/null)
-if [ "$ok" = "True" ]; then pass "edge pan: up pans viewport, window to bottom ($by->$ay)"; else fail "edge pan: up ($by->$ay, oh=$oh)"; fi
+if [ "$ax" = "$bx" ] && [ "$ay" = "$by" ]; then
+    pass "no edge pan: arrows keep viewport ($bx,$by)"
+else
+    fail "no edge pan: viewport moved ($bx,$by -> $ax,$ay)"
+fi
+n=$(tcount)
+if [ "$n" = "1" ]; then pass "edge pan: focus tile unchanged"; else fail "edge pan: focus tile changed ($n)"; fi
 
 # 通常移動 (可視領域内) ではカメラが動かずフォーカスだけ移る
 post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
@@ -1185,7 +1150,7 @@ echo "== atlas terminal tiles =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 log_start=$(wc -l < "$LOG" 2>/dev/null || echo 0)
 NEXUS_CONFIG="$ROOT/templates/atlas/config.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
@@ -1234,23 +1199,14 @@ post -d '{"name":"ws-1"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 1
 vis=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin); sys.exit(0 if w and (not w[0].get("hidden")) else 1)' 2>/dev/null && echo True || echo False)
 if [ "$vis" = "True" ]; then pass "term-tile: terminal restored on WS return"; else fail "term-tile: terminal restored on WS return"; fi
-# 全体表示は端末を縮小表示する (光学ズーム。文字ごとミニチュア)
-post -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 1.5
-if tail -n +$((log_start+1)) "$LOG" 2>/dev/null | grep -aq 'layout: optical'; then
-    pass "term-tile: overview scales (optical)"
-else
-    fail "term-tile: overview scales (optical not found)"
-fi
-post -d '{"name":"overview"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 1
+# overview(全体表示/光学ズーム)は廃止。
 
 echo "== atlas tile split =="
 # 標準モード: 端末タイルを分割すると両区画に端末が載り、カメラは動かない。
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 log_start=$(wc -l < "$LOG" 2>/dev/null || echo 0)
 NEXUS_CONFIG="$ROOT/templates/atlas/config.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
@@ -1307,7 +1263,7 @@ echo "== window flags =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
@@ -1440,7 +1396,7 @@ echo "== window rules / layout v2 =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
@@ -1505,7 +1461,7 @@ if command -v Xwayland >/dev/null 2>&1 && command -v xeyes >/dev/null 2>&1; then
     kill "$NEXUS_PID" 2>/dev/null || true
     wait "$NEXUS_PID" 2>/dev/null || true
     sleep 1
-    rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+    rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
     NEXUS_NO_FULLSCREEN=1 NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
     NEXUS_PID=$!
     booted=0
@@ -1604,7 +1560,7 @@ wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
 SESSION_FILE="/tmp/nexus-e2e-session-$$.json"
 printf '%s\n' '{"activeWorkspace":2,"windows":[{"appId":"foot","title":"restored","cmd":"foot","argv":["foot","--title=nexus-argv-restored"],"floating":{"x":210,"y":130,"w":460,"h":300},"minimized":false,"alwaysOnTop":false,"workspace":2}]}' > "$SESSION_FILE"
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_SESSION_RESTORE=1 NEXUS_SESSION_FILE="$SESSION_FILE" \
     NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
@@ -1668,7 +1624,7 @@ kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
 rm -f /tmp/nexus-ui-test.png /tmp/nexus-ui-test-custom.png
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_UI_TEST=1 NEXUS_UI_TEST_HTML='<div style="width:64px;height:64px;background:#ff0000"></div>' "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 for _ in $(seq 1 60); do
@@ -1697,7 +1653,7 @@ echo "== overlay IME =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 IME_CONFIG="$(mktemp /tmp/nexus-ime-XXXXXX.js)"
 cat > "$IME_CONFIG" <<'JS'
 Nexus.setOverlay('<style>body{margin:0}#q{width:240px;height:40px;font-size:20px;background:#222;color:#fff}</style><input id="q" data-nexus="q" placeholder="type here">');
@@ -1737,7 +1693,7 @@ echo "== frame pixel regression =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 for _ in $(seq 1 50); do
@@ -1841,7 +1797,7 @@ sleep 1
 echo "== config hot reload =="
 HOT_CONFIG="$(mktemp /tmp/nexus-hot.XXXXXX.js)"
 printf 'Nexus.configure({grid:{show:true,stepX:32,stepY:32}});\nconsole.log("[hotreload] v1");\n' > "$HOT_CONFIG"
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_CONFIG="$HOT_CONFIG" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
@@ -1885,7 +1841,7 @@ sleep 1
 
 echo "== standard config =="
 # 既定 (standard.js): 最小タイリング + 外部ランチャー。窓は自動で格子配置。
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_CONFIG="$ROOT/templates/standard/config.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
@@ -1930,7 +1886,7 @@ echo "== layout helpers =="
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_CONFIG="$ROOT/examples/layout-example.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
@@ -1974,7 +1930,7 @@ else
     expect_w=1536
     expect_h=960
 fi
-rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_SCALE=1.25 "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
