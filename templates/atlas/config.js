@@ -211,7 +211,6 @@
   });
 
   // 新規WSはグリッド中央の単一セルから始める (タイルは未作成=非表示)
-  let overviewSaved = null;
 
   const createWs = () => {
     const n = workspaces.length + 1;
@@ -224,7 +223,6 @@
       sel: -1,
     };
     workspaces.push(ws);
-    overviewSaved = null;
     enterWs(workspaces.length - 1);
   };
 
@@ -357,32 +355,29 @@
         workspaces[curWs].cy = cam.cy;
         workspaces[curWs].z = cam.z;
         saveWs();
-        overviewSaved = null;
-        mode = "menu";
+            mode = "menu";
         menuSel = curWs;
         break;
       }
       case "zoom-out": {
-        overviewSaved = null;
-        reflow = false;
+            reflow = false;
         // 縮小は 3x3 まで (ZMIN)。カメラ枠は固定 (中心寄せしない)。
         if (cam.z > ZMIN) cam.z--;
         applyTilesFit();
         break;
       }
       case "zoom-in": {
-        overviewSaved = null;
-        reflow = false;
+            reflow = false;
         if (cam.z < ZMAX) cam.z++;
         // 拡大: 各タイルを表示領域に収める (元サイズはbaseに保持)。カメラ枠は固定。
         applyTilesFit();
         break;
       }
       // カメラ移動 (e2e・デバッグ用の内部emit。キーには割り当てない)
-      case "pan-left": overviewSaved = null; reflow = false; cam.cx--; break;
-      case "pan-right": overviewSaved = null; reflow = false; cam.cx++; break;
-      case "pan-up": overviewSaved = null; reflow = false; cam.cy--; break;
-      case "pan-down": overviewSaved = null; reflow = false; cam.cy++; break;
+      case "pan-left": reflow = false; cam.cx--; break;
+      case "pan-right": reflow = false; cam.cx++; break;
+      case "pan-up": reflow = false; cam.cy--; break;
+      case "pan-down": reflow = false; cam.cy++; break;
       // ---- タイル編集 ----
       case "tile-add":
         // 標準は端末タイル。NEXUS_TILES_ONLY=1 なら空タイル。
@@ -424,20 +419,18 @@
         mergeTileHoriz();
         clampSel();
         break;
-      case "ws-next": overviewSaved = null; reflow = false; applyWs(curWs + 1); break;
-      case "ws-prev": overviewSaved = null; reflow = false; applyWs(curWs - 1); break;
+      case "ws-next": reflow = false; applyWs(curWs + 1); break;
+      case "ws-prev": reflow = false; applyWs(curWs - 1); break;
       case "ws-new": createWs(); break;
       case "ws-del": {
-        overviewSaved = null;
-        if (workspaces.length > 1) {
+            if (workspaces.length > 1) {
           workspaces.splice(curWs, 1);
           applyWs(Math.min(curWs, workspaces.length - 1));
         }
         break;
       }
       case "ws-1": case "ws-2": case "ws-3": case "ws-4": case "ws-5": case "ws-6": case "ws-7": case "ws-8": case "ws-9": {
-        overviewSaved = null;
-        reflow = false;
+            reflow = false;
         const i = Number(e.name.slice(3)) - 1;
         if (i < workspaces.length) applyWs(i);
         break;

@@ -482,7 +482,6 @@
     tiles = w.tiles || (w.tiles = []);
     sel = w.sel ?? -1;
     clampSel();
-    overviewSaved = null;
     // 保存されたズーム段に合わせて各タイルを表示領域へ収める
     applyTilesFit();
     syncSpots();
