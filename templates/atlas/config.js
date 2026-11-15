@@ -77,7 +77,7 @@
   const spots = {}; // id -> {col,row,cs,rs,auto?} 窓の仮配置。タイルがあればタイルに従う
   // タイル: グリッド上の矩形 {col,row,cs,rs}。WSごとに保持する。
   // タイルはアプリを載せる枠で、WSを開いた直後は空 (何も表示しない)。
-  const workspaces = [{ name: "home", cx: 3, cy: 3, z: ZMAX, tiles: [], sel: -1 }];
+  const workspaces = [{ name: "home", cx: 3, cy: 3, tiles: [], sel: -1 }];
   let curWs = 0;
   let tiles = workspaces[0].tiles;
   let sel = -1;
@@ -98,14 +98,10 @@
     if (saved && Array.isArray(saved.workspaces) && saved.workspaces.length) {
       workspaces.length = 0;
       for (const w of saved.workspaces) {
-        const z = Number.isFinite(w && w.z)
-          ? Math.max(0, Math.min(ZMAX, Math.trunc(w.z)))
-          : ZMAX;
         workspaces.push({
           name: String((w && w.name) || "ws"),
           cx: Math.trunc((w && w.cx) || 0),
           cy: Math.trunc((w && w.cy) || 0),
-          z,
           tiles: [],
           sel: -1,
         });
@@ -122,7 +118,7 @@
     if (now - lastPersist < 500) return;
     lastPersist = now;
     Nexus.saveState({
-      workspaces: workspaces.map((w) => ({ name: w.name, cx: w.cx, cy: w.cy, z: w.z })),
+      workspaces: workspaces.map((w) => ({ name: w.name, cx: w.cx, cy: w.cy })),
       curWs,
     });
   }
@@ -218,7 +214,6 @@
       name: `ws${n}`,
       cx: Math.floor((COLS - 1) / 2),
       cy: Math.floor((ROWS - 1) / 2),
-      z: ZMAX,
       tiles: [],
       sel: -1,
     };
@@ -353,7 +348,6 @@
       case "go-menu": {
         workspaces[curWs].cx = cam.cx;
         workspaces[curWs].cy = cam.cy;
-        workspaces[curWs].z = cam.z;
         saveWs();
             mode = "menu";
         menuSel = curWs;
@@ -464,7 +458,6 @@
     // 作業空間のカメラ・タイルを保存する
     workspaces[curWs].cx = cam.cx;
     workspaces[curWs].cy = cam.cy;
-    workspaces[curWs].z = cam.z;
     saveWs();
     updateOverlay();
     Nexus.relayout();
