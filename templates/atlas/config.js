@@ -91,6 +91,10 @@
   let pendingFill = null;
   // 永続化のスロットル用 (連続するカメラ操作で書き込みすぎない)。
   let lastPersist = 0;
+  // ホイールズームの端数繰り越し。
+  let axisAccum = 0;
+  // タイルのダブルクリック検出 (分割) 用。
+  let lastTileClick = { i: -1, t: 0 };
 
   // 永続化された WS/カメラを復元する (タイルは窓IDが変わるため復元しない)。
   {
@@ -180,8 +184,14 @@
       if (tm) {
         const i = Number(tm[1]);
         if (i >= 0 && i < tiles.length) {
+          // 同じタイルを素早く2回クリックで分割 (端末は両側に載る)。
+          const now = Date.now();
+          const dbl = lastTileClick.i === i && now - lastTileClick.t <= 350;
+          lastTileClick = { i, t: now };
           sel = i;
           focusSel();
+          clampSel();
+          if (dbl) splitSel();
           updateOverlay();
           Nexus.relayout();
         }
@@ -291,6 +301,31 @@
     effects: { radius: WIN_RADIUS, borderWidth: 0 },
   });
 
+  // ワークスペースのホイールをJSで受け取る (空き領域=ズーム / 窓の上=アプリへ)。
+  await Nexus.setInputCapture({ axis: true });
+
+  // ズーム段を1つ動かす (キー Ctrl+Alt+-/+ とホイールで共用)。カメラ枠は固定。
+  const doZoom = (dir) => {
+    reflow = false;
+    if (dir < 0 && cam.z > ZMIN) cam.z--;
+    else if (dir > 0 && cam.z < ZMAX) cam.z++;
+    applyTilesFit();
+  };
+
+  // フォーカス中タイルを分割する (キー \ とダブルクリックで共用)。
+  // 標準は分割でできた新区画にも端末を載せる (タイル=端末)。
+  const splitSel = () => {
+    const before = tiles.length;
+    const orig = selTile();
+    const origWin = orig ? orig.win : null;
+    splitTile();
+    clampSel();
+    if (!TILE_ONLY && tiles.length > before) {
+      pendingFill = { tile: tiles[tiles.length - 1], focusWin: origWin };
+      Nexus.spawn(TILE_TERM);
+    }
+  };
+
   const activeSpot = () => {
     const wins = Nexus.windows();
     const a = wins.find((w) => w.active);
@@ -353,20 +388,14 @@
         menuSel = curWs;
         break;
       }
-      case "zoom-out": {
-            reflow = false;
+      case "zoom-out":
         // 縮小は 3x3 まで (ZMIN)。カメラ枠は固定 (中心寄せしない)。
-        if (cam.z > ZMIN) cam.z--;
-        applyTilesFit();
+        doZoom(-1);
         break;
-      }
-      case "zoom-in": {
-            reflow = false;
-        if (cam.z < ZMAX) cam.z++;
-        // 拡大: 各タイルを表示領域に収める (元サイズはbaseに保持)。カメラ枠は固定。
-        applyTilesFit();
+      case "zoom-in":
+        // 拡大 (元サイズは base に保持)。カメラ枠は固定。
+        doZoom(1);
         break;
-      }
       // カメラ移動 (e2e・デバッグ用の内部emit。キーには割り当てない)
       case "pan-left": reflow = false; cam.cx--; break;
       case "pan-right": reflow = false; cam.cx++; break;
@@ -391,20 +420,9 @@
       case "tile-right": moveSel(1, 0); break;
       case "tile-up": moveSel(0, -1); break;
       case "tile-down": moveSel(0, 1); break;
-      case "tile-split": {
-        // 標準は分割でできた新しい区画にも端末を載せる (タイル=端末)。
-        // フォーカス/カメラは元の端末に留める (片方が見えなくなるのを防ぐ)。
-        const before = tiles.length;
-        const orig = selTile();
-        const origWin = orig ? orig.win : null;
-        splitTile();
-        clampSel();
-        if (!TILE_ONLY && tiles.length > before) {
-          pendingFill = { tile: tiles[tiles.length - 1], focusWin: origWin };
-          Nexus.spawn(TILE_TERM);
-        }
+      case "tile-split":
+        splitSel();
         break;
-      }
       case "tile-merge-v":
         mergeTileVert();
         clampSel();
@@ -617,6 +635,32 @@
     });
     reflow = true;
     return out;
+  };
+
+  // ホイール操作: ワークスペースの空き領域ではズーム (窓の上はアプリへ通す)。
+  globalThis.__nexus_on_input = (ev) => {
+    if (!ev || ev.type !== "pointer-axis") return null;
+    const overWin = ev.hit && ev.hit.window != null;
+    if (mode !== "ws" || overWin) return { pass: true };
+    axisAccum += ev.dy || 0;
+    let handled = false;
+    while (axisAccum >= 15) {
+      axisAccum -= 15;
+      doZoom(-1); // 下スクロール = 縮小
+      handled = true;
+    }
+    while (axisAccum <= -15) {
+      axisAccum += 15;
+      doZoom(1); // 上スクロール = 拡大
+      handled = true;
+    }
+    if (handled) {
+      clampCam();
+      saveWs();
+      updateOverlay();
+      Nexus.relayout();
+    }
+    return handled ? { handled: true } : { pass: true };
   };
 
   globalThis.__nexus_on_transition = (kind) => {

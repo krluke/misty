@@ -915,6 +915,13 @@ fcx=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import j
 fcy=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(m[0]["y"] if m else -1)' 2>/dev/null)
 ok=$(python3 -c "print(${fcx:-999} <= 24 and ${fcy:-999} <= 24)" 2>/dev/null)
 if [ "$ok" = "True" ]; then pass "zoom: frame fixed, focus top-left ($fcx,$fcy)"; else fail "zoom: frame fixed ($fcx,$fcy/$ow)"; fi
+# ホイール(空き領域)でズーム: 上スクロールで拡大 (タイル幅が増える)
+w0=$(markw)
+post -d '{"type":"pointer-axis","dx":0,"dy":-45,"x":200,"y":200}' "$BASE/api/input" >/dev/null 2>&1
+sleep 0.6
+w1=$(markw)
+okw=$(python3 -c "print(${w1:-0} > ${w0:-0})" 2>/dev/null)
+if [ "$okw" = "True" ]; then pass "wheel zoom (w $w0->$w1)"; else fail "wheel zoom (w $w0->$w1)"; fi
 
 echo "== atlas add into free cell =="
 # 3x3表示で最初のタイルを左上に置き、その下の空きセルへ追加できること
