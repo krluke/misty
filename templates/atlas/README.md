@@ -54,7 +54,7 @@ NEXUS_SUPER=1 NEXUS_BACKEND=drm ./target/release/nexus-compositor
 | Ctrl+Alt+-/+ / スクロール | ズーム (3x3→2x2→単一セル。縮小は3x3まで)。カメラ枠は固定で中央寄せしない |
 | Ctrl+Alt+I | 開発用インスペクタ HUD (窓/marks/エラー) の切替 |
 | Ctrl+Alt+Shift+Enter | 空タイル追加 (タイリング確認用) |
-| Ctrl+Alt+←→↑↓ | タイルのフォーカス移動 (画面は動かない。端でもパンしない) |
+| Ctrl+Alt+←→↑↓ | タイルのフォーカス移動 (可視内は固定、画面外へ移る時だけ追従) |
 | Ctrl+Alt+`\` / `[` / `]` | 長辺分割 / 縦合成 / 横合成 |
 | Ctrl+Alt+Shift+hjkl | 窓サイズ (±1セル) |
 | Ctrl+Alt+左ドラッグ | 窓を掴んで移動、離した位置のセルへスナップ |

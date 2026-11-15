@@ -382,13 +382,34 @@
   //  - 1x1表示・全体表示: 常に通常移動 (カメラはフォーカスへ追従)。
   // 画面外へ出るタイルはMarksに残るため、カメラ移動のアフィン補間で滑らかに
   // 画面外へ/からスライドする (即時クリップはしない)。
-  // 矢印キーはフォーカス移動のみ。カメラ(画面)は動かさない (拡大縮小は
-  // Ctrl+Alt+-/+ のみ)。端で押してもパンしない。
+  // 選択中タイルが可視領域 (ビューポート) に収まっているか。
+  const tileInView = (t) => {
+    const b = baseOf(t);
+    return (
+      t.col >= cam.cx &&
+      t.col + b.cs <= cam.cx + vw() &&
+      t.row >= cam.cy &&
+      t.row + b.rs <= cam.cy + vh()
+    );
+  };
+  // 選択中タイルが画面外のときだけ最小限カメラを寄せる (可視内なら動かさない)。
+  // ズームやフォーカス移動では枠を固定し、矢印で見えない所へ移った時のみ追従する。
+  const ensureSelVisible = () => {
+    const t = selTile();
+    if (!t || tileInView(t)) return;
+    cam.cx = Math.round(t.col + t.cs / 2 - vw() / 2);
+    cam.cy = Math.round(t.row + t.rs / 2 - vh() / 2);
+    clampCam();
+  };
+
+  // 矢印キーはフォーカス移動。カメラは基本的に固定で、移動先が画面外のときだけ
+  // 追従する (見えない所にフォーカスが残るのを防ぐ)。
   const moveSel = (dx, dy) => {
     const t = selTile();
     if (!t) {
       if (tiles.length) sel = 0;
       focusSel();
+      ensureSelVisible();
       return;
     }
     const b = baseOf(t);
@@ -412,8 +433,11 @@
         best = i;
       }
     });
-    if (best >= 0) sel = best;
-    focusSel();
+    if (best >= 0) {
+      sel = best;
+      focusSel();
+      ensureSelVisible();
+    }
   };
 
   const occupied = (col, row, exceptId) => {
