@@ -2574,4 +2574,35 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
         assert_eq!(errs.len(), 1, "{errs:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn js_layout_and_ui_helpers() {
+        // テンプレート向け純関数 (Nexus.layout / Nexus.ui) を deno ランタイムで検証する。
+        // 起動せずに済む JS 単体テストの土台 (deno CLI 不要)。
+        let mut js = super::NexusJs::new();
+        if !js.is_enabled() {
+            return; // JS ランタイムが無い環境ではスキップ
+        }
+        let cell = js
+            .eval_expr("Nexus.layout.cell(1,1,{cols:3,rows:3,margin:0,gap:0},{w:300,h:300})")
+            .expect("cell");
+        assert_eq!(cell, r#"{"x":100,"y":100,"w":100,"h":100}"#, "{cell}");
+        let cols = js
+            .eval_expr("Nexus.layout.columns([{id:1},{id:2}],{w:200,h:100},{gap:0,margin:0})")
+            .expect("columns");
+        assert!(
+            cols.contains("\"id\":1") && cols.contains("\"id\":2"),
+            "{cols}"
+        );
+        let style = js
+            .eval_expr("Nexus.ui.style({fontSize:12,borderRadius:4})")
+            .expect("style");
+        assert_eq!(style, "\"font-size:12px;border-radius:4px\"", "{style}");
+        let store = js
+            .eval_expr(
+                "(()=>{const s=Nexus.ui.store({n:1});let k=0;s.subscribe(()=>k++);s.set({n:2});return [s.get().n,k];})()",
+            )
+            .expect("store");
+        assert_eq!(store, "[2,1]", "{store}");
+    }
 }

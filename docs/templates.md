@@ -109,6 +109,12 @@ nexus-compositor --check-template ./my/config.js # ファイルパス
 フックに使えます。設定が起動時に失敗した場合は、内蔵フォールバック overlay に
 直近のエラーが赤字で表示されます (無言で消えない)。
 
+さらに `cargo test` では次を常時検証します:
+
+- **同梱テンプレート全件**の構文/未知API (`shipped_templates_pass_check`)。
+- **共通JSヘルパ** (`Nexus.layout.*`, `Nexus.ui.*`) の動作
+  (`js_layout_and_ui_helpers`)。deno CLI 不要で CI に乗ります。
+
 ## HTML/CSS をどこまで使えるか
 
 内蔵オーバーレイは **Blitz (Stylo) による本物のHTML/CSS** で描画します
