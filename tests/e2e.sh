@@ -79,6 +79,13 @@ cleanup() {
         kill "$NEXUS_PID" 2>/dev/null || true
         wait "$NEXUS_PID" 2>/dev/null || true
     fi
+    if [ -n "${MO_PID:-}" ]; then
+        kill "$MO_PID" 2>/dev/null || true
+        wait "$MO_PID" 2>/dev/null || true
+    fi
+    if [ -n "${MO_SOCK:-}" ]; then
+        rm -f "$RUNTIME_DIR/$MO_SOCK" "$RUNTIME_DIR/$MO_SOCK.lock"
+    fi
     # 失敗時はコンポジタのログを残す (CIの原因究明用)
     if [ "${FAIL:-0}" -gt 0 ] && [ -f "$LOG" ]; then
         cp -f "$LOG" /tmp/nexus-e2e-last.log 2>/dev/null || true
@@ -1923,6 +1930,32 @@ if [ "$lok" = "True" ]; then pass "layout: columns side by side"; else fail "lay
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 NEXUS_PID=""
+
+echo "== multi-output (headless) =="
+# headless バックエンドで仮想出力を2つ作り、出力別 overlay/layout を検証する。
+MO_SOCK="wayland-nexus-mo-$$"
+MO_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+rm -f "$RUNTIME_DIR/$MO_SOCK" "$RUNTIME_DIR/$MO_SOCK.lock"
+NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=2 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
+    NEXUS_SOCKET="$MO_SOCK" NEXUS_BRIDGE_PORT="$MO_PORT" NEXUS_BRIDGE_INSECURE=1 \
+    NEXUS_CONFIG="$ROOT/examples/multi-output-example.js" "$BIN" >>"$LOG" 2>&1 &
+MO_PID=$!
+moboot=0
+for _ in $(seq 1 60); do
+    if curl -sf --max-time 1 "http://127.0.0.1:$MO_PORT/api/outputs" >/dev/null 2>&1; then moboot=1; break; fi
+    if ! kill -0 "$MO_PID" 2>/dev/null; then break; fi
+    sleep 0.2
+done
+if [ "$moboot" = 1 ]; then pass "multi-output: boot"; else fail "multi-output: boot"; fi
+moouts=$(curl -sf --max-time 2 "http://127.0.0.1:$MO_PORT/api/outputs" 2>/dev/null)
+mon=$(echo "$moouts" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
+if [ "$mon" = "2" ]; then pass "multi-output: 2 outputs"; else fail "multi-output: 2 outputs (got $mon)"; fi
+mox2=$(echo "$moouts" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[1].get("x",-1) if len(d)>1 else -1)' 2>/dev/null)
+if [ "$mox2" = "800" ]; then pass "multi-output: second at x=800"; else fail "multi-output: second x ($mox2)"; fi
+if wait_log '\[multi-output-example\] ready'; then pass "multi-output: per-output overlay config"; else fail "multi-output: config"; fi
+kill "$MO_PID" 2>/dev/null || true
+wait "$MO_PID" 2>/dev/null || true
+rm -f "$RUNTIME_DIR/$MO_SOCK" "$RUNTIME_DIR/$MO_SOCK.lock"
 
 echo "== fractional scale =="
 # 親コンポジタの出力サイズを取得し、fullscreen後の物理サイズから期待する

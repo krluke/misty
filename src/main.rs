@@ -2087,6 +2087,20 @@ fn pump_js(state: &mut NexusState, js: &mut js::NexusJs) -> bool {
                     state.overlay.dirty = true;
                     state.redraw_dirty = true;
                 }
+                js::JsRequest::OverlayFor(name, html) => {
+                    if html.is_empty() {
+                        state.overlay.per_output.remove(&name);
+                        tracing::info!("per-output overlay cleared: {name}");
+                    } else {
+                        tracing::info!("per-output overlay: {name} ({} bytes)", html.len());
+                        let entry = state.overlay.per_output.entry(name).or_default();
+                        entry.html = html;
+                        entry.hash = 0; // 再レンダリングを強制
+                        entry.tex = None;
+                    }
+                    state.overlay.dirty = true;
+                    state.redraw_dirty = true;
+                }
                 js::JsRequest::ReloadConfig => {}
                 js::JsRequest::Inspect(on) => {
                     state.inspect = on;

@@ -25,6 +25,15 @@ fn headless_size() -> (i32, i32) {
         .unwrap_or((1280, 800))
 }
 
+/// 仮想出力の個数 (`NEXUS_HEADLESS_OUTPUTS`、既定1、最大8)。マルチ出力検証用。
+fn headless_output_count() -> usize {
+    std::env::var("NEXUS_HEADLESS_OUTPUTS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .map(|n| n.clamp(1, 8))
+        .unwrap_or(1)
+}
+
 pub(crate) fn run() -> Result<()> {
     let mut event_loop: EventLoop<NexusState> =
         EventLoop::try_new().map_err(|e| anyhow::anyhow!("eventloop: {e:?}"))?;
@@ -53,28 +62,37 @@ pub(crate) fn run() -> Result<()> {
         size: (w, h).into(),
         refresh: refresh_hz * 1000,
     };
-    let output = Output::new(
-        "nexus-headless-0".to_string(),
-        PhysicalProperties {
-            size: (0, 0).into(),
-            subpixel: Subpixel::Unknown,
-            make: "Nexus".into(),
-            model: "Headless".into(),
-        },
-    );
-    let _global = output.create_global::<NexusState>(&display_handle);
-    output.change_current_state(
-        Some(mode),
-        Some(Transform::Normal),
-        Some(OutputScale::Fractional(output_scale)),
-        Some((0, 0).into()),
-    );
-    output.set_preferred(mode);
+    // 仮想出力は `NEXUS_HEADLESS_OUTPUTS` 個を左から右へ並べる (既定1)。
+    let count = headless_output_count();
+    let mut outputs = Vec::with_capacity(count);
+    for i in 0..count {
+        let output = Output::new(
+            format!("nexus-headless-{i}"),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Nexus".into(),
+                model: "Headless".into(),
+            },
+        );
+        let _global = output.create_global::<NexusState>(&display_handle);
+        let x = i as i32 * w;
+        output.change_current_state(
+            Some(mode),
+            Some(Transform::Normal),
+            Some(OutputScale::Fractional(output_scale)),
+            Some((x, 0).into()),
+        );
+        output.set_preferred(mode);
+        outputs.push(output);
+    }
 
     let mut state = NexusState::new(display_handle.clone(), event_loop.handle());
     state.socket_name = socket_name.clone();
     state.refresh_hz = refresh_hz;
-    state.space.map_output(&output, (0, 0));
+    for (i, output) in outputs.iter().enumerate() {
+        state.space.map_output(output, (i as i32 * w, 0));
+    }
 
     event_loop.handle().insert_source(socket, |stream, _, s| {
         if let Err(e) = s.display_handle.insert_client(
@@ -91,7 +109,13 @@ pub(crate) fn run() -> Result<()> {
     tracing::info!("==============================================");
     tracing::info!(" Nexus Compositor (headless backend) 起動");
     tracing::info!(" WAYLAND_DISPLAY={:?}", socket_name);
-    tracing::info!(" 仮想出力: {}x{} @ {}Hz (描画なし)", w, h, refresh_hz);
+    tracing::info!(
+        " 仮想出力: {}個 {}x{} @ {}Hz (描画なし)",
+        count,
+        w,
+        h,
+        refresh_hz
+    );
     tracing::info!("==============================================");
 
     let mut js = js::NexusJs::new();

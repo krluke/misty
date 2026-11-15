@@ -422,6 +422,23 @@ Nexus.configure({ grid: { show: true, step: 240, color: "#ffffff", alpha: 0.08 }
 | `fill` | — | 市松塗り色 (タイル識別用。省略で塗りなし) |
 | `fillAlpha` | 0.12 | 塗り濃度 (上限0.5) |
 
+## Nexus.setOverlayFor(outputName, html)
+
+出力名ごとの専用オーバーレイ (マルチモニタ用)。指定した出力だけ別のHTMLを描きます。
+それ以外の出力は既定の `Nexus.setOverlay` を使います。`html` を空文字にすると
+その出力の専用オーバーレイを解除します。
+
+```js
+const outs = await Nexus.outputs();          // [{name,x,y,w,h,active,scale,...}]
+Nexus.setOverlayFor(outs[0].name, "<span>LEFT</span>");
+Nexus.setOverlayFor(outs[1].name, "<span>RIGHT</span>");
+```
+
+- レイアウトも出力別にできます: `__nexus_on_layout(windows, output, outputs)` の
+  `output` は対象出力、返す placement に `"output":"<name>"` を付けるとその出力へ
+  配置されます (省略時はアクティブ出力)。詳細は下の `__nexus_on_layout` 節。
+- 出力専用オーバーレイは CSS transition (クロスフェード) を行いません。
+
 ## Nexus.setOverlay(html)
 
 オーバーレイHTML差し替え。空文字で内蔵既定に戻す。

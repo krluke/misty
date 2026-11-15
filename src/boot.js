@@ -255,6 +255,10 @@
     setOverlay(html) {
       return immediate(ops.op_nexus_overlay_set(String(html ?? "")));
     },
+    // 出力名ごとの専用オーバーレイ (マルチモニタ)。
+    setOverlayFor(output, html) {
+      return immediate(ops.op_nexus_overlay_set_for(String(output ?? ""), String(html ?? "")));
+    },
     setInputPolicy(obj) {
       return immediate(ops.op_nexus_input_policy(JSON.stringify(obj ?? {})));
     },

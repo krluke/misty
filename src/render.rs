@@ -71,6 +71,16 @@ fn render_locked(
 }
 
 /// 描画内容の変化検出用の高速ハッシュ (FNV-1a)。
+/// オーバーレイHTMLの内容+サイズのハッシュ (再レンダリング判定用)。
+fn overlay_html_hash(html: &str, size: smithay::utils::Size<i32, smithay::utils::Physical>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    html.hash(&mut h);
+    size.w.hash(&mut h);
+    size.h.hash(&mut h);
+    h.finish()
+}
+
 /// premultiplied RGBA8 を source-over で `dst` に重ねる (インスペクタ HUD 合成用)。
 fn blend_premul_over(dst: &mut [u8], src: &[u8]) {
     let n = dst.len().min(src.len());
@@ -310,7 +320,14 @@ fn prepare_scene(
     // 内容ハッシュが変わった時のみ再レンダリングする (カスタムHTMLの無駄な再生成を防止)。
     state.overlay.frame += 1;
     let mut new_overlay: Option<tiny_skia::Pixmap> = None;
-    if state.render_flags.draw_overlay {
+    // 出力専用オーバーレイ (指定時はこちらを優先し、既定オーバーレイは描かない)。
+    let per_output_html: Option<String> = state
+        .overlay
+        .per_output
+        .get(&output.name())
+        .map(|p| p.html.clone())
+        .filter(|h| !h.is_empty());
+    if state.render_flags.draw_overlay && per_output_html.is_none() {
         // 進行中のクロスフェード (CSS transition) を処理する。
         if let Some((start, ms)) = state.overlay.trans {
             let t = start.elapsed().as_secs_f32() * 1000.0 / ms.max(1) as f32;
@@ -776,7 +793,50 @@ fn prepare_scene(
     }
 
     // 内蔵HTMLオーバーレイのテクスチャ化 (frame生成前にimportを済ませる)
-    let overlay_changed = new_overlay.is_some();
+    let mut overlay_changed = new_overlay.is_some();
+    // 出力専用オーバーレイのテクスチャ (出力名ごとにキャッシュ)。
+    let mut overlay_tex_override: Option<GlesTexture> = None;
+    if let Some(html) = per_output_html {
+        if state.render_flags.draw_overlay {
+            let out_name = output.name();
+            let hash = overlay_html_hash(&html, size);
+            let need = state
+                .overlay
+                .per_output
+                .get(&out_name)
+                .map(|p| p.tex.is_none() || p.hash != hash)
+                .unwrap_or(true);
+            if need {
+                let ov_scale = output.current_scale().fractional_scale();
+                if let Some(pixmap) =
+                    state
+                        .ui_engine
+                        .render_html(&html, size.w as u32, size.h as u32, ov_scale)
+                {
+                    let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
+                    match renderer.import_memory(
+                        pixmap.data(),
+                        Fourcc::Abgr8888,
+                        (pw, ph).into(),
+                        false,
+                    ) {
+                        Ok(tex) => {
+                            if let Some(p) = state.overlay.per_output.get_mut(&out_name) {
+                                p.tex = Some(tex.clone());
+                                p.hash = hash;
+                                p.size = (pw, ph);
+                            }
+                            overlay_tex_override = Some(tex);
+                            overlay_changed = true;
+                        }
+                        Err(e) => tracing::warn!("per-output overlay import failed: {e:?}"),
+                    }
+                }
+            } else if let Some(p) = state.overlay.per_output.get(&out_name) {
+                overlay_tex_override = p.tex.clone();
+            }
+        }
+    }
     if let Some(pixmap) = new_overlay {
         let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
         match renderer.import_memory(pixmap.data(), Fourcc::Abgr8888, (pw, ph).into(), false) {
@@ -930,7 +990,8 @@ fn prepare_scene(
     if !state.render_flags.draw_overlay {
         state.overlay.tex = None;
     }
-    let overlay_tex = state.overlay.tex.clone();
+    // 出力専用オーバーレイがあればそれを、無ければ既定オーバーレイを使う。
+    let overlay_tex = overlay_tex_override.or_else(|| state.overlay.tex.clone());
     let needs_capture = state.screencopy_frames.iter().any(|f| f.buffer.is_some());
 
     Prepared {

@@ -25,4 +25,18 @@ pub(crate) struct OverlayState {
     pub(crate) framesig: u64,
     /// CSSアニメ/トランジション等で内容が変化し続けているか (連続描画の判定)。
     pub(crate) animating: bool,
+    /// 出力名ごとの専用オーバーレイ (`Nexus.setOverlayFor`)。
+    pub(crate) per_output: std::collections::HashMap<String, PerOutputOverlay>,
+}
+
+/// 出力専用オーバーレイ。出力ごとに別のHTMLを描く (transition は使わない)。
+#[derive(Default)]
+pub(crate) struct PerOutputOverlay {
+    pub(crate) html: String,
+    /// 直近レンダリングの内容ハッシュ。
+    pub(crate) hash: u64,
+    /// テクスチャ化済みのサイズ。
+    pub(crate) size: (i32, i32),
+    /// 出力別オーバーレイのテクスチャ。
+    pub(crate) tex: Option<GlesTexture>,
 }

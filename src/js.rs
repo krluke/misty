@@ -46,6 +46,8 @@ pub enum JsRequest {
     Configure(String),
     /// `Nexus.setOverlay(html)` のHTML (空=内蔵既定に戻す)
     Overlay(String),
+    /// `Nexus.setOverlayFor(outputName, html)` — 出力専用オーバーレイ
+    OverlayFor(String, String),
     /// `Nexus.dom.*` のDOM変更要求 (JSON: {op,selector,...})
     Dom(String),
     /// `Nexus.setKeybinds([...])` のJSON (宣言的キーバインド表)
@@ -1179,6 +1181,13 @@ fn op_nexus_overlay_set(#[string] html: String) -> bool {
     true
 }
 
+/// 出力専用オーバーレイHTML差し替え (`Nexus.setOverlayFor(name, html)`)。
+#[op2(fast)]
+fn op_nexus_overlay_set_for(#[string] output: String, #[string] html: String) -> bool {
+    bridge().requests.push(JsRequest::OverlayFor(output, html));
+    true
+}
+
 /// `Nexus.setKeybinds([...])` を受け取り、そのままRust側へ渡す。
 /// 解釈 (mods/code/action) はcompositor側。不正は警告して無視。
 #[op2(fast)]
@@ -1229,6 +1238,7 @@ extension!(
         op_nexus_sleep,
         op_nexus_dom,
         op_nexus_overlay_set,
+        op_nexus_overlay_set_for,
         op_nexus_keybinds,
         op_nexus_relayout,
         op_nexus_marks,
@@ -1918,6 +1928,7 @@ const KNOWN_NEXUS_MEMBERS: &[&str] = &[
     "setWorkspace",
     "hitTest",
     "relayout",
+    "setOverlayFor",
     "setMarks",
     "setInspect",
     "saveState",
