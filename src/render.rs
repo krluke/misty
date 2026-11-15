@@ -71,6 +71,23 @@ fn render_locked(
 }
 
 /// 描画内容の変化検出用の高速ハッシュ (FNV-1a)。
+/// premultiplied RGBA8 を source-over で `dst` に重ねる (インスペクタ HUD 合成用)。
+fn blend_premul_over(dst: &mut [u8], src: &[u8]) {
+    let n = dst.len().min(src.len());
+    let mut i = 0;
+    while i + 3 < n {
+        let a = src[i + 3] as u32;
+        if a > 0 {
+            let inv = 255 - a;
+            for c in 0..3 {
+                dst[i + c] = (src[i + c] as u32 + dst[i + c] as u32 * inv / 255).min(255) as u8;
+            }
+            dst[i + 3] = (a + dst[i + 3] as u32 * inv / 255).min(255) as u8;
+        }
+        i += 4;
+    }
+}
+
 fn content_sig(data: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for &b in data {
@@ -311,33 +328,46 @@ fn prepare_scene(
 
         let due = state.overlay.dirty
             || state.overlay.tex.is_none()
-            || state.overlay.frame.is_multiple_of(60);
+            || state.overlay.frame.is_multiple_of(60)
+            || state.inspect;
         if new_overlay.is_none() && due && state.overlay.trans.is_none() {
-            let html: String = if state.inspect {
-                // 開発用インスペクタ HUD はテンプレートのオーバーレイに優先する。
-                inspect_html(state, size.w, size.h)
-            } else {
-                match state.overlay.custom.clone() {
-                    Some(custom) if !custom.is_empty() => custom,
-                    _ => overlay_html(state.windows.window_ids.len(), size.w, size.h),
-                }
+            // テンプレート/内蔵オーバーレイ (inspect 時もこちらを描く)。
+            let base_html: String = match state.overlay.custom.clone() {
+                Some(custom) if !custom.is_empty() => custom,
+                _ => overlay_html(state.windows.window_ids.len(), size.w, size.h),
             };
             let hash = {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
-                html.hash(&mut h);
+                base_html.hash(&mut h);
                 size.w.hash(&mut h);
                 size.h.hash(&mut h);
+                state.inspect.hash(&mut h);
                 h.finish()
             };
-            if state.overlay.dirty || state.overlay.tex.is_none() || hash != state.overlay.html_hash
+            if state.overlay.dirty
+                || state.overlay.tex.is_none()
+                || hash != state.overlay.html_hash
+                || state.inspect
             {
                 let ov_scale = output.current_scale().fractional_scale();
-                if let Some(pixmap) =
+                if let Some(mut pixmap) =
                     state
                         .ui_engine
-                        .render_html(&html, size.w as u32, size.h as u32, ov_scale)
+                        .render_html(&base_html, size.w as u32, size.h as u32, ov_scale)
                 {
+                    // 開発用インスペクタはテンプレート UI の上に重ねる (置換しない)。
+                    if state.inspect {
+                        let hud = inspect_html(state, size.w, size.h);
+                        if let Some(hud_pixmap) = state.ui_engine.render_html(
+                            &hud,
+                            size.w as u32,
+                            size.h as u32,
+                            ov_scale,
+                        ) {
+                            blend_premul_over(pixmap.data_mut(), hud_pixmap.data());
+                        }
+                    }
                     state.overlay.html_hash = hash;
                     state.overlay.last = None;
                     // 描画結果が前フレームと変わっていればアニメ継続とみなす
@@ -1685,6 +1715,16 @@ impl RenderElement<GlesRenderer> for NexusRenderElement {
 #[cfg(test)]
 mod element_tests {
     use super::*;
+
+    #[test]
+    fn blend_over_premultiplied() {
+        // premultiplied: 半透明赤の上書き、不透明青の上書き。
+        let mut dst = vec![0u8, 0, 0, 0, 0, 0, 0, 255];
+        let src = vec![128u8, 0, 0, 128, 0, 0, 255, 255];
+        blend_premul_over(&mut dst, &src);
+        assert_eq!(&dst[0..4], &[128, 0, 0, 128], "half red over transparent");
+        assert_eq!(&dst[4..8], &[0, 0, 255, 255], "opaque blue over black");
+    }
 
     #[test]
     fn scale_rect_about_origin() {

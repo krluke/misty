@@ -384,8 +384,8 @@ Nexus.on("mark", (e) => { /* e.name === "ws:0" */ });
 Nexus.setInspect(true); // HUD を出す (テンプレートの overlay より優先)
 ```
 
-HUD はテンプレートの `Nexus.setOverlay` を置き換えて表示するため、デバッグ用途を
-想定しています（通常は切ったままに）。
+HUD はテンプレートの `Nexus.setOverlay` **の上に重ねて**表示します（置き換えません）。
+テンプレート UI を見ながらデバッグできます（通常は切ったままに）。
 
 ## Nexus.saveState(obj) / Nexus.loadState() -> obj|null
 
