@@ -81,6 +81,57 @@ fn overlay_html_hash(html: &str, size: smithay::utils::Size<i32, smithay::utils:
     h.finish()
 }
 
+/// 出力1つ分のオーバーレイを更新する。
+///
+/// - `ov` は出力ごとの状態 (テクスチャ/ハッシュ/アニメ)。
+/// - 返す `Some(pixmap)` は新しいテクスチャとして取り込むべき画像。
+/// - `None` は既存テクスチャを継続する (再描画不要)。
+///
+/// 出力ごとに独立した状態を持つため、異なる解像度の出力が複数ある場合も
+/// 「毎回HTMLを再描画する」「アニメ判定が出力間で混ざる」ことがない。
+///
+/// 注: 画面全体のクロスフェードは行わない。差替えは即時反映され、
+/// アニメーションはCSS側の `transition`/`@keyframes` に任せる。
+/// (Rust側で全画面をブレンドすると、時計更新のような些細なHTML差替えでも
+///  全画面フェードになり重すぎる。Blitz移行時に実装が外れていたのと同じ。)
+fn update_output_overlay(
+    ov: &mut overlay::OutputOverlay,
+    ui: &mut ui::blitz::BlitzEngine,
+    html: &str,
+    hud: Option<&str>,
+    size: smithay::utils::Size<i32, smithay::utils::Physical>,
+    scale: f64,
+    periodic: bool,
+) -> Option<tiny_skia::Pixmap> {
+    let hash = overlay_html_hash(html, size);
+    let content_changed = hash != ov.html_hash;
+    // HUD はポインタ位置等で毎フレーム変わるため、inspect 中は常に再描画する。
+    let due = ov.dirty || ov.tex.is_none() || content_changed || hud.is_some() || periodic;
+    if !due {
+        return None;
+    }
+
+    // 1) HTML描画 (Blitz)。
+    let Some(mut pixmap) = ui.render_html(html, size.w as u32, size.h as u32, scale) else {
+        tracing::warn!("overlay render failed");
+        return None;
+    };
+    // 2) 開発用インスペクタ HUD を上に合成する (テンプレUIは消さない)。
+    if let Some(h) = hud {
+        if let Some(hud_pixmap) = ui.render_html(h, size.w as u32, size.h as u32, scale) {
+            blend_premul_over(pixmap.data_mut(), hud_pixmap.data());
+        }
+    }
+
+    ov.html_hash = hash;
+    // アニメ検出: フレーム間で内容が変わっていればアニメ扱い (連続描画)。
+    let sig = content_sig(pixmap.data());
+    ov.animating = sig != ov.framesig;
+    ov.framesig = sig;
+    ov.dirty = ov.animating;
+    Some(pixmap)
+}
+
 /// premultiplied RGBA8 を source-over で `dst` に重ねる (インスペクタ HUD 合成用)。
 fn blend_premul_over(dst: &mut [u8], src: &[u8]) {
     let n = dst.len().min(src.len());
@@ -107,42 +158,30 @@ fn content_sig(data: &[u8]) -> u64 {
     h
 }
 
-/// 2枚のオーバーレイ画像を `t` (0..1) でクロスフェードする。
-fn overlay_crossfade(
-    prev: &tiny_skia::Pixmap,
-    next: &tiny_skia::Pixmap,
-    t: f32,
-) -> Option<tiny_skia::Pixmap> {
-    if prev.width() != next.width() || prev.height() != next.height() {
-        return None;
-    }
-    let mut out = tiny_skia::Pixmap::new(next.width(), next.height())?;
-    let base = tiny_skia::PixmapPaint {
-        opacity: 1.0,
-        blend_mode: tiny_skia::BlendMode::SourceOver,
-        quality: tiny_skia::FilterQuality::Bilinear,
-    };
-    out.draw_pixmap(
-        0,
-        0,
-        prev.as_ref(),
-        &base,
-        tiny_skia::Transform::default(),
-        None,
-    );
-    let over = tiny_skia::PixmapPaint {
-        opacity: t.clamp(0.0, 1.0),
-        ..base
-    };
-    out.draw_pixmap(
-        0,
-        0,
-        next.as_ref(),
-        &over,
-        tiny_skia::Transform::default(),
-        None,
-    );
-    Some(out)
+/// 物理pxサイズのテクスチャを 1:1 で出力へ描画する。
+///
+/// 出力の fractional scale を掛けると「既に物理pxで描画済みの画像」が
+/// scale 倍に拡大され、画面外へはみ出す (フラクショナルスケール時に
+/// オーバーレイ/方眼が huge になる)。ここではスケールせず 1:1 で描く。
+fn draw_physical_texture(
+    frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
+    tex: &GlesTexture,
+    damage: &[Rectangle<i32, Physical>],
+    alpha: f32,
+) -> Result<(), RenderError> {
+    use smithay::backend::renderer::Frame;
+    frame
+        .render_texture_at(
+            tex,
+            (0, 0).into(),
+            1,
+            Scale::from(1.0),
+            Transform::Normal,
+            damage,
+            &[],
+            alpha,
+        )
+        .map_err(|e| RenderError::Other(anyhow::anyhow!("texture draw: {e:?}")))
 }
 
 /// 通常フレームの描画内容を `frame` へ書き込む。
@@ -169,18 +208,7 @@ fn draw_main_scene(
 
     // 方眼グリッド (背景。Marks・窓より背面に敷く)
     if let Some((tex, alpha)) = grid_draw {
-        frame
-            .render_texture_at(
-                tex,
-                (0, 0).into(),
-                1,
-                scale,
-                Transform::Normal,
-                damage,
-                &[],
-                *alpha,
-            )
-            .map_err(|e| RenderError::Other(anyhow::anyhow!("grid draw: {e:?}")))?;
+        draw_physical_texture(frame, tex, damage, *alpha)?;
     }
 
     for elem in elements.iter() {
@@ -190,18 +218,7 @@ fn draw_main_scene(
 
     // 内蔵HTMLオーバーレイ (窓・方眼の上、Marks・カーソルの下)
     if let Some(tex) = overlay {
-        frame
-            .render_texture_at(
-                tex,
-                (0, 0).into(),
-                1,
-                scale,
-                Transform::Normal,
-                damage,
-                &[],
-                1.0,
-            )
-            .map_err(|e| RenderError::Other(anyhow::anyhow!("overlay draw: {e:?}")))?;
+        draw_physical_texture(frame, tex, damage, 1.0)?;
     }
 
     // Marks縁 (注釈。オーバーレイの上・カーソルの下)
@@ -316,91 +333,45 @@ fn prepare_scene(
         state.windows.closing = kept;
     }
 
-    // 内蔵HTMLオーバーレイ: dirty時・初回・約1秒毎(時計更新)の候補でHTMLを組み立て、
-    // 内容ハッシュが変わった時のみ再レンダリングする (カスタムHTMLの無駄な再生成を防止)。
-    state.overlay.frame += 1;
-    let mut new_overlay: Option<tiny_skia::Pixmap> = None;
-    // 出力専用オーバーレイ (指定時はこちらを優先し、既定オーバーレイは描かない)。
-    let per_output_html: Option<String> = state
-        .overlay
-        .per_output
-        .get(&output.name())
-        .map(|p| p.html.clone())
-        .filter(|h| !h.is_empty());
-    if state.render_flags.draw_overlay && per_output_html.is_none() {
-        // 進行中のクロスフェード (CSS transition) を処理する。
-        if let Some((start, ms)) = state.overlay.trans {
-            let t = start.elapsed().as_secs_f32() * 1000.0 / ms.max(1) as f32;
-            if t >= 1.0 {
-                state.overlay.last = state.overlay.next.take();
-                state.overlay.prev = None;
-                state.overlay.trans = None;
-            } else if let (Some(prev), Some(next)) =
-                (state.overlay.prev.as_ref(), state.overlay.next.as_ref())
-            {
-                new_overlay = overlay_crossfade(prev, next, t);
-                state.overlay.dirty = true; // 次フレームも継続する
-            }
-        }
+    // 内蔵HTMLオーバーレイ: 出力ごとに独立した状態で描画する。
+    // (出力ごとにHTML/アニメ判定を分離し、2画面構成でも相互に影響しない)
+    let out_name = output.name().to_string();
+    let ov_scale = output.current_scale().fractional_scale();
 
-        let due = state.overlay.dirty
-            || state.overlay.tex.is_none()
-            || state.overlay.frame.is_multiple_of(60)
-            || state.inspect;
-        if new_overlay.is_none() && due && state.overlay.trans.is_none() {
-            // テンプレート/内蔵オーバーレイ (inspect 時もこちらを描く)。
-            let base_html: String = match state.overlay.custom.clone() {
-                Some(custom) if !custom.is_empty() => custom,
-                _ => overlay_html(state.windows.window_ids.len(), size.w, size.h),
-            };
-            let hash = {
-                use std::hash::{Hash, Hasher};
-                let mut h = std::collections::hash_map::DefaultHasher::new();
-                base_html.hash(&mut h);
-                size.w.hash(&mut h);
-                size.h.hash(&mut h);
-                state.inspect.hash(&mut h);
-                h.finish()
-            };
-            if state.overlay.dirty
-                || state.overlay.tex.is_none()
-                || hash != state.overlay.html_hash
-                || state.inspect
-            {
-                let ov_scale = output.current_scale().fractional_scale();
-                if let Some(mut pixmap) =
-                    state
-                        .ui_engine
-                        .render_html(&base_html, size.w as u32, size.h as u32, ov_scale)
-                {
-                    // 開発用インスペクタはテンプレート UI の上に重ねる (置換しない)。
-                    if state.inspect {
-                        let hud = inspect_html(state, size.w, size.h);
-                        if let Some(hud_pixmap) = state.ui_engine.render_html(
-                            &hud,
-                            size.w as u32,
-                            size.h as u32,
-                            ov_scale,
-                        ) {
-                            blend_premul_over(pixmap.data_mut(), hud_pixmap.data());
-                        }
-                    }
-                    state.overlay.html_hash = hash;
-                    state.overlay.last = None;
-                    // 描画結果が前フレームと変わっていればアニメ継続とみなす
-                    // (CSSアニメ/トランジション/DOM変更をエンジン非依存で検出)。
-                    let sig = content_sig(pixmap.data());
-                    state.overlay.animating = sig != state.overlay.framesig;
-                    state.overlay.framesig = sig;
-                    state.stats.overlay_ms = state.ui_engine.last_render_ms();
-                    state.stats.overlay_renders += 1;
-                    new_overlay = Some(pixmap);
-                } else {
-                    tracing::warn!("overlay render failed");
-                }
-            }
-            state.overlay.dirty = state.overlay.animating;
-        }
+    // この出力に描くHTML: 出力専用 → 全出力共通 → 内蔵既定 の順。
+    let html: String = match state.overlay.per_output.get(&out_name) {
+        Some(h) if !h.is_empty() => h.clone(),
+        _ => match state.overlay.custom.clone() {
+            Some(c) if !c.is_empty() => c,
+            _ => overlay_html(state.windows.window_ids.len(), size.w, size.h),
+        },
+    };
+    // インスペクタ HUD は出力ごとに出力名・scale を出す。
+    let hud: Option<String> = if state.inspect {
+        Some(inspect_html(state, &out_name, ov_scale, size.w, size.h))
+    } else {
+        None
+    };
+
+    // 出力状態を取り出して更新する (借用競合を避けるため map から取り出す)。
+    let mut ov = state.overlay.outputs.remove(&out_name).unwrap_or_default();
+    ov.frame += 1;
+    let mut new_overlay: Option<tiny_skia::Pixmap> = None;
+    if state.render_flags.draw_overlay {
+        // 既定オーバーレイの時計更新のため、一定フレームごとに再描画する。
+        let periodic = ov.frame.is_multiple_of(60);
+        new_overlay = update_output_overlay(
+            &mut ov,
+            &mut state.ui_engine,
+            &html,
+            hud.as_deref(),
+            size,
+            ov_scale,
+            periodic,
+        );
+    } else {
+        // オーバーレイ無効化中は古いテクスチャを破棄する。
+        ov.tex = None;
     }
 
     // このフレームで扱うウィンドウ一覧 (描画・frame callback・presentationで共用)
@@ -793,60 +764,22 @@ fn prepare_scene(
     }
 
     // 内蔵HTMLオーバーレイのテクスチャ化 (frame生成前にimportを済ませる)
-    let mut overlay_changed = new_overlay.is_some();
-    // 出力専用オーバーレイのテクスチャ (出力名ごとにキャッシュ)。
-    let mut overlay_tex_override: Option<GlesTexture> = None;
-    if let Some(html) = per_output_html {
-        if state.render_flags.draw_overlay {
-            let out_name = output.name();
-            let hash = overlay_html_hash(&html, size);
-            let need = state
-                .overlay
-                .per_output
-                .get(&out_name)
-                .map(|p| p.tex.is_none() || p.hash != hash)
-                .unwrap_or(true);
-            if need {
-                let ov_scale = output.current_scale().fractional_scale();
-                if let Some(pixmap) =
-                    state
-                        .ui_engine
-                        .render_html(&html, size.w as u32, size.h as u32, ov_scale)
-                {
-                    let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
-                    match renderer.import_memory(
-                        pixmap.data(),
-                        Fourcc::Abgr8888,
-                        (pw, ph).into(),
-                        false,
-                    ) {
-                        Ok(tex) => {
-                            if let Some(p) = state.overlay.per_output.get_mut(&out_name) {
-                                p.tex = Some(tex.clone());
-                                p.hash = hash;
-                                p.size = (pw, ph);
-                            }
-                            overlay_tex_override = Some(tex);
-                            overlay_changed = true;
-                        }
-                        Err(e) => tracing::warn!("per-output overlay import failed: {e:?}"),
-                    }
-                }
-            } else if let Some(p) = state.overlay.per_output.get(&out_name) {
-                overlay_tex_override = p.tex.clone();
-            }
-        }
-    }
+    let mut overlay_changed = false;
     if let Some(pixmap) = new_overlay {
         let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
         match renderer.import_memory(pixmap.data(), Fourcc::Abgr8888, (pw, ph).into(), false) {
             Ok(tex) => {
-                state.overlay.tex = Some(tex);
-                state.overlay.tex_size = (pw, ph);
+                ov.tex = Some(tex);
+                overlay_changed = true;
+                state.stats.overlay_ms = state.ui_engine.last_render_ms();
+                state.stats.overlay_renders += 1;
             }
             Err(e) => tracing::warn!("overlay texture import failed: {e:?}"),
         }
     }
+    // この出力のオーバーレイテクスチャ (無ければ描かない)。
+    let overlay_tex = ov.tex.clone();
+    state.overlay.outputs.insert(out_name, ov);
 
     // Marks縁・方眼テクスチャの準備 (frame生成前にimportを済ませる)
     let mut mark_draws: Vec<(GlesTexture, i32, i32)> = Vec::new();
@@ -887,21 +820,15 @@ fn prepare_scene(
             Some(((fr, fg, fb), fa)) => (fr, fg, fb, (fa.clamp(0.0, 0.5) * 255.0) as u8),
             None => (0, 0, 0, 0),
         };
-        let key = (
-            size.w,
-            size.h,
-            state.grid_config.step_x,
-            state.grid_config.step_y,
-            r,
-            g,
-            b,
-            fr,
-            fg,
-            fb,
-            fa8,
-        );
-        if state.tex.grid_tex.as_ref().map(|(k, _)| k) != Some(&key) {
-            state.tex.grid_tex = None;
+        // 歩幅は論理px指定。テクスチャは物理pxで生成するため scale を掛けておく
+        // (さらに 1:1 で描画するため、論理上の歩幅が保たれる)。
+        let step_x = ((state.grid_config.step_x as f64 * ov_scale) as i32).max(20);
+        let step_y = ((state.grid_config.step_y as f64 * ov_scale) as i32).max(20);
+        let key = (size.w, size.h, step_x, step_y, r, g, b, fr, fg, fb, fa8);
+        // 出力ごとにキャッシュする (出力間で毎回作り直さない)。
+        let grid_key = output.name().to_string();
+        let cached = state.tex.grid_tex.get(&grid_key).map(|(k, _)| *k);
+        if cached != Some(key) {
             tracing::info!(
                 "grid shown: {}x{} step={}x{}",
                 size.w,
@@ -909,11 +836,12 @@ fn prepare_scene(
                 state.grid_config.step_x,
                 state.grid_config.step_y
             );
+            state.tex.grid_tex.remove(&grid_key);
             if let Some(pm) = effects::grid_pixmap(
                 size.w,
                 size.h,
-                state.grid_config.step_x,
-                state.grid_config.step_y,
+                step_x,
+                step_y,
                 (r, g, b),
                 state.grid_config.fill,
             ) {
@@ -923,16 +851,18 @@ fn prepare_scene(
                     (size.w, size.h).into(),
                     false,
                 ) {
-                    Ok(t) => state.tex.grid_tex = Some((key, t)),
+                    Ok(t) => {
+                        state.tex.grid_tex.insert(grid_key.clone(), (key, t));
+                    }
                     Err(e) => tracing::warn!("grid texture import failed: {e:?}"),
                 }
             }
         }
-        if let Some((_, t)) = &state.tex.grid_tex {
+        if let Some((_, t)) = state.tex.grid_tex.get(&grid_key) {
             grid_draw = Some((t.clone(), state.grid_config.alpha));
         }
     } else {
-        state.tex.grid_tex = None;
+        state.tex.grid_tex.clear();
     }
 
     // 描画レイヤー状態を公開 (デバッグ・UI診断用)。
@@ -952,6 +882,14 @@ fn prepare_scene(
         state.effects_config.border_active().hash(&mut h);
         state.mark_anim.total().hash(&mut h);
         state.anim_config.marks.as_str().hash(&mut h);
+        state.inspect.hash(&mut h);
+        // 出力ごとのオーバーレイ状態 (2画面検証で使う)。
+        for (name, ov) in &state.overlay.outputs {
+            name.hash(&mut h);
+            ov.html_hash.hash(&mut h);
+            ov.animating.hash(&mut h);
+            ov.tex.is_some().hash(&mut h);
+        }
         for m in &state.marks {
             m.x.hash(&mut h);
             m.y.hash(&mut h);
@@ -966,8 +904,23 @@ fn prepare_scene(
     };
     if state.stats.debug_sig != Some(debug_sig) {
         state.stats.debug_sig = Some(debug_sig);
+        // 出力ごとのオーバーレイ状態 (名前/サイズ/scale/ハッシュ/アニメ中)。
+        let overlays: Vec<serde_json::Value> = state
+            .overlay
+            .outputs
+            .iter()
+            .map(|(name, ov)| {
+                serde_json::json!({
+                    "output": name,
+                    "hash": ov.html_hash,
+                    "tex": ov.tex.is_some(),
+                    "animating": ov.animating,
+                    "frames": ov.frame,
+                })
+            })
+            .collect();
         let dbg = serde_json::json!({
-            "output": { "w": size.w, "h": size.h },
+            "output": { "w": size.w, "h": size.h, "scale": ov_scale },
             "layers": {
                 "overlay": state.render_flags.draw_overlay,
                 "grid": state.grid_config.show,
@@ -981,17 +934,12 @@ fn prepare_scene(
                 "mark_anim_quality": state.anim_config.marks.as_str(),
             },
             "marks": state.marks_debug(),
+            "overlays": overlays,
         });
         js::set_debug_snapshot(dbg.to_string());
     }
 
     let full = Rectangle::from_size(size);
-    // オーバーレイ無効化中は古いテクスチャを破棄する
-    if !state.render_flags.draw_overlay {
-        state.overlay.tex = None;
-    }
-    // 出力専用オーバーレイがあればそれを、無ければ既定オーバーレイを使う。
-    let overlay_tex = overlay_tex_override.or_else(|| state.overlay.tex.clone());
     let needs_capture = state.screencopy_frames.iter().any(|f| f.buffer.is_some());
 
     Prepared {

@@ -530,10 +530,7 @@ impl NexusState {
             ui_engine: ui::blitz::BlitzEngine::new(),
             ime_overlay,
             overlay_ime_active: false,
-            overlay: OverlayState {
-                dirty: true,
-                ..Default::default()
-            },
+            overlay: OverlayState::default(),
             redraw_dirty: true,
             // 開発用インスペクタ HUD (env で既定ON)。
             inspect: std::env::var_os("NEXUS_INSPECT").is_some(),

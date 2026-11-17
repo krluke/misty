@@ -110,6 +110,9 @@ impl DrmBackend {
             tracing::info!("DRM: output {} disconnected", o.output.name());
             state.layout_dirty = true;
             state.redraw_dirty = true;
+            // 消えた出力のオーバーレイ状態 (テクスチャ) も捨てる。
+            let live: Vec<String> = self.outputs.iter().map(|o| o.output.name()).collect();
+            state.overlay.prune(&live);
         }
 
         let resources = match self.drm_device.resource_handles() {

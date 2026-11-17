@@ -437,7 +437,13 @@ Nexus.setOverlayFor(outs[1].name, "<span>RIGHT</span>");
 - レイアウトも出力別にできます: `__nexus_on_layout(windows, output, outputs)` の
   `output` は対象出力、返す placement に `"output":"<name>"` を付けるとその出力へ
   配置されます (省略時はアクティブ出力)。詳細は下の `__nexus_on_layout` 節。
-- 出力専用オーバーレイは CSS transition (クロスフェード) を行いません。
+- 出力専用オーバーレイでも CSS の `transition`/`@keyframes` は有効です (Blitz側で再生)。
+- **描画状態は出力ごとに独立**です (テクスチャ/内容ハッシュ/アニメ判定を別管理)。
+  解像度やscaleが異なる出力が同時に動いていても、片方の更新で他方のHTMLが
+  再描画されたり、アニメ判定が混ざったりしません。出力1つだけ差し替えた
+  場合は、その出力だけが再描画されます。
+- 出力ごとの現在状態は `GET /api/debug` の `overlays[]` で確認できます
+  (`output`/`hash`/`tex`/`animating`/`frames`)。
 
 ## Nexus.setOverlay(html)
 
@@ -449,7 +455,7 @@ gap、padding、margin、width/height(px/%)、background(-color)、color
 (16基本色+orange/purple/teal等拡張)、font-size、font-weight(bold/700-900)、
 border-radius、flex-grow、**opacity**、**font-family**、
 **transform** (`translate()/scale()/rotate()`、原点=要素中心)、
-**transition** (`200ms`/`0.2s`。オーバーレイ差し替え時に全体をクロスフェード)。
+**transition** (`200ms`/`0.2s`。要素のスタイル変化時にCSSトランジションを再生)。
 
 - `<img src="/ui/foo.png">`: アクティブテンプレートの `ui/` と各探索ルートの
   `_shared/` からPNGを読み込む。`width/height` 未指定なら画像の実寸。

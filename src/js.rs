@@ -1826,12 +1826,51 @@ fn warn_once_untrusted_cwd(path: &std::path::Path) {
 /// 設定ファイルの変更検出用シグネチャ (path, 内容ハッシュ)。
 /// mtime+sizeでは同サイズの高速編集を取りこぼすため内容をハッシュする。
 /// 存在しない/読めない場合はNone (呼び出し側はリロードしない)。
+///
+/// `//@nexus-import` で読み込まれるファイルも対象にする。
+/// (ライブラリのJSだけ編集した場合はメインファイルが変わらないため、
+///  昔のままではホットリロードが働かなかった。)
 pub fn config_signature() -> Option<(PathBuf, u64)> {
     let path = config_path()?;
-    let contents = std::fs::read(&path).ok()?;
+    let mut files = Vec::new();
+    collect_import_files(&path, &mut files, 0);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    contents.hash(&mut hasher);
+    for f in &files {
+        f.hash(&mut hasher);
+        match std::fs::read(f) {
+            Ok(contents) => contents.hash(&mut hasher),
+            // 読めないファイルは「読めない」こと自体をシグネチャに含める。
+            Err(_) => 0u8.hash(&mut hasher),
+        }
+    }
     Some((path, hasher.finish()))
+}
+
+/// `//@nexus-import` の参照を再帰的に辿り、依存ファイル一覧を集める。
+/// 正規化済みパスで重複排除する (循環参照でも無限再帰しない)。
+fn collect_import_files(path: &std::path::Path, out: &mut Vec<PathBuf>, depth: usize) {
+    if depth > 16 {
+        return;
+    }
+    let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    if out.contains(&canon) {
+        return;
+    }
+    out.push(canon);
+    let Ok(code) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let base = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    for line in code.lines() {
+        let t = line.trim_start();
+        if let Some(rest) = t.strip_prefix("//@nexus-import") {
+            let rel = rest.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+            if rel.is_empty() {
+                continue;
+            }
+            collect_import_files(&base.join(rel), out, depth + 1);
+        }
+    }
 }
 
 /// テンプレートJSの `//@nexus-import "./x.js"` を再帰展開する。
@@ -1839,6 +1878,9 @@ pub fn config_signature() -> Option<(PathBuf, u64)> {
 /// ディレクティブ行を参照先ファイルの内容で置き換える (ビルド手順不要の
 /// モジュール化)。参照パスはそのファイルからの相対。循環はスキップ、
 /// 深さ上限16。展開できなかった参照はエラーとして返す。
+///
+/// 同じファイルは**一度だけ**展開される (同一スコープで `const` を二重に
+/// 宣言しないため)。2つ目の import は黙って空になる。
 fn resolve_template_imports(base: &std::path::Path, code: &str) -> (String, Vec<String>) {
     let mut errors = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -2583,6 +2625,46 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
         // 存在しない参照はエラーになる。
         let (_, errs) = resolve_template_imports(&dir, "//@nexus-import \"./nope.js\"\n");
         assert_eq!(errs.len(), 1, "{errs:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_dependency_signature_tracks_imported_files() {
+        // import されたライブラリだけを変更した場合もシグネチャが変わる
+        // (ホットリロードが効く) ことを確かめる。
+        use super::collect_import_files;
+        let dir = std::env::temp_dir().join(format!("nexus-import-sig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("lib")).expect("mkdir");
+        let main = dir.join("config.js");
+        let lib = dir.join("lib/a.js");
+        std::fs::write(&main, "//@nexus-import \"./lib/a.js\"\nconsole.log(1);\n").expect("main");
+        std::fs::write(&lib, "const A = 1;\n").expect("lib");
+
+        let mut files = Vec::new();
+        collect_import_files(&main, &mut files, 0);
+        assert_eq!(files.len(), 2, "{files:?}");
+        assert!(files.iter().any(|f| f.ends_with("a.js")), "{files:?}");
+
+        // シグネチャは「全依存ファイルの内容」で決まる。
+        let sig_of = |files: &[std::path::PathBuf]| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            for f in files {
+                f.hash(&mut h);
+                std::fs::read(f).unwrap().hash(&mut h);
+            }
+            h.finish()
+        };
+        let before = sig_of(&files);
+        std::fs::write(&lib, "const A = 2;\n").expect("lib2");
+        let mut files2 = Vec::new();
+        collect_import_files(&main, &mut files2, 0);
+        assert_ne!(
+            before,
+            sig_of(&files2),
+            "imported file change must be detected"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

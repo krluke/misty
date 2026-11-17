@@ -40,6 +40,9 @@ NEXUS_SUPER=1 NEXUS_BACKEND=drm ./target/release/nexus-compositor
 - `lib/menu.js` … メニュー/作業空間バーの HTML と Marks 描画
 - `lib/system.js` … システム状態 (CPU/メモリ/バッテリ/ネット) の取得
 
+`lib/` 配下のJSだけを変更してもホットリロードされます (import 依存も変更検出に
+含まれるため。メインの `config.js` を触らなくてよい)。
+
 ## キーバインド
 
 | キー | 動作 |
@@ -89,7 +92,7 @@ NEXUS_SUPER=1 NEXUS_BACKEND=drm ./target/release/nexus-compositor
 
 | 重要度 | 課題 | 内容 / 対応 |
 |---|---|---|
-| P1 | マルチ出力非対応 | `Nexus.output()` のみ使用、drag-dropも出力ローカル前提。2台目で配置が破綻 |
+| P1 | マルチ出力のAtlas対応 | 出力別オーバーレイ (`Nexus.setOverlayFor`) と出力別レイアウトの土台は基盤側に実装済み。Atlas 側は `Nexus.output()` のみ使用・drag-dropも出力ローカル前提で、2台目では配置が破綻 |
 | P1 | ポインタ操作がほぼ無い | 追加/削除/分割/ズーム/WS切替にUIが無い。スクロールズームも未実装 |
 | P1 | 排他ゾーン (`usable`) 無視 | パネルと重なる |
 | P2 | JS状態の永続化無し | WS/タイル/カメラは揮発。リロードで `home` に戻る |

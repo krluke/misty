@@ -371,6 +371,9 @@ fn apply_configuration(
             state.space.unmap_output(&output);
         }
     }
+    // 無効化した出力のオーバーレイ状態を捨てる。
+    let live: Vec<String> = state.space.outputs().map(|o| o.name()).collect();
+    state.overlay.prune(&live);
     state.layout_dirty = true;
     state.redraw_dirty = true;
     config.succeeded();

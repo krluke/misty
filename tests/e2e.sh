@@ -1853,6 +1853,63 @@ kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1
 
+echo "== config hot reload (import) =="
+# import されたライブラリだけを変更した場合もリロードされる。
+HOT_DIR="$(mktemp -d /tmp/nexus-hot-import.XXXXXX)"
+printf 'console.log("[hotimport] lib v1");\n' > "$HOT_DIR/lib.js"
+printf '//@nexus-import "./lib.js"\nconsole.log("[hotimport] main");\n' > "$HOT_DIR/config.js"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
+NEXUS_CONFIG="$HOT_DIR/config.js" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
+booted=0
+for _ in $(seq 1 60); do
+    if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
+    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then break; fi
+    sleep 0.2
+done
+if [ "$booted" = "1" ]; then pass "hotimport: boot"; else fail "hotimport: boot"; fi
+if wait_log '\[hotimport\] lib v1'; then pass "hotimport: initial lib loaded"; else fail "hotimport: initial lib loaded"; fi
+# メインファイルは触らず、ライブラリだけ書き換える。
+printf 'console.log("[hotimport] lib v2");\n' > "$HOT_DIR/lib.js"
+if wait_log '\[hotimport\] lib v2'; then pass "hotimport: lib change reloaded"; else fail "hotimport: lib change reloaded"; fi
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+rm -rf "$HOT_DIR"
+sleep 1
+
+echo "== overlay state (per output) =="
+# /api/debug に出力ごとのオーバーレイ状態 (name/hash/tex) が公開される。
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
+"$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
+booted=0
+for _ in $(seq 1 60); do
+    if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
+    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then break; fi
+    sleep 0.2
+done
+if [ "$booted" = "1" ]; then pass "overlay state: boot"; else fail "overlay state: boot"; fi
+dbg=""
+for _ in $(seq 1 40); do
+    dbg=$(curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null)
+    echo "$dbg" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("overlays") else 1)' 2>/dev/null && break
+    sleep 0.1
+done
+if echo "$dbg" | python3 -c 'import json,sys; d=json.load(sys.stdin); o=d.get("overlays") or []; sys.exit(0 if o and o[0].get("tex") else 1)' 2>/dev/null; then
+    pass "overlay state: per-output entry with texture"
+else
+    fail "overlay state: per-output entry with texture ($dbg)"
+fi
+# 出力1つなので overlays は1件のはず (出力を跨いで状態が混ざらないこと)。
+if echo "$dbg" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if len(d.get("overlays") or [])==1 else 1)' 2>/dev/null; then
+    pass "overlay state: exactly one output entry"
+else
+    fail "overlay state: exactly one output entry ($dbg)"
+fi
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+sleep 1
+
 echo "== standard config =="
 # 既定 (standard.js): 最小タイリング + 外部ランチャー。窓は自動で格子配置。
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"

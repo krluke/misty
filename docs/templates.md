@@ -91,6 +91,8 @@ nexus-compositor --new-template my-theme
 - パスはそのファイルからの相対。`lib/` などに分けて 1 ファイル 1 責務に。
 - 循環参照は自動でスキップ、深さ上限は 16。見つからない参照は警告＋エラー記録。
 - 展開は**ファイル設定でのみ**有効です (バイナリ内蔵の既定 Atlas には効きません)。
+- **ホットリロードは import 先も監視**します。メインの `config.js` を触らなくても
+  `lib/*.js` を保存すれば再読み込みされます (変更検出は全依存ファイルの内容ハッシュ)。
 
 ## 検証する (`--check-template`)
 
@@ -125,7 +127,8 @@ nexus-compositor --check-template ./my/config.js # ファイルパス
 ## 表現のヒント
 
 - アニメーション: `Nexus.onFrame(cb)` (毎フレーム) と `Nexus.tween(from,to,ms,{...})`
-  (時間ベース補間)。CSS の `transition` はオーバーレイ差し替え時のクロスフェード。
+  (時間ベース補間)。CSS の `transition`/`@keyframes` はBlitz側で再生される。
+  `Nexus.setOverlay` による差替え自体は即時反映 (画面全体のクロスフェードはしない)。
 - 見た目: 内蔵は **本物のCSS** (Blitz/Stylo)。`ui/index.html` に `<style>` や
   class で自由にデザインできます。
 - 部品: `Nexus.ui` (col/row/text/button/panel/bar/menu/spacer/progress, theme)。

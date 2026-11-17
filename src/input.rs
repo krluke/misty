@@ -688,7 +688,7 @@ pub(crate) fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, 
             }
             // 出力サイズが変わったので次回レイアウトし直す
             state.layout_dirty = true;
-            state.overlay.dirty = true;
+            state.overlay.mark_dirty();
         }
         WinitEvent::Input(event) => {
             let logical_scale = winit_logical_scale(state);
@@ -751,7 +751,7 @@ fn ui_key_from_keysym(keysym: &KeysymHandle<'_>, mods: &ModifiersState) -> UiKey
 
 /// オーバーレイ操作が有効か (描画されていてオーバーレイが有効)。
 fn overlay_active(state: &NexusState) -> bool {
-    state.render_flags.draw_overlay && state.overlay.tex.is_some()
+    state.render_flags.draw_overlay && state.overlay.has_texture()
 }
 
 /// 論理座標をオーバーレイ用の物理pxへ変換する。

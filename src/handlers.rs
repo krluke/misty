@@ -329,7 +329,7 @@ impl XdgShellHandler for NexusState {
         );
         tracing::info!("new toplevel mapped");
         self.layout_dirty = true;
-        self.overlay.dirty = true;
+        self.overlay.mark_dirty();
         // JSブリッジに通知するためIDを採番
         let wid = self.windows.next_window_id;
         self.windows.next_window_id += 1;
@@ -501,7 +501,7 @@ impl XdgShellHandler for NexusState {
             }
         }
         self.layout_dirty = true;
-        self.overlay.dirty = true;
+        self.overlay.mark_dirty();
     }
 
     fn app_id_changed(&mut self, surface: ToplevelSurface) {

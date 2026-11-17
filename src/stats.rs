@@ -60,16 +60,15 @@ impl NexusState {
 
     /// `/api/stats/frame` 用のフレーム統計JSON。
     pub(crate) fn frame_stats_json(&self) -> String {
-        let textures = self.tex.title_tex.len()
-            + self.tex.mark_tex.len()
-            + usize::from(self.overlay.tex.is_some());
+        let textures =
+            self.tex.title_tex.len() + self.tex.mark_tex.len() + self.overlay.outputs.len();
         serde_json::json!({
             "frames_total": self.stats.frames_total,
             "frames_skipped": self.stats.frames_skipped,
             "last_frame_ms": (self.stats.last_frame_ms * 100.0).round() / 100.0,
             "overlay_ms": (self.stats.overlay_ms * 100.0).round() / 100.0,
             "overlay_renders": self.stats.overlay_renders,
-            "overlay_animating": self.overlay.animating,
+            "overlay_animating": self.overlay.any_animating(),
             "fps": (self.stats.fps_ema * 10.0).round() / 10.0,
             "textures": textures,
             "windows": self.space.elements().count(),

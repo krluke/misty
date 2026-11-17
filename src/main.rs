@@ -1075,14 +1075,15 @@ fn overlay_html(window_count: usize, viewport_w: i32, viewport_h: i32) -> String
 }
 
 /// 開発用インスペクタ HUD のHTML (`NEXUS_INSPECT=1` / `Nexus.setInspect`)。
-fn inspect_html(state: &NexusState, w: i32, h: i32) -> String {
+///
+/// `out_name` / `out_scale` は描画中の出力。出力ごとにHUDを合成するため、
+/// アクティブ出力ではなく「今描いている出力」を表示する。
+fn inspect_html(state: &NexusState, out_name: &str, out_scale: f64, w: i32, h: i32) -> String {
     let mut rows = String::new();
-    let out = crate::layout::active_output(state);
-    let oname = out.as_ref().map(|o| o.name()).unwrap_or_else(|| "?".into());
-    let oscale = out.as_ref().map(crate::outputs::scale).unwrap_or(1.0);
+    let oscale = out_scale;
     rows.push_str(&format!(
         "<div>output {} scale {oscale:.2} size {w}x{h}</div>",
-        html_escape(&oname)
+        html_escape(out_name)
     ));
     rows.push_str(&format!(
         "<div>pointer ({:.0}, {:.0})</div>",
@@ -1917,7 +1918,7 @@ impl CoreLoop {
         let windows_now = state.space.elements().count();
         state.mark_anim.tick(std::time::Instant::now());
         let time_busy = frame_busy
-            || state.overlay.animating
+            || state.overlay.any_animating()
             || state.anim.has_active()
             || state.mark_anim.has_active()
             || !state.windows.closing.is_empty()
@@ -1953,8 +1954,7 @@ pub(crate) fn load_template_ui(state: &mut NexusState) {
             state
                 .ui_engine
                 .set_base_url(Some(format!("file://{}", index.display())));
-            state.overlay.custom = Some(html);
-            state.overlay.dirty = true;
+            state.overlay.set_custom(Some(html));
             tracing::info!("template ui loaded: {}", index.display());
         }
     }
@@ -2072,39 +2072,34 @@ fn pump_js(state: &mut NexusState, js: &mut js::NexusJs) -> bool {
                 js::JsRequest::ResetAppliedState => reset_applied_state(state),
                 js::JsRequest::Dom(json) => {
                     if apply_dom(state, &json) {
-                        state.overlay.dirty = true;
+                        state.overlay.mark_dirty();
                         state.redraw_dirty = true;
                     }
                 }
                 js::JsRequest::Overlay(html) => {
                     if html.is_empty() {
-                        state.overlay.custom = None;
+                        state.overlay.set_custom(None);
                         tracing::info!("overlay source: built-in default");
                     } else {
                         tracing::info!("overlay source: custom HTML ({} bytes)", html.len());
-                        state.overlay.custom = Some(html);
+                        state.overlay.set_custom(Some(html));
                     }
-                    state.overlay.dirty = true;
                     state.redraw_dirty = true;
                 }
                 js::JsRequest::OverlayFor(name, html) => {
                     if html.is_empty() {
-                        state.overlay.per_output.remove(&name);
+                        state.overlay.set_for_output(&name, None);
                         tracing::info!("per-output overlay cleared: {name}");
                     } else {
                         tracing::info!("per-output overlay: {name} ({} bytes)", html.len());
-                        let entry = state.overlay.per_output.entry(name).or_default();
-                        entry.html = html;
-                        entry.hash = 0; // 再レンダリングを強制
-                        entry.tex = None;
+                        state.overlay.set_for_output(&name, Some(html));
                     }
-                    state.overlay.dirty = true;
                     state.redraw_dirty = true;
                 }
                 js::JsRequest::ReloadConfig => {}
                 js::JsRequest::Inspect(on) => {
                     state.inspect = on;
-                    state.overlay.dirty = true;
+                    state.overlay.mark_dirty();
                     state.redraw_dirty = true;
                     tracing::info!("inspector HUD: {}", if on { "on" } else { "off" });
                 }

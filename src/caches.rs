@@ -8,8 +8,8 @@ use super::*;
 pub(crate) struct TexCaches {
     /// タイトルバーテクスチャキャッシュ: (w,title)
     pub(crate) title_tex: HashMap<(i32, String), TextureBuffer<GlesTexture>>,
-    /// 方眼テクスチャキャッシュ
-    pub(crate) grid_tex: Option<(GridTexKey, GlesTexture)>,
+    /// 方眼テクスチャキャッシュ (出力ごと。サイズ/scale が異なる出力が同時に動くため)
+    pub(crate) grid_tex: HashMap<String, (GridTexKey, GlesTexture)>,
     /// Marks縁テクスチャキャッシュ
     pub(crate) mark_tex: HashMap<MarkTexKey, GlesTexture>,
     /// screencopy 用オフスクリーンテクスチャ (サイズ一致時に再利用)
