@@ -1007,6 +1007,7 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 | POST | `/api/input` `{"type":...}` | 疑似入力 (`key`/`pointer-*`/`gesture-swipe-*`/`gesture-pinch-*`/`gesture-hold-*`)。`__nexus_on_input` と最小WM挙動、ジェスチャは `PointerHandle` へも配送 (テスト・自動化用) |
 | POST | `/api/hit-test` `{"x","y"}` | `Nexus.hitTest` 相当 |
 | POST | `/api/overlay` `{"html"}` | `Nexus.setOverlay` 相当 |
+| POST | `/api/overlay-for` `{"output","html"}` | `Nexus.setOverlayFor` 相当 (`html` 空文字で解除) |
 | POST | `/api/window/flags` `{"id",...}` | `Nexus.setWindowFlags` 相当 |
 | POST | `/api/window/rules` `[...]` | `Nexus.setWindowRules` 相当 (不正は400) |
 | POST | `/api/workspace` `{"index"}` | `Nexus.setWorkspace` 相当 |

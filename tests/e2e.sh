@@ -1879,8 +1879,10 @@ sleep 1
 
 echo "== overlay state (per output) =="
 # /api/debug に出力ごとのオーバーレイ状態 (name/hash/tex) が公開される。
+# grid.js を使うのは「既定オーバーレイ (内蔵HTML)」が安定しているため
+# (Atlas テンプレートは時計入りで1秒ごとにHTMLが差替わる)。
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
-"$BIN" >>"$LOG" 2>&1 &
+NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
 for _ in $(seq 1 60); do
@@ -1906,6 +1908,101 @@ if echo "$dbg" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0
 else
     fail "overlay state: exactly one output entry ($dbg)"
 fi
+# /api/overlay-for: 出力専用オーバーレイを差し替え → hash が変わる。
+# 解除すると専用ハッシュから外れ、同じHTMLを再設定すると同じハッシュに戻る
+# (専用オーバーレイが実際に適用/解除されていることの証明)。
+# 比較の基準にするため、まずグローバルオーバーレイを固定HTMLにしておく
+# (既定オーバーレイは時計入りで安定しないため)。
+ov_hash() {
+    echo "$1" | python3 -c 'import json,sys; o=(json.load(sys.stdin).get("overlays") or [{}])[0]; print(o.get("hash",0))' 2>/dev/null
+}
+# ログに新しい行としてパターンが出現するまで待つ (前のセクションのログと
+# 混ざらないように行番号で区切る)。
+wait_log_new() {
+    local mark="$1" pat="$2"
+    for _ in $(seq 1 60); do
+        tail -n "+$((mark + 1))" "$LOG" 2>/dev/null | grep -aqE "$pat" && return 0
+        sleep 0.1
+    done
+    return 1
+}
+# 「変更前のハッシュと異なる」かつ「2回連続で安定」したハッシュを返す。
+# (既定オーバーレイは時計入りで1分ごとにハッシュが変わるため、
+#  単に「前回と違えば待つ」だけでは取り違える)
+wait_changed_stable_hash() {
+    local before="$1" cur="" seen=""
+    for _ in $(seq 1 60); do
+        dbg=$(curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null)
+        cur=$(ov_hash "$dbg")
+        if [ -n "$cur" ] && [ "$cur" != "$before" ]; then
+            if [ "$cur" = "$seen" ]; then
+                echo "$cur"
+                return 0
+            fi
+            seen="$cur"
+        fi
+        sleep 0.1
+    done
+    echo ""
+    return 1
+}
+out_name=$(curl -sf --max-time 2 "$BASE/api/outputs" 2>/dev/null | python3 -c 'import json,sys; o=json.load(sys.stdin); print(o[0].get("name","") if o else "")' 2>/dev/null)
+hash_before=$(ov_hash "$dbg")
+GLOBAL_HTML='<div>GLOBAL-FIXED</div>'
+POV='<div>PER-OUTPUT</div>'
+# まずグローバルオーバーレイを固定HTMLにする (以降の比較の基準)。
+# 適用完了をログで待ってからハッシュを採る (描画はリクエスト処理後)。
+mark=$(wc -l < "$LOG")
+post -d "{\"html\":\"$GLOBAL_HTML\"}" "$BASE/api/overlay" >/dev/null 2>&1
+wait_log_new "$mark" "overlay source: custom HTML" >/dev/null 2>&1
+h_g=$(wait_changed_stable_hash "$hash_before")
+if [ -n "$h_g" ]; then pass "api/overlay sets global overlay"; else fail "api/overlay sets global overlay ($hash_before -> $h_g)"; fi
+code=$(post -o /dev/null -w '%{http_code}' -d "{\"output\":\"$out_name\",\"html\":\"$POV\"}" "$BASE/api/overlay-for" 2>/dev/null)
+if [ "$code" = "200" ]; then pass "api/overlay-for accepted"; else fail "api/overlay-for accepted (got $code)"; fi
+h_pov=""
+for _ in $(seq 1 40); do
+    dbg=$(curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null)
+    h_pov=$(ov_hash "$dbg")
+    [ -n "$h_pov" ] && [ "$h_pov" != "$h_g" ] && break
+    sleep 0.1
+done
+if [ -n "$h_pov" ] && [ "$h_pov" != "$h_g" ]; then
+    pass "api/overlay-for changes overlay hash"
+else
+    fail "api/overlay-for changes overlay hash ($h_g -> $h_pov)"
+fi
+mark=$(wc -l < "$LOG")
+post -d "{\"output\":\"$out_name\",\"html\":\"\"}" "$BASE/api/overlay-for" >/dev/null 2>&1
+wait_log_new "$mark" "per-output overlay cleared" >/dev/null 2>&1
+h_after=""
+for _ in $(seq 1 40); do
+    dbg=$(curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null)
+    h_after=$(ov_hash "$dbg")
+    [ -n "$h_after" ] && [ "$h_after" = "$h_g" ] && break
+    sleep 0.1
+done
+if [ "$h_after" = "$h_g" ]; then
+    pass "api/overlay-for clear restores global overlay"
+else
+    fail "api/overlay-for clear restores global overlay ($h_pov -> $h_after, want $h_g)"
+fi
+mark=$(wc -l < "$LOG")
+post -d "{\"output\":\"$out_name\",\"html\":\"$POV\"}" "$BASE/api/overlay-for" >/dev/null 2>&1
+wait_log_new "$mark" "per-output overlay: " >/dev/null 2>&1
+h_again=""
+for _ in $(seq 1 40); do
+    dbg=$(curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null)
+    h_again=$(ov_hash "$dbg")
+    [ "$h_again" = "$h_pov" ] && break
+    sleep 0.1
+done
+if [ "$h_again" = "$h_pov" ]; then
+    pass "api/overlay-for re-apply returns same hash"
+else
+    fail "api/overlay-for re-apply returns same hash ($h_pov -> $h_again)"
+fi
+code=$(post -o /dev/null -w '%{http_code}' -d '{"html":"x"}' "$BASE/api/overlay-for" 2>/dev/null)
+if [ "$code" = "400" ]; then pass "api/overlay-for invalid payload (400)"; else fail "api/overlay-for invalid payload (got $code)"; fi
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1

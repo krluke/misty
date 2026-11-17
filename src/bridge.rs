@@ -1110,6 +1110,21 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
                 _ => err_json(stream, cors),
             }
         }
+        ("POST", "/api/overlay-for") => {
+            // 出力専用オーバーレイ (`Nexus.setOverlayFor` 相当)。
+            // html が空文字ならその出力の専用を解除する。
+            let v = body_json(&req.body);
+            match (
+                v.get("output").and_then(|v| v.as_str()),
+                v.get("html").and_then(|v| v.as_str()),
+            ) {
+                (Some(output), Some(html)) => {
+                    js::push_request(JsRequest::OverlayFor(output.to_string(), html.to_string()));
+                    ok_json(stream, cors);
+                }
+                _ => err_json(stream, cors),
+            }
+        }
         ("POST", "/api/configure") => {
             match serde_json::from_slice::<serde_json::Value>(&req.body) {
                 Ok(v) => {
