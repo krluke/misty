@@ -29,9 +29,8 @@ nix develop -c cargo build --release --features drm --bin nexus-compositor
 
 ## 1. 2台目のモニターを接続する
 
-- ケーブルの刺し口と dipped connector を確認 (`journalctl -k | tail` の `cardN`/`connector` 行)。
+- ケーブルの刺し口と接続された connector を確認 (`journalctl -k | tail` の `cardN`/`connector` 行)。
 - DRM が 2つ以上認識されたか:
-
 ```bash
 ls /dev/dri
 cat /sys/class/drm/card*-*/status      # connected / disconnected
@@ -56,6 +55,32 @@ NEXUS_CONFIG=examples/multi-output-example.js \
 ```
 DRM: output <name> ...
 ```
+
+### 2b. SSH から起動する (seat なしセッション)
+
+`logind` は seat を持たないセッション (SSH/tmux) の `TakeDevice` を EPERM で
+拒否するため、SSH からは既定で DRM デバイスを開けない。Compositor はその場合
+**デバイスファイルを直接 open** する方式へフォールバックする
+(`NEXUS_DRM_NO_SEAT=1` で明示的に強制もできる)。
+
+- 必要な権限: `/dev/dri/cardN` への ACL/グループ権限 (`video`) と
+  `/dev/input/event*` への権限 (`input`)
+- DRM master の取得と KMS モード設定は可能 → **2画面構成の確認には使える**
+- 制限: **VT切替 (Ctrl+Alt+F1..F12) とセッションの pause/resume 通知は使えない**
+  (seat が無いため。本番運用は TTY からの logind 経由起動が正)
+
+```bash
+ssh luke@192.168.3.3
+cd ~/Compositor
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+NEXUS_DRM_NO_SEAT=1 \
+NEXUS_DRM_DEVICE=/dev/dri/card1 \
+NEXUS_CONFIG=examples/multi-output-example.js \
+  ./target/release/nexus-compositor > /tmp/nexus-2screen.log 2>&1 &
+```
+
+ログに `seat-less direct device access` が出て、続けて出力が 2つ認識されれば成功。
+以降の手順 (3〜8) は TTY 起動でも SSH 起動でも同じ。
 
 ## 3. 出力一覧の確認
 
@@ -90,7 +115,7 @@ curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/debug | python3 -m 
 
 - `overlays[]` に **2件** (出力名ごと)
 - 各件が `{"output": "<name>", "hash": <different>, "tex": true, "animating": false, "frames": N}`
-- 2件の `hash` が **異なる** (同じなら共有हीं state が残っている)
+- 2件の `hash` が **異なる** (同じなら共有された state が残っている)
 
 片方だけ差し替えても他が変わらないこと:
 
@@ -121,7 +146,7 @@ curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/stats/frame | pytho
 - `frames_total` が増え、`fps` が妥当 (60前後)
 
 > Atlas (既定) だとメニューに時計があるため **1秒に1回** `overlay_renders` が増える
-> のが正常。相手が «数倍» に増えていたら異常。
+> のが正常。相手が数倍に増えていたら異常。
 
 ## 7. CPU / ログ
 
@@ -144,7 +169,7 @@ NEXUS_SCALE=1.5 NEXUS_CONFIG=examples/multi-output-example.js \
 ```
 
 - `DISPLAY n` の文字が **1.5倍** (物理px換算) 大きく見えるのが正しい。
-  (screen size の 1.5倍に見えて、画面外へはみ出 Salehなら旧バグ再现)
+  (screen size の 1.5倍に見えて、画面外へはみ出すなら旧バグ再现)
 - 方眼 (`Nexus.configure({grid:{show:true}})` 相当) の **間隔が論理px基準**で保たれること。
 
 ---

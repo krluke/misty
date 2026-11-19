@@ -12,7 +12,14 @@ use super::*;
 
 use anyhow::Result;
 
-use std::{cell::RefCell, collections::VecDeque, path::PathBuf, rc::Rc, time::Instant};
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    os::fd::OwnedFd,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Instant,
+};
 
 use smithay::{
     backend::{
@@ -24,7 +31,7 @@ use smithay::{
         },
         egl::{EGLContext, EGLDisplay},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
-        session::{libseat::LibSeatSession, Event as SessionEvent, Session},
+        session::{libseat::LibSeatSession, AsErrno, Event as SessionEvent, Session},
         udev,
     },
     output::OutputModeSource,
@@ -32,12 +39,121 @@ use smithay::{
         calloop::channel::channel,
         drm::control::{connector, crtc, Device as ControlDevice},
         input::Libinput,
-        rustix::fs::OFlags,
+        rustix::{self, fs::OFlags},
     },
     utils::DeviceFd,
 };
 
 type PendingInput = VecDeque<smithay::backend::input::InputEvent<LibinputInputBackend>>;
+
+/// セッション操作のエラー。libseat 由来と直接 open 由来をまとめる。
+#[derive(Debug)]
+pub(crate) enum SessionError {
+    /// libseat 由来 (logind の `TakeDevice` 拒否など)
+    Seat(smithay::backend::session::libseat::Error),
+    /// デバイスファイルの直接 open
+    Io(rustix::io::Errno),
+    /// seat なしセッションでは実行できない操作 (VT切替など)
+    Unsupported(&'static str),
+}
+
+impl AsErrno for SessionError {
+    fn as_errno(&self) -> Option<i32> {
+        match self {
+            SessionError::Seat(e) => e.as_errno(),
+            SessionError::Io(e) => Some(e.raw_os_error()),
+            SessionError::Unsupported(_) => None,
+        }
+    }
+}
+
+impl std::fmt::Display for SessionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SessionError::Seat(e) => write!(f, "{e}"),
+            SessionError::Io(e) => write!(f, "{e}"),
+            SessionError::Unsupported(msg) => write!(f, "{msg}"),
+        }
+    }
+}
+
+/// DRM バックエンドのセッション。
+///
+/// 通常の login セッション (tty) では logind/libseat 経由で `/dev/dri/*` を開く。
+/// seat を持たないセッション (SSH/tmux 等) では logind が `TakeDevice` を EPERM で
+/// 拒否するため、デバイスファイルを直接 open する方式へフォールバックする
+/// (`NEXUS_DRM_NO_SEAT=1` で明示的に強制もできる)。
+///
+/// 直接 open でも DRM master の取得と KMS モード設定は可能だが、
+/// VT切替 (Ctrl+Alt+F1..F12) とセッションの pause/resume 通知は使えない。
+#[derive(Debug, Clone)]
+pub(crate) struct DrmSession {
+    /// seat 名。udev の seat 割り当て (libinput) に使う。
+    name: String,
+    /// libseat セッション。seat を持つセッションで起動できた場合のみ `Some`。
+    seat: Option<LibSeatSession>,
+    /// true なら logind を経由せずデバイスを直接 open する。
+    direct: bool,
+}
+
+impl DrmSession {
+    /// seat なし (直接 open) セッションを作る。seat 名は `NEXUS_SEAT` か `seat0`。
+    fn direct(seat: Option<&str>) -> Self {
+        Self {
+            name: seat.unwrap_or("seat0").to_string(),
+            seat: None,
+            direct: true,
+        }
+    }
+
+    /// デバイスの直接 open に切り替える。libseat の seat は保持する (VT切替用)。
+    fn switch_to_direct(&mut self) {
+        self.direct = true;
+    }
+}
+
+impl Session for DrmSession {
+    type Error = SessionError;
+
+    fn open(&mut self, path: &Path, flags: OFlags) -> Result<OwnedFd, SessionError> {
+        if !self.direct {
+            if let Some(seat) = self.seat.as_mut() {
+                return seat.open(path, flags).map_err(SessionError::Seat);
+            }
+        }
+        // 直接 open。ACL / グループ権限 (video, input) が要る。
+        rustix::fs::open(path, flags, rustix::fs::Mode::empty()).map_err(SessionError::Io)
+    }
+
+    fn close(&mut self, fd: OwnedFd) -> Result<(), SessionError> {
+        if !self.direct {
+            if let Some(seat) = self.seat.as_mut() {
+                return seat.close(fd).map_err(SessionError::Seat);
+            }
+        }
+        // 直接 open した fd は drop で閉じる。
+        drop(fd);
+        Ok(())
+    }
+
+    fn change_vt(&mut self, vt: i32) -> Result<(), SessionError> {
+        match self.seat.as_mut() {
+            Some(seat) => seat.change_vt(vt).map_err(SessionError::Seat),
+            None => Err(SessionError::Unsupported(
+                "VT switch requires a seat session (libseat)",
+            )),
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        // seat なしセッションは常に active 扱い (VT切替通知が来ないため)。
+        self.seat.as_ref().map(|s| s.is_active()).unwrap_or(true)
+    }
+
+    fn seat(&self) -> String {
+        self.name.clone()
+    }
+}
 
 /// DrmCompositorの具体型。カーソル面用にGBMデバイスを渡す。
 type DrmCompositorOutput =
@@ -635,8 +751,37 @@ fn create_output(
 }
 
 pub(crate) fn run() -> Result<()> {
-    let (mut session, session_notifier) =
-        LibSeatSession::new().map_err(|e| anyhow::anyhow!("libseat session: {e:?}"))?;
+    // セッション (seat) の準備。
+    //
+    // login セッション (tty) では logind/libseat 経由で /dev/dri/* を開ける。
+    // seat を持たないセッション (SSH/tmux 等) では logind が TakeDevice を EPERM で
+    // 拒否するため、デバイスファイルを直接 open する方式へフォールバックする。
+    let force_direct = std::env::var_os("NEXUS_DRM_NO_SEAT").is_some();
+    let seat_override = std::env::var("NEXUS_SEAT").ok();
+
+    let (mut session, seat_notifier) = if force_direct {
+        tracing::warn!(
+            "DRM: NEXUS_DRM_NO_SEAT=1 — seat-less direct device access (VT switching unavailable)"
+        );
+        (DrmSession::direct(seat_override.as_deref()), None)
+    } else {
+        match LibSeatSession::new() {
+            Ok((seat, notifier)) => (
+                DrmSession {
+                    name: seat.seat(),
+                    seat: Some(seat),
+                    direct: false,
+                },
+                Some(notifier),
+            ),
+            Err(e) => {
+                tracing::warn!(
+                    "DRM: libseat session unavailable ({e:?}); using seat-less direct device access"
+                );
+                (DrmSession::direct(seat_override.as_deref()), None)
+            }
+        }
+    };
     let seat_name = session.seat();
 
     let path = match std::env::var_os("NEXUS_DRM_DEVICE") {
@@ -651,9 +796,22 @@ pub(crate) fn run() -> Result<()> {
     };
     tracing::info!("DRM: opening {:?} (seat {})", path, seat_name);
 
-    let fd = session
-        .open(&path, OFlags::RDWR | OFlags::CLOEXEC)
-        .map_err(|e| anyhow::anyhow!("session open {:?}: {e:?}", path))?;
+    let fd = match session.open(&path, OFlags::RDWR | OFlags::CLOEXEC) {
+        Ok(fd) => fd,
+        Err(e) if e.as_errno() == Some(libc::EPERM) => {
+            // seat なしセッションでは logind が TakeDevice を拒否する。
+            // ACL / グループ権限 (video) があれば直接 open できる。
+            tracing::warn!(
+                "DRM: session open {:?} denied ({e:?}); retrying with direct device access",
+                path
+            );
+            session.switch_to_direct();
+            session
+                .open(&path, OFlags::RDWR | OFlags::CLOEXEC)
+                .map_err(|e| anyhow::anyhow!("open {:?}: {e:?}", path))?
+        }
+        Err(e) => return Err(anyhow::anyhow!("session open {:?}: {e:?}", path)),
+    };
     let drm_fd = DrmDeviceFd::new(DeviceFd::from(fd));
 
     let (drm_device, drm_notifier) =
@@ -805,13 +963,16 @@ pub(crate) fn run() -> Result<()> {
         })
         .map_err(|e| anyhow::anyhow!("insert_source: {e:?}"))?;
 
+    // seat なしセッションには pause/activate 通知が無い (channel は閉じ)。
     let (session_tx, session_rx) = channel();
-    event_loop
-        .handle()
-        .insert_source(session_notifier, move |event, _, _state| {
-            let _ = session_tx.send(event);
-        })
-        .map_err(|e| anyhow::anyhow!("insert_source: {e:?}"))?;
+    if let Some(notifier) = seat_notifier {
+        event_loop
+            .handle()
+            .insert_source(notifier, move |event, _, _state| {
+                let _ = session_tx.send(event);
+            })
+            .map_err(|e| anyhow::anyhow!("insert_source: {e:?}"))?;
+    }
 
     // 出力のホットプラグをudevイベントで検知する。2秒ポーリングの補助として、
     // イベントを受けたら即座にスキャンする。専用スレッドで監視しチャネルで通知する。

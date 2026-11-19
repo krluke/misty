@@ -217,7 +217,7 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
                     if let Some(session) = state.drm_session.as_mut() {
                         match session.change_vt(vt) {
                             Ok(()) => tracing::info!("VT switch to {vt}"),
-                            Err(e) => tracing::warn!("VT switch to {vt} failed: {e:?}"),
+                            Err(e) => tracing::warn!("VT switch to {vt} failed: {e}"),
                         }
                     }
                     return;

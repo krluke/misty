@@ -809,9 +809,9 @@ struct NexusState {
     resize: Option<ResizeMove>,
     /// JS宣言的キーバインド表 (空ならRust内蔵既定を使う)
     keybinds: Vec<Keybind>,
-    /// DRMバックエンドのlibseatセッション (VT切替用)
+    /// DRMバックエンドのセッション (VT切替用)
     #[cfg(feature = "drm")]
-    pub(crate) drm_session: Option<smithay::backend::session::libseat::LibSeatSession>,
+    pub(crate) drm_session: Option<backend_drm::DrmSession>,
     /// ウィンドウ台帳 (surface→ID/サイズ/状態、隠蔽・破棄フェード)
     windows: WindowRegistry,
     /// trueなら次回pump後にレイアウト再計算する
