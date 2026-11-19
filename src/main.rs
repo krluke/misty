@@ -1744,6 +1744,11 @@ fn main() -> anyhow::Result<()> {
     tracing::info!(" Super+Esc / Ctrl+Alt+Escで終了");
     tracing::info!("==============================================");
 
+    // JSの `Nexus.outputs()` が起動直後から出力一覧を返すようにする。
+    // (JS設定の読み込みは NexusJs::new() 内で行われるため、その前に
+    //  出力スナップショットを投入する)
+    js::set_outputs(state.output_infos());
+
     // Phase 2: JSランタイム起動 (失敗してもコンポジタは継続)
     let mut js = js::NexusJs::new();
     if !js.is_enabled() {

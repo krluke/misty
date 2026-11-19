@@ -1063,6 +1063,11 @@ pub(crate) fn run() -> Result<()> {
     );
     tracing::info!("==============================================");
 
+    // JSの `Nexus.outputs()` が起動直後から出力一覧を返すようにする。
+    // (JS設定の読み込みは NexusJs::new() 内で行われるため、その前に
+    //  出力スナップショットを投入する)
+    js::set_outputs(state.output_infos());
+
     let mut js = js::NexusJs::new();
     if !js.is_enabled() {
         tracing::warn!("running without JS runtime");

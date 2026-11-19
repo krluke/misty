@@ -2090,6 +2090,7 @@ echo "== multi-output (headless) =="
 MO_SOCK="wayland-nexus-mo-$$"
 MO_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 rm -f "$RUNTIME_DIR/$MO_SOCK" "$RUNTIME_DIR/$MO_SOCK.lock"
+MO_MARK=$(wc -l < "$LOG")
 NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=2 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
     NEXUS_SOCKET="$MO_SOCK" NEXUS_BRIDGE_PORT="$MO_PORT" NEXUS_BRIDGE_INSECURE=1 \
     NEXUS_CONFIG="$ROOT/examples/multi-output-example.js" "$BIN" >>"$LOG" 2>&1 &
@@ -2107,6 +2108,18 @@ if [ "$mon" = "2" ]; then pass "multi-output: 2 outputs"; else fail "multi-outpu
 mox2=$(echo "$moouts" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[1].get("x",-1) if len(d)>1 else -1)' 2>/dev/null)
 if [ "$mox2" = "800" ]; then pass "multi-output: second at x=800"; else fail "multi-output: second x ($mox2)"; fi
 if wait_log '\[multi-output-example\] ready'; then pass "multi-output: per-output overlay config"; else fail "multi-output: config"; fi
+# JS設定の起動時に `Nexus.outputs()` が空では無いこと。
+# (JS設定読込前に出力一覧が投入されていないと空配列になり、
+#  出力別オーバーレイが1つも設定されない。ログの
+#  "per-output overlay: <出力名>" 行が2件出ることで確認する)
+mo_ov0=0; mo_ov1=0
+if wait_log_new "$MO_MARK" 'per-output overlay: nexus-headless-0'; then mo_ov0=1; fi
+if wait_log_new "$MO_MARK" 'per-output overlay: nexus-headless-1'; then mo_ov1=1; fi
+if [ "$mo_ov0" = "1" ] && [ "$mo_ov1" = "1" ]; then
+    pass "multi-output: per-output overlay applied to both outputs"
+else
+    fail "multi-output: per-output overlay applied to both outputs"
+fi
 kill "$MO_PID" 2>/dev/null || true
 wait "$MO_PID" 2>/dev/null || true
 rm -f "$RUNTIME_DIR/$MO_SOCK" "$RUNTIME_DIR/$MO_SOCK.lock"
