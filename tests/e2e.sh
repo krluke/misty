@@ -2177,7 +2177,51 @@ fi
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 
-echo "== log hygiene =="
+echo "== fractional scale: screencopy size =="
+# scale=1.5 のとき integer_scale() は 2 になる。screencopy が
+# 「物理px * integer_scale」をクライアントへ告知すると、grim 等が
+# 実バッファの2倍サイズを要求し、範囲外読み出しで出力の絵が欠ける
+# (実機では画面左下1/4だけが返っていた)。
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
+NEXUS_SCALE=1.5 "$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
+booted=0
+for _ in $(seq 1 60); do
+    if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
+    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then break; fi
+    sleep 0.2
+done
+if [ "$booted" = "1" ]; then pass "scale 1.5: boot"; else fail "scale 1.5: boot"; fi
+# 期待する物理pxサイズ = 論理px * scale (screencopy は物理pxを告知すべき)。
+phys=$(curl -sf --max-time 2 "$BASE/api/outputs" 2>/dev/null | python3 -c '
+import json,sys
+d=json.load(sys.stdin); o=d[0] if d else {}
+s=o.get("scale",1.0) or 1.0
+print("%d %d" % (round(o.get("w",0)*s), round(o.get("h",0)*s)))' 2>/dev/null)
+read -r phys_w phys_h <<< "$phys"
+if command -v grim >/dev/null 2>&1 && [ -n "${phys_w:-}" ] && [ -n "${phys_h:-}" ]; then
+    shot=$(mktemp /tmp/nexus-scale-shot-XXXXXX.png)
+    if WAYLAND_DISPLAY="$SOCK" timeout 20 grim -o nexus-winit-0 "$shot" >/dev/null 2>&1 && [ -s "$shot" ]; then
+        if python3 -c '
+import struct,sys
+d=open(sys.argv[1],"rb").read(24)
+w,h=struct.unpack(">II", d[16:24])
+ew,eh=int(sys.argv[2]),int(sys.argv[3])
+sys.exit(0 if abs(w-ew)<=2 and abs(h-eh)<=2 else 1)' "$shot" "$phys_w" "$phys_h" 2>/dev/null; then
+            pass "scale 1.5: screencopy PNG size is physical (${phys_w}x${phys_h})"
+        else
+            fail "scale 1.5: screencopy PNG size (expected ${phys_w}x${phys_h})"
+        fi
+    else
+        fail "scale 1.5: screencopy capture"
+    fi
+    rm -f "$shot"
+else
+    echo "SKIP: grim not installed"
+fi
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+
 # 親(weston headless)がno-opレンダラのとき、smithayのEGL初期化はDRI2プローブに
 # 一度失敗して benign な BAD_ALLOC をERRORログし、その後Wayland platformで成功する。
 # この環境依存のノイズだけを除外し、panic と BAD_SURFACE、および想定外の

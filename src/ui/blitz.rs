@@ -623,6 +623,49 @@ mod tests {
         assert_eq!(b.data(), c.data(), "third render must match second");
     }
 
+    /// 透明でないピクセルの外接矩形を返す (x0,y0,x1,y1)。
+    fn bbox(pm: &tiny_skia::Pixmap) -> Option<(u32, u32, u32, u32)> {
+        let (mut x0, mut y0) = (u32::MAX, u32::MAX);
+        let (mut x1, mut y1) = (0u32, 0u32);
+        let mut found = false;
+        for y in 0..pm.height() {
+            for x in 0..pm.width() {
+                if pixel(pm, x, y)[3] > 0 {
+                    found = true;
+                    x0 = x0.min(x);
+                    y0 = y0.min(y);
+                    x1 = x1.max(x);
+                    y1 = y1.max(y);
+                }
+            }
+        }
+        found.then_some((x0, y0, x1, y1))
+    }
+
+    #[test]
+    fn fractional_scale_renders_at_device_size() {
+        // fractional scale 1.5 のとき:
+        // - CSS viewport は 物理px / scale (1280x720)
+        // - 描画は物理px (1920x1080) のまま、scale 倍で拡大される
+        let html = r#"<div style="display:flex;width:1280px;height:720px;align-items:center;justify-content:center;font-size:48px">DISPLAY 1</div>"#;
+        let mut eng = BlitzEngine::new();
+        let pm = eng.render_html(html, 1920, 1080, 1.5).expect("render");
+        assert_eq!((pm.width(), pm.height()), (1920, 1080));
+        let (x0, y0, x1, y1) = bbox(&pm).expect("non-empty render");
+        // 48px の文字は 1.5 倍 (72px 程度) で描画される。
+        let text_h = y1 - y0;
+        assert!(
+            text_h >= 50,
+            "text should be scaled by 1.5 (height={text_h})"
+        );
+        // 画面中央付近に配置される (隅や下端に寄らない)。
+        let cx = (x0 + x1) / 2;
+        assert!(
+            (cx as i64 - 960).abs() < 100,
+            "text should be centered (cx={cx})"
+        );
+    }
+
     #[test]
     fn renders_sized_box() {
         let mut eng = BlitzEngine::new();

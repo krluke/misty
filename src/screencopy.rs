@@ -64,13 +64,15 @@ impl ScreencopyState {
     }
 }
 
+/// 出力の描画サイズ (物理px)。
+///
+/// `mode.size` は既に物理px (描画バッファと同じ大きさ) なので、
+/// 整数 scale を掛けてはならない。fractional scale (1.5) のとき
+/// 整数化すると 2 倍になり、クライアント (grim 等) に実バッファの
+/// 2 倍サイズを案内して範囲外読み出しになる。
 fn output_size(output: &Output) -> Option<(u32, u32)> {
     let mode = output.current_mode()?;
-    let scale = output.current_scale().integer_scale().max(1) as u32;
-    Some((
-        (mode.size.w.max(1) as u32).saturating_mul(scale),
-        (mode.size.h.max(1) as u32).saturating_mul(scale),
-    ))
+    Some((mode.size.w.max(1) as u32, mode.size.h.max(1) as u32))
 }
 
 fn send_buffer_info(frame: &ZwlrScreencopyFrameV1, width: u32, height: u32) {
@@ -267,6 +269,16 @@ pub fn capture_pending(
             keep.push(item);
             continue;
         }
+        tracing::debug!(
+            "screencopy capture: output={} region={}x{}+{}+{} fb={}x{}",
+            output_name,
+            item.region.size.w,
+            item.region.size.h,
+            item.region.loc.x,
+            item.region.loc.y,
+            framebuffer.size().w,
+            framebuffer.size().h
+        );
         if !item.frame.is_alive() {
             continue;
         }
@@ -348,7 +360,15 @@ fn copy_frame(
     region: &Rectangle<i32, BufferCoord>,
     buffer: &WlBuffer,
 ) -> Result<(), String> {
-    let fb_height = framebuffer.size().h;
+    let fb_size = framebuffer.size();
+    // 描画バッファを超える範囲は読めない (範囲外読み出しは未定義値になる)。
+    if region.size.w > fb_size.w || region.size.h > fb_size.h {
+        return Err(format!(
+            "region {}x{} exceeds framebuffer {}x{}",
+            region.size.w, region.size.h, fb_size.w, fb_size.h
+        ));
+    }
+    let fb_height = fb_size.h;
     let read_region = gl_read_region(*region, fb_height);
     let mapping = renderer
         .copy_framebuffer(
@@ -403,7 +423,38 @@ fn copy_frame(
 mod tests {
     use super::gl_read_region;
     use super::output_matches;
-    use smithay::utils::{Buffer as BufferCoord, Rectangle};
+    use super::output_size;
+    use smithay::output::{Mode, Output, PhysicalProperties, Scale as OutputScale};
+    use smithay::utils::{Buffer as BufferCoord, Rectangle, Transform};
+
+    #[test]
+    fn capture_size_is_physical_not_scaled() {
+        // fractional scale でも告知するサイズは物理px (描画バッファと同じ)。
+        // 整数 scale を掛けると 2 倍になり、範囲外読み出しになる。
+        let output = Output::new(
+            "test".into(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: smithay::output::Subpixel::Unknown,
+                make: "Nexus".into(),
+                model: "Test".into(),
+            },
+        );
+        let mode = Mode {
+            size: (1920, 1080).into(),
+            refresh: 60000,
+        };
+        output.change_current_state(
+            Some(mode),
+            Some(Transform::Normal),
+            Some(OutputScale::Fractional(1.5)),
+            Some((0, 0).into()),
+        );
+        assert_eq!(output_size(&output), Some((1920, 1080)));
+
+        output.change_current_state(None, None, Some(OutputScale::Fractional(2.0)), None);
+        assert_eq!(output_size(&output), Some((1920, 1080)));
+    }
 
     #[test]
     fn capture_is_routed_to_the_requested_output() {

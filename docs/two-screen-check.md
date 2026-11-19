@@ -164,13 +164,31 @@ tail -n 50 /tmp/nexus-2screen.log
 別|scale| で起動し直し、**オーバーレイと方眼が scale 倍で拡大されていない**か確認:
 
 ```bash
-NEXUS_SCALE=1.5 NEXUS_CONFIG=examples/multi-output-example.js \
-  ./target/release/nexus-compositor --features drm
+NEXUS_SCALE=1.5 NEXUS_DPMS_TIMEOUT=0 NEXUS_CONFIG=examples/multi-output-example.js \
+  nix develop .#runtime --command ./target/release/nexus-compositor
 ```
 
-- `DISPLAY n` の文字が **1.5倍** (物理px換算) 大きく見えるのが正しい。
-  (screen size の 1.5倍に見えて、画面外へはみ出すなら旧バグ再现)
+- `DISPLAY n` の文字が **1.5倍** (物理px換算) で、**画面中央**に見えるのが正しい。
+  - 大きさが 1.5倍なのに **右下寄り** なら「シーン要素が scale 倍された」旧バグ。
+  - 文字が **小さい** (1/1.5倍) なら「screencopy が実バッファの2倍サイズを要求した」旧バグ。
 - 方眼 (`Nexus.configure({grid:{show:true}})` 相当) の **間隔が論理px基準**で保たれること。
+- `NEXUS_DPMS_TIMEOUT=0` を付けると無入力での画面消灯を防げる (確認中は推奨)。
+
+### 8b. キャプチャ (screencopy) の確認
+
+`grim -o <出力名>` は**物理pxそのまま**のサイズ (1920x1080) の PNG になること。
+2倍サイズ (3840x2160) になり絵が欠けたら screencopy のサイズ告知バグ。
+
+```bash
+export WAYLAND_DISPLAY=wayland-nexus-0
+grim -o nexus-drm-EmbeddedDisplayPort-1 /tmp/shotA.png
+grim -o nexus-drm-HDMIA-1         /tmp/shotB.png
+# PNG の IHDR から寸法を読む
+od -An -tu4 -j16 -N8 --endian=big /tmp/shotA.png    # → 1920 1080
+```
+
+- 2枚が **別々の内容** (DISPLAY 1 / DISPLAY 2) であること。
+- 文字が画面中央にあること (隅や右下に寄っていないこと)。
 
 ---
 
@@ -185,7 +203,8 @@ NEXUS_SCALE=1.5 NEXUS_CONFIG=examples/multi-output-example.js \
 | 5 | 片方差替え | 他方は不変 |
 | 6 | `overlay_renders` | 静止HTMLなら増殖しない |
 | 7 | CPU | idle で高値にならない |
-| 8 | `NEXUS_SCALE=1.5` | オーバーレイ/方眼が scale 倍で拡大されない |
+| 8 | `NEXUS_SCALE=1.5` | オーバーレイ/方眼が scale 倍で拡大されない・画面中央にある |
+| 9 | `grim -o <出力>` | PNG が物理pxサイズ (1920x1080)・2枚が別内容 |
 
 全部クリアで **Phase 4 (マルチ出力) 完了**。1つでも落ちた項目は
 `/tmp/nexus-2screen.log` と上記JSONを添えて報告する。

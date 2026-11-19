@@ -474,7 +474,9 @@ impl crate::backend::Backend for DrmBackend {
 
             // 前面がカーソル、背面がシーンを焼いたテクスチャ。
             let mut elems: Vec<NexusRenderElement> = cursor;
-            elems.push(NexusRenderElement::Texture(o.scene.element()));
+            elems.push(NexusRenderElement::Texture(
+                o.scene.element(o.output.current_scale().fractional_scale()),
+            ));
 
             let clear = [0.05, 0.06, 0.12, 1.0];
             let result =

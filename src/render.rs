@@ -116,6 +116,15 @@ fn update_output_overlay(
         tracing::warn!("overlay render failed");
         return None;
     };
+    tracing::debug!(
+        "overlay render: size={}x{} scale={} pixmap={}x{} html={:?}",
+        size.w,
+        size.h,
+        scale,
+        pixmap.width(),
+        pixmap.height(),
+        &html[..html.len().min(120)]
+    );
     // 2) 開発用インスペクタ HUD を上に合成する (テンプレUIは消さない)。
     if let Some(h) = hud {
         if let Some(hud_pixmap) = ui.render_html(h, size.w as u32, size.h as u32, scale) {
@@ -1083,6 +1092,7 @@ impl DrmScene {
         size: Size<i32, Physical>,
     ) -> Result<Self, RenderError> {
         use smithay::backend::renderer::Offscreen;
+        tracing::debug!("DrmScene::new size={}x{}", size.w, size.h);
         let buf_size: Size<i32, smithay::utils::Buffer> = (size.w, size.h).into();
         let texture: GlesTexture = renderer
             .create_buffer(Fourcc::Abgr8888, buf_size)
@@ -1107,16 +1117,48 @@ impl DrmScene {
     }
 
     /// DrmCompositorへ渡す主面要素。
-    pub(crate) fn element(&self) -> TextureRenderElement<GlesTexture> {
+    ///
+    /// シーンテクスチャは**物理px**で焼いてあるので、要素の論理サイズを
+    /// 「物理px / scale」に指定する。Smithayが `logical * scale = 物理px`
+    /// として描画するため、結果は 1:1 (拡大も縮小もされない) になる。
+    ///
+    /// src はテクスチャ全体 (buffer scale = 1 なので物理pxそのまま)。
+    ///
+    /// src/size を指定しないと、Smithayが `texture.size` を論理扱いして
+    /// `scale` 倍に拡大し、画面外 (右下) へはみ出す。
+    pub(crate) fn element(&self, scale: f64) -> TextureRenderElement<GlesTexture> {
+        let (logical, src) = scene_element_layout(self.size, scale);
         TextureRenderElement::from_texture_render_buffer(
             (0.0, 0.0),
             &self.buffer,
             None,
-            None,
-            None,
+            Some(src),
+            Some(logical),
             Kind::default(),
         )
     }
+}
+
+/// 物理pxサイズのシーンを `logical * scale = 物理px` で 1:1 描画するための
+/// 要素レイアウト (論理サイズと src) を計算する。
+#[cfg(feature = "drm")]
+fn scene_element_layout(
+    size: smithay::utils::Size<i32, smithay::utils::Physical>,
+    scale: f64,
+) -> (
+    smithay::utils::Size<i32, smithay::utils::Logical>,
+    smithay::utils::Rectangle<f64, smithay::utils::Logical>,
+) {
+    use smithay::utils::{Logical, Rectangle, Size};
+    let scale = scale.max(0.1);
+    let logical = Size::from((
+        (size.w as f64 / scale).round() as i32,
+        (size.h as f64 / scale).round() as i32,
+    ));
+    // src は buffer scale = 1 なので物理px (=テクスチャ全体のまま)。
+    let src: Rectangle<f64, Logical> =
+        Rectangle::from_size(Size::from((size.w as f64, size.h as f64)));
+    (logical, src)
 }
 
 /// オフスクリーンのシーンテクスチャへ描画する。`damage` はテクスチャの
@@ -1374,6 +1416,7 @@ pub(crate) fn render(
             }
 
             // オフスクリーン結果 (transform適用済み) をウィンドウへ等倍blitする。
+            // オフスクリーンもウィンドウも物理pxサイズなので、scale 倍しない。
             let mut frame = renderer
                 .render(&mut framebuffer, size, Transform::Normal)
                 .map_err(|e| RenderError::Other(anyhow::anyhow!("render start: {e:?}")))?;
@@ -1382,7 +1425,7 @@ pub(crate) fn render(
                     &tex,
                     (0, 0).into(),
                     1,
-                    scale,
+                    Scale::from(1.0),
                     Transform::Normal,
                     &[full],
                     &[],
@@ -1515,6 +1558,25 @@ mod damage_tests {
         let mut history = std::collections::VecDeque::new();
         let (damage, _) = age_damage(vec![rect(10, 10, 20, 20)], 3, &mut history, full);
         assert_eq!(damage, vec![full]);
+    }
+
+    /// DRMのシーン要素は `logical * scale = 物理px` で 1:1 描画されなければならない。
+    /// (.src を指定しないと Smithay が texture.size を論理扱いして scale 倍になる)
+    #[test]
+    fn scene_element_layout_is_one_to_one() {
+        use smithay::utils::Size;
+        let size = Size::<i32, Physical>::from((1920, 1080));
+        for scale in [1.0f64, 1.5, 2.0] {
+            let (logical, src) = scene_element_layout(size, scale);
+            // Smithay が logical*scale した結果が物理pxと一致する。
+            assert_eq!((logical.w as f64 * scale).round() as i32, 1920);
+            assert_eq!((logical.h as f64 * scale).round() as i32, 1080);
+            // src はテクスチャ全体 (物理px)。
+            assert_eq!(src.size.w, 1920.0);
+            assert_eq!(src.size.h, 1080.0);
+            assert_eq!(src.loc.x, 0.0);
+            assert_eq!(src.loc.y, 0.0);
+        }
     }
 }
 
