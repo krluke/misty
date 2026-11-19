@@ -58,6 +58,12 @@ cleanup() {
     if [ -n "${IME_CONFIG:-}" ]; then
         rm -f "$IME_CONFIG"
     fi
+    if [ -n "${DOM_CONFIG:-}" ]; then
+        rm -f "$DOM_CONFIG"
+    fi
+    if [ -n "${DOM_PROBE:-}" ]; then
+        rm -f "$DOM_PROBE"
+    fi
     if [ -n "${IME_PID:-}" ]; then
         kill "$IME_PID" 2>/dev/null || true
         wait "$IME_PID" 2>/dev/null || true
@@ -1705,6 +1711,76 @@ wait "$IME_PID" 2>/dev/null || true
 unset IME_PID
 rm -f "$IME_CONFIG"
 unset IME_CONFIG
+
+echo "== Nexus.dom / JS API =="
+# `Nexus.dom.*` は Promise<boolean> を返す:
+#   true  = セレクタ一致 かつ 変化あり
+#   false = セレクタ不一致 / 変化なし
+# 適用はメインループで行うため、結果は次のフレームで確定する。
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+sleep 1
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
+DOM_CONFIG="$(mktemp /tmp/nexus-dom-XXXXXX.js)"
+DOM_PROBE="$(mktemp /tmp/nexus-dom-probe-XXXXXX.js)"
+cat > "$DOM_CONFIG" <<'JS'
+Nexus.setOverlay('<style>body{margin:0}#e2e-dom-test{width:120px;height:40px;background:#222;color:#fff}</style><div id="e2e-dom-test">hello</div>');
+JS
+# 結果はグローバルへ保存し、別のevalで読み出す (evalはPromiseをawaitできないため)。
+cat > "$DOM_PROBE" <<'JS'
+(async () => {
+  let matched = false;
+  // オーバーレイの描画待ち (初回フレームで文書が作られる)。
+  for (let i = 0; i < 50; i++) {
+    matched = await Nexus.dom.setText("#e2e-dom-test", "changed");
+    if (matched) break;
+    await Nexus.sleep(100);
+  }
+  globalThis.__domprobe = {
+    matched: matched,
+    missing: await Nexus.dom.setText("#e2e-missing", "x"),
+    add: await Nexus.dom.addClass("#e2e-dom-test", "c1"),
+    addAgain: await Nexus.dom.addClass("#e2e-dom-test", "c1"),
+    remove: await Nexus.dom.removeClass("#e2e-dom-test", "c1"),
+    style: await Nexus.dom.setStyle("#e2e-dom-test", "color", "#ff0000"),
+  };
+})()
+JS
+NEXUS_CONFIG="$DOM_CONFIG" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
+for _ in $(seq 1 50); do
+    curl -sf --max-time 1 "$BASE/api/version" >/dev/null 2>&1 && break
+    sleep 0.2
+done
+payload=$(python3 -c 'import json,sys; print(json.dumps({"code": sys.stdin.read()}))' < "$DOM_PROBE")
+post -d "$payload" "$BASE/api/eval" >/dev/null 2>&1
+probe=""
+for _ in $(seq 1 40); do
+    probe=$(post -d '{"code":"globalThis.__domprobe ?? null"}' "$BASE/api/eval" 2>/dev/null)
+    case "$probe" in *'"matched"'*) break ;; esac
+    sleep 0.2
+done
+if echo "$probe" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result") or {}; ok=(r.get("matched") is True and r.get("missing") is False and r.get("add") is True and r.get("addAgain") is False and r.get("remove") is True and r.get("style") is True); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "Nexus.dom API (Promise<boolean>: match/change)"
+else
+    fail "Nexus.dom API (Promise<boolean>: match/change) ($probe)"
+fi
+# `Nexus.env()` は未設定なら null (空文字ではない)。
+envres=$(post -d '{"code":"[Nexus.env(\"NEXUS_E2E_UNSET_VAR_12345\"), Nexus.env(\"NEXUS_SOCKET\")]"}' "$BASE/api/eval" 2>/dev/null)
+if echo "$envres" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result"); sys.exit(0 if isinstance(r,list) and len(r)==2 and r[0] is None and isinstance(r[1],str) and r[1] else 1)' 2>/dev/null; then
+    pass "Nexus.env (unset=null, set=value)"
+else
+    fail "Nexus.env (unset=null, set=value) ($envres)"
+fi
+# `Nexus.log(level, ...args)` はlevelを反映し、可変引数を連結する。
+post -d '{"code":"Nexus.log(\"warn\",\"e2e-log-level\",\"joined\")"}' "$BASE/api/eval" >/dev/null 2>&1
+if wait_log 'WARN.*e2e-log-level joined'; then
+    pass "Nexus.log (level + variadic args)"
+else
+    fail "Nexus.log (level + variadic args)"
+fi
+rm -f "$DOM_CONFIG" "$DOM_PROBE"
+unset DOM_CONFIG DOM_PROBE
 
 echo "== frame pixel regression =="
 # 背景+方眼のみの決定的なシーンを grim で取得し golden と比較する。
