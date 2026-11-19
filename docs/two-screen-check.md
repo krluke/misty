@@ -208,3 +208,25 @@ od -An -tu4 -j16 -N8 --endian=big /tmp/shotA.png    # → 1920 1080
 
 全部クリアで **Phase 4 (マルチ出力) 完了**。1つでも落ちた項目は
 `/tmp/nexus-2screen.log` と上記JSONを添えて報告する。
+
+## 実測結果 (2026-11-19)
+
+実機: nixos-btw / i915 / eDP-1 (ノートPC) + HDMI-A-1 (外付け) とも
+1920x1080@60。SSH 経由の seat-less 直接 open (`NEXUS_DRM_NO_SEAT=1`) で実行。
+
+| 項目 | scale=1.0 | scale=1.5 |
+|---|---|---|
+| `/api/outputs` | 2件 (0,0) / (1920,0)、各 1920x1080 | 2件 (0,0) / (1280,0)、各 1280x720 (論理) |
+| `/api/debug` overlays | 2件・hash 相違・tex=true | 2件・hash 相違・tex=true |
+| `/api/overlay-for` 差し替え | 片方のみ hash 変化・解除で復帰 | 同左 |
+| `grim -o` PNG 寸法 | 1920x1080 | 1920x1080 (物理px) |
+| 実画面 | DISPLAY 1 / DISPLAY 2 が中央 | 同左 (1.5倍サイズ) |
+| `overlay_renders` | 静止HTMLで増殖なし | 静止HTMLで増殖なし |
+| CPU | idle で高値にならない | idle で高値にならない |
+
+- scale=1.5 の検証中に発見・修正した不具合は `8988d89` を参照
+  (DRM シーン要素の scale 倍拡大 / screencopy のサイズ告知 2倍)。
+- 確認中は `NEXUS_DPMS_TIMEOUT=0` を付ける (無入力 5分で画面消灯するため)。
+- bridge トークンは **Compositor 再起動ごとに再生成**される。
+  `cat "$XDG_RUNTIME_DIR/nexus-bridge-token"` は必ず
+  **起動後** に実行する (起動前に読むと `{"ok":false,"error":"forbidden"}`)。
