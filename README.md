@@ -532,13 +532,14 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
   /api/apps /api/theme /api/stats/cpu /api/stats/memory
   /api/stats/battery /api/stats/network /api/stats/frame
   /api/state /api/config /api/errors /api/debug /api/ime /api/layers
-  /api/marks /events(SSE) /ui/<path>`
+  /api/marks /api/templates /api/xwayland /events(SSE) /ui/<path>`
 - `POST`: `/api/spawn /api/focus /api/close /api/relayout
-  /api/launch /api/keybinds /api/overlay /api/configure /api/marks /api/input
+  /api/launch /api/keybinds /api/overlay /api/overlay-for /api/configure /api/marks /api/input
   /api/hit-test /api/emit /api/eval /api/config/validate /api/errors/clear
   /api/window/flags /api/window/rules /api/workspace`
 - 127.0.0.1のみバインド。外部Originは403。CORSはローカルOriginのみエコー。
-  同時64接続＋レート制限 (認証通過後のみ課金)。トークンはヘッダ
+  同時64接続＋レート制限 (認証通過後のみ課金)。接続処理は固定ワーカープール
+  (接続毎にOSスレッドを作らない)。トークンはヘッダ
   (`X-Nexus-Token` / `Authorization: Bearer`) で渡す (`?token=` は不可)。
   読み取り系GETと`/events`はCookie (`nexus_token`) も許容 (EventSource用)。
   `/ui/<path>` の静的配信はトークン不要。ヘッダ各行8KiB・合計64KiB、
@@ -739,19 +740,19 @@ swapが暗黙同期を提供)。
 
 | 区分 | 対応 |
 |---|---|
-| コア | `wl_compositor` `wl_subcompositor` `wl_shm` `wl_seat` `wl_output` `wl_data_device` `primary-selection` |
-| shell | `xdg_wm_base` (装飾=server-side固定) `xdg_popup` `xdg-activation` `xdg-decoration` `xdg-dialog` `xdg-toplevel-icon` `xdg-system-bell` `xdg-foreign-v2` |
+| コア | `wl_compositor` `wl_shm` `wl_seat` `wl_output` `wl_data_device` `primary-selection` |
+| shell | `xdg_wm_base` (装飾=server-side固定) `xdg_popup` `xdg-activation` `xdg-decoration` `xdg-dialog` `xdg-toplevel-icon` `xdg-system-bell` `xdg-foreign-v2` `xdg-toplevel-tag` |
 | 入力 | `wl_pointer/keyboard` `wl_touch` `relative-pointer` `pointer-constraints` (locked/confined) `keyboard-shortcuts-inhibit` `pointer-gestures` (疑似入力で発火可) `tablet`(無) |
-| IME | `zwp_text_input_manager_v3` `zwp_input_method_manager_v2` (候補ウィンドウ追従) |
-| 表示 | `wlr-layer-shell` `wp-tearing-control-v1` `fractional-scale` `viewporter` `presentation-time` `content-type` `alpha-modifier` `commit-timing` `fifo` `single-pixel-buffer` `cursor-shape` |
+| IME | `zwp_text_input_manager_v3` `zwp_input_method_manager_v2` (候補ウィンドウ追従) `zwp_virtual_keyboard_manager_v1` (実行ファイル名の許可リスト制) |
+| 表示 | `wlr-layer-shell` `wp-tearing-control-v1` `fractional-scale` `viewporter` `presentation-time` `content-type` `alpha-modifier` `commit-timing` `fifo` `single-pixel-buffer` `cursor-shape` `wlr-output-management-v1` |
 | dmabuf | `zwp_linux_dmabuf_v1` (explicit-sync/feedback は無) |
-| 選択 | `wl_data_device` `primary-selection` `zwlr-data-control-v1` `ext-data-control-v1` (クリップボードマネージャ向け) |
-| セッション | `idle-inhibit` `ext-idle-notify-v1` `ext-session-lock-v1` |
+| 選択 | `wl_data_device` `primary-selection` `zwlr-data-control-v1` `ext-data-control-v1` (クリップボードマネージャ向け。許可リスト未設定なら非広告) |
+| セッション | `idle-inhibit` `ext-idle-notify-v1` `ext-session-lock-v1` (許可リスト未設定なら非広告) |
 | サンドボックス | `wp-security-context-v1` (専用ソケット経由で接続する隔離クライアント) |
 | キャプチャ | `zwlr-screencopy-v1` (wl_shmのみ。grim等) |
 | トップレベル | `ext-foreign-toplevel-list-v1` |
 | X11 | `Xwayland` + `xwayland-shell-v1` (X11クライアントを通常窓として統合。クリップボード/Primaryを双方向ブリッジ) |
-| 未実装 | `image-copy-capture` `drm-lease` `color-management` `ext-input-capture` |
+| 未実装 | `wl_subcompositor` `image-copy-capture` `drm-lease` `color-management` `ext-input-capture` |
 
 ### 入力・描画・WM
 

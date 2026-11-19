@@ -17,10 +17,14 @@ compositor設定ファイル (`$NEXUS_CONFIG` > `./nexus.js` > `~/.config/nexus/
 await Nexus.version();       // { api: "1", compositor: "0.1.0" }
 await Nexus.capabilities();  // ["windows","spawn","layout",...] 使える機能一覧
 await Nexus.ready();         // ブリッジ接続完了 (compositor内では即時)
-Nexus.log(level, ...args);   // Rust側ログに流す (levelは将来用。現状info扱い)
+Nexus.log(level, ...args);   // Rust側ログに流す (level: error/warn/info/debug)
 Nexus.env("NAME");           // 環境変数を読む (未設定は null)。設定の挙動切替用
 Nexus.reducedMotion();       // true ならアニメ/トランジションを抑制 (NEXUS_REDUCE_MOTION=1)
 ```
+
+`Nexus.log` は第1引数が level なら残りを連結してそのレベルで出力する。
+level が `error`/`warn`/`info`/`debug` のいずれでもない場合は
+第1引数をメッセージ本文として `info` レベルで出力する。
 
 ## 1. ウィンドウ
 
@@ -393,6 +397,8 @@ HUD はテンプレートの `Nexus.setOverlay` **の上に重ねて**表示し�
 保存先は `$XDG_STATE_HOME/nexus/<template>.json` (無ければ
 `~/.local/state/nexus/<template>.json`)。キーはアクティブなテンプレート名で、
 `--config` で単一ファイルを指定した場合は `default` になります。
+ただし `--config` のパスが `templates/<name>/config.js` の形なら
+キー衝突を避けるため `<name>` を使います。
 
 ```js
 const saved = Nexus.loadState();
@@ -449,13 +455,10 @@ Nexus.setOverlayFor(outs[1].name, "<span>RIGHT</span>");
 
 オーバーレイHTML差し替え。空文字で内蔵既定に戻す。
 
-対応サブセット: div/span/p/button/h1-h4/b/strong/img、
-display(flex/block/none)、flex-direction、justify-content、align-items、
-gap、padding、margin、width/height(px/%)、background(-color)、color
-(16基本色+orange/purple/teal等拡張)、font-size、font-weight(bold/700-900)、
-border-radius、flex-grow、**opacity**、**font-family**、
-**transform** (`translate()/scale()/rotate()`、原点=要素中心)、
-**transition** (`200ms`/`0.2s`。要素のスタイル変化時にCSSトランジションを再生)。
+対応範囲は Servo 由来の Stylo による本物のCSSです
+(`<style>` ブロック、class/id セレクタ、CSS変数、`@media`、flex/grid/table、
+`position`、グラデーション、`border`、`box-shadow`、`transform`/`transition`/
+`@keyframes` など)。詳しくは [`html-css.md`](html-css.md) を参照。
 
 - `<img src="/ui/foo.png">`: アクティブテンプレートの `ui/` と各探索ルートの
   `_shared/` からPNGを読み込む。`width/height` 未指定なら画像の実寸。
@@ -468,19 +471,21 @@ border-radius、flex-grow、**opacity**、**font-family**、
 
 内蔵エンジン (Blitz) の文書を直接編集する。選択子は `#id` / `.class` / `tag` /
 `[attr]` など CSS セレクタ。変更は次フレームで反映される (自動再描画)。
-戻り値は `true`=適用, `false`=選択子不一致/変化なし。
+戻り値は **`Promise<boolean>`**: `true`=適用, `false`=セレクタ不一致/変化なし。
+適用はメインループで行うため、判定結果は次のフレームで確定する
+(`await` して結果を受け取る)。
 
 ```js
-Nexus.dom.setStyle("#clock", "color", "#9fe6a0");
-Nexus.dom.setText("#clock", "12:34");
-Nexus.dom.setHtml("#panel", "<b>Hello</b>");
-Nexus.dom.setAttribute("#panel", "data-state", "open");
-Nexus.dom.removeAttribute("#panel", "data-state");
-Nexus.dom.addClass("#panel", "active");
-Nexus.dom.removeClass("#panel", "active");
-Nexus.dom.toggleClass("#panel", "active");
-Nexus.dom.focus("#search");         // :focus を当てる
-Nexus.dom.scrollBy("#list", 0, 64); // CSS px。正の dy で下方向
+await Nexus.dom.setStyle("#clock", "color", "#9fe6a0");
+await Nexus.dom.setText("#clock", "12:34");
+await Nexus.dom.setHtml("#panel", "<b>Hello</b>");
+await Nexus.dom.setAttribute("#panel", "data-state", "open");
+await Nexus.dom.removeAttribute("#panel", "data-state");
+await Nexus.dom.addClass("#panel", "active");
+await Nexus.dom.removeClass("#panel", "active");
+await Nexus.dom.toggleClass("#panel", "active");
+await Nexus.dom.focus("#search");         // :focus を当てる
+await Nexus.dom.scrollBy("#list", 0, 64); // CSS px。正の dy で下方向
 ```
 
 ## __nexus_on_element(ev) -> {handled?} | null

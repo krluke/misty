@@ -44,8 +44,13 @@ cat /sys/class/drm/card*-*/status      # connected / disconnected
 cd ~/Compositor
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 NEXUS_CONFIG=examples/multi-output-example.js \
-  ./target/release/nexus-compositor --features drm 2>&1 | tee /tmp/nexus-2screen.log
+  nix develop .#runtime --command ./target/release/nexus-compositor 2>&1 | tee /tmp/nexus-2screen.log
 ```
+
+> `--features drm` は **cargo build** のオプションであって、実行バイナリの
+> オプションではありません (`nexus-compositor --features drm` は
+> 不明なオプションで終了します)。DRM版は事前に
+> `cargo build --release --features drm` でビルドしたバイナリを使います。
 
 > `examples/multi-output-example.js` は「出力ごとに `DISPLAY n` を出す」サンプル。
 > Atlas (既定) はメニュー1画面前提なので、まず出力分離の確認にはこちらを使う。
@@ -76,11 +81,17 @@ export XDG_RUNTIME_DIR=/run/user/$(id -u)
 NEXUS_DRM_NO_SEAT=1 \
 NEXUS_DRM_DEVICE=/dev/dri/card1 \
 NEXUS_CONFIG=examples/multi-output-example.js \
-  ./target/release/nexus-compositor > /tmp/nexus-2screen.log 2>&1 &
+  nix develop .#runtime --command ./target/release/nexus-compositor > /tmp/nexus-2screen.log 2>&1 &
 ```
 
 ログに `seat-less direct device access` が出て、続けて出力が 2つ認識されれば成功。
 以降の手順 (3〜8) は TTY 起動でも SSH 起動でも同じ。
+
+> `NEXUS_DRM_NO_SEAT` は値 `1` のときだけ有効 (`0` や未設定では無効)。
+> 他の `NEXUS_*` フラグ (`NEXUS_INSPECT` / `NEXUS_NO_FULLSCREEN` /
+> `NEXUS_JS_TEST`) も同じです。
+> bridge のトークンは **Compositor の起動ごとに再生成**されるので、
+> `cat "$XDG_RUNTIME_DIR/nexus-bridge-token"` は必ず起動後に行ってください。
 
 ## 3. 出力一覧の確認
 

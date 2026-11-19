@@ -48,8 +48,9 @@ pub enum JsRequest {
     Overlay(String),
     /// `Nexus.setOverlayFor(outputName, html)` — 出力専用オーバーレイ
     OverlayFor(String, String),
-    /// `Nexus.dom.*` のDOM変更要求 (JSON: {op,selector,...})
-    Dom(String),
+    /// `Nexus.dom.*` のDOM変更要求 (JSON: {op,selector,...})。
+    /// 適用結果 (セレクタ一致/変化あり) を reply へ返す。
+    Dom(String, tokio::sync::oneshot::Sender<bool>),
     /// `Nexus.setKeybinds([...])` のJSON (宣言的キーバインド表)
     Keybinds(String),
     /// `Nexus.setInputPolicy({...})` のJSON (click-to-focus等の入力ポリシー)
@@ -339,9 +340,15 @@ pub(crate) fn snapshot_xwayland_json() -> String {
 // ops (JSから呼べるRust関数。すべて同期・即時)
 // ---------------------------------------------------------------------------
 
+/// `Nexus.log(level, ...args)`。JS側のログレベル指定を受ける。
 #[op2(fast)]
-fn op_nexus_log(#[string] msg: String) {
-    tracing::info!("[js] {msg}");
+fn op_nexus_log(#[string] level: String, #[string] msg: String) {
+    match level.as_str() {
+        "error" => tracing::error!("[js] {msg}"),
+        "warn" => tracing::warn!("[js] {msg}"),
+        "debug" => tracing::debug!("[js] {msg}"),
+        _ => tracing::info!("[js] {msg}"),
+    }
 }
 
 /// `Nexus.onFrame` 購読の有無をJSから通知する (描画の連続判定に使う)。
@@ -356,11 +363,14 @@ fn op_nexus_spawn(#[string] cmd: String) -> bool {
     true
 }
 
-/// `Nexus.env(name)`。環境変数を読む (未設定は空文字)。
+/// `Nexus.env(name)`。環境変数を読む (未設定は null)。
 #[op2]
-#[string]
-fn op_nexus_env(#[string] name: String) -> String {
-    std::env::var(name).unwrap_or_default()
+#[serde]
+fn op_nexus_env(#[string] name: String) -> serde_json::Value {
+    match std::env::var(name) {
+        Ok(v) => serde_json::Value::String(v),
+        Err(_) => serde_json::Value::Null,
+    }
 }
 
 #[op2]
@@ -1168,10 +1178,15 @@ async fn op_nexus_sleep(millis: u32) {
 }
 
 /// `Nexus.dom.*` のDOM変更要求 (JSON: {op,selector,...})。
-#[op2(fast)]
-fn op_nexus_dom(#[string] json: String) -> bool {
-    bridge().requests.push(JsRequest::Dom(json));
-    true
+///
+/// 適用はメインループで行うため、結果は Promise で返す
+/// (`true`=適用, `false`=セレクタ不一致/変化なし)。
+#[op2(async(deferred), fast)]
+async fn op_nexus_dom(#[string] json: String) -> bool {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    bridge().requests.push(JsRequest::Dom(json, tx));
+    // 適用結果が返らない場合 (JS無効/リロード等) は false。
+    rx.await.unwrap_or(false)
 }
 
 /// オーバーレイHTML差し替え。空文字で内蔵既定に戻す。
@@ -2217,7 +2232,7 @@ impl NexusJs {
                 tracing::info!("JS runtime booted (deno_core, async enabled)");
                 this.load_config_file();
                 // 往復テスト用: NEXUS_JS_TEST=1 のときJSからfootを起動する
-                if std::env::var_os("NEXUS_JS_TEST").is_some() {
+                if crate::env_flag("NEXUS_JS_TEST") {
                     let test = r#"
                         (async () => {
                             await Nexus.sleep(150);

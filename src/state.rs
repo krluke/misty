@@ -533,7 +533,7 @@ impl NexusState {
             overlay: OverlayState::default(),
             redraw_dirty: true,
             // 開発用インスペクタ HUD (env で既定ON)。
-            inspect: std::env::var_os("NEXUS_INSPECT").is_some(),
+            inspect: crate::env_flag("NEXUS_INSPECT"),
             anim: anim::AnimManager::new(),
             anim_config: anim::AnimConfig::default(),
             mark_anim: anim::RectAnim::new(),

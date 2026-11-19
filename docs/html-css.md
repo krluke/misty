@@ -108,8 +108,10 @@ firefox templates/_shared/ui/demo.html   # mock-nexus.js でAPI模倣
 
 ## 5. ロードマップ
 
-- **M3**: DOM/要素イベント (`Nexus.on("element", …)`、`Nexus.dom.*`) を追加し、
-  内蔵でもクリック/ホバー/スクロール/テキスト入力を可能にする。
+- **M3**: DOM/要素イベント (`Nexus.on("element", …)`、`Nexus.dom.*`) と
+  クリック/ホバー/スクロール/テキスト入力は **実装済み** (上記「使える範囲」参照)。
+  残るのは、`Nexus.dom.*` の適用の反映タイミングを即時化すること
+  (現在はメインループ経由なので次フレームで確定する)。
 - **M6**: GPU描画 (`anyrender_vello`) でゼロコピー合成。
 - **M7**: `webview-wpe`（動画/WebGL/本物JS、CachyOS等）/ `webview-webkitgtk`
   （NixOS）を任意featureとして追加。

@@ -67,7 +67,11 @@ nexus-compositor --new-template my-theme
 
 `templates/_template/` をコピーして `templates/my-theme/` を生成します
 (`{{name}}` / `{{displayName}}` を展開)。`NEXUS_TEMPLATE_DIR` を設定していれば
-そのディレクトリへ作成します。
+そのディレクトリへ作成します。ただし `NEXUS_TEMPLATE_DIR` は
+**既に存在するディレクトリ**のときだけ使われ、存在しない場合は
+`./templates` にフォールバックします (親ディレクトリは自動生成されない)。
+`NEXUS_TEMPLATE_DIR` に複数のディレクトリをコロン区切りで指定した場合も、
+雛形生成は最初の1つだけを使います。
 
 - `template.json` … `{ "name", "displayName", "description", "author", "version" }`。
   `GET /api/templates` の `items` に載り、NixOS module の表示名にも使えます。

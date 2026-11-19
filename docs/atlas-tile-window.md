@@ -97,7 +97,7 @@ Nexus 本体 (Rust) は「窓ID と配置の適用」だけを担い、**タイ�
 タイリングだけを確認したいときは `NEXUS_TILES_ONLY=1` (全タイル空、基盤/方眼/演出
 あり) を使う。そのモードでは `Ctrl+Alt+Shift+Enter` で空タイルを1つ追加できる。
 
-1. `Ctrl+Alt+T` → `Nexus.launch`。
+1. `Ctrl+Alt+T` → `Nexus.spawn(NEXUS_TILE_TERM || "foot")`。
 2. `window-opened` 受信 → フォーカスタイルが空なら割当、埋まっていれば
    最寄り空きセルへ 1x1 タイルを作成して割当。
 3. `relayout()` で `__nexus_on_layout` が所属タイルから配置を返す。

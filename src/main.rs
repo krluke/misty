@@ -1351,6 +1351,16 @@ fn allowed_ime_clients() -> Arc<Vec<String>> {
     )
 }
 
+/// 環境変数 `name` がフラグとして有効か。
+///
+/// 値が `1` または `true` のときだけ有効。変数が「存在する」だけでは
+/// 有効にならない (`NEXUS_INSPECT=0` で有効になる 等を避ける)。
+pub(crate) fn env_flag(name: &str) -> bool {
+    std::env::var(name)
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
+
 /// `/proc/<pid>/exe` の basename が許可リストにあるか。
 ///
 /// pid は接続時の SO_PEERCRED 由来 (wayland-server)。exe は exec 後は変わらないため
@@ -1630,7 +1640,7 @@ fn main() -> anyhow::Result<()> {
     // 親コンポジタ (niri等) のタイルに埋もれないよう、起動時にボーダーレス
     // フルスクリーンを要求する。親が受諾すれば実画面大で起動する。
     // `NEXUS_NO_FULLSCREEN=1` で無効化 (ウィンドウのまま起動)。
-    if std::env::var_os("NEXUS_NO_FULLSCREEN").is_none() {
+    if !env_flag("NEXUS_NO_FULLSCREEN") {
         backend
             .window()
             .set_fullscreen(Some(::winit::window::Fullscreen::Borderless(None)));
@@ -2086,11 +2096,14 @@ fn pump_js(state: &mut NexusState, js: &mut js::NexusJs) -> bool {
                 }
                 js::JsRequest::SyntheticInput(json) => state.pending_inputs.push_back(json),
                 js::JsRequest::ResetAppliedState => reset_applied_state(state),
-                js::JsRequest::Dom(json) => {
-                    if apply_dom(state, &json) {
+                js::JsRequest::Dom(json, reply) => {
+                    let changed = apply_dom(state, &json);
+                    if changed {
                         state.overlay.mark_dirty();
                         state.redraw_dirty = true;
                     }
+                    // JS側のPromiseへ適用結果を返す。
+                    let _ = reply.send(changed);
                 }
                 js::JsRequest::Overlay(html) => {
                     if html.is_empty() {

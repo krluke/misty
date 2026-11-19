@@ -758,7 +758,7 @@ pub(crate) fn run() -> Result<()> {
     // login セッション (tty) では logind/libseat 経由で /dev/dri/* を開ける。
     // seat を持たないセッション (SSH/tmux 等) では logind が TakeDevice を EPERM で
     // 拒否するため、デバイスファイルを直接 open する方式へフォールバックする。
-    let force_direct = std::env::var_os("NEXUS_DRM_NO_SEAT").is_some();
+    let force_direct = crate::env_flag("NEXUS_DRM_NO_SEAT");
     let seat_override = std::env::var("NEXUS_SEAT").ok();
 
     let (mut session, seat_notifier) = if force_direct {

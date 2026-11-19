@@ -63,8 +63,16 @@
     ready() {
       return Promise.resolve();
     },
-    log(msg) {
-      ops.op_nexus_log(String(msg));
+    // ログ出力。`Nexus.log("warn", "詳細")` のようにレベル+可変引数も受け付ける。
+    // 第1引数が level でない場合はメッセージ本体として扱う (後方互換)。
+    log(level, ...args) {
+      const levels = ["error", "warn", "info", "debug"];
+      const lv = levels.includes(String(level)) ? String(level) : "info";
+      const parts = args.length > 0 ? args : [level];
+      const text = parts
+        .map((v) => (typeof v === "string" ? v : JSON.stringify(v)))
+        .join(" ");
+      ops.op_nexus_log(lv, text);
     },
     // 環境変数を読む (未設定は null)。設定スクリプトの挙動切替に使う。
     env(name) {
@@ -199,56 +207,52 @@
       return immediate(ops.op_nexus_keybinds(JSON.stringify(table ?? [])));
     },
     // DOM変更 (Blitzの文書を直接編集する)。セレクタは "#id"/".class" 等。
+    // 戻り値は Promise<boolean>: true=適用, false=セレクタ不一致/変化なし。
+    // (適用はメインループで行うため、結果は次のフレームで確定する)
     dom: {
       setStyle(selector, prop, value) {
-        return immediate(
-          ops.op_nexus_dom(
-            JSON.stringify({ op: "setStyle", selector: String(selector), prop: String(prop), value: String(value) }),
-          ),
+        return ops.op_nexus_dom(
+          JSON.stringify({ op: "setStyle", selector: String(selector), prop: String(prop), value: String(value) }),
         );
       },
       setText(selector, text) {
         const esc = String(text).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
-        return immediate(ops.op_nexus_dom(JSON.stringify({ op: "setText", selector: String(selector), html: esc })));
+        return ops.op_nexus_dom(JSON.stringify({ op: "setText", selector: String(selector), html: esc }));
       },
       setHtml(selector, html) {
-        return immediate(ops.op_nexus_dom(JSON.stringify({ op: "setHtml", selector: String(selector), html: String(html) })));
+        return ops.op_nexus_dom(JSON.stringify({ op: "setHtml", selector: String(selector), html: String(html) }));
       },
       setAttribute(selector, name, value) {
-        return immediate(
-          ops.op_nexus_dom(
-            JSON.stringify({ op: "setAttribute", selector: String(selector), name: String(name), value: String(value) }),
-          ),
+        return ops.op_nexus_dom(
+          JSON.stringify({ op: "setAttribute", selector: String(selector), name: String(name), value: String(value) }),
         );
       },
       removeAttribute(selector, name) {
-        return immediate(
-          ops.op_nexus_dom(JSON.stringify({ op: "removeAttribute", selector: String(selector), name: String(name) })),
+        return ops.op_nexus_dom(
+          JSON.stringify({ op: "removeAttribute", selector: String(selector), name: String(name) }),
         );
       },
       addClass(selector, className) {
-        return immediate(
-          ops.op_nexus_dom(JSON.stringify({ op: "addClass", selector: String(selector), class: String(className) })),
+        return ops.op_nexus_dom(
+          JSON.stringify({ op: "addClass", selector: String(selector), class: String(className) }),
         );
       },
       removeClass(selector, className) {
-        return immediate(
-          ops.op_nexus_dom(JSON.stringify({ op: "removeClass", selector: String(selector), class: String(className) })),
+        return ops.op_nexus_dom(
+          JSON.stringify({ op: "removeClass", selector: String(selector), class: String(className) }),
         );
       },
       toggleClass(selector, className) {
-        return immediate(
-          ops.op_nexus_dom(JSON.stringify({ op: "toggleClass", selector: String(selector), class: String(className) })),
+        return ops.op_nexus_dom(
+          JSON.stringify({ op: "toggleClass", selector: String(selector), class: String(className) }),
         );
       },
       focus(selector) {
-        return immediate(ops.op_nexus_dom(JSON.stringify({ op: "focus", selector: String(selector) })));
+        return ops.op_nexus_dom(JSON.stringify({ op: "focus", selector: String(selector) }));
       },
       scrollBy(selector, dx, dy) {
-        return immediate(
-          ops.op_nexus_dom(
-            JSON.stringify({ op: "scrollBy", selector: String(selector), dx: Number(dx) || 0, dy: Number(dy) || 0 }),
-          ),
+        return ops.op_nexus_dom(
+          JSON.stringify({ op: "scrollBy", selector: String(selector), dx: Number(dx) || 0, dy: Number(dy) || 0 }),
         );
       },
     },
@@ -579,10 +583,16 @@
 
   globalThis.console = {
     log(...args) {
-      Nexus.log(args.map(String).join(" "));
+      Nexus.log("info", args.map(String).join(" "));
     },
     error(...args) {
-      Nexus.log("[error] " + args.map(String).join(" "));
+      Nexus.log("error", args.map(String).join(" "));
+    },
+    warn(...args) {
+      Nexus.log("warn", args.map(String).join(" "));
+    },
+    debug(...args) {
+      Nexus.log("debug", args.map(String).join(" "));
     },
   };
 
