@@ -45,6 +45,8 @@ pub struct PendingFrame {
     pub region: Rectangle<i32, BufferCoord>,
     /// `copy_with_damage` で要求されたか (ready前にdamageを送る)。
     pub with_damage: bool,
+    /// 要求された出力名。複数出力あるとき、その出力の描画内容的ち返す。
+    pub output: String,
 }
 
 /// screencopy グローバル。
@@ -127,6 +129,7 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for NexusState {
                     buffer: None,
                     region: Rectangle::from_size((width as i32, height as i32).into()),
                     with_damage: false,
+                    output: output.name().to_string(),
                 });
             }
             zwlr_screencopy_manager_v1::Request::CaptureOutputRegion {
@@ -162,6 +165,7 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for NexusState {
                     buffer: None,
                     region,
                     with_damage: false,
+                    output: output.name().to_string(),
                 });
             }
             zwlr_screencopy_manager_v1::Request::Destroy => {}
@@ -230,15 +234,26 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for NexusState {
     }
 }
 
+/// 要求された出力が、今描画中の出力と一致するか。
+///
+/// 複数出力あるとき、screencopy の要求は指定された出力の絵を返す必要が
+/// ある ( Grim の `-o` 等)。一致判定だけ󰁉ここへ切り出す。
+fn output_matches(requested: &str, current: &str) -> bool {
+    requested == current
+}
+
 /// 描画後に呼び、待機中の screencopy を処理する。
 ///
 /// `framebuffer` は直前に描画したフレームバッファ。読み出しは描画内容を
 /// 変更しない。失敗したフレームには `failed` を送る。
+/// `output_name` は今描画した出力名。要求された出力が一致するフレームだけを
+/// 返す (複数出力時、`-o` で指定した出力の絵が返る)。
 /// 戻り値は読み出し (copy_framebuffer) を実行したかどうか。
 pub fn capture_pending(
     state: &mut NexusState,
     renderer: &mut GlesRenderer,
     framebuffer: &GlesTarget<'_>,
+    output_name: &str,
 ) -> bool {
     if state.screencopy_frames.is_empty() {
         return false;
@@ -247,6 +262,11 @@ pub fn capture_pending(
     let pending = std::mem::take(&mut state.screencopy_frames);
     let mut keep = Vec::new();
     for mut item in pending {
+        // 別出力の要求は、その出力が描画された時点で返す。
+        if !output_matches(&item.output, output_name) {
+            keep.push(item);
+            continue;
+        }
         if !item.frame.is_alive() {
             continue;
         }
@@ -382,7 +402,16 @@ fn copy_frame(
 #[cfg(test)]
 mod tests {
     use super::gl_read_region;
+    use super::output_matches;
     use smithay::utils::{Buffer as BufferCoord, Rectangle};
+
+    #[test]
+    fn capture_is_routed_to_the_requested_output() {
+        // 複数出力時、要求された出力の絵だけが返る (他出力は保留のまま)。
+        assert!(output_matches("HDMI-A-1", "HDMI-A-1"));
+        assert!(!output_matches("HDMI-A-1", "eDP-1"));
+        assert!(!output_matches("eDP-1", "HDMI-A-1"));
+    }
 
     #[test]
     fn gl_region_converts_top_left_to_bottom_left() {

@@ -779,7 +779,7 @@ fn prepare_scene(
     }
     // この出力のオーバーレイテクスチャ (無ければ描かない)。
     let overlay_tex = ov.tex.clone();
-    state.overlay.outputs.insert(out_name, ov);
+    state.overlay.outputs.insert(out_name.clone(), ov);
 
     // Marks縁・方眼テクスチャの準備 (frame生成前にimportを済ませる)
     let mut mark_draws: Vec<(GlesTexture, i32, i32)> = Vec::new();
@@ -940,7 +940,12 @@ fn prepare_scene(
     }
 
     let full = Rectangle::from_size(size);
-    let needs_capture = state.screencopy_frames.iter().any(|f| f.buffer.is_some());
+    // この出力の要求だけを満たすときだけキャプチャ準備をする
+    // (他出力の要求で全画面再描画しないため)。
+    let needs_capture = state
+        .screencopy_frames
+        .iter()
+        .any(|f| f.buffer.is_some() && f.output == out_name);
 
     Prepared {
         full,
@@ -1257,7 +1262,7 @@ pub(crate) fn render_drm_frame(
         let mut tex = scene.texture();
         let target = renderer.bind(&mut tex);
         if let Ok(target) = target {
-            let _ = screencopy::capture_pending(state, renderer, &target);
+            let _ = screencopy::capture_pending(state, renderer, &target, &output.name());
         }
     }
 
@@ -1365,7 +1370,7 @@ pub(crate) fn render(
                         RenderError::Other(anyhow::anyhow!("offscreen finish: {e:?}"))
                     })?;
                 }
-                _captured = screencopy::capture_pending(state, renderer, &off_fb);
+                _captured = screencopy::capture_pending(state, renderer, &off_fb, &output.name());
             }
 
             // オフスクリーン結果 (transform適用済み) をウィンドウへ等倍blitする。
