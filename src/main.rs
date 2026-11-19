@@ -1369,38 +1369,49 @@ fn client_exe_allowed(pid: i32, allowed: &[String]) -> bool {
     }
 }
 
-/// 環境変数 `name` のカンマ区切り実行ファイル名リスト。未設定なら `None`
-/// (= 制限しない)。
-fn opt_client_allowlist(name: &str) -> Option<Arc<Vec<String>>> {
-    std::env::var(name).ok().map(|list| {
-        Arc::new(
-            list.split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect(),
-        )
-    })
+/// 環境変数 `name` のカンマ区切り実行ファイル名リスト。
+///
+/// 未設定・空文字のときは **空リスト** (= 誰も許可しない) を返す。
+/// セキュリティ上 fail-closed にするため。
+fn client_allowlist(name: &str) -> Arc<Vec<String>> {
+    let list = std::env::var(name).unwrap_or_default();
+    Arc::new(
+        list.split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+    )
 }
 
-/// 任意のグローバル向けフィルタ。対応する環境変数が設定されていれば
-/// 実行ファイル名で制限し、未設定なら全クライアントへ許可する (後方互換)。
-fn optional_client_filter(
+/// グローバル向けの実行ファイル名許可リストフィルタ。
+///
+/// `env_name` に列挙した実行ファイル名のクライアントだけがグローバルを
+/// 買える。**未設定なら誰も買えない** (fail-closed)。
+///
+/// data-control (クリップボードを非フォーカスで読める) や session-lock
+/// (画面をロックできる) は、任意のクライアントに晒すと DoS・フィッシングに
+/// なる。既定で無効にしておき、必要な場合だけ明示的に許可する。
+fn allowlist_client_filter(
     env_name: &'static str,
     display_handle: DisplayHandle,
 ) -> impl Fn(&Client) -> bool + Send + Sync + 'static {
-    let allowed = opt_client_allowlist(env_name);
-    move |client: &Client| match allowed.as_ref() {
-        None => true,
-        Some(list) => {
-            let Ok(creds) = client.get_credentials(&display_handle) else {
-                return false;
-            };
-            let ok = client_exe_allowed(creds.pid, list);
-            if !ok {
-                tracing::debug!("{env_name}: denied client pid={}", creds.pid);
-            }
-            ok
+    let allowed = client_allowlist(env_name);
+    if allowed.is_empty() {
+        tracing::warn!(
+            "{env_name} is not set; the global is disabled for every client (fail-closed)"
+        );
+    } else {
+        tracing::info!("{env_name}: allowed = {}", allowed.join(","));
+    }
+    move |client: &Client| {
+        let Ok(creds) = client.get_credentials(&display_handle) else {
+            return false;
+        };
+        let ok = client_exe_allowed(creds.pid, &allowed);
+        if !ok {
+            tracing::debug!("{env_name}: denied client pid={}", creds.pid);
         }
+        ok
     }
 }
 

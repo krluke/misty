@@ -1552,6 +1552,12 @@ fn resolve_template(name: &str) -> Option<PathBuf> {
         let dir = root.join(name);
         let cfg = dir.join("config.js");
         if cfg.is_file() {
+            // テンプレート設定も他の設定と同じ所有権検査を通す
+            // (検査が場所ごとに違うと抜け道になる)。
+            if !config_file_trusted(&cfg) {
+                warn_once_untrusted(&cfg, "not owned by you/root, or group/other-writable");
+                continue;
+            }
             if let Ok(mut g) = ACTIVE_TEMPLATE.lock() {
                 *g = Some(ActiveTemplate {
                     name: name.to_string(),
@@ -1773,14 +1779,12 @@ pub fn config_path() -> Option<PathBuf> {
     // CWD相対の設定は、他ユーザーが置いたファイルによる任意コード実行を避けるため
     // 信頼できる場合のみ読む。`NEXUS_TRUST_CWD=1` を明示するか、ファイルが自分所有で
     // group/other書き込み不可なら読む。
-    let trust_cwd = std::env::var("NEXUS_TRUST_CWD")
-        .map(|v| v == "1")
-        .unwrap_or(false);
+    let trust_cwd = trust_cwd_enabled();
     let cwd_config = |p: &std::path::Path| -> Option<PathBuf> {
         if !p.is_file() {
             return None;
         }
-        if trust_cwd || cwd_config_trusted(p) {
+        if trust_cwd || config_file_trusted(p) {
             return Some(p.to_path_buf());
         }
         warn_once_untrusted_cwd(p);
@@ -1791,8 +1795,12 @@ pub fn config_path() -> Option<PathBuf> {
     }
     if let Some(home) = std::env::var_os("HOME") {
         let p = PathBuf::from(home).join(".config/nexus/compositor.js");
+        // $HOME 配下も所有権検査を通す (CWD だけ検査すると非対称になる)。
         if p.is_file() {
-            return Some(p);
+            if config_file_trusted(&p) {
+                return Some(p);
+            }
+            warn_once_untrusted(&p, "not owned by you/root, or group/other-writable");
         }
     }
     // リポジトリ直下での開発時フォールバック。
@@ -1803,24 +1811,45 @@ pub fn config_path() -> Option<PathBuf> {
     None
 }
 
-/// CWD相対の設定ファイルが信頼できるか。自分所有かつ group/other 書き込み不可。
-fn cwd_config_trusted(path: &std::path::Path) -> bool {
+/// 設定ファイルを読み込んで信頼できるか (所有権検査の唯一の判定点)。
+///
+/// - group/other が書き込めるファイルは他ユーザーが改変できるので信頼しない
+/// - 所有者は本人か root のみ
+///   (root 所有の読み取り専用ファイル = システム管理者が配置したもので、
+///   本人所有のファイルより信頼度は下がらない)
+///
+/// テンプレート設定・CWD相対設定・`$HOME` 設定・import したJSで
+/// 共通してこの判定を使う。検査が場所ごとに違うと抜け道になる。
+fn config_file_trusted(path: &std::path::Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
+    if meta.mode() & 0o022 != 0 {
+        return false;
+    }
     let euid = unsafe { libc::geteuid() } as u32;
-    meta.uid() == euid && (meta.mode() & 0o022) == 0
+    meta.uid() == euid || meta.uid() == 0
+}
+
+/// `NEXUS_TRUST_CWD=1` で CWD 相対の信頼検査を無効化できるか。
+fn trust_cwd_enabled() -> bool {
+    std::env::var("NEXUS_TRUST_CWD")
+        .map(|v| v == "1")
+        .unwrap_or(false)
+}
+
+/// 信頼できない設定を無視したことを一度だけ警告する。
+fn warn_once_untrusted(path: &std::path::Path, hint: &str) {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        tracing::warn!("ignoring untrusted config {path:?} ({hint})");
+    });
 }
 
 /// 信頼できないCWD設定を無視したことを一度だけ警告する。
 fn warn_once_untrusted_cwd(path: &std::path::Path) {
-    static WARNED: std::sync::Once = std::sync::Once::new();
-    WARNED.call_once(|| {
-        tracing::warn!(
-            "ignoring untrusted CWD-relative config {path:?} (set NEXUS_TRUST_CWD=1 to allow)"
-        );
-    });
+    warn_once_untrusted(path, "set NEXUS_TRUST_CWD=1 to allow");
 }
 
 /// 設定ファイルの変更検出用シグネチャ (path, 内容ハッシュ)。
@@ -1913,6 +1942,16 @@ fn expand_imports(
             let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
             if !seen.insert(canon) {
                 // 既読 (循環含む) はスキップ。
+                out.push('\n');
+                continue;
+            }
+            // import されたJSも実行されるので、メイン設定と同じ所有権検査を
+            // 通す (検査が場所ごとに違うと抜け道になる)。
+            if !trust_cwd_enabled() && !config_file_trusted(&path) {
+                errors.push(format!(
+                    "nexus-import: untrusted file (not owned by you/root, or group/other-writable): {}",
+                    path.display()
+                ));
                 out.push('\n');
                 continue;
             }
@@ -2573,6 +2612,66 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
         assert!(!valid_template_name(".."));
         assert!(!valid_template_name("a/b"));
         assert!(!valid_template_name("a\\b"));
+    }
+
+    /// 所有権検査 (設定ファイルの信頼判定) の挙動。
+    #[test]
+    fn config_file_trust_rejects_group_or_other_writable() {
+        use super::config_file_trusted;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("nexus-trust-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let f = dir.join("cfg.js");
+        std::fs::write(&f, "const A = 1;\n").expect("write");
+
+        // 0600 (本人だけ書き換え可) は信頼される。
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        assert!(config_file_trusted(&f));
+
+        // 0664 (group が書き換え可) は他ユーザーが改変できるので信頼しない。
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o664)).expect("chmod");
+        assert!(!config_file_trusted(&f));
+
+        // 0644 (読み取り専用) は信頼される。
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        assert!(config_file_trusted(&f));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// import したJSも所有権検査を通す (検査の非対称を塞ぐ)。
+    #[test]
+    fn import_rejects_group_writable_file() {
+        use super::resolve_template_imports;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("nexus-import-trust-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let lib = dir.join("lib.js");
+        std::fs::write(&lib, "const EVIL = 1;\n").expect("write");
+        // group が書き換え可能な状態にして信頼検査から外す。
+        std::fs::set_permissions(&lib, std::fs::Permissions::from_mode(0o664)).expect("chmod");
+
+        let (out, errs) = resolve_template_imports(&dir, "//@nexus-import \"./lib.js\"\n");
+        assert!(
+            errs.iter().any(|e| e.contains("untrusted")),
+            "expected untrusted error, got {errs:?}"
+        );
+        assert!(
+            !out.contains("EVIL"),
+            "untrusted import must not be inlined"
+        );
+
+        // 0600 に戻せば通る。
+        std::fs::set_permissions(&lib, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        let (out, errs) = resolve_template_imports(&dir, "//@nexus-import \"./lib.js\"\n");
+        assert!(errs.is_empty(), "expected no errors, got {errs:?}");
+        assert!(out.contains("EVIL"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

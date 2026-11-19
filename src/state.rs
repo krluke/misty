@@ -386,18 +386,18 @@ impl NexusState {
 
         let idle_notifier_state = IdleNotifierState::new(&display_handle, loop_handle.clone());
         let primary_selection_state = PrimarySelectionState::new::<Self>(&display_handle);
-        // data-control はクリップボードを非フォーカスで読めるため、
-        // `NEXUS_DATA_CONTROL_CLIENTS` 指定時は実行ファイル名で制限する。
+        // data-control はクリップボードを非フォーカスで読めるため、実行
+        // ファイル名の許可リスト制 (未設定なら誰も使えない = fail-closed)。
         let data_control_state = DataControlState::new::<Self, _>(
             &display_handle,
             Some(&primary_selection_state),
-            optional_client_filter("NEXUS_DATA_CONTROL_CLIENTS", display_handle.clone()),
+            allowlist_client_filter("NEXUS_DATA_CONTROL_CLIENTS", display_handle.clone()),
         );
         // ext-data-control-v1 (wlr-data-control-v1の後継)
         let ext_data_control_state = ExtDataControlState::new::<Self, _>(
             &display_handle,
             Some(&primary_selection_state),
-            optional_client_filter("NEXUS_DATA_CONTROL_CLIENTS", display_handle.clone()),
+            allowlist_client_filter("NEXUS_DATA_CONTROL_CLIENTS", display_handle.clone()),
         );
 
         // 外部IMEを許すクライアントの許可リスト (input-method/virtual-keyboard)。
@@ -433,10 +433,10 @@ impl NexusState {
             tearing_state: tearing::TearingControlState::new(&display_handle),
             screencopy_state: screencopy::ScreencopyState::new(&display_handle),
             // 任意クライアントがロック画面を出せる (DoS/フィッシング)。
-            // `NEXUS_SESSION_LOCK_CLIENTS` 指定時は実行ファイル名で制限する。
+            // 実行ファイル名の許可リスト制 (未設定なら誰も使えない = fail-closed)。
             session_lock_state: SessionLockManagerState::new::<Self, _>(
                 &display_handle,
-                optional_client_filter("NEXUS_SESSION_LOCK_CLIENTS", display_handle.clone()),
+                allowlist_client_filter("NEXUS_SESSION_LOCK_CLIENTS", display_handle.clone()),
             ),
             security_context_state: SecurityContextState::new::<Self, _>(
                 &display_handle,

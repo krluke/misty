@@ -49,17 +49,19 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | `NEXUS_SOCKET` | Waylandソケット名 (既定 `wayland-nexus-0`。e2eの並列実行用) |
 | `NEXUS_BRIDGE_PORT` | HTTPブリッジのポート (既定3939) |
 | `NEXUS_BRIDGE_SOCK` | HTTPブリッジのunix socket (既定 `$XDG_RUNTIME_DIR/nexus-bridge.sock`) |
-| `NEXUS_BRIDGE_TOKEN` | 設定時は状態変更系APIに `X-Nexus-Token` / `Authorization: Bearer` 必須 |
+| `NEXUS_BRIDGE_TOKEN` | 設定時は **全 `/api/*` と `/events`** に `X-Nexus-Token` / `Authorization: Bearer` 必須 (未設定なら自動生成) |
 | `NEXUS_BRIDGE_INSECURE` | `1` で認証を無効化 (テスト専用) |
 | `NEXUS_NO_FULLSCREEN` | `1` で起動時フルスクリーン要求を無効化 |
 | `NEXUS_NO_XWAYLAND` | `1` でXWayland起動を無効化 (既定は `Xwayland` がPATHにあれば有効) |
 | `NEXUS_SCALE` | 出力のフラクショナルスケール (既定 `1.0`、0.5〜4.0)。入力座標も自動変換 |
 | `NEXUS_OUTPUT` | DRM: 使用する出力 (カンマ区切りの名前/コネクタid/接続順index)。未設定で全出力 |
 | `NEXUS_REFRESH` | winit: 出力リフレッシュレートHz (既定 `60`)。DRM: 優先するモードのHz |
-| `NEXUS_BACKEND` | `winit` / `drm` / `headless` / `auto` (既定 `auto`)。`auto`は親ディスプレイ無し+`/dev/dri/card*`でDRM |
+| `NEXUS_BACKEND` | `winit` / `drm` / `headless` / `auto` (既定 `auto`)。`auto`は親ディスプレイ無し+`/dev/dri/card*`と`/dev/dri/renderD*`の両方があればDRM |
 | `NEXUS_HEADLESS_SIZE` | `headless`: 仮想出力サイズ `WxH` (既定 `1280x800`)。描画は行わない |
 | `NEXUS_HEADLESS_OUTPUTS` | `headless`: 仮想出力の個数 (既定1、最大8)。マルチ出力検証用 |
 | `NEXUS_DRM_DEVICE` | DRMバックエンドで使う `/dev/dri/cardN` を明示 (既定: udevのprimary GPU) |
+| `NEXUS_SEAT` | DRM: seat名 (既定 `seat0`)。`NEXUS_DRM_NO_SEAT=1` 時の直接openでも seat garture に使う |
+| `NEXUS_DRM_NO_SEAT` | `1` で seat 無しでも `/dev/dri/*` を直接 open する (SSH起動用。VT切替/pause通知は使えない) |
 | `NEXUS_DPMS_TIMEOUT` | DRM: 無操作で画面を消すまでの秒数 (既定 `300`、`0`で無効)。入力で復帰 |
 | `NEXUS_XKB_LAYOUT` / `_VARIANT` / `_OPTIONS` / `_MODEL` / `_RULES` | 起動時のXKB設定。未設定は `XKB_DEFAULT_*` に委ねる |
 | `NEXUS_KEY_REPEAT_DELAY` / `_RATE` | キーリピートの開始ms (既定200) と周波数Hz (既定25) |
@@ -67,9 +69,9 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | `NEXUS_INSPECT` | `1` でテンプレート開発用インスペクタ HUD を表示 (窓/marks/エラー等) |
 | `NEXUS_REDUCE_MOTION` | `1` で `Nexus.reducedMotion()` が true (テンプレートがアニメを抑制) |
 | `NEXUS_IME_CLIENTS` | 外部IMEとして許可する実行ファイル名 (カンマ区切り。既定 `fcitx5,fcitx,ibus-daemon,ibus`)。空でIME無効 |
-| `NEXUS_DATA_CONTROL_CLIENTS` | 設定時、data-control (クリップボード非フォーカス読取) を許可する実行ファイル名 (既定は制限なし) |
-| `NEXUS_SESSION_LOCK_CLIENTS` | 設定時、session-lock を許可する実行ファイル名 (既定は制限なし) |
-| `NEXUS_TRUST_CWD` | `1` で作業ディレクトリ相対の設定 (`./nexus.js` 等) を無条件に読込 (既定は自分所有かつgroup/other書込不可なら読込、他は無視) |
+| `NEXUS_DATA_CONTROL_CLIENTS` | data-control (クリップボード非フォーカス読取) を許可する実行ファイル名 (カンマ区切り)。**未設定なら誰も使えない** (fail-closed) |
+| `NEXUS_SESSION_LOCK_CLIENTS` | session-lock を許可する実行ファイル名 (カンマ区切り)。**未設定なら誰も使えない** (fail-closed) |
+| `NEXUS_TRUST_CWD` | `1` で作業ディレクトリ相対の設定 (`./nexus.js` 等) を無条件に読込 (既定は自分所有or root所有かつgroup/other書込不可なら読込、他は無視) |
 | `NEXUS_JS_TEST` | `1` でJS→foot起動の非同期往復テスト |
 | `NEXUS_SESSION_RESTORE` | `1` でセッション復元を有効化 (起動argv/フラグを自動保存、次回起動時に再実行) |
 | `NEXUS_SESSION_FILE` | セッションJSONの保存先 (既定 `$XDG_STATE_HOME/nexus/session.json`) |
@@ -87,8 +89,18 @@ Atlas固有 (`NEXUS_TILES_ONLY` / `NEXUS_TILE_TERM` / `NEXUS_SUPER`) は
 テンプレートは `templates/<name>/config.js` を探索する (詳細は
 [`docs/templates.md`](docs/templates.md))。
 `NEXUS_CONFIG` を明示した場合は他へフォールバックしない (存在しなければ警告して
-設定なし。一時的な消失では既定設定へ戻さず前回のまま維持する)。
+**内蔵 Atlas** で起動する。自動リロードはファイルが一時的に消失しても
+前回の設定を維持し、内蔵 Atlas へ戻さない)。
 `Super/Ctrl+Alt+R` で再読み込み (購読と `__nexus_on_layout` はリセットされる)。
+
+### 設定ファイルの信頼チェック
+
+読み込んで実行するJS (テンプレート設定・`./nexus.js`・
+`~/.config/nexus/compositor.js`・`//@nexus-import` で読み込むJS) は、
+**所有者が本人か root** かつ **group/other が書き込めない** 場合だけ
+読み込む。他ユーザーが改変できるファイルは実行しない。
+`NEXUS_TRUST_CWD=1` を付けると CWD 相対のファイル (と import) は
+無条件に読み込む。
 
 ## キーバインド (内蔵既定)
 
@@ -780,7 +792,7 @@ explicit-sync・2画面実機検証・Phase 6 のDRM自動テスト、
 | 描画性能 | ○ | 無変化スキップ＋FPS観測＋シーン再利用＋refresh基準frame pacing。**DRMでDPMS・部分再描画・HWカーソルを実機検証済み**。dmabuf v4 feedbackも実装。occlusion短絡・direct scanout (事前合成のため)・explicit-sync・GPUテキストは未。UI(Blitz)のCPUラスタは `multithreading` で並列化 (1080pで約4倍) |
 | 入力 | ○ | 生入力フック・IME・拘束/抑止/ロック・touch・疑似ジェスチャAPI対応。**XKBレイアウト/リピートを実行時設定可 (`Nexus.configure({keyboard})`)、libinputデバイス設定 (タップ/自然スクロール/加速/左右入替) 対応**。実ジェスチャ未配線・tabletはスタブ |
 | 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。xwayland の潜在panicも修正済み |
-| セキュリティ | ○− | ブリッジは unix socket＋トークン+Origin検査で堅牢。`/api/eval` は既定無効 (`NEXUS_ALLOW_EVAL=1`)、CWD設定読込は `NEXUS_TRUST_CWD=1` 限定、screencopy保留は64件上限。残: `spawn`・data-control述語・session-lock既定 |
+| セキュリティ | ○ | ブリッジは unix socket＋トークン+Origin検査で堅牢。`/api/eval` は既定無効 (`NEXUS_ALLOW_EVAL=1`)、設定JSの読込は所有権検査 (本人/root所有かつgroup/other書込不可)、CWD設定は `NEXUS_TRUST_CWD=1` 限定、data-control/session-lock は許可リスト未設定なら **広告しない** (fail-closed)、screencopy保留は64件上限、接続処理は固定ワーカープール。残: `spawn` |
 | テスト | ○ | 単体121 (golden/Blitz描画含む)/DRM130＋e2e (228項目)＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
 | 構造 | ○− | `main.rs` 2.2k行。共通コアループ (`backend::run_loop`)・描画要素 (`render`)・CLI (`cli`)・ポインタ/ヒットテスト (`pointer`)・全ハンドラ群 (`handlers`)・`NexusState` メソッド (`state`)・キーバインド型 (`keybinds`) は抽出済み。残るは `NexusState` struct 定義とプロトコル global 初期化 |
 
@@ -829,11 +841,11 @@ CORSは `*` にしない、接続上限 (64/16)、変更系の監査ログ、乱
 |---|---|---|
 | 高 (設計上) | `POST /api/spawn` | 認証済みなら任意プログラム実行。トークン漏洩＝セッション掌握 |
 | ~~高~~ 低 | `POST /api/eval` | **既定無効**。`NEXUS_ALLOW_EVAL=1` のときのみ任意JS実行 (起動時に警告ログ) |
-| ~~中~~ 低 | CWDの設定読込 | 自分所有かつgroup/other書込不可のときのみ読込。他は無視し警告。`NEXUS_TRUST_CWD=1` で強制可 |
-| ~~中~~ 低 | data-control述語 | `NEXUS_DATA_CONTROL_CLIENTS` で実行ファイル名を制限可能 (未設定は従来どおり全許可) |
-| ~~低-中~~ 低 | session-lock | `NEXUS_SESSION_LOCK_CLIENTS` で制限可能 (未設定は全許可、タイムアウト無し) |
+| ~~中~~ 低 | CWDの設定読込 | 自分所有or root所有かつgroup/other書込不可のときのみ読込。他は無視し警告。`NEXUS_TRUST_CWD=1` で強制可 |
+| ~~中~~ 低 | data-control述語 | `NEXUS_DATA_CONTROL_CLIENTS` で実行ファイル名を制限。**未設定なら誰も使えず、グローバルも広告しない** (fail-closed) |
+| ~~低-中~~ 低 | session-lock | `NEXUS_SESSION_LOCK_CLIENTS` で制限。**未設定なら誰も使えず、グローバルも広告しない** (fail-closed) |
 | ~~高~~ 低 | input-method / virtual-keyboard | 実行ファイル名の許可リストで制限 (`NEXUS_IME_CLIENTS`、既定 IME のみ) |
-| 低 | 資源枯渇 | screencopy pendingは64件上限にした。クライアント数上限は無し |
+| ~~低~~ 低 | 資源枯渇 | screencopy pendingは64件上限、bridge接続は64件上限＋固定ワーカープール (接続毎にOSスレッドを作らない) |
 | 低 | レート制限 | プロセス全体で1バケット (per-peerでない)。読み取りは対象外 |
 
 ### C. 機能・プロトコルの欠落 (daily driverを阻む順)

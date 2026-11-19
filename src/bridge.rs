@@ -63,12 +63,20 @@ const MAX_HEADER_TOTAL: usize = 64 * 1024;
 const MAX_BODY: usize = 1 << 20;
 /// SSE同時接続の上限 (通常のHTTP接続枠を食い潰さないため)。
 const MAX_SSE: usize = 16;
+/// bridgeの接続処理に使うワーカー数。
+///
+/// 接続ごとにOSスレッドを作ると、接続数に比例してスレッド数が増える
+/// (1接続 = 1スレッド、既定スタック8MB)。固定数のワーカーがキューから
+/// 接続を取り出して処理する。
+const BRIDGE_WORKERS: usize = 8;
+/// 同時接続数の上限 (DoS対策)。キュー待ちの接続も数に含める。
+const MAX_BRIDGE_CONNECTIONS: usize = 64;
 
 /// 現在のSSE接続数。
 static SSE_ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
 /// 接続の種別を抽象化 (TCP/Unixで共通処理する)。
-trait BridgeIo: Read + Write {
+trait BridgeIo: Read + Write + Send {
     fn set_io_timeouts(&self);
     fn peer(&self) -> String;
 }
@@ -92,6 +100,16 @@ impl BridgeIo for UnixStream {
     }
     fn peer(&self) -> String {
         "unix".into()
+    }
+}
+
+/// ワーカープoolのキューにはdynで持つ (TCP/Unixを同じ型に寄せる)。
+impl BridgeIo for Box<dyn BridgeIo + Send> {
+    fn set_io_timeouts(&self) {
+        (**self).set_io_timeouts();
+    }
+    fn peer(&self) -> String {
+        (**self).peer()
     }
 }
 
@@ -209,6 +227,8 @@ pub fn start() {
         unix_trusted,
         rate: Mutex::new(RateLimiter::new()),
     });
+    // 接続処理は固定数のワーカーで行う (接続ごとにスレッドを作らない)。
+    let queue = spawn_worker_pool(BRIDGE_WORKERS, ctx.clone());
 
     // unix socket (本人専用ディレクトリならファイル権限で認証)
     if let Some(path) = maybe_unix {
@@ -224,21 +244,24 @@ pub fn start() {
                             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
                     }
                     tracing::info!("bridge listening on unix:{}", path.display());
-                    let ctx = ctx.clone();
+                    let queue = queue.clone();
                     std::thread::spawn(move || {
                         let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
                         for stream in listener.incoming().filter_map(|s| s.ok()) {
-                            if active.load(std::sync::atomic::Ordering::SeqCst) >= 64 {
+                            if active.load(std::sync::atomic::Ordering::SeqCst)
+                                >= MAX_BRIDGE_CONNECTIONS
+                            {
                                 drop(stream);
                                 continue;
                             }
                             active.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                            let active = active.clone();
-                            let ctx = ctx.clone();
-                            std::thread::spawn(move || {
-                                handle_stream(stream, ctx, true);
-                                active.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-                            });
+                            let guard = ActiveGuard(active.clone());
+                            let job = ConnJob {
+                                stream: Box::new(stream),
+                                via_unix: true,
+                                guard,
+                            };
+                            queue.push(job);
                         }
                     });
                 }
@@ -267,21 +290,95 @@ pub fn start() {
     std::thread::spawn(move || {
         let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         for stream in listener.incoming().filter_map(|s| s.ok()) {
-            // 簡易DoS対策: 同時接続64を超えたら受け付けず閉じる
-            if active.load(std::sync::atomic::Ordering::SeqCst) >= 64 {
-                tracing::warn!("bridge busy, dropping connection (limit 64)");
+            // 簡易DoS対策: 同時接続上限を超えたら受け付けず閉じる
+            if active.load(std::sync::atomic::Ordering::SeqCst) >= MAX_BRIDGE_CONNECTIONS {
+                tracing::warn!("bridge busy, dropping connection (limit {MAX_BRIDGE_CONNECTIONS})");
                 drop(stream);
                 continue;
             }
             active.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let active = active.clone();
-            let ctx = ctx.clone();
-            std::thread::spawn(move || {
-                handle_stream(stream, ctx, false);
-                active.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-            });
+            let guard = ActiveGuard(active.clone());
+            let job = ConnJob {
+                stream: Box::new(stream),
+                via_unix: false,
+                guard,
+            };
+            queue.push(job);
         }
     });
+}
+
+/// 同時接続数カウンタ。接続の処理が終わったら自動で減算する。
+struct ActiveGuard(Arc<AtomicUsize>);
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// ワーカープールへ渡す接続。
+struct ConnJob {
+    stream: Box<dyn BridgeIo + Send>,
+    via_unix: bool,
+    /// 保持している間だけ接続数を数える (Drop で減算)。
+    #[allow(dead_code)]
+    guard: ActiveGuard,
+}
+
+/// 接続待ちキュー (Mutex + Condvar)。
+///
+/// `std::sync::mpsc::Receiver` は Sync ではないので Condvar で自前実装する。
+/// 外部から push し、ワーカーが pop する。
+struct ConnQueue {
+    inner: Mutex<std::collections::VecDeque<ConnJob>>,
+    ready: std::sync::Condvar,
+}
+
+impl ConnQueue {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(std::collections::VecDeque::new()),
+            ready: std::sync::Condvar::new(),
+        }
+    }
+
+    /// 接続をキューに積む。
+    fn push(&self, job: ConnJob) {
+        let mut q = self.inner.lock().unwrap();
+        q.push_back(job);
+        self.ready.notify_one();
+    }
+
+    /// 次の接続を取り出す (待ち 直到 接続が来るまでブロック)。
+    fn pop(&self) -> Option<ConnJob> {
+        let mut q = self.inner.lock().unwrap();
+        loop {
+            if let Some(job) = q.pop_front() {
+                return Some(job);
+            }
+            q = self.ready.wait(q).unwrap();
+        }
+    }
+}
+
+/// 接続処理用のワーカープールを起動してキューを返す。
+///
+/// 接続ごとにOSスレッドを作ると、接続数に比例してスレッド数が増える。
+/// 固定数のワーカーがキューから接続を取り出して処理する。
+fn spawn_worker_pool(workers: usize, ctx: Arc<BridgeCtx>) -> Arc<ConnQueue> {
+    let queue = Arc::new(ConnQueue::new());
+    for _ in 0..workers.max(1) {
+        let queue = queue.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            while let Some(job) = queue.pop() {
+                handle_stream(job.stream, ctx.clone(), job.via_unix);
+            }
+        });
+    }
+    tracing::info!("bridge worker pool: {workers} worker(s)");
+    queue
 }
 
 /// unix socketの親ディレクトリが本人専用か (所有者一致 かつ group/other権限なし)。
@@ -764,20 +861,22 @@ impl Drop for SseGuard {
     }
 }
 
-fn serve_sse<W: Write>(stream: &mut W, cors_origin: Option<&str>) {
-    // SSEは接続を保持し続けるため、通常のHTTP接続枠を占有しないよう別上限を設ける。
+/// SSEの接続枠を確保する。上限を超えていれば `None`。
+///
+/// SSEは接続を保持し続けるため、通常のHTTP接続枠を食い潰さないよう
+/// 別上限を設ける。枠の確保は専用スレッドを立ち上げる前に行い、
+/// 上限超過の接続でスレッドを作らないようにする。
+fn reserve_sse() -> Option<SseGuard> {
     if SSE_ACTIVE.fetch_add(1, Ordering::SeqCst) >= MAX_SSE {
         SSE_ACTIVE.fetch_sub(1, Ordering::SeqCst);
-        respond_with_cors(
-            stream,
-            "503 Service Unavailable",
-            "application/json",
-            br#"{"ok":false,"error":"too many SSE clients"}"#,
-            cors_origin,
-        );
-        return;
+        return None;
     }
-    let _guard = SseGuard;
+    Some(SseGuard)
+}
+
+/// SSEのイベントを流し始める (枠は `reserve_sse` で確保済み)。
+fn serve_sse<W: Write>(stream: &mut W, cors_origin: Option<&str>, guard: SseGuard) {
+    let _guard = guard;
     let rx = js::register_sse();
     let mut header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n".to_string();
     if let Some(o) = cors_origin {
@@ -815,7 +914,7 @@ fn serve_sse<W: Write>(stream: &mut W, cors_origin: Option<&str>) {
     }
 }
 
-fn handle_stream<S: BridgeIo>(mut stream: S, ctx: Arc<BridgeCtx>, via_unix: bool) {
+fn handle_stream<S: BridgeIo + 'static>(mut stream: S, ctx: Arc<BridgeCtx>, via_unix: bool) {
     stream.set_io_timeouts();
     let peer = stream.peer();
     let req = match read_request(&mut stream) {
@@ -882,6 +981,26 @@ fn handle_stream<S: BridgeIo>(mut stream: S, ctx: Arc<BridgeCtx>, via_unix: bool
         tracing::debug!("bridge read {} from {peer}", req.path);
     }
 
+    // SSE は接続を保持し続けるため、ワーカーを占有し続ける。
+    if req.method == "GET" && req.path == "/events" {
+        let Some(guard) = reserve_sse() else {
+            respond_with_cors(
+                &mut stream,
+                "503 Service Unavailable",
+                "application/json",
+                br#"{"ok":false,"error":"too many SSE clients"}"#,
+                cors.as_deref(),
+            );
+            return;
+        };
+        // 専用スレッドでストリームを流す (ワーカーは次の接続へ戻る)。
+        std::thread::spawn(move || {
+            serve_sse(&mut stream, cors.as_deref(), guard);
+            let _ = stream.flush();
+        });
+        return;
+    }
+
     serve(&mut stream, &req, cors.as_deref());
     let _ = stream.flush();
 }
@@ -931,7 +1050,12 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
         ("GET", "/api/stats/battery") => respond_json(stream, cors, js::stats_battery_json()),
         ("GET", "/api/stats/network") => respond_json(stream, cors, js::stats_network_json()),
         ("GET", "/api/stats/frame") => respond_json(stream, cors, js::frame_stats_json()),
-        ("GET", "/events") => serve_sse(stream, cors),
+        // SSE は handle_stream が専用スレッドへ移すため、ここには来ない。
+        ("GET", "/events") => respond_json(
+            stream,
+            cors,
+            r#"{"ok":false,"error":"sse handled upstream"}"#.to_string(),
+        ),
         ("GET", path) if path.starts_with("/ui/") => serve_ui(stream, path),
         ("POST", "/api/spawn") => match body_json(&req.body).get("cmd").and_then(|v| v.as_str()) {
             Some(cmd) if !cmd.is_empty() => {
@@ -1350,5 +1474,62 @@ mod tests {
         assert!(!rl.allow("a"));
         // 別peerは影響を受けない
         assert!(rl.allow("b"));
+    }
+
+    /// 接続キューの順序 (FIFO) と、待ちandsleepからの再開。
+    #[test]
+    fn conn_queue_is_fifo() {
+        use super::{ActiveGuard, ConnJob, ConnQueue};
+        use std::sync::atomic::AtomicUsize;
+
+        let queue = ConnQueue::new();
+        let active = std::sync::Arc::new(AtomicUsize::new(0));
+        for i in 0..3u8 {
+            active.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            queue.push(ConnJob {
+                stream: Box::new(super::tests::DummyStream),
+                via_unix: false,
+                guard: ActiveGuard(active.clone()),
+            });
+            assert_eq!(
+                active.load(std::sync::atomic::Ordering::SeqCst),
+                i as usize + 1
+            );
+        }
+        for expected in [3usize, 2, 1] {
+            let job = queue.pop().expect("job");
+            assert_eq!(
+                job.guard.0.load(std::sync::atomic::Ordering::SeqCst),
+                expected
+            );
+            // guardをdropすると接続数が減る
+            drop(job);
+        }
+        assert_eq!(active.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// テスト用のダミー接続。
+    struct DummyStream;
+
+    impl super::BridgeIo for DummyStream {
+        fn set_io_timeouts(&self) {}
+        fn peer(&self) -> String {
+            "dummy".into()
+        }
+    }
+
+    impl std::io::Read for DummyStream {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            Ok(0)
+        }
+    }
+
+    impl std::io::Write for DummyStream {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 }

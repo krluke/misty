@@ -119,6 +119,12 @@ export XDG_STATE_HOME="$RUNTIME_DIR/nexus-e2e-state-$$"
 # IME系グローバルは実行ファイル名の許可リスト制。e2eで使う
 # wayland-info (グローバル広告確認) と fake-ime (overlay IME 検証) を許可する。
 export NEXUS_IME_CLIENTS="fake-ime,wayland-info"
+# data-control / session-lock も実行ファイル名の許可リスト制で、既定は
+# fail-closed (どのクライアントにもグローバルを広告しない)。
+# ここでは wayland-info だけ許可して広告確認を行い、
+# 未設定なら広告されないことは別セクションで検証する。
+export NEXUS_DATA_CONTROL_CLIENTS="wayland-info"
+export NEXUS_SESSION_LOCK_CLIENTS="wayland-info"
 echo "e2e: socket=$SOCK port=$E2E_PORT"
 
 echo "== build =="
@@ -2218,6 +2224,38 @@ sys.exit(0 if abs(w-ew)<=2 and abs(h-eh)<=2 else 1)' "$shot" "$phys_w" "$phys_h"
     rm -f "$shot"
 else
     echo "SKIP: grim not installed"
+fi
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+
+echo "== allowlist fail-closed =="
+# data-control / session-lock は実行ファイル名の許可リスト制で、
+# 環境変数が未設定なら **どのクライアントにも広告しない** (fail-closed)。
+# 許可リスト unset の状態で起動し直して検証する。
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
+env -u NEXUS_DATA_CONTROL_CLIENTS -u NEXUS_SESSION_LOCK_CLIENTS \
+    NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
+booted=0
+for _ in $(seq 1 60); do
+    if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
+    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then break; fi
+    sleep 0.2
+done
+if [ "$booted" = "1" ]; then pass "allowlist fail-closed: boot"; else fail "allowlist fail-closed: boot"; fi
+if command -v wayland-info >/dev/null 2>&1; then
+    fcinfo=$(WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null)
+    fc_leak=""
+    for g in zwlr_data_control_manager_v1 ext_data_control_manager_v1 ext_session_lock_manager_v1; do
+        echo "$fcinfo" | grep -q "$g" && fc_leak="$fc_leak $g"
+    done
+    if [ -z "$fc_leak" ]; then
+        pass "allowlist fail-closed: globals not advertised without allowlist"
+    else
+        fail "allowlist fail-closed: advertised anyway ($fc_leak)"
+    fi
+else
+    echo "SKIP: wayland-info not installed"
 fi
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
