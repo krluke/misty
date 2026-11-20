@@ -815,12 +815,24 @@ for _ in $(seq 1 75); do
     sleep 0.2
 done
 if [ "$count" = "1" ]; then pass "atlas spawn (1 window)"; else fail "atlas spawn (count=$count)"; fi
-geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
-vis=$(echo "$geom" | python3 -c 'import json,sys; w=json.load(sys.stdin)[0]; print((not w.get("hidden")) and w.get("w",0) > 0)' 2>/dev/null)
+# 反映 (JS/描画) に時間がかかる環境 (CIの低速ランナー) があるため、
+# 期待状態になるまでポーリングする (固定sleep+即判定は flaky になる)。
+geom=""
+vis="False"
+for _ in $(seq 1 75); do
+    geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
+    vis=$(echo "$geom" | python3 -c 'import json,sys; w=json.load(sys.stdin)[0]; print((not w.get("hidden")) and w.get("w",0) > 0)' 2>/dev/null)
+    if [ "$vis" = "True" ]; then break; fi
+    sleep 0.2
+done
 if [ "$vis" = "True" ]; then pass "atlas ws visible"; else fail "atlas ws visible ($geom)"; fi
 # 使用中タイルの基盤は消える (窓上の帯に見せない)
-sleep 1
-hasfill=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(any(m.get("fill") for m in json.load(sys.stdin)))' 2>/dev/null)
+hasfill=""
+for _ in $(seq 1 50); do
+    hasfill=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(any(m.get("fill") for m in json.load(sys.stdin)))' 2>/dev/null)
+    if [ "$hasfill" = "False" ]; then break; fi
+    sleep 0.2
+done
 if [ "$hasfill" = "False" ]; then pass "atlas tile hidden when occupied"; else fail "atlas tile hidden when occupied"; fi
 # 単一セル表示でのグリッド。overview (全体表示) は廃止した。
 if wait_log 'grid shown'; then pass "atlas grid rendered"; else fail "atlas grid rendered (missing)"; fi
@@ -833,8 +845,12 @@ if wait_log "grid shown: ${ow}x${oh} step=${ow}x${oh}"; then pass "atlas grid as
 # メニューへ戻る → 全窓除外
 post \
     -d '{"name":"menu"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 1
-hid=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(all(w.get("hidden") for w in json.load(sys.stdin)))' 2>/dev/null)
+hid=""
+for _ in $(seq 1 50); do
+    hid=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(all(w.get("hidden") for w in json.load(sys.stdin)))' 2>/dev/null)
+    if [ "$hid" = "True" ]; then break; fi
+    sleep 0.2
+done
 if [ "$hid" = "True" ]; then pass "atlas menu hides all"; else fail "atlas menu hides all"; fi
 
 echo "== atlas tiles =="
@@ -1014,19 +1030,30 @@ post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
 post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.6
-zw3=$(markw)
+want3=$(python3 -c "print(int(${ow:-0}/3-2*${wm:-0}))")
+zw3=$(wait_markw_near "$want3" 8)
 ok=$(python3 -c "print(abs(${zw3:-0}-(${ow:-0}/3-2*${wm:-0})) <= 8)" 2>/dev/null)
 if [ "$ok" = "True" ]; then pass "zoom: 3x3 level (tile w=$zw3)"; else fail "zoom: 3x3 level ($zw3/$ow)"; fi
 # カメラ枠は固定 (中心寄せしない)。フォーカスタイルは左上寄りに留まる。
-fcx=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(m[0]["x"] if m else -1)' 2>/dev/null)
-fcy=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(m[0]["y"] if m else -1)' 2>/dev/null)
-ok=$(python3 -c "print(${fcx:-999} <= 24 and ${fcy:-999} <= 24)" 2>/dev/null)
+fcx=""; fcy=""
+ok="False"
+for _ in $(seq 1 50); do
+    fcx=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(m[0]["x"] if m else -1)' 2>/dev/null)
+    fcy=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(m[0]["y"] if m else -1)' 2>/dev/null)
+    ok=$(python3 -c "print(${fcx:-999} <= 24 and ${fcy:-999} <= 24)" 2>/dev/null)
+    if [ "$ok" = "True" ]; then break; fi
+    sleep 0.2
+done
 if [ "$ok" = "True" ]; then pass "zoom: frame fixed, focus top-left ($fcx,$fcy)"; else fail "zoom: frame fixed ($fcx,$fcy/$ow)"; fi
 # ホイール(空き領域)でズーム: 上スクロールで拡大 (タイル幅が増える)
 w0=$(markw)
 post -d '{"type":"pointer-axis","dx":0,"dy":-45,"x":200,"y":200}' "$BASE/api/input" >/dev/null 2>&1
-sleep 0.6
-w1=$(markw)
+w1=""
+for _ in $(seq 1 50); do
+    w1=$(markw)
+    python3 -c "print(${w1:-0} > ${w0:-0})" 2>/dev/null | grep -q True && break
+    sleep 0.2
+done
 okw=$(python3 -c "print(${w1:-0} > ${w0:-0})" 2>/dev/null)
 if [ "$okw" = "True" ]; then pass "wheel zoom (w $w0->$w1)"; else fail "wheel zoom (w $w0->$w1)"; fi
 
@@ -1043,8 +1070,12 @@ sleep 0.6
 # カメラ枠は固定なので、タイルは既に可視領域の左上に来ている (補正パン不要)。
 before=$(tcount)
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
-after=$(tcount)
+after=""
+for _ in $(seq 1 50); do
+    after=$(tcount)
+    if [ -n "$before" ] && [ "$after" = "$((before + 1))" ]; then break; fi
+    sleep 0.2
+done
 if [ -n "$before" ] && [ "$after" = "$((before + 1))" ]; then pass "add: fills a partial column ($before->$after)"; else fail "add: fills a partial column ($before->$after)"; fi
 below=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c '
 import json,sys
@@ -1055,8 +1086,12 @@ if [ "$below" = "True" ]; then pass "add: new tile appears below-left"; else fai
 # さらに追加しても空きが無くなるまで必ず増える (埋まっている列しか無くても空きセルへ)
 n1=$(tcount)
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
-n2=$(tcount)
+n2=""
+for _ in $(seq 1 50); do
+    n2=$(tcount)
+    if [ -n "$n1" ] && [ "$n2" -gt "$n1" ] 2>/dev/null; then break; fi
+    sleep 0.2
+done
 if [ -n "$n1" ] && [ "$n2" -gt "$n1" ] 2>/dev/null; then pass "add: another free cell added ($n1->$n2)"; else fail "add: another free cell ($n1->$n2)"; fi
 
 echo "== atlas add compact growth =="
@@ -1080,7 +1115,9 @@ wait_output_stable
 ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("w",0))' 2>/dev/null)
 oh=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("h",0))' 2>/dev/null)
 wm=$(curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("layers",{}).get("window_margin",0))' 2>/dev/null)
-ok=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c "
+ok=""
+for _ in $(seq 1 50); do
+    ok=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c "
 import json,sys
 m=[x for x in json.load(sys.stdin) if x.get('fill')]
 wm=$wm; cw=$ow/3; ch=$oh/3
@@ -1092,6 +1129,9 @@ down=any(e(z['x'],X['x']) and e(z['y'],X['y']+ch) and e(z['w'],cw-2*wm) and e(z[
 right=any(e(z['x'],X['x']+cw) and e(z['y'],X['y']) and e(z['w'],cw-2*wm) and e(z['h'],2*ch-2*wm) for z in m)
 wide=any(e(z['x'],X['x']) and e(z['y'],X['y']+2*ch) and e(z['w'],2*cw-2*wm) and e(z['h'],ch-2*wm) for z in m)
 print(down and right and wide)" 2>/dev/null)
+    if [ "$ok" = "True" ]; then break; fi
+    sleep 0.2
+done
 if [ "$ok" = "True" ]; then pass "add: compact growth 1x1 below, 1x2 right, 2x1 down"; else fail "add: compact growth ($ok)"; fi
 
 echo "== atlas edge pan =="
@@ -1109,6 +1149,14 @@ sleep 0.5
 post -d '{"name":"zoom-out"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.6
 # 端で方向キーを押しても画面は動かない (パン廃止)。窓位置もフォーカスも不変。
+# カメラアニメーション中は途中座標を掴むため、位置が落ち着くまで待つ。
+bx=""; by=""; prev=""
+for _ in $(seq 1 50); do
+    cur="$(tile_x) $(tile_y)"
+    if [ -n "$cur" ] && [ "$cur" = "$prev" ]; then break; fi
+    prev="$cur"
+    sleep 0.2
+done
 bx=$(tile_x)
 by=$(tile_y)
 post -d '{"name":"tile-left"}' "$BASE/api/emit" >/dev/null 2>&1
@@ -1139,6 +1187,14 @@ geom() {
 border_y() {
     curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill") and x.get("border")]; print(m[0]["y"] if m else -1)'
 }
+# カメラアニメーション中は途中座標を掴むため、位置が落ち着くまで待ってから比較する。
+g0=""; prev=""
+for _ in $(seq 1 50); do
+    cur=$(geom)
+    if [ -n "$cur" ] && [ "$cur" = "$prev" ]; then break; fi
+    prev="$cur"
+    sleep 0.2
+done
 g0=$(geom)
 by0=$(border_y)
 post -d '{"name":"tile-up"}' "$BASE/api/emit" >/dev/null 2>&1
@@ -1164,8 +1220,12 @@ post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.4
 a0=$(mark_anim_total)
 post -d '{"name":"pan-right"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
-a1=$(mark_anim_total)
+a1=""
+for _ in $(seq 1 50); do
+    a1=$(mark_anim_total)
+    if [ -n "$a0" ] && [ "$a1" -gt "$a0" ] 2>/dev/null; then break; fi
+    sleep 0.2
+done
 if [ -n "$a0" ] && [ "$a1" -gt "$a0" ] 2>/dev/null; then pass "camera anim: marks interpolated on pan ($a0->$a1)"; else fail "camera anim: pan ($a0->$a1)"; fi
 
 echo "== atlas camera anim quality =="
@@ -1187,8 +1247,12 @@ post -d '{"animations":{"marks":"medium"}}' "$BASE/api/configure" >/dev/null 2>&
 sleep 0.3
 m0=$(mark_anim_total)
 post -d '{"name":"pan-right"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
-m1=$(mark_anim_total)
+m1=""
+for _ in $(seq 1 50); do
+    m1=$(mark_anim_total)
+    if [ -n "$m1" ] && [ "$m1" -gt "$m0" ] 2>/dev/null; then break; fi
+    sleep 0.2
+done
 if [ -n "$m0" ] && [ "$m1" -gt "$m0" ] 2>/dev/null; then pass "anim quality medium: interpolated ($m0->$m1)"; else fail "anim quality medium: pan ($m0->$m1)"; fi
 
 echo "== atlas camera slide =="
@@ -1209,23 +1273,37 @@ wait_output_stable
 ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("w",0))' 2>/dev/null)
 # 一度パン: タイル右端が出力を越えてもクリップされない (アフィンでスライド)
 post -d '{"name":"pan-left"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.6
-slide=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print((int(m[0]["x"]), int(m[0]["x"]+m[0]["w"])) if m else (-1,-1))' 2>/dev/null)
-ok=$(python3 -c "x,r=eval('${slide:-(-1,-1)}'); print(x>=0 and r>${ow:-0})" 2>/dev/null)
+slide=""
+ok="False"
+for _ in $(seq 1 50); do
+    slide=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print((int(m[0]["x"]), int(m[0]["x"]+m[0]["w"])) if m else (-1,-1))' 2>/dev/null)
+    ok=$(python3 -c "x,r=eval('${slide:-(-1,-1)}'); print(x>=0 and r>${ow:-0})" 2>/dev/null)
+    if [ "$ok" = "True" ]; then break; fi
+    sleep 0.2
+done
 if [ "$ok" = "True" ]; then pass "slide: tile not clipped while panning ($slide/$ow)"; else fail "slide: tile clipped ($slide/$ow)"; fi
 # さらにパン: 完全に画面外でもMarksに残る (即時カリングしない)
 post -d '{"name":"pan-left"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.6
-n=$(tcount)
-off=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(int(m[0]["x"]) >= '"${ow:-0}"' if m else False)' 2>/dev/null)
+n=""
+off=""
+for _ in $(seq 1 50); do
+    n=$(tcount)
+    off=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(int(m[0]["x"]) >= '"${ow:-0}"' if m else False)' 2>/dev/null)
+    if [ "$n" = "1" ] && [ "$off" = "True" ]; then break; fi
+    sleep 0.2
+done
 if [ "$n" = "1" ] && [ "$off" = "True" ]; then pass "slide: off-screen tile kept in marks"; else fail "slide: off-screen tile dropped ($n/$off)"; fi
 # 元のカメラへ戻すと再び可視域に戻る
 post -d '{"name":"pan-right"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.4
 post -d '{"name":"pan-right"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.4
-back=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(int(m[0]["x"]) if m else -1)' 2>/dev/null)
-ok=$(python3 -c "print(0 <= ${back:- -1} <= 16)" 2>/dev/null)
+back=""
+ok="False"
+for _ in $(seq 1 50); do
+    back=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill")]; print(int(m[0]["x"]) if m else -1)' 2>/dev/null)
+    ok=$(python3 -c "print(0 <= ${back:- -1} <= 16)" 2>/dev/null)
+    if [ "$ok" = "True" ]; then break; fi
+    sleep 0.2
+done
 if [ "$ok" = "True" ]; then pass "slide: tile slides back on return (x=$back)"; else fail "slide: tile did not return (x=$back)"; fi
 
 echo "== atlas tile-window =="
@@ -1295,8 +1373,14 @@ post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
 for _ in $(seq 1 75); do [ "$(wcount)" = "1" ] && break; sleep 0.2; done
 n=$(wcount)
 if [ "$n" = "1" ]; then pass "term-tile: spawns terminal in tile"; else fail "term-tile: spawns terminal in tile (n=$n)"; fi
-geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
-vis=$(echo "$geom" | python3 -c 'import json,sys; w=json.load(sys.stdin); sys.exit(0 if w and (not w[0].get("hidden")) and w[0].get("w",0)>0 and w[0].get("h",0)>0 else 1)' 2>/dev/null && echo True || echo False)
+geom=""
+vis="False"
+for _ in $(seq 1 75); do
+    geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
+    vis=$(echo "$geom" | python3 -c 'import json,sys; w=json.load(sys.stdin); sys.exit(0 if w and (not w[0].get("hidden")) and w[0].get("w",0)>0 and w[0].get("h",0)>0 else 1)' 2>/dev/null && echo True || echo False)
+    if [ "$vis" = "True" ]; then break; fi
+    sleep 0.2
+done
 if [ "$vis" = "True" ]; then pass "term-tile: terminal visible in tile"; else fail "term-tile: terminal visible in tile ($geom)"; fi
 # Q (tile-del) はタイルを消し、その端末も閉じる
 post -d '{"name":"tile-del"}' "$BASE/api/emit" >/dev/null 2>&1
@@ -1307,13 +1391,21 @@ if [ "$n" = "0" ]; then pass "term-tile: tile-del closes terminal"; else fail "t
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
 for _ in $(seq 1 75); do [ "$(wcount)" = "1" ] && break; sleep 0.2; done
 post -d '{"name":"ws-new"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 1
-hid=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin); print(all(x.get("hidden") for x in w) if w else True)' 2>/dev/null)
+hid=""
+for _ in $(seq 1 50); do
+    hid=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin); print(all(x.get("hidden") for x in w) if w else True)' 2>/dev/null)
+    if [ "$hid" = "True" ]; then break; fi
+    sleep 0.2
+done
 if [ "$hid" = "True" ]; then pass "term-tile: other WS terminal hidden"; else fail "term-tile: other WS terminal hidden ($hid)"; fi
 # 元WSへ戻すと再び表示される
 post -d '{"name":"ws-1"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 1
-vis=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin); sys.exit(0 if w and (not w[0].get("hidden")) else 1)' 2>/dev/null && echo True || echo False)
+vis="False"
+for _ in $(seq 1 50); do
+    vis=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin); sys.exit(0 if w and (not w[0].get("hidden")) else 1)' 2>/dev/null && echo True || echo False)
+    if [ "$vis" = "True" ]; then break; fi
+    sleep 0.2
+done
 if [ "$vis" = "True" ]; then pass "term-tile: terminal restored on WS return"; else fail "term-tile: terminal restored on WS return"; fi
 # overview(全体表示/光学ズーム)は廃止。
 
@@ -1346,34 +1438,53 @@ post -d '{"name":"grow-w"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.6
 post -d '{"name":"tile-split"}' "$BASE/api/emit" >/dev/null 2>&1
 for _ in $(seq 1 75); do [ "$(wcount)" = "2" ] && break; sleep 0.2; done
-sleep 0.8
-n=$(wcount)
-vis=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin); print("True" if w and all((not x.get("hidden")) and x.get("w",0)>0 for x in w) else "False")' 2>/dev/null)
+n=""
+vis="False"
+for _ in $(seq 1 50); do
+    n=$(wcount)
+    vis=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin); print("True" if w and all((not x.get("hidden")) and x.get("w",0)>0 for x in w) else "False")' 2>/dev/null)
+    if [ "$n" = "2" ] && [ "$vis" = "True" ]; then break; fi
+    sleep 0.2
+done
 if [ "$n" = "2" ] && [ "$vis" = "True" ]; then pass "term-tile: split fills both halves"; else fail "term-tile: split fills both halves (n=$n vis=$vis)"; fi
 # フォーカス枠 (青) がフォーカス切替に追従する
 bmark() { curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); b=[m.get("name") for m in d if m.get("border")]; print(b[0] if b else "")' 2>/dev/null; }
 b1=$(bmark)
 post -d '{"name":"tile-right"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.6
-b2=$(bmark)
+b2=""
+for _ in $(seq 1 50); do
+    b2=$(bmark)
+    if [ -n "$b1" ] && [ -n "$b2" ] && [ "$b1" != "$b2" ]; then break; fi
+    sleep 0.2
+done
 if [ -n "$b1" ] && [ -n "$b2" ] && [ "$b1" != "$b2" ]; then pass "term-tile: focus border follows focus ($b1->$b2)"; else fail "term-tile: focus border follows focus ($b1->$b2)"; fi
 bcnt=$(curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; print(sum(1 for m in json.load(sys.stdin) if m.get("border")))' 2>/dev/null)
 if [ "$bcnt" = "1" ]; then pass "term-tile: single focus border"; else fail "term-tile: single focus border (count=$bcnt)"; fi
 # 合成: フォーカス側が残り、相手側の端末は閉じる
 post -d '{"name":"tile-merge-h"}' "$BASE/api/emit" >/dev/null 2>&1
 for _ in $(seq 1 75); do [ "$(wcount)" = "1" ] && break; sleep 0.2; done
-sleep 0.6
-n=$(wcount)
-mw=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin); print(w[0].get("w",0) if w else 0)' 2>/dev/null)
 wait_output_stable
 ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("w",0))' 2>/dev/null)
-ok=$(python3 -c "print(abs((${mw:-0}+16)-${ow:-0}) <= 24)" 2>/dev/null)
+n=""
+mw=""
+ok="False"
+for _ in $(seq 1 50); do
+    n=$(wcount)
+    mw=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin); print(w[0].get("w",0) if w else 0)' 2>/dev/null)
+    ok=$(python3 -c "print(abs((${mw:-0}+16)-${ow:-0}) <= 24)" 2>/dev/null)
+    if [ "$n" = "1" ] && [ "$ok" = "True" ]; then break; fi
+    sleep 0.2
+done
 if [ "$n" = "1" ] && [ "$ok" = "True" ]; then pass "term-tile: merge keeps focus side (w=$mw/out=$ow)"; else fail "term-tile: merge keeps focus side (n=$n w=$mw/out=$ow)"; fi
 # フロート窓はタイルに載らず、指定矩形で表示される
 fid=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin); print(w[0]["id"] if w else "")' 2>/dev/null)
 post -d '{"id":'"${fid:-0}"',"floating":{"x":40,"y":50,"w":320,"h":240}}' "$BASE/api/window/flags" >/dev/null 2>&1
-sleep 0.8
-fchk=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); w=[x for x in d if x['id']==${fid:-0}]; x=w[0] if w else {}; print(x.get('x'),x.get('y'),x.get('w'),x.get('h'),not x.get('hidden'))" 2>/dev/null)
+fchk=""
+for _ in $(seq 1 50); do
+    fchk=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); w=[x for x in d if x['id']==${fid:-0}]; x=w[0] if w else {}; print(x.get('x'),x.get('y'),x.get('w'),x.get('h'),not x.get('hidden'))" 2>/dev/null)
+    if [ "$fchk" = "40 50 320 240 True" ]; then break; fi
+    sleep 0.2
+done
 if [ "$fchk" = "40 50 320 240 True" ]; then pass "term-tile: floating window not tiled"; else fail "term-tile: floating window not tiled ($fchk)"; fi
 
 echo "== window flags =="
@@ -1414,8 +1525,12 @@ done
 if [ "$ok" = "True" ]; then pass "wm: floating geometry"; else fail "wm: floating geometry ($(wmget 'w'))"; fi
 # 再レイアウトしてもフロート位置は保持される
 post -d '{}' "$BASE/api/relayout" >/dev/null 2>&1
-sleep 0.4
-ok=$(wmget 'w["x"]==120 and w["w"]==640')
+ok=""
+for _ in $(seq 1 50); do
+    ok=$(wmget 'w["x"]==120 and w["w"]==640')
+    if [ "$ok" = "True" ]; then break; fi
+    sleep 0.2
+done
 if [ "$ok" = "True" ]; then pass "wm: floating survives relayout"; else fail "wm: floating survives relayout ($(wmget 'w'))"; fi
 # 常に前面: 2枚を重ね、フォーカスを移してもAOT側がヒットする
 post -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
@@ -2235,16 +2350,25 @@ if [ "$kb" = "9" ]; then pass "standard: keybinds (9)"; else fail "standard: key
 wcount() { curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null; }
 post -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
 for _ in $(seq 1 75); do [ "$(wcount)" = "1" ] && break; sleep 0.2; done
-sleep 0.6
 wait_output_stable
 ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("w",0))' 2>/dev/null)
-g1=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin); x=w[0] if w else {}; print(x.get("x",-1), x.get("w",-1))' 2>/dev/null)
-ok=$(echo "$g1" | python3 -c "import sys; x,w=map(int,sys.stdin.read().split()); print(abs(x-8)<=4 and abs(w-(${ow:-0}-16))<=24)" 2>/dev/null)
+g1=""
+ok="False"
+for _ in $(seq 1 50); do
+    g1=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin); x=w[0] if w else {}; print(x.get("x",-1), x.get("w",-1))' 2>/dev/null)
+    ok=$(echo "$g1" | python3 -c "import sys; x,w=map(int,sys.stdin.read().split()); print(abs(x-8)<=4 and abs(w-(${ow:-0}-16))<=24)" 2>/dev/null)
+    if [ "$ok" = "True" ]; then break; fi
+    sleep 0.2
+done
 if [ "$ok" = "True" ]; then pass "standard: single window tiled"; else fail "standard: single window tiled ($g1/out=$ow)"; fi
 post -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
 for _ in $(seq 1 75); do [ "$(wcount)" = "2" ] && break; sleep 0.2; done
-sleep 0.6
-vis=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin); print("True" if len(w)==2 and all((not x.get("hidden")) and x.get("w",0)>0 and x.get("h",0)>0 for x in w) else "False")' 2>/dev/null)
+vis="False"
+for _ in $(seq 1 50); do
+    vis=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin); print("True" if len(w)==2 and all((not x.get("hidden")) and x.get("w",0)>0 and x.get("h",0)>0 for x in w) else "False")' 2>/dev/null)
+    if [ "$vis" = "True" ]; then break; fi
+    sleep 0.2
+done
 if [ "$vis" = "True" ]; then pass "standard: two windows tiled"; else fail "standard: two windows tiled ($vis)"; fi
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
@@ -2272,13 +2396,20 @@ for _ in $(seq 1 75); do
     sleep 0.2
 done
 if [ "$lcount" = "2" ]; then pass "layout: 2 windows"; else fail "layout: 2 windows (got $lcount)"; fi
-lgeom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
-vals=$(echo "$lgeom" | python3 -c 'import json,sys
+# レイアウトアニメーションの完了を待ってから列配置を比べる。
+vals=""
+lok="False"
+for _ in $(seq 1 50); do
+    lgeom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
+    vals=$(echo "$lgeom" | python3 -c 'import json,sys
 w=sorted(json.load(sys.stdin), key=lambda a:a.get("x",0))
 print(w[0]["x"], w[0]["w"], w[1]["x"], w[1]["w"])' 2>/dev/null)
-set -- $vals
-gx1=${1:-0}; gw1=${2:-0}; gx2=${3:-0}; gw2=${4:-0}
-lok=$(python3 -c "print(${gx2} > ${gx1} and abs(${gw1}-${gw2}) <= 4)" 2>/dev/null)
+    set -- $vals
+    gx1=${1:-0}; gw1=${2:-0}; gx2=${3:-0}; gw2=${4:-0}
+    lok=$(python3 -c "print(${gx2} > ${gx1} and abs(${gw1}-${gw2}) <= 4)" 2>/dev/null)
+    if [ "$lok" = "True" ]; then break; fi
+    sleep 0.2
+done
 if [ "$lok" = "True" ]; then pass "layout: columns side by side"; else fail "layout: columns side by side (x=$gx1/$gx2 w=$gw1/$gw2)"; fi
 # 後続節が compositor を再起動できるよう停止しておく。
 kill "$NEXUS_PID" 2>/dev/null || true
