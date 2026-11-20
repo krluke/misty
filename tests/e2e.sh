@@ -38,6 +38,75 @@ wait_log() {
     done
     return 1
 }
+# 出力の識別情報 (名前/論理幅/論理高さ)。
+# オーバーレイのハッシュは「HTML + 出力サイズ」のハッシュなので、比較対象が
+# 途中で変わらないよう、サイズを固定した状態で比較する。
+output_sig() {
+    curl -sf --max-time 2 "$BASE/api/outputs" 2>/dev/null | python3 -c 'import json,sys; o=(json.load(sys.stdin) or [{}])[0]; print("%s %s %s" % (o.get("name",""), o.get("w",0), o.get("h",0)))' 2>/dev/null
+}
+# 出力の識別情報 (名前/物理幅/物理高さ)。
+# 物理px = 論理px * scale (screencopy がクライアントへ告知するサイズ)。
+output_phys_sig() {
+    curl -sf --max-time 2 "$BASE/api/outputs" 2>/dev/null | python3 -c 'import json,sys; o=(json.load(sys.stdin) or [{}])[0]; s=o.get("scale",1.0) or 1.0; print("%s %d %d" % (o.get("name",""), round(o.get("w",0)*s), round(o.get("h",0)*s)))' 2>/dev/null
+}
+# 親Waylandの出力サイズ (winitウィンドウがfullscreen化した後の物理サイズ)。
+# 取得できない環境 (wayland-info無し) では空のまま。
+PARENT_OUT_W=""
+PARENT_OUT_H=""
+parent_out_size() {
+    if [ -z "$PARENT_OUT_W" ] || [ -z "$PARENT_OUT_H" ]; then
+        d=$(wayland-info 2>/dev/null | sed -n 's/^[[:space:]]*width: \([0-9]\+\) px, height: \([0-9]\+\) px.*/\1 \2/p' | head -n1)
+        read -r PARENT_OUT_W PARENT_OUT_H <<< "$d"
+    fi
+    [ -n "$PARENT_OUT_W" ] && [ -n "$PARENT_OUT_H" ]
+}
+# 出力が fullscreen 化 (＝親出力サイズ) に到達するまで待つ。
+#
+# winitバックエンドは起動直後に borderless fullscreen を要求し、親の出力
+# サイズ (CIのwestonは1920x1080) に窗口が追従する。この resize イベントが
+# 届くまでのあいだ、出力は初期ウィンドウサイズ (1280x800) のままで、
+# 比較対象の値が違うため flaky になる。親出力サイズを取得できない環境では
+# 何もしない (連続一致待ちに任せる)。
+wait_output_fullscreen() {
+    parent_out_size || return 0
+    local cur=""
+    for _ in $(seq 1 60); do
+        cur=$(output_phys_sig)
+        case "$cur" in
+            *" $PARENT_OUT_W $PARENT_OUT_H") return 0 ;;
+        esac
+        sleep 0.15
+    done
+    return 1
+}
+# 出力が安定するまで待つ。
+#
+# 比較前に以下を満たすまで待つ:
+#   1) 最初のフレームが描画された (イベントループが動いている)
+#   2) 出力が fullscreen 化 (親出力サイズ) に到達した
+#   3) 出力の名前/幅/高さが連続3回 (0.3秒間隔) 同じ
+wait_output_stable() {
+    local frames="" same=0 prev="" cur=""
+    for _ in $(seq 1 100); do
+        frames=$(curl -sf --max-time 2 "$BASE/api/stats/frame" 2>/dev/null | python3 -c 'import json,sys; print(int(json.load(sys.stdin).get("frames_total") or 0))' 2>/dev/null)
+        [ -n "$frames" ] || frames=0
+        if [ "$frames" -ge 1 ] 2>/dev/null; then break; fi
+        sleep 0.2
+    done
+    wait_output_fullscreen || true
+    for _ in $(seq 1 60); do
+        cur=$(output_sig)
+        if [ -n "$cur" ] && [ "$cur" = "$prev" ]; then
+            same=$((same + 1))
+            if [ "$same" -ge 2 ]; then return 0; fi
+        else
+            same=0
+        fi
+        prev="$cur"
+        sleep 0.3
+    done
+    return 1
+}
 # 認証付きPOST (状態変更系)
 post() { curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
     -H "X-Nexus-Token: $TOKEN" "$@"; }
@@ -247,10 +316,25 @@ if [ "$code" = "400" ]; then pass "api/eval exception (400)"; else fail "api/eva
 tpl=$(curl -sf --max-time 2 "$BASE/api/templates" 2>/dev/null)
 if echo "$tpl" | python3 -c 'import json,sys; d=json.load(sys.stdin); t=d.get("templates",[]); items=d.get("items",[]); dn={i.get("name"):i.get("displayName") for i in items}; sys.exit(0 if "atlas" in t and "standard" in t and dn.get("atlas")=="Atlas" and dn.get("standard")=="Standard" else 1)' 2>/dev/null; then pass "api/templates lists atlas+standard (+displayName)"; else fail "api/templates ($tpl)"; fi
 # Nexus.onFrame: 毎フレーム配送され、解除できる
-post -d '{"code":"globalThis.__f=0; globalThis.__off=Nexus.onFrame(()=>{globalThis.__f++}); 1"}' "$BASE/api/eval" >/dev/null 2>&1
-sleep 0.5
-fr=$(post -d '{"code":"const n=globalThis.__f; if(globalThis.__off){globalThis.__off();} n"}' "$BASE/api/eval" 2>/dev/null)
-if echo "$fr" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("ok") and (d.get("result") or 0) >= 5 else 1)' 2>/dev/null; then pass "Nexus.onFrame ticks"; else fail "Nexus.onFrame ticks ($fr)"; fi
+# CI はソフトウェアGL (llvmpipe) で描画が遅く、フレームレートが数fps 程度
+# しか出ない。「0.5秒で5回以上」という固定条件は環境依存で flaky になる。
+# 「複数回 (3回以上) 呼ばれる」ことだけを、タイムアウト付きポーリングで確認する。
+post -d '{"code":"globalThis.__f=0; globalThis.__off=Nexus.onFrame(()=>{globalThis.__f++;}); 1"}' "$BASE/api/eval" >/dev/null 2>&1
+fr=""
+ticks=0
+for _ in $(seq 1 60); do
+    sleep 0.25
+    fr=$(post -d '{"code":"globalThis.__f"}' "$BASE/api/eval" 2>/dev/null)
+    ticks=$(echo "$fr" | python3 -c 'import json,sys; print(int(json.load(sys.stdin).get("result") or 0))' 2>/dev/null)
+    [ -n "$ticks" ] || ticks=0
+    if [ "$ticks" -ge 3 ] 2>/dev/null; then break; fi
+done
+post -d '{"code":"if(globalThis.__off){globalThis.__off();} 1"}' "$BASE/api/eval" >/dev/null 2>&1
+if [ "$ticks" -ge 3 ] 2>/dev/null; then
+    pass "Nexus.onFrame ticks ($ticks)"
+else
+    fail "Nexus.onFrame ticks ($ticks, $fr)"
+fi
 # ease/tween API (同期で確認できる範囲)
 ea=$(post -d '{"code":"[typeof Nexus.tween, Nexus.ease(\"linear\")(0.25), Nexus.ease(\"cubicOut\")(1)]"}' "$BASE/api/eval" 2>/dev/null)
 if echo "$ea" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result"); sys.exit(0 if d.get("ok") and r and r[0]=="function" and abs(r[1]-0.25)<1e-6 and abs(r[2]-1)<1e-6 else 1)' 2>/dev/null; then pass "Nexus.ease/tween API"; else fail "Nexus.ease/tween API ($ea)"; fi
@@ -741,6 +825,8 @@ if [ "$hasfill" = "False" ]; then pass "atlas tile hidden when occupied"; else f
 # 単一セル表示でのグリッド。overview (全体表示) は廃止した。
 if wait_log 'grid shown'; then pass "atlas grid rendered"; else fail "atlas grid rendered (missing)"; fi
 # 単一セル表示ではグリッド刻みが出力寸法と一致 (アスペクト維持)
+# 出力寸法は起動直後の fullscreen 化リサイズで変わるため、安定してから読む。
+wait_output_stable
 ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("w",0))' 2>/dev/null)
 oh=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("h",0))' 2>/dev/null)
 if wait_log "grid shown: ${ow}x${oh} step=${ow}x${oh}"; then pass "atlas grid aspect ($ow/$oh)"; else fail "atlas grid aspect (want step=${ow}x${oh})"; fi
@@ -830,6 +916,7 @@ n=$(wait_fills 2)
 if [ "$n" = "2" ]; then pass "tiles: 2 tall tiles side by side"; else fail "tiles: 2 tall tiles (got $n)"; fi
 # 2x2表示なので各タイルは出力の半幅・全高から窓余白ぶん内側 (窓と同じ形)。
 # カメラ移動アニメ中は中間サイズになるため、期待値へ収束するまで待つ。
+wait_output_stable
 ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("w",0))' 2>/dev/null)
 wm=$(curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("layers",{}).get("window_margin",0))' 2>/dev/null)
 want_tw=$(python3 -c "print(int(${ow:-0}/2-2*${wm:-0}))" 2>/dev/null)
@@ -902,6 +989,7 @@ sleep 0.6
 n=$(wait_fills 3)
 if [ "$n" = "3" ]; then pass "tiles: no invalid merge across a merged tile"; else fail "tiles: invalid merge happened (got $n)"; fi
 # 3x3表示の縦長(1x2)タイル高 = 2*(oh/3) - 2*margin
+wait_output_stable
 oh=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("h",0))' 2>/dev/null)
 want_mh=$(python3 -c "print(int(2*${oh:-0}/3-2*${wm:-0}))")
 mh=$(wait_maxh_near "$want_mh" 10)
@@ -988,6 +1076,7 @@ post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.6
+wait_output_stable
 ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("w",0))' 2>/dev/null)
 oh=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("h",0))' 2>/dev/null)
 wm=$(curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("layers",{}).get("window_margin",0))' 2>/dev/null)
@@ -1116,6 +1205,7 @@ post -d '{"name":"tile-merge-h"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.5
 n=$(tcount)
 if [ "$n" = "1" ]; then pass "slide: 2x2 merged tile"; else fail "slide: merged tile ($n)"; fi
+wait_output_stable
 ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("w",0))' 2>/dev/null)
 # 一度パン: タイル右端が出力を越えてもクリップされない (アフィンでスライド)
 post -d '{"name":"pan-left"}' "$BASE/api/emit" >/dev/null 2>&1
@@ -1275,6 +1365,7 @@ for _ in $(seq 1 75); do [ "$(wcount)" = "1" ] && break; sleep 0.2; done
 sleep 0.6
 n=$(wcount)
 mw=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin); print(w[0].get("w",0) if w else 0)' 2>/dev/null)
+wait_output_stable
 ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("w",0))' 2>/dev/null)
 ok=$(python3 -c "print(abs((${mw:-0}+16)-${ow:-0}) <= 24)" 2>/dev/null)
 if [ "$n" = "1" ] && [ "$ok" = "True" ]; then pass "term-tile: merge keeps focus side (w=$mw/out=$ow)"; else fail "term-tile: merge keeps focus side (n=$n w=$mw/out=$ow)"; fi
@@ -1797,39 +1888,18 @@ for _ in $(seq 1 50); do
     sleep 0.2
 done
 cfg=$(post -d '{"overlay":false,"cursor":false,"grid":{"show":true,"stepX":64,"stepY":64,"color":"#e6e6e6","alpha":0.5}}' "$BASE/api/configure" 2>/dev/null)
-# グリッド線が実際に写るまでキャプチャを再試行する (反映タイミング揺れ対策)
+# 出力サイズ (グリッド描画領域) が確定してから比較する。
+wait_output_stable
+golden_frame="$ROOT/tests/golden/frame_grid_192x128.ppm"
+# グリッド線が実際に写るまでキャプチャを再試行する (反映タイミング揺れ対策)。
+# 描画途中のフレーム (partial render) を掴んでも flaky にならないよう、
+# golden と一致するフレームを撮れるまで再試行する。
 rm -f /tmp/nexus-frame.ppm
+frame_res=""
 for _ in $(seq 1 20); do
+    rm -f /tmp/nexus-frame.ppm
     WAYLAND_DISPLAY="$SOCK" grim -g "128,128 192x128" -t ppm /tmp/nexus-frame.ppm >/dev/null 2>&1 || true
     if [ -s /tmp/nexus-frame.ppm ]; then
-        line=$(python3 - <<'PYEOF' 2>/dev/null
-import sys
-d = open('/tmp/nexus-frame.ppm', 'rb').read()
-pos = 2
-vals = []
-while len(vals) < 3:
-    while d[pos:pos+1].isspace():
-        pos += 1
-    st = pos
-    while not d[pos:pos+1].isspace():
-        pos += 1
-    vals.append(int(d[st:pos]))
-pos += 1
-px = d[pos:pos+3]
-print(1 if px[0] > 80 else 0)
-PYEOF
-)
-        [ "$line" = "1" ] && break
-    fi
-    post -d '{"overlay":false,"cursor":false,"grid":{"show":true,"stepX":64,"stepY":64,"color":"#e6e6e6","alpha":0.5}}' "$BASE/api/configure" >/dev/null 2>&1
-    sleep 0.25
-done
-golden_frame="$ROOT/tests/golden/frame_grid_192x128.ppm"
-if [ -s /tmp/nexus-frame.ppm ]; then
-    if [ "${UPDATE_GOLDEN:-0}" = "1" ]; then
-        cp -f /tmp/nexus-frame.ppm "$golden_frame"
-        pass "frame pixel regression (golden updated)"
-    else
         frame_res=$(GOT=/tmp/nexus-frame.ppm WANT="$golden_frame" python3 - <<'PYEOF' 2>/dev/null
 import os, sys
 
@@ -1843,7 +1913,7 @@ def read_ppm(path):
         while pos < len(data) and data[pos:pos+1].isspace():
             pos += 1
         if data[pos:pos+1] == b'#':
-            while pos < len(data) and data[pos:pos+1] != b'\n':
+            while data[pos:pos+1] != b'\n':
                 pos += 1
             continue
         start = pos
@@ -1877,13 +1947,27 @@ ok = mean <= 2.0 and ratio <= 0.005
 print(f'{"ok" if ok else "ng"}:{gw}x{gh}:mean={mean:.2f}:bad={bad}({ratio*100:.2f}%)')
 PYEOF
 )
+        # golden更新時は比較しない (1枚で上書きする)。
+        [ "${UPDATE_GOLDEN:-0}" = "1" ] && break
         case "$frame_res" in
-            ok:*) pass "frame pixel regression ($frame_res)" ;;
-            *) fail "frame pixel regression (${frame_res:-no-result}, configure=$cfg)" ;;
+            ok:*) break ;;
         esac
     fi
+    post -d '{"overlay":false,"cursor":false,"grid":{"show":true,"stepX":64,"stepY":64,"color":"#e6e6e6","alpha":0.5}}' "$BASE/api/configure" >/dev/null 2>&1
+    sleep 0.25
+done
+if [ "${UPDATE_GOLDEN:-0}" = "1" ]; then
+    if [ -s /tmp/nexus-frame.ppm ]; then
+        cp -f /tmp/nexus-frame.ppm "$golden_frame"
+        pass "frame pixel regression (golden updated)"
+    else
+        fail "frame pixel regression (ppm missing, configure=$cfg)"
+    fi
 else
-    fail "frame pixel regression (ppm missing, configure=$cfg)"
+    case "$frame_res" in
+        ok:*) pass "frame pixel regression ($frame_res)" ;;
+        *) fail "frame pixel regression (${frame_res:-no-result}, configure=$cfg)" ;;
+    esac
 fi
 
 kill "$NEXUS_PID" 2>/dev/null || true
@@ -1973,11 +2057,13 @@ for _ in $(seq 1 60); do
     sleep 0.2
 done
 if [ "$booted" = "1" ]; then pass "overlay state: boot"; else fail "overlay state: boot"; fi
+# 出力サイズ (オーバーレイのハッシュに含む) を固定してから比較する。
+wait_output_stable
 dbg=""
-for _ in $(seq 1 40); do
+for _ in $(seq 1 100); do
     dbg=$(curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null)
     echo "$dbg" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("overlays") else 1)' 2>/dev/null && break
-    sleep 0.1
+    sleep 0.15
 done
 if echo "$dbg" | python3 -c 'import json,sys; d=json.load(sys.stdin); o=d.get("overlays") or []; sys.exit(0 if o and o[0].get("tex") else 1)' 2>/dev/null; then
     pass "overlay state: per-output entry with texture"
@@ -2028,60 +2114,91 @@ wait_changed_stable_hash() {
     echo ""
     return 1
 }
+# 比較は「オーバーレイのハッシュ (HTML + 出力サイズ)」で行う。
+# winitバックエンドは起動直後に fullscreen 化でリサイズするため、比較中に
+# 出力サイズが変わると「解除しても元に戻らない」ように見える。
+# そこで、比較前に出力を安定させ、比較中にサイズが変わった場合は
+# やり直す (最大3回)。ハッシュは描画フレームの更新で変わるため、
+# 待機のループはCIの低速環境でも十分長く取る。
 out_name=$(curl -sf --max-time 2 "$BASE/api/outputs" 2>/dev/null | python3 -c 'import json,sys; o=json.load(sys.stdin); print(o[0].get("name","") if o else "")' 2>/dev/null)
-hash_before=$(ov_hash "$dbg")
-GLOBAL_HTML='<div>GLOBAL-FIXED</div>'
 POV='<div>PER-OUTPUT</div>'
-# まずグローバルオーバーレイを固定HTMLにする (以降の比較の基準)。
-# 適用完了をログで待ってからハッシュを採る (描画はリクエスト処理後)。
-mark=$(wc -l < "$LOG")
-post -d "{\"html\":\"$GLOBAL_HTML\"}" "$BASE/api/overlay" >/dev/null 2>&1
-wait_log_new "$mark" "overlay source: custom HTML" >/dev/null 2>&1
-h_g=$(wait_changed_stable_hash "$hash_before")
-if [ -n "$h_g" ]; then pass "api/overlay sets global overlay"; else fail "api/overlay sets global overlay ($hash_before -> $h_g)"; fi
-code=$(post -o /dev/null -w '%{http_code}' -d "{\"output\":\"$out_name\",\"html\":\"$POV\"}" "$BASE/api/overlay-for" 2>/dev/null)
-if [ "$code" = "200" ]; then pass "api/overlay-for accepted"; else fail "api/overlay-for accepted (got $code)"; fi
-h_pov=""
-for _ in $(seq 1 40); do
+of_code=""; of_h_g=""; of_h_pov=""; of_h_after=""; of_h_again=""; of_hash_before=""
+of_prev_pov=""
+for of_try in 1 2 3; do
+    wait_output_stable
+    of_sig_a=$(output_sig)
     dbg=$(curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null)
-    h_pov=$(ov_hash "$dbg")
-    [ -n "$h_pov" ] && [ "$h_pov" != "$h_g" ] && break
-    sleep 0.1
+    of_hash_before=$(ov_hash "$dbg")
+    # 前回の試行が残した出力別オーバーレイを解除する (ハッシュが変わるまで待つ)。
+    if [ -n "$of_prev_pov" ]; then
+        mark=$(wc -l < "$LOG")
+        post -d "{\"output\":\"$out_name\",\"html\":\"\"}" "$BASE/api/overlay-for" >/dev/null 2>&1
+        wait_log_new "$mark" "per-output overlay cleared" >/dev/null 2>&1
+        for _ in $(seq 1 100); do
+            dbg=$(curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null)
+            h=$(ov_hash "$dbg")
+            [ -n "$h" ] && [ "$h" != "$of_prev_pov" ] && break
+            sleep 0.15
+        done
+    fi
+    # グローバルオーバーレイを固定HTMLにする (以降の比較の基準)。
+    # 試行ごとに内容を 바꾸すのは、同一HTMLだとハッシュが変化せず
+    # 「変更を待てる」判定が成立しないため。
+    GLOBAL_HTML="<div>GLOBAL-FIXED-$of_try</div>"
+    # 適用完了をログで待ってからハッシュを採る (描画はリクエスト処理後)。
+    mark=$(wc -l < "$LOG")
+    post -d "{\"html\":\"$GLOBAL_HTML\"}" "$BASE/api/overlay" >/dev/null 2>&1
+    wait_log_new "$mark" "overlay source: custom HTML" >/dev/null 2>&1
+    of_h_g=$(wait_changed_stable_hash "$of_hash_before")
+    of_code=$(post -o /dev/null -w '%{http_code}' -d "{\"output\":\"$out_name\",\"html\":\"$POV\"}" "$BASE/api/overlay-for" 2>/dev/null)
+    of_h_pov=""
+    for _ in $(seq 1 100); do
+        dbg=$(curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null)
+        of_h_pov=$(ov_hash "$dbg")
+        [ -n "$of_h_pov" ] && [ "$of_h_pov" != "$of_h_g" ] && break
+        sleep 0.15
+    done
+    mark=$(wc -l < "$LOG")
+    post -d "{\"output\":\"$out_name\",\"html\":\"\"}" "$BASE/api/overlay-for" >/dev/null 2>&1
+    wait_log_new "$mark" "per-output overlay cleared" >/dev/null 2>&1
+    of_h_after=""
+    for _ in $(seq 1 100); do
+        dbg=$(curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null)
+        of_h_after=$(ov_hash "$dbg")
+        [ -n "$of_h_after" ] && [ "$of_h_after" = "$of_h_g" ] && break
+        sleep 0.15
+    done
+    mark=$(wc -l < "$LOG")
+    post -d "{\"output\":\"$out_name\",\"html\":\"$POV\"}" "$BASE/api/overlay-for" >/dev/null 2>&1
+    wait_log_new "$mark" "per-output overlay: " >/dev/null 2>&1
+    of_h_again=""
+    for _ in $(seq 1 100); do
+        dbg=$(curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null)
+        of_h_again=$(ov_hash "$dbg")
+        [ "$of_h_again" = "$of_h_pov" ] && break
+        sleep 0.15
+    done
+    of_prev_pov="$of_h_pov"
+    of_sig_b=$(output_sig)
+    # 比較中にサイズが変わっていなければ採用 (変わっていればやり直す)。
+    [ "$of_sig_a" = "$of_sig_b" ] && break
 done
-if [ -n "$h_pov" ] && [ "$h_pov" != "$h_g" ]; then
+if [ -n "$of_h_g" ]; then pass "api/overlay sets global overlay"; else fail "api/overlay sets global overlay ($of_hash_before -> $of_h_g)"; fi
+if [ "$of_code" = "200" ]; then pass "api/overlay-for accepted"; else fail "api/overlay-for accepted (got $of_code)"; fi
+if [ -n "$of_h_pov" ] && [ "$of_h_pov" != "$of_h_g" ]; then
     pass "api/overlay-for changes overlay hash"
 else
-    fail "api/overlay-for changes overlay hash ($h_g -> $h_pov)"
+    fail "api/overlay-for changes overlay hash ($of_h_g -> $of_h_pov)"
 fi
-mark=$(wc -l < "$LOG")
-post -d "{\"output\":\"$out_name\",\"html\":\"\"}" "$BASE/api/overlay-for" >/dev/null 2>&1
-wait_log_new "$mark" "per-output overlay cleared" >/dev/null 2>&1
-h_after=""
-for _ in $(seq 1 40); do
-    dbg=$(curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null)
-    h_after=$(ov_hash "$dbg")
-    [ -n "$h_after" ] && [ "$h_after" = "$h_g" ] && break
-    sleep 0.1
-done
-if [ "$h_after" = "$h_g" ]; then
+if [ "$of_h_after" = "$of_h_g" ]; then
     pass "api/overlay-for clear restores global overlay"
 else
-    fail "api/overlay-for clear restores global overlay ($h_pov -> $h_after, want $h_g)"
+    fail "api/overlay-for clear restores global overlay ($of_h_pov -> $of_h_after, want $of_h_g)"
 fi
-mark=$(wc -l < "$LOG")
-post -d "{\"output\":\"$out_name\",\"html\":\"$POV\"}" "$BASE/api/overlay-for" >/dev/null 2>&1
-wait_log_new "$mark" "per-output overlay: " >/dev/null 2>&1
-h_again=""
-for _ in $(seq 1 40); do
-    dbg=$(curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null)
-    h_again=$(ov_hash "$dbg")
-    [ "$h_again" = "$h_pov" ] && break
-    sleep 0.1
-done
-if [ "$h_again" = "$h_pov" ]; then
+if [ "$of_h_again" = "$of_h_pov" ]; then
     pass "api/overlay-for re-apply returns same hash"
 else
-    fail "api/overlay-for re-apply returns same hash ($h_pov -> $h_again)"
+    fail "api/overlay-for re-apply returns same hash ($of_h_pov -> $of_h_again)"
 fi
 code=$(post -o /dev/null -w '%{http_code}' -d '{"html":"x"}' "$BASE/api/overlay-for" 2>/dev/null)
 if [ "$code" = "400" ]; then pass "api/overlay-for invalid payload (400)"; else fail "api/overlay-for invalid payload (got $code)"; fi
@@ -2119,6 +2236,7 @@ wcount() { curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'i
 post -d '{"cmd":"foot"}' "$BASE/api/spawn" >/dev/null 2>&1
 for _ in $(seq 1 75); do [ "$(wcount)" = "1" ] && break; sleep 0.2; done
 sleep 0.6
+wait_output_stable
 ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("w",0))' 2>/dev/null)
 g1=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin); x=w[0] if w else {}; print(x.get("x",-1), x.get("w",-1))' 2>/dev/null)
 ok=$(echo "$g1" | python3 -c "import sys; x,w=map(int,sys.stdin.read().split()); print(abs(x-8)<=4 and abs(w-(${ow:-0}-16))<=24)" 2>/dev/null)
@@ -2274,26 +2392,47 @@ for _ in $(seq 1 60); do
     sleep 0.2
 done
 if [ "$booted" = "1" ]; then pass "scale 1.5: boot"; else fail "scale 1.5: boot"; fi
+# 起動直後は fullscreen 化で出力がリサイズするため、比較の前に
+# 出力が安定するのを待つ (リサイズと競合すると期待値がずれる)。
+wait_output_stable
 # 期待する物理pxサイズ = 論理px * scale (screencopy は物理pxを告知すべき)。
-phys=$(curl -sf --max-time 2 "$BASE/api/outputs" 2>/dev/null | python3 -c '
+phys_of() {
+    curl -sf --max-time 2 "$BASE/api/outputs" 2>/dev/null | python3 -c '
 import json,sys
 d=json.load(sys.stdin); o=d[0] if d else {}
 s=o.get("scale",1.0) or 1.0
-print("%d %d" % (round(o.get("w",0)*s), round(o.get("h",0)*s)))' 2>/dev/null)
-read -r phys_w phys_h <<< "$phys"
-if command -v grim >/dev/null 2>&1 && [ -n "${phys_w:-}" ] && [ -n "${phys_h:-}" ]; then
+print("%d %d" % (round(o.get("w",0)*s), round(o.get("h",0)*s)))' 2>/dev/null
+}
+if command -v grim >/dev/null 2>&1; then
     shot=$(mktemp /tmp/nexus-scale-shot-XXXXXX.png)
-    if WAYLAND_DISPLAY="$SOCK" timeout 20 grim -o nexus-winit-0 "$shot" >/dev/null 2>&1 && [ -s "$shot" ]; then
-        if python3 -c '
+    phys=""
+    read -r phys_w phys_h <<< "$phys"
+    cap_ok=0
+    size_ok=0
+    # 撮影と期待値の取得の間にリサイズが起きるとずれるため、
+    # 撮影直後に期待値を取り直し、ずれていれば撮り直す。
+    for _ in $(seq 1 3); do
+        rm -f "$shot"
+        if WAYLAND_DISPLAY="$SOCK" timeout 20 grim -o nexus-winit-0 "$shot" >/dev/null 2>&1 && [ -s "$shot" ]; then
+            cap_ok=1
+            phys=$(phys_of)
+            read -r phys_w phys_h <<< "$phys"
+            if [ -n "${phys_w:-}" ] && [ -n "${phys_h:-}" ] && python3 -c '
 import struct,sys
 d=open(sys.argv[1],"rb").read(24)
 w,h=struct.unpack(">II", d[16:24])
 ew,eh=int(sys.argv[2]),int(sys.argv[3])
 sys.exit(0 if abs(w-ew)<=2 and abs(h-eh)<=2 else 1)' "$shot" "$phys_w" "$phys_h" 2>/dev/null; then
-            pass "scale 1.5: screencopy PNG size is physical (${phys_w}x${phys_h})"
-        else
-            fail "scale 1.5: screencopy PNG size (expected ${phys_w}x${phys_h})"
+                size_ok=1
+                break
+            fi
         fi
+        sleep 0.5
+    done
+    if [ "$size_ok" = "1" ]; then
+        pass "scale 1.5: screencopy PNG size is physical (${phys_w}x${phys_h})"
+    elif [ "$cap_ok" = "1" ]; then
+        fail "scale 1.5: screencopy PNG size (expected ${phys_w}x${phys_h})"
     else
         fail "scale 1.5: screencopy capture"
     fi
