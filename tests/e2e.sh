@@ -693,8 +693,14 @@ for _ in $(seq 1 75); do
     sleep 0.2
 done
 if [ "$count" = "1" ]; then pass "input window spawned"; else fail "input window spawned (count=$count)"; fi
-sleep 0.5
-geo=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); w=d[0]; print(w["id"],w["x"],w["y"],w["w"],w["h"])' 2>/dev/null)
+# レイアウト (窓 크ーの確定) を待ってからヒットテストする。
+geo=""
+for _ in $(seq 1 50); do
+    geo=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); w=d[0]; print(w["id"],w["x"],w["y"],w["w"],w["h"])' 2>/dev/null)
+    set -- $geo
+    if [ "${4:-0}" -gt 0 ] 2>/dev/null && [ "${5:-0}" -gt 0 ] 2>/dev/null; then break; fi
+    sleep 0.2
+done
 set -- $geo
 wid=${1:-0}
 wx=${2:-0}
@@ -1234,8 +1240,12 @@ mark_anim_quality() {
     curl -sf --max-time 2 "$BASE/api/debug" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("layers",{}).get("mark_anim_quality",""))' 2>/dev/null
 }
 post -d '{"animations":{"marks":"low"}}' "$BASE/api/configure" >/dev/null 2>&1
-sleep 0.3
-ql=$(mark_anim_quality)
+ql=""
+for _ in $(seq 1 50); do
+    ql=$(mark_anim_quality)
+    if [ "$ql" = "low" ]; then break; fi
+    sleep 0.2
+done
 if [ "$ql" = "low" ]; then pass "anim quality: reported low"; else fail "anim quality: reported ($ql)"; fi
 q0=$(mark_anim_total)
 post -d '{"name":"pan-left"}' "$BASE/api/emit" >/dev/null 2>&1
@@ -1266,8 +1276,7 @@ sleep 0.4
 post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.4
 post -d '{"name":"tile-merge-h"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
-n=$(tcount)
+n=$(wait_fills 1)
 if [ "$n" = "1" ]; then pass "slide: 2x2 merged tile"; else fail "slide: merged tile ($n)"; fi
 wait_output_stable
 ow=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("w",0))' 2>/dev/null)
