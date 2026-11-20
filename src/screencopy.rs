@@ -321,24 +321,61 @@ pub fn capture_pending(
 
 /// wlr-screencopyのregionは左上原点、glReadPixelsは左下原点。
 /// framebuffer高さを使ってyを変換する。
+///
+/// region の座標加算と framebuffer 高さの減算は checked 演算で行う。
+/// 巨大・負の値でも panic や wrap-around を起こさず、frame だけを失敗させる。
 fn gl_read_region(
     region: Rectangle<i32, BufferCoord>,
     framebuffer_height: i32,
-) -> Rectangle<i32, BufferCoord> {
-    Rectangle::new(
-        (
-            region.loc.x,
-            framebuffer_height - (region.loc.y + region.size.h),
-        )
-            .into(),
-        region.size,
-    )
+) -> Result<Rectangle<i32, BufferCoord>, String> {
+    let bottom = region
+        .loc
+        .y
+        .checked_add(region.size.h)
+        .ok_or_else(|| "region y overflow".to_string())?;
+    let gl_y = framebuffer_height
+        .checked_sub(bottom)
+        .ok_or_else(|| "region y outside framebuffer".to_string())?;
+    Ok(Rectangle::new((region.loc.x, gl_y).into(), region.size))
+}
+
+/// wl_shm バッファ内の画像領域を安全に検証する。
+///
+/// `offset` と `stride` はクライアント指定の i32 で、負値や巨大値があり得る。
+/// 負値・乗算/加算 overflow・バッファ外アクセスをここで拒否する。
+/// 戻り値は `(開始バイト, 画像領域のバイト数)`。
+fn checked_buffer_span(
+    stride: i32,
+    height: usize,
+    offset: i32,
+    buf_len: usize,
+) -> Result<(usize, usize), String> {
+    if stride < 0 {
+        return Err("invalid negative stride".to_string());
+    }
+    if offset < 0 {
+        return Err("invalid negative offset".to_string());
+    }
+    let span = (stride as usize)
+        .checked_mul(height)
+        .ok_or_else(|| "buffer size overflow".to_string())?;
+    let start = offset as usize;
+    let needed = start
+        .checked_add(span)
+        .ok_or_else(|| "buffer range overflow".to_string())?;
+    if needed > buf_len {
+        return Err("buffer overflow".to_string());
+    }
+    Ok((start, span))
 }
 
 /// マッピングの行を宛先のwl_shmバッファへコピーする。
 /// `reverse` のとき行順を反転する (マッピングが上端起点のとき、
 /// `Flags::YInvert` を付けて送る下端起点バッファへ詰め直すため)。
 /// 行ごとの `copy_from_slice` なので、余分な領域全体コピーを作らない。
+///
+/// 添字計算は checked 演算で行う。呼び出し側が検査し忘れても、不正な
+/// stride/offset から UB が発生しないようにする。
 fn copy_rows(
     src: &[u8],
     dst: &mut [u8],
@@ -346,12 +383,39 @@ fn copy_rows(
     dst_stride: usize,
     height: usize,
     reverse: bool,
-) {
+) -> Result<(), String> {
+    if height == 0 {
+        return Err("empty copy".to_string());
+    }
+    let src_span = src_stride
+        .checked_mul(height)
+        .ok_or_else(|| "source size overflow".to_string())?;
+    let dst_span = dst_stride
+        .checked_mul(height)
+        .ok_or_else(|| "destination size overflow".to_string())?;
+    if src.len() < src_span {
+        return Err("short source mapping".to_string());
+    }
+    if dst.len() < dst_span {
+        return Err("short destination buffer".to_string());
+    }
     for row in 0..height {
         let src_row = if reverse { height - 1 - row } else { row };
-        dst[row * dst_stride..row * dst_stride + src_stride]
-            .copy_from_slice(&src[src_row * src_stride..(src_row + 1) * src_stride]);
+        let src_start = src_row
+            .checked_mul(src_stride)
+            .ok_or_else(|| "source row offset overflow".to_string())?;
+        let src_end = src_start
+            .checked_add(src_stride)
+            .ok_or_else(|| "source row end overflow".to_string())?;
+        let dst_start = row
+            .checked_mul(dst_stride)
+            .ok_or_else(|| "destination row offset overflow".to_string())?;
+        let dst_end = dst_start
+            .checked_add(src_stride)
+            .ok_or_else(|| "destination row end overflow".to_string())?;
+        dst[dst_start..dst_end].copy_from_slice(&src[src_start..src_end]);
     }
+    Ok(())
 }
 
 fn copy_frame(
@@ -361,15 +425,31 @@ fn copy_frame(
     buffer: &WlBuffer,
 ) -> Result<(), String> {
     let fb_size = framebuffer.size();
-    // 描画バッファを超える範囲は読めない (範囲外読み出しは未定義値になる)。
-    if region.size.w > fb_size.w || region.size.h > fb_size.h {
+    if region.loc.x < 0 || region.loc.y < 0 || region.size.w <= 0 || region.size.h <= 0 {
         return Err(format!(
-            "region {}x{} exceeds framebuffer {}x{}",
-            region.size.w, region.size.h, fb_size.w, fb_size.h
+            "invalid region origin {}x{} size {}x{}",
+            region.loc.x, region.loc.y, region.size.w, region.size.h
+        ));
+    }
+    // 描画バッファを超える範囲は読めない (範囲外読み出しは未定義値になる)。
+    let right = region
+        .loc
+        .x
+        .checked_add(region.size.w)
+        .ok_or_else(|| "region x overflow".to_string())?;
+    let bottom = region
+        .loc
+        .y
+        .checked_add(region.size.h)
+        .ok_or_else(|| "region y overflow".to_string())?;
+    if right > fb_size.w || bottom > fb_size.h {
+        return Err(format!(
+            "region {}x{}+{}+{} exceeds framebuffer {}x{}",
+            region.size.w, region.size.h, region.loc.x, region.loc.y, fb_size.w, fb_size.h
         ));
     }
     let fb_height = fb_size.h;
-    let read_region = gl_read_region(*region, fb_height);
+    let read_region = gl_read_region(*region, fb_height)?;
     let mapping = renderer
         .copy_framebuffer(
             framebuffer,
@@ -383,37 +463,38 @@ fn copy_frame(
     let src = renderer
         .map_texture(&mapping)
         .map_err(|e| format!("map_texture: {e}"))?;
-    let width = region.size.w as usize;
-    let height = region.size.h as usize;
-    let src_stride = width * 4;
+    let width = usize::try_from(region.size.w).map_err(|_| "invalid region width".to_string())?;
+    let height = usize::try_from(region.size.h).map_err(|_| "invalid region height".to_string())?;
+    let src_stride = width
+        .checked_mul(4)
+        .ok_or_else(|| "source stride overflow".to_string())?;
+    let src_span = src_stride
+        .checked_mul(height)
+        .ok_or_else(|| "source size overflow".to_string())?;
 
-    with_buffer_contents_mut(buffer, |ptr, len, data| {
+    with_buffer_contents_mut(buffer, |ptr, len, data| -> Result<(), String> {
         if data.width < region.size.w || data.height < region.size.h {
-            return Err("buffer too small");
+            return Err("buffer too small".to_string());
         }
         if !matches!(
             data.format,
             wl_shm::Format::Xrgb8888 | wl_shm::Format::Argb8888
         ) {
-            return Err("unsupported buffer format");
+            return Err("unsupported buffer format".to_string());
         }
+        let (start, dst_span) = checked_buffer_span(data.stride, height, data.offset, len)?;
         let dst_stride = data.stride as usize;
-        if dst_stride < width * 4 {
-            return Err("invalid stride");
+        if dst_stride < src_stride {
+            return Err("invalid stride".to_string());
         }
-        let start = data.offset as usize;
-        let needed = start + dst_stride * height;
-        if needed > len {
-            return Err("buffer overflow");
-        }
-        if src.len() < src_stride * height {
-            return Err("short source mapping");
+        if src.len() < src_span {
+            return Err("short source mapping".to_string());
         }
         let base = unsafe { ptr.add(start) };
-        // 安全性: 上の `needed > len` 検査で `dst_stride * height` 分は有効。
-        let dst = unsafe { std::slice::from_raw_parts_mut(base, dst_stride * height) };
-        copy_rows(src, dst, src_stride, dst_stride, height, reverse);
-        Ok(())
+        // 安全性: `checked_buffer_span` が start + dst_stride * height <= len を
+        // 保証しているため、base から dst_span バイトは有効な初期化済みメモリ。
+        let dst = unsafe { std::slice::from_raw_parts_mut(base, dst_span) };
+        copy_rows(src, dst, src_stride, dst_stride, height, reverse)
     })
     .map_err(|e| format!("shm access: {e:?}"))?
     .map_err(|e| e.to_string())
@@ -421,6 +502,7 @@ fn copy_frame(
 
 #[cfg(test)]
 mod tests {
+    use super::checked_buffer_span;
     use super::gl_read_region;
     use super::output_matches;
     use super::output_size;
@@ -468,7 +550,7 @@ mod tests {
     fn gl_region_converts_top_left_to_bottom_left() {
         // 800px高のoutputで上から128..256を読む → GLでは544..672
         let r: Rectangle<i32, BufferCoord> = Rectangle::new((10, 128).into(), (192, 128).into());
-        let g = gl_read_region(r, 800);
+        let g = gl_read_region(r, 800).expect("valid region");
         assert_eq!(g.loc.x, 10);
         assert_eq!(g.loc.y, 544);
         assert_eq!(g.size.w, 192);
@@ -478,8 +560,14 @@ mod tests {
     #[test]
     fn gl_region_full_frame_is_unchanged() {
         let r: Rectangle<i32, BufferCoord> = Rectangle::new((0, 0).into(), (1280, 800).into());
-        let g = gl_read_region(r, 800);
+        let g = gl_read_region(r, 800).expect("valid region");
         assert_eq!(g.loc.y, 0);
+    }
+
+    #[test]
+    fn gl_region_rejects_coordinate_overflow() {
+        let r: Rectangle<i32, BufferCoord> = Rectangle::new((0, i32::MAX).into(), (1, 2).into());
+        assert!(gl_read_region(r, i32::MAX).is_err());
     }
 
     #[test]
@@ -488,7 +576,7 @@ mod tests {
         // 1px/行、4バイト/px x 高さ2。reverse で行順が入れ替わる。
         let src: [u8; 8] = [3, 3, 3, 3, 1, 1, 1, 1];
         let mut out = [0u8; 8];
-        copy_rows(&src, &mut out, 4, 4, 2, true);
+        copy_rows(&src, &mut out, 4, 4, 2, true).expect("copy");
         assert_eq!(out, [1, 1, 1, 1, 3, 3, 3, 3]);
     }
 
@@ -498,9 +586,27 @@ mod tests {
         // 1px/行, 宛先stride=8 (4バイトのパディング) で先頭4バイトのみ書く。
         let src: [u8; 8] = [1, 1, 1, 1, 2, 2, 2, 2];
         let mut out = [0u8; 16];
-        copy_rows(&src, &mut out, 4, 8, 2, false);
+        copy_rows(&src, &mut out, 4, 8, 2, false).expect("copy");
         assert_eq!(&out[0..4], &[1, 1, 1, 1]);
         assert_eq!(&out[8..12], &[2, 2, 2, 2]);
         assert_eq!(&out[4..8], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn buffer_span_rejects_negative_client_values() {
+        assert!(checked_buffer_span(-1, 1, 0, 4096).is_err());
+        assert!(checked_buffer_span(4, 1, -1, 4096).is_err());
+    }
+
+    #[test]
+    fn buffer_span_rejects_out_of_bounds_and_overflow() {
+        assert!(checked_buffer_span(4, 2, 0, 7).is_err());
+        assert!(checked_buffer_span(4, usize::MAX, 0, usize::MAX).is_err());
+        assert!(checked_buffer_span(1, usize::MAX, 1, usize::MAX).is_err());
+    }
+
+    #[test]
+    fn buffer_span_accepts_exact_fit() {
+        assert_eq!(checked_buffer_span(8, 2, 16, 32), Ok((16, 16)));
     }
 }
