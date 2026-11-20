@@ -1929,6 +1929,10 @@ fn resolve_template_imports(base: &std::path::Path, code: &str) -> (String, Vec<
     let mut errors = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let out = expand_imports(base, code, 0, &mut seen, &mut errors);
+    // import先とメイン設定が同じ名前を宣言すると、JS 字句スコープの
+    // `const`/`let`/`class` が衝突して設定全体が実行不能になる。重複した
+    // 識別子だけを `var` 相当へ緩め、固有な宣言は lexical declaration のまま保つ。
+    let out = deduplicate_lexical_declarations(&out);
     (out, errors)
 }
 
@@ -1989,6 +1993,403 @@ fn expand_imports(
         }
     }
     out
+}
+
+/// 構文検証用に、async function の body としてJSをコンパイルする。
+///
+/// `AsyncFunction` コンストラクタは body を実行せず構文だけ検証するため、
+/// 副作用は発生しない。トップレベル `await` も有効なので、実行時設定と
+/// `--check-template` の構文条件がずれない。
+fn syntax_check_async(code: &str) -> Result<(), String> {
+    let mut rt = deno_core::JsRuntime::new(deno_core::RuntimeOptions::default());
+    let src = serde_json::to_string(code).map_err(|e| e.to_string())?;
+    rt.execute_script(
+        "nexus:check-syntax-async",
+        format!("new (Object.getPrototypeOf(async function() {{}}).constructor)({src});"),
+    )
+    .map(|_| ())
+    .map_err(|e| e.exception_message)
+}
+
+/// V8の重複宣言エラーから識別子名を取り出す。
+fn duplicate_identifier(message: &str) -> Option<String> {
+    for quote in ['\'', '"'] {
+        let marker = format!("Identifier {quote}");
+        let Some(start) = message.find(&marker) else {
+            continue;
+        };
+        let rest = &message[start + marker.len()..];
+        let Some(end) = rest.find(quote) else {
+            continue;
+        };
+        let name = &rest[..end];
+        let suffix = &rest[end..];
+        if !name.is_empty() && suffix.contains("already") && suffix.contains("declared") {
+            return Some(name.to_string());
+        }
+    }
+    None
+}
+
+/// JSコード中の識別子/記号を軽量に列挙する。
+///
+/// import 重複の缓和に必要な `const`/`let`/`class` と宣言名だけを見るため、
+/// JavaScriptの完全なパーサではなく文字列・コメント・テンプレート・正規表現を
+/// スキップする 字句スキanner を使う。バイト位置は元の文字列と一致する。
+#[derive(Debug, Clone)]
+struct JsCodeToken {
+    start: usize,
+    end: usize,
+    text: String,
+}
+
+fn is_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_' || b == b'$' || b >= 0x80
+}
+
+fn is_ident_continue(b: u8) -> bool {
+    is_ident_start(b) || b.is_ascii_digit()
+}
+
+fn skip_js_string(bytes: &[u8], mut i: usize, quote: u8) -> usize {
+    i += 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i = (i + 2).min(bytes.len()),
+            b if b == quote => return i + 1,
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+fn skip_js_template(bytes: &[u8], mut i: usize) -> usize {
+    i += 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i = (i + 2).min(bytes.len()),
+            b'`' => return i + 1,
+            b'$' if i + 1 < bytes.len() && bytes[i + 1] == b'{' => {
+                // ${...} の中もテンプレート文字列とコメントを見積もる。
+                i += 2;
+                let mut depth = 1usize;
+                while i < bytes.len() && depth > 0 {
+                    match bytes[i] {
+                        b'\\' => i = (i + 2).min(bytes.len()),
+                        b'\'' | b'"' => {
+                            i = skip_js_string(bytes, i, bytes[i]);
+                        }
+                        b'`' => i = skip_js_template(bytes, i),
+                        b'{' => {
+                            depth += 1;
+                            i += 1;
+                        }
+                        b'}' => {
+                            depth -= 1;
+                            i += 1;
+                        }
+                        _ => i += 1,
+                    }
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+fn skip_js_regex(bytes: &[u8], mut i: usize) -> usize {
+    i += 1;
+    let mut in_class = false;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i = (i + 2).min(bytes.len()),
+            b'[' => {
+                in_class = true;
+                i += 1;
+            }
+            b']' => {
+                in_class = false;
+                i += 1;
+            }
+            b'/' if !in_class => {
+                i += 1;
+                while i < bytes.len() && is_ident_continue(bytes[i]) {
+                    i += 1;
+                }
+                return i;
+            }
+            b'\n' | b'\r' => return i,
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+/// 直前のトークンから `/` が正規表現の先頭かを推測する。
+fn slash_can_start_regex(previous: Option<&str>) -> bool {
+    let Some(prev) = previous else {
+        return true;
+    };
+    matches!(
+        prev,
+        "(" | "["
+            | "{"
+            | ","
+            | ";"
+            | ":"
+            | "="
+            | "=>"
+            | "!"
+            | "?"
+            | "+"
+            | "-"
+            | "*"
+            | "/"
+            | "%"
+            | "&"
+            | "|"
+            | "^"
+            | "~"
+            | "<"
+            | ">"
+            | "=="
+            | "!="
+            | "==="
+            | "!=="
+            | "<="
+            | ">="
+            | "+="
+            | "-="
+            | "*="
+            | "/="
+            | "%="
+            | "&&"
+            | "||"
+            | "**"
+            | "..."
+            | "return"
+            | "throw"
+            | "case"
+            | "delete"
+            | "void"
+            | "typeof"
+            | "instanceof"
+            | "in"
+            | "of"
+            | "yield"
+            | "await"
+    )
+}
+
+fn js_code_tokens(code: &str) -> Vec<JsCodeToken> {
+    let bytes = code.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if b == b'\'' || b == b'"' {
+            i = skip_js_string(bytes, i, b);
+            continue;
+        }
+        if b == b'`' {
+            i = skip_js_template(bytes, i);
+            continue;
+        }
+        if is_ident_start(b) {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && is_ident_continue(bytes[i]) {
+                i += 1;
+            }
+            tokens.push(JsCodeToken {
+                start,
+                end: i,
+                text: code[start..i].to_string(),
+            });
+            continue;
+        }
+        if b.is_ascii_digit() {
+            i += 1;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'_')
+            {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && slash_can_start_regex(tokens.last().map(|t| t.text.as_str())) {
+            i = skip_js_regex(bytes, i);
+            continue;
+        }
+        tokens.push(JsCodeToken {
+            start: i,
+            end: i + 1,
+            text: code[i..i + 1].to_string(),
+        });
+        i += 1;
+    }
+    tokens
+}
+
+/// 宣言が束縛する destructuring pattern の終端を探す。
+fn pattern_end(tokens: &[JsCodeToken], start: usize) -> Option<usize> {
+    let opener = tokens.get(start)?.text.as_str();
+    if opener != "{" && opener != "[" {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (idx, token) in tokens.iter().enumerate().skip(start) {
+        match token.text.as_str() {
+            "{" | "[" => depth += 1,
+            "}" | "]" => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// class 式 ( `const C = class C {}` ) と class 宣言を区別する。
+fn is_class_declaration(tokens: &[JsCodeToken], index: usize) -> bool {
+    let Some(prev) = index.checked_sub(1).and_then(|i| tokens.get(i)) else {
+        return true;
+    };
+    !matches!(
+        prev.text.as_str(),
+        "=" | "("
+            | "["
+            | ","
+            | ":"
+            | "?"
+            | "=>"
+            | "+"
+            | "-"
+            | "*"
+            | "/"
+            | "%"
+            | "&"
+            | "|"
+            | "^"
+            | "!"
+            | "<"
+            | ">"
+            | "return"
+            | "yield"
+            | "await"
+            | "default"
+    )
+}
+
+/// 指定した識別子を宣言する lexical declaration を `var` 相当へ変換する。
+///
+/// `const`/`let` は `var` へ、`class` は `var Name = class Name` へ変換する。
+/// これにより同じスコープで宣言が複数あってもJSの `var` 再宣言規則により
+/// 構文エラーにならない。文字列・コメント・正規表現は変更しない。
+fn relax_lexical_declaration(code: &str, name: &str) -> String {
+    let tokens = js_code_tokens(code);
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for (idx, token) in tokens.iter().enumerate() {
+        match token.text.as_str() {
+            "const" | "let" => {
+                // `obj.let` のようなプロパティ名は宣言ではない。
+                if idx > 0 && tokens[idx - 1].text == "." {
+                    continue;
+                }
+                let Some(next) = tokens.get(idx + 1) else {
+                    continue;
+                };
+                let binds_name = if next.text == name {
+                    true
+                } else if next.text == "{" || next.text == "[" {
+                    let Some(end) = pattern_end(&tokens, idx + 1) else {
+                        continue;
+                    };
+                    tokens[idx + 2..end].iter().any(|t| t.text == name)
+                } else {
+                    false
+                };
+                if binds_name {
+                    edits.push((token.start, token.end, "var".to_string()));
+                }
+            }
+            "class" => {
+                if !is_class_declaration(&tokens, idx) {
+                    continue;
+                }
+                let Some(next) = tokens.get(idx + 1) else {
+                    continue;
+                };
+                if next.text != name {
+                    continue;
+                }
+                edits.push((token.start, next.end, format!("var {name} = class {name}")));
+            }
+            _ => {}
+        }
+    }
+    if edits.is_empty() {
+        return code.to_string();
+    }
+    edits.sort_by_key(|edit| edit.0);
+    let mut out = String::with_capacity(code.len());
+    let mut cursor = 0usize;
+    for (start, end, replacement) in edits {
+        if start < cursor || end > code.len() {
+            continue;
+        }
+        out.push_str(&code[cursor..start]);
+        out.push_str(&replacement);
+        cursor = end;
+    }
+    out.push_str(&code[cursor..]);
+    out
+}
+
+/// import展開後の lexical declaration 重複を緩和する。
+///
+/// V8自身に構文を診断させ、`already been declared` の識別子だけを対象にする。
+/// 構文エラーが別 reasons の場合はコードを変更せず、既存の検証へ渡す。
+fn deduplicate_lexical_declarations(code: &str) -> String {
+    let mut current = code.to_string();
+    // 1つのファイルに複数の重複識別子があっても対応できるよう、有限回で再試行する。
+    for _ in 0..32 {
+        let Err(message) = syntax_check_async(&current) else {
+            break;
+        };
+        let Some(name) = duplicate_identifier(&message) else {
+            break;
+        };
+        let next = relax_lexical_declaration(&current, &name);
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    current
 }
 
 /// 既知の `Nexus.*` メンバ (boot.js / ui.js)。静的検証で未知APIを弾く。
@@ -2715,6 +3116,53 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
                 panic!("template '{name}' failed --check-template: {issues:?}");
             }
         }
+    }
+
+    #[test]
+    fn import_duplicate_lexical_declarations_are_deduplicated() {
+        use super::resolve_template_imports;
+        let dir = std::env::temp_dir().join(format!("nexus-import-dedup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(
+            dir.join("lib.js"),
+            "const SHARED = 1;\nconst TEXT = \"const SHARED\"; // const SHARED\n",
+        )
+        .expect("lib");
+        let main = "//@nexus-import \"./lib.js\"\nconst SHARED = 2;\n";
+
+        let (out, errs) = resolve_template_imports(&dir, main);
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(out.matches("var SHARED").count(), 2, "{out}");
+        assert!(
+            out.contains("const TEXT"),
+            "unique declaration changed: {out}"
+        );
+        assert!(out.contains("\"const SHARED\""), "string changed: {out}");
+        assert!(out.contains("// const SHARED"), "comment changed: {out}");
+        assert!(super::syntax_check(&out).is_ok(), "{out}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duplicate_class_and_destructuring_are_deduplicated() {
+        use super::resolve_template_imports;
+        let dir = std::env::temp_dir().join(format!("nexus-import-dedup-2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(dir.join("class.js"), "class Shared {}\n").expect("class");
+        std::fs::write(dir.join("object.js"), "const { Shared } = source;\n").expect("object");
+        let main =
+            "//@nexus-import \"./class.js\"\n//@nexus-import \"./object.js\"\nconst Shared = 3;\n";
+
+        let (out, errs) = resolve_template_imports(&dir, main);
+        assert!(errs.is_empty(), "{errs:?}");
+        assert!(out.contains("var Shared = class Shared"), "{out}");
+        assert!(out.contains("var { Shared }"), "{out}");
+        assert!(super::syntax_check(&out).is_ok(), "{out}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
