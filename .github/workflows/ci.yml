@@ -26,6 +26,31 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@main
       - uses: DeterminateSystems/magic-nix-cache-action@main
 
+      - name: cargo cache key
+        id: cargo-cache
+        # nix の rustc は PATH 上の cargo/rustc と store path が別だが、
+        # キャッシュ対象は target/ なのでそのままでよい。コンパイラ Fingersprint が
+        # 混ざらないよう、rustc のバージョンと依存 lock をキーに入れる。
+        run: |
+          rustc_version="$(nix develop --command rustc --version | tail -n 1)"
+          safe_version="${rustc_version//[^a-zA-Z0-9._-]/-}"
+          echo "rustc=${safe_version}" >> "$GITHUB_OUTPUT"
+          mkdir -p target ~/.cargo/registry ~/.cargo/git
+
+      - name: restore cargo cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            target
+            ~/.cargo/registry
+            ~/.cargo/git
+          # lock / nixpkgs / rustc が変われば別キャッシュにする。ソースコードだけを
+          # 変更した場合は同じキャッシュへ_hit_し、Cargo が変更分だけ再ビルドする。
+          key: cargo-${{ runner.os }}-${{ steps.cargo-cache.outputs.rustc }}-${{ hashFiles('Cargo.lock', 'flake.lock') }}
+          # 同じツールチェーンのキャッシュだけを候補にする。
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ steps.cargo-cache.outputs.rustc }}-
+
       - name: fmt
         run: nix develop --command cargo fmt --check
 
@@ -56,7 +81,9 @@ jobs:
       - name: e2e (headless weston)
         # ハングしても無限に待たないよう上限を設ける。
         timeout-minutes: 20
+        # 内側の bash に環境変数を渡すためIntentionalな単一引用符を使う。
         run: |
+          # shellcheck disable=SC2016
           nix develop --command bash -euo pipefail -c '
             export LIBGL_ALWAYS_SOFTWARE=1
             # 念のため incremental キャッシュを捨てて空きを作る。
