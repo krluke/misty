@@ -146,3 +146,36 @@ pub struct UiHover {
     /// `data-nexus` 要素の enter/leave イベント。
     pub events: Vec<UiElementEvent>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{UiHover, UiImeEvent, UiMods};
+
+    #[test]
+    fn ui_modifiers_default_to_unmodified() {
+        let mods = UiMods::default();
+        assert!(!mods.ctrl);
+        assert!(!mods.alt);
+        assert!(!mods.shift);
+        assert!(!mods.meta);
+    }
+
+    #[test]
+    fn hover_starts_without_changes_or_events() {
+        let hover = UiHover::default();
+        assert!(!hover.changed);
+        assert!(hover.events.is_empty());
+    }
+
+    #[test]
+    fn ime_events_compare_by_payload() {
+        assert_eq!(
+            UiImeEvent::Commit("a".into()),
+            UiImeEvent::Commit("a".into())
+        );
+        assert_ne!(
+            UiImeEvent::Commit("a".into()),
+            UiImeEvent::Commit("b".into())
+        );
+    }
+}

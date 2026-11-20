@@ -234,3 +234,17 @@ pub(crate) fn run_loop<B: Backend>(
     backend.finish(state);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::RenderOutcome;
+
+    #[test]
+    fn skipped_render_has_no_damage_or_present() {
+        let out = RenderOutcome::skipped();
+        assert!(!out.queued);
+        assert!(!out.full);
+        assert_eq!(out.rects, 0);
+        assert_eq!(out.area, 0);
+    }
+}

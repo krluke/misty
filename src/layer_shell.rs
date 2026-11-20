@@ -228,6 +228,16 @@ pub fn count(state: &NexusState) -> usize {
         .sum()
 }
 
+/// anchorをAPIのbooleanへ変換する。
+fn anchor_json(anchor: Anchor) -> serde_json::Value {
+    serde_json::json!({
+        "top": anchor.contains(Anchor::TOP),
+        "bottom": anchor.contains(Anchor::BOTTOM),
+        "left": anchor.contains(Anchor::LEFT),
+        "right": anchor.contains(Anchor::RIGHT),
+    })
+}
+
 /// `/api/layers` 用のレイヤー面一覧 (全出力)。
 pub fn status_json(state: &NexusState) -> String {
     let mut layers = Vec::new();
@@ -250,12 +260,7 @@ pub fn status_json(state: &NexusState) -> String {
                 "h": geo.size.h,
                 // -1 は「面のサイズを使用」の意味
                 "exclusive_zone": i32::from(cached.exclusive_zone),
-                "anchor": {
-                    "top": anchor.contains(Anchor::TOP),
-                    "bottom": anchor.contains(Anchor::BOTTOM),
-                    "left": anchor.contains(Anchor::LEFT),
-                    "right": anchor.contains(Anchor::RIGHT),
-                },
+                "anchor": anchor_json(anchor),
                 "margin": {
                     "top": margin.top,
                     "right": margin.right,
@@ -267,4 +272,19 @@ pub fn status_json(state: &NexusState) -> String {
         }
     }
     serde_json::to_string(&layers).unwrap_or_else(|_| "[]".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::anchor_json;
+    use smithay::wayland::shell::wlr_layer::Anchor;
+
+    #[test]
+    fn anchor_flags_are_exposed_individually() {
+        let json = anchor_json(Anchor::TOP | Anchor::LEFT);
+        assert_eq!(json["top"], true);
+        assert_eq!(json["left"], true);
+        assert_eq!(json["bottom"], false);
+        assert_eq!(json["right"], false);
+    }
 }

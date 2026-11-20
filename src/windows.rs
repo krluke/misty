@@ -21,6 +21,15 @@ pub(crate) struct WindowRegistry {
     pub(crate) window_states: HashMap<WlSurface, (bool, bool)>,
 }
 
+impl WindowRegistry {
+    /// 次のウィンドウIDを採番する。
+    pub(crate) fn allocate_id(&mut self) -> u32 {
+        let id = self.next_window_id;
+        self.next_window_id = self.next_window_id.saturating_add(1);
+        id
+    }
+}
+
 /// 窓に対応する `wl_surface`。X11 (XWayland) 窓はXWaylandが作った面を返す。
 /// 面がまだ関連付いていない (map前) 場合は None。
 pub(crate) fn window_wl_surface(win: &Window) -> Option<WlSurface> {
@@ -59,5 +68,31 @@ pub(crate) fn window_send_close(win: &Window) {
         if let Err(e) = x.close() {
             tracing::warn!("x11 close failed: {e:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WindowRegistry;
+
+    #[test]
+    fn window_ids_are_allocated_in_order() {
+        let mut registry = WindowRegistry {
+            next_window_id: 1,
+            ..Default::default()
+        };
+        assert_eq!(registry.allocate_id(), 1);
+        assert_eq!(registry.allocate_id(), 2);
+        assert_eq!(registry.next_window_id, 3);
+    }
+
+    #[test]
+    fn window_id_allocation_saturates_instead_of_panicking() {
+        let mut registry = WindowRegistry {
+            next_window_id: u32::MAX,
+            ..Default::default()
+        };
+        assert_eq!(registry.allocate_id(), u32::MAX);
+        assert_eq!(registry.next_window_id, u32::MAX);
     }
 }

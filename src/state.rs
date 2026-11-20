@@ -91,8 +91,7 @@ impl NexusState {
         if let Some(&id) = self.windows.window_ids.get(&surface) {
             return Some(id);
         }
-        let id = self.windows.next_window_id;
-        self.windows.next_window_id += 1;
+        let id = self.windows.allocate_id();
         self.windows.window_ids.insert(surface.clone(), id);
         let (title, app_id) = window_title_appid(win);
         // _NET_WM_PID が未設定でもXRes経由で取得を試みる。
@@ -627,5 +626,33 @@ impl NexusState {
             Ok(None) => true,
             Err(_) => false,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NexusState;
+
+    #[test]
+    fn argv_falls_back_to_command_for_invalid_pid() {
+        assert_eq!(
+            NexusState::argv_for_pid(0, "fallback"),
+            vec!["fallback".to_string()]
+        );
+        assert_eq!(
+            NexusState::argv_for_pid(-1, "fallback"),
+            vec!["fallback".to_string()]
+        );
+        assert!(NexusState::argv_for_pid(0, "").is_empty());
+    }
+
+    #[test]
+    fn current_process_metadata_is_readable() {
+        let pid = std::process::id() as i32;
+        let argv = NexusState::argv_for_pid(pid, "fallback");
+        assert!(!argv.is_empty());
+        assert_ne!(argv, vec!["fallback".to_string()]);
+        assert!(!NexusState::cmd_for_pid(pid).is_empty());
+        assert!(NexusState::cmd_for_pid(0).is_empty());
     }
 }

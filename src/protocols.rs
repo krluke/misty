@@ -67,3 +67,20 @@ pub(crate) struct Protocols {
     /// 実行中XWaylandのX11ウィンドウマネージャ (未起動時None)。
     pub(crate) xwm: Option<X11Wm>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::NexusState;
+
+    #[test]
+    fn protocol_registry_initializes_runtime_maps_empty() {
+        let event_loop: EventLoop<NexusState> = EventLoop::try_new().expect("event loop");
+        let display: Display<NexusState> = Display::new().expect("display");
+        let state = NexusState::new(display.handle(), event_loop.handle());
+
+        assert!(state.protocols.input_popups.is_empty());
+        assert!(state.protocols.foreign_handles.is_empty());
+        assert!(state.protocols.xwm.is_none());
+    }
+}

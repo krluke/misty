@@ -45,7 +45,15 @@ fn popup_global_location(state: &NexusState, popup: &PopupSurface) -> Point<i32,
                 .unwrap_or(p.location.loc)
         })
         .unwrap_or_default();
-    base + popup.location()
+    offset_popup_location(base, popup.location())
+}
+
+/// 親窓の origin と popup の相対 origin を加算する。
+fn offset_popup_location(
+    base: Point<i32, Logical>,
+    offset: Point<i32, Logical>,
+) -> Point<i32, Logical> {
+    base + offset
 }
 
 impl InputMethodHandler for NexusState {
@@ -137,4 +145,19 @@ pub fn status_json(state: &NexusState) -> serde_json::Value {
         "popups": popups,
         "focused_window": focused,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::offset_popup_location;
+    use smithay::utils::{Logical, Point};
+
+    #[test]
+    fn popup_location_is_added_to_parent_origin() {
+        let base = Point::<i32, Logical>::from((100, 200));
+        let offset = Point::<i32, Logical>::from((-10, 5));
+        let result = offset_popup_location(base, offset);
+        assert_eq!(result.x, 90);
+        assert_eq!(result.y, 205);
+    }
 }

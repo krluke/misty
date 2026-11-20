@@ -12,26 +12,47 @@ use anyhow::Result;
 
 use smithay::reexports::calloop::EventLoop;
 
+/// `WxH` を仮想出力サイズへ変換する。
+fn parse_headless_size(value: &str) -> Option<(i32, i32)> {
+    let (w, h) = value.split_once(['x', 'X'])?;
+    let w = w.trim().parse::<i32>().ok()?;
+    let h = h.trim().parse::<i32>().ok()?;
+    Some((w.clamp(1, 16384), h.clamp(1, 16384)))
+}
+
 /// 仮想出力のサイズ (`NEXUS_HEADLESS_SIZE=WxH`、既定 `1280x800`)。
 fn headless_size() -> (i32, i32) {
     std::env::var("NEXUS_HEADLESS_SIZE")
         .ok()
-        .and_then(|v| {
-            let (w, h) = v.split_once(['x', 'X'])?;
-            let w = w.trim().parse::<i32>().ok()?;
-            let h = h.trim().parse::<i32>().ok()?;
-            Some((w.clamp(1, 16384), h.clamp(1, 16384)))
-        })
+        .and_then(|v| parse_headless_size(&v))
         .unwrap_or((1280, 800))
+}
+
+/// 仮想出力の個数を1..8へ制限して解釈する。
+fn parse_headless_output_count(value: &str) -> Option<usize> {
+    value.parse::<usize>().ok().map(|n| n.clamp(1, 8))
 }
 
 /// 仮想出力の個数 (`NEXUS_HEADLESS_OUTPUTS`、既定1、最大8)。マルチ出力検証用。
 fn headless_output_count() -> usize {
     std::env::var("NEXUS_HEADLESS_OUTPUTS")
         .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .map(|n| n.clamp(1, 8))
+        .and_then(|v| parse_headless_output_count(&v))
         .unwrap_or(1)
+}
+
+/// 仮想出力のscaleを0.5..4.0へ制限して解釈する。
+fn parse_headless_scale(value: &str) -> Option<f64> {
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|s| s.is_finite())
+        .map(|s| s.clamp(0.5, 4.0))
+}
+
+/// 仮想出力のrefreshを24..360Hzへ制限して解釈する。
+fn parse_headless_refresh(value: &str) -> Option<i32> {
+    value.parse::<i32>().ok().map(|r| r.clamp(24, 360))
 }
 
 pub(crate) fn run() -> Result<()> {
@@ -49,13 +70,11 @@ pub(crate) fn run() -> Result<()> {
 
     let output_scale = std::env::var("NEXUS_SCALE")
         .ok()
-        .and_then(|v| v.parse::<f64>().ok())
-        .map(|s| s.clamp(0.5, 4.0))
+        .and_then(|v| parse_headless_scale(&v))
         .unwrap_or(1.0);
     let refresh_hz = std::env::var("NEXUS_REFRESH")
         .ok()
-        .and_then(|v| v.parse::<i32>().ok())
-        .map(|r| r.clamp(24, 360))
+        .and_then(|v| parse_headless_refresh(&v))
         .unwrap_or(60);
     let (w, h) = headless_size();
     let mode = Mode {
@@ -185,5 +204,39 @@ impl crate::backend::Backend for HeadlessBackend {
         _last_pointer: Point<f64, Logical>,
     ) -> Result<crate::backend::RenderOutcome, RenderError> {
         Ok(crate::backend::RenderOutcome::skipped())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        parse_headless_output_count, parse_headless_refresh, parse_headless_scale,
+        parse_headless_size,
+    };
+
+    #[test]
+    fn headless_size_is_parsed_and_bounded() {
+        assert_eq!(parse_headless_size(" 1920 x 1080 "), Some((1920, 1080)));
+        assert_eq!(parse_headless_size("0x99999"), Some((1, 16384)));
+        assert_eq!(parse_headless_size("invalid"), None);
+    }
+
+    #[test]
+    fn headless_output_count_is_bounded() {
+        assert_eq!(parse_headless_output_count("0"), Some(1));
+        assert_eq!(parse_headless_output_count("3"), Some(3));
+        assert_eq!(parse_headless_output_count("99"), Some(8));
+        assert_eq!(parse_headless_output_count("bad"), None);
+    }
+
+    #[test]
+    fn headless_scale_and_refresh_are_bounded() {
+        assert_eq!(parse_headless_scale("1.5"), Some(1.5));
+        assert_eq!(parse_headless_scale("0.1"), Some(0.5));
+        assert_eq!(parse_headless_scale("10"), Some(4.0));
+        assert_eq!(parse_headless_scale("NaN"), None);
+        assert_eq!(parse_headless_refresh("1"), Some(24));
+        assert_eq!(parse_headless_refresh("144"), Some(144));
+        assert_eq!(parse_headless_refresh("1000"), Some(360));
     }
 }

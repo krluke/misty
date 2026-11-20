@@ -10,7 +10,7 @@ use smithay::reexports::wayland_protocols::wp::tearing_control::v1::server::{
 };
 use smithay::reexports::wayland_server::{
     backend::GlobalId, protocol::wl_surface::WlSurface, Client, DataInit, Dispatch, DisplayHandle,
-    GlobalDispatch, New,
+    GlobalDispatch, New, WEnum,
 };
 
 use crate::NexusState;
@@ -80,6 +80,14 @@ impl Dispatch<WpTearingControlManagerV1, ()> for NexusState {
     }
 }
 
+/// presentation hintがasync (vsync無効) 指定かを判定する。
+fn presentation_hint_is_async(hint: WEnum<wp_tearing_control_v1::PresentationHint>) -> bool {
+    matches!(
+        hint,
+        WEnum::Value(wp_tearing_control_v1::PresentationHint::Async)
+    )
+}
+
 impl Dispatch<WpTearingControlV1, TearingControlUserData> for NexusState {
     fn request(
         _state: &mut Self,
@@ -92,13 +100,28 @@ impl Dispatch<WpTearingControlV1, TearingControlUserData> for NexusState {
     ) {
         if let wp_tearing_control_v1::Request::SetPresentationHint { hint } = request {
             // vsync=0, async=1。winitはvsync固定なのでヒントは保存のみ。
-            let is_async = matches!(
-                hint,
-                smithay::reexports::wayland_server::WEnum::Value(
-                    wp_tearing_control_v1::PresentationHint::Async
-                )
-            );
+            let is_async = presentation_hint_is_async(hint);
             data.is_async.store(is_async, Ordering::Relaxed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::presentation_hint_is_async;
+    use smithay::{
+        reexports::wayland_protocols::wp::tearing_control::v1::server::wp_tearing_control_v1::PresentationHint,
+        reexports::wayland_server::WEnum,
+    };
+
+    #[test]
+    fn only_async_presentation_hint_sets_async_flag() {
+        assert!(presentation_hint_is_async(WEnum::Value(
+            PresentationHint::Async
+        )));
+        assert!(!presentation_hint_is_async(WEnum::Value(
+            PresentationHint::Vsync
+        )));
+        assert!(!presentation_hint_is_async(WEnum::Unknown(99)));
     }
 }

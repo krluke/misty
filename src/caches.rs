@@ -17,7 +17,7 @@ pub(crate) struct TexCaches {
 }
 
 /// シーン要素キャッシュの一致判定キー。
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SceneKey {
     pub(crate) w: i32,
     pub(crate) h: i32,
@@ -38,4 +38,41 @@ pub(crate) struct SceneCache {
     pub(crate) hits: u64,
     /// 再構築回数 (診断用)
     pub(crate) misses: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SceneCache, SceneKey};
+    use smithay::utils::Transform;
+
+    fn key() -> SceneKey {
+        SceneKey {
+            w: 1920,
+            h: 1080,
+            commits: 7,
+            windows: 2,
+            scale: 1.5,
+            transform: Transform::Normal,
+        }
+    }
+
+    #[test]
+    fn scene_key_changes_with_scene_inputs() {
+        assert_eq!(key(), key());
+        let mut changed = key();
+        changed.commits += 1;
+        assert_ne!(key(), changed);
+        changed = key();
+        changed.scale = 2.0;
+        assert_ne!(key(), changed);
+    }
+
+    #[test]
+    fn scene_cache_starts_empty() {
+        let cache = SceneCache::default();
+        assert!(cache.key.is_none());
+        assert!(cache.elements.is_empty());
+        assert_eq!(cache.hits, 0);
+        assert_eq!(cache.misses, 0);
+    }
 }

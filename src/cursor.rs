@@ -128,3 +128,40 @@ fn pick_image(imgs: &[Image], size: u32) -> Option<Image> {
         .min_by_key(|img| (img.width as i32 - target).abs())
         .cloned()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{fallback_cursor, pick_image};
+    use xcursor::parser::Image;
+
+    fn image(width: u32) -> Image {
+        Image {
+            size: width,
+            width,
+            height: width,
+            xhot: 0,
+            yhot: 0,
+            delay: 0,
+            pixels_rgba: vec![0; (width * width * 4) as usize],
+            pixels_argb: vec![0; (width * width * 4) as usize],
+        }
+    }
+
+    #[test]
+    fn picks_cursor_nearest_to_requested_size() {
+        let images = [image(16), image(24), image(48)];
+        assert_eq!(pick_image(&images, 25).unwrap().width, 24);
+        assert_eq!(pick_image(&images, 40).unwrap().width, 48);
+        assert!(pick_image(&[], 24).is_none());
+    }
+
+    #[test]
+    fn fallback_cursor_has_valid_rgba_pixels() {
+        let (w, h, xhot, yhot, pixels) = fallback_cursor();
+        assert_eq!((w, h), (32, 32));
+        assert!((0..w).contains(&xhot) && (0..h).contains(&yhot));
+        assert_eq!(pixels.len(), (w * h * 4) as usize);
+        assert!(pixels.chunks(4).any(|px| px[3] == 255));
+        assert!(pixels.chunks(4).all(|px| px[3] == 0 || px[3] == 255));
+    }
+}

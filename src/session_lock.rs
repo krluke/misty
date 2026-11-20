@@ -119,3 +119,15 @@ pub fn target_surface(state: &NexusState) -> Option<LockSurface> {
         .find(|s| s.alive())
         .cloned()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::LockState;
+
+    #[test]
+    fn lock_state_starts_unlocked_without_surfaces() {
+        let state = LockState::default();
+        assert!(!state.locked);
+        assert!(state.surfaces.is_empty());
+    }
+}

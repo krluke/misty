@@ -67,6 +67,14 @@ struct HeadSettings {
     scale: Option<f64>,
 }
 
+/// custom modeの不正な寸法を最小1pxへ補正する。
+fn custom_mode(width: i32, height: i32, refresh: i32) -> Mode {
+    Mode {
+        size: Size::<i32, Physical>::from((width.max(1), height.max(1))),
+        refresh,
+    }
+}
+
 /// wl_output.transform → smithay Transform。
 fn wl_to_transform(t: WlTransform) -> Transform {
     match t {
@@ -298,10 +306,7 @@ impl Dispatch<ZwlrOutputConfigurationHeadV1, ConfigHeadData> for NexusState {
                 height,
                 refresh,
             } => {
-                let mode = Mode {
-                    size: Size::<i32, Physical>::from((width.max(1), height.max(1))),
-                    refresh,
-                };
+                let mode = custom_mode(width, height, refresh);
                 update_settings(data, |s| s.mode = Some(mode));
             }
             zwlr_output_configuration_head_v1::Request::SetPosition { x, y } => {
@@ -377,4 +382,40 @@ fn apply_configuration(
     state.layout_dirty = true;
     state.redraw_dirty = true;
     config.succeeded();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{custom_mode, wl_to_transform};
+    use smithay::{
+        reexports::wayland_server::protocol::wl_output::Transform as WlTransform, utils::Transform,
+    };
+
+    #[test]
+    fn wayland_transforms_map_to_smithay() {
+        assert_eq!(wl_to_transform(WlTransform::Normal), Transform::Normal);
+        assert_eq!(wl_to_transform(WlTransform::_90), Transform::_90);
+        assert_eq!(wl_to_transform(WlTransform::_180), Transform::_180);
+        assert_eq!(wl_to_transform(WlTransform::_270), Transform::_270);
+        assert_eq!(wl_to_transform(WlTransform::Flipped), Transform::Flipped);
+        assert_eq!(
+            wl_to_transform(WlTransform::Flipped90),
+            Transform::Flipped90
+        );
+        assert_eq!(
+            wl_to_transform(WlTransform::Flipped180),
+            Transform::Flipped180
+        );
+        assert_eq!(
+            wl_to_transform(WlTransform::Flipped270),
+            Transform::Flipped270
+        );
+    }
+
+    #[test]
+    fn custom_mode_clamps_dimensions_to_one_pixel() {
+        let mode = custom_mode(0, -10, 60_000);
+        assert_eq!((mode.size.w, mode.size.h), (1, 1));
+        assert_eq!(mode.refresh, 60_000);
+    }
 }

@@ -4,6 +4,14 @@
 
 use super::*;
 
+/// インポート済みdmabufフォーマットが現在のrendererで許可されているか。
+fn dmabuf_format_supported(
+    formats: &FormatSet,
+    format: smithay::backend::allocator::Format,
+) -> bool {
+    formats.contains(&format)
+}
+
 impl ForeignToplevelListHandler for NexusState {
     fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {
         &mut self.protocols.foreign_toplevel_state
@@ -247,7 +255,7 @@ impl DmabufHandler for NexusState {
         // 実際のimportは描画時に遅延するが、広告していないフォーマットは
         // ここで拒否する (成功扱いにすると描画時に不可解な失敗になる)。
         let format = dmabuf.format();
-        if !self.dmabuf_formats.contains(&format) {
+        if !dmabuf_format_supported(&self.dmabuf_formats, format) {
             tracing::warn!("dmabuf import rejected: unsupported format {format:?}");
             notifier.failed();
             return;
@@ -331,8 +339,7 @@ impl XdgShellHandler for NexusState {
         self.layout_dirty = true;
         self.overlay.mark_dirty();
         // JSブリッジに通知するためIDを採番
-        let wid = self.windows.next_window_id;
-        self.windows.next_window_id += 1;
+        let wid = self.windows.allocate_id();
         self.windows
             .window_ids
             .insert(surface.wl_surface().clone(), wid);
@@ -622,5 +629,27 @@ impl XWaylandKeyboardGrabHandler for NexusState {
     fn keyboard_focus_for_xsurface(&self, surface: &WlSurface) -> Option<WlSurface> {
         // X11ウィンドウ面をそのままキーボードフォーカスに使う。
         Some(surface.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dmabuf_format_supported;
+    use smithay::backend::allocator::{format::FormatSet, Format, Fourcc, Modifier};
+
+    fn format(fourcc: Fourcc) -> Format {
+        Format {
+            code: fourcc,
+            modifier: Modifier::Linear,
+        }
+    }
+
+    #[test]
+    fn dmabuf_format_must_be_in_renderer_set() {
+        let xrgb = format(Fourcc::Xrgb8888);
+        let argb = format(Fourcc::Argb8888);
+        let formats: FormatSet = [xrgb].into_iter().collect();
+        assert!(dmabuf_format_supported(&formats, xrgb));
+        assert!(!dmabuf_format_supported(&formats, argb));
     }
 }
