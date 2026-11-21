@@ -150,6 +150,43 @@ cleanup() {
         kill "$SWAYBG_PID" 2>/dev/null || true
         wait "$SWAYBG_PID" 2>/dev/null || true
     fi
+    if [ -n "${P0_CLIENT_PID:-}" ]; then
+        kill "$P0_CLIENT_PID" 2>/dev/null || true
+        wait "$P0_CLIENT_PID" 2>/dev/null || true
+    fi
+    if [ -n "${P0_PID:-}" ]; then
+        kill "$P0_PID" 2>/dev/null || true
+        wait "$P0_PID" 2>/dev/null || true
+    fi
+    if [ -n "${P0_DEADLINE_PID:-}" ]; then
+        kill "$P0_DEADLINE_PID" 2>/dev/null || true
+        wait "$P0_DEADLINE_PID" 2>/dev/null || true
+    fi
+    for f in \
+        "${P0_POINTER_STATE:-}" "${P0_POINTER_CONFINED_STATE:-}" \
+        "${P0_POINTER_UNMAP_STATE:-}" "${P0_POINTER_LEAF_STATE:-}" \
+        "${P0_SESSION_STATE:-}" "${P0_SESSION_RETRY_STATE:-}" \
+        "${P0_SESSION_DENIED_STATE:-}" "${P0_SESSION_DENIED_CLIENT_STATE:-}" \
+        "${P0_SESSION_COMMIT_STATE:-}" "${P0_SESSION_VIEWPORT_STATE:-}" \
+        "${P0_SESSION_CONSTRUCTED_STATE:-}" \
+        "${P0_DEADLINE_STATE:-}" "${P0_OUTPUT_STATE:-}" \
+        "${P0_POINTER_LOG:-}" "${P0_POINTER_CONFINED_LOG:-}" \
+        "${P0_POINTER_UNMAP_LOG:-}" "${P0_POINTER_LEAF_LOG:-}" \
+        "${P0_SESSION_LOG:-}" "${P0_SESSION_RETRY_LOG:-}" "${P0_SESSION_DENIED_LOG:-}" \
+        "${P0_SESSION_DENIED_CLIENT_LOG:-}" "${P0_SESSION_COMMIT_LOG:-}" \
+        "${P0_SESSION_VIEWPORT_LOG:-}" "${P0_SESSION_CONSTRUCTED_LOG:-}" \
+        "${P0_DEADLINE_LOG:-}" "${P0_OUTPUT_LOG:-}" \
+        "${P0_OUTPUT_HOTPLUG_CONTROL:-}" "${P0_OUTPUT_RESIZE_CONTROL:-}" \
+        "${P0_BRIDGE_SOCK:-}" "${P0_DEADLINE_BRIDGE_SOCK:-}" "${P0_LOG:-}" \
+        "${P0_CONFIG:-}" "${WLOCK_STATE:-}" "${WLOCK_LOG:-}"; do
+        [ -n "$f" ] && rm -f "$f"
+    done
+    if [ -n "${P0_SOCK:-}" ]; then
+        rm -f "$RUNTIME_DIR/$P0_SOCK" "$RUNTIME_DIR/$P0_SOCK.lock"
+    fi
+    if [ -n "${P0_DEADLINE_SOCK:-}" ]; then
+        rm -f "$RUNTIME_DIR/$P0_DEADLINE_SOCK" "$RUNTIME_DIR/$P0_DEADLINE_SOCK.lock"
+    fi
     if [ -n "${NEXUS_PID:-}" ]; then
         kill "$NEXUS_PID" 2>/dev/null || true
         wait "$NEXUS_PID" 2>/dev/null || true
@@ -191,15 +228,9 @@ export NEXUS_BRIDGE_PORT="$E2E_PORT"
 export NEXUS_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-$$-e2e.sock"
 # テンプレート状態の永続化テストがホームを汚さないよう分離する。
 export XDG_STATE_HOME="$RUNTIME_DIR/nexus-e2e-state-$$"
-# IME系グローバルは実行ファイル名の許可リスト制。e2eで使う
-# wayland-info (グローバル広告確認) と fake-ime (overlay IME 検証) を許可する。
-export NEXUS_IME_CLIENTS="fake-ime,wayland-info"
-# data-control / session-lock も実行ファイル名の許可リスト制で、既定は
-# fail-closed (どのクライアントにもグローバルを広告しない)。
-# ここでは wayland-info だけ許可して広告確認を行い、
-# 未設定なら広告されないことは別セクションで検証する。
-export NEXUS_DATA_CONTROL_CLIENTS="wayland-info"
-export NEXUS_SESSION_LOCK_CLIENTS="wayland-info"
+# privileged globalsの許可リストは、起動時にcanonical path + device/inode
+# へ解決する。e2eで使うwayland-info (広告確認) とfake-ime (overlay IME検証)
+# は、build後に絶対パスで指定する。
 echo "e2e: socket=$SOCK port=$E2E_PORT"
 
 echo "== build =="
@@ -208,6 +239,23 @@ cargo build --bin nexus-compositor --quiet || exit 2
 cargo build --example fake-ime --quiet || exit 2
 # output-management 検証用クライアント (zwlr_output_manager_v1)。
 cargo build --example fake-output-mgmt --quiet || exit 2
+# pointer-constraints / session-lock のprotocol lifecycle検証用クライアント。
+cargo build --example fake-pointer-constraints --quiet || exit 2
+cargo build --example fake-pointer-leaf --quiet || exit 2
+cargo build --example fake-session-lock --quiet || exit 2
+
+# privileged globalの許可対象を、build済みの絶対パスで固定する。
+WAYLAND_INFO_BIN="$(command -v wayland-info 2>/dev/null || true)"
+FAKE_IME_BIN="$ROOT/target/debug/examples/fake-ime"
+FAKE_OUTPUT_MGMT_BIN="$ROOT/target/debug/examples/fake-output-mgmt"
+FAKE_POINTER_CONSTRAINTS_BIN="$ROOT/target/debug/examples/fake-pointer-constraints"
+FAKE_POINTER_LEAF_BIN="$ROOT/target/debug/examples/fake-pointer-leaf"
+FAKE_SESSION_LOCK_BIN="$ROOT/target/debug/examples/fake-session-lock"
+WLOCK_STATE="/tmp/nexus-winit-session-lock-$$-$RANDOM.state"
+WLOCK_LOG="/tmp/nexus-winit-session-lock-$$-$RANDOM.log"
+export NEXUS_IME_CLIENTS="$FAKE_IME_BIN,$WAYLAND_INFO_BIN"
+export NEXUS_DATA_CONTROL_CLIENTS="$WAYLAND_INFO_BIN"
+export NEXUS_SESSION_LOCK_CLIENTS="$FAKE_SESSION_LOCK_BIN,$WAYLAND_INFO_BIN"
 
 echo "== boot =="
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
@@ -260,6 +308,27 @@ if [ -S "$SOCKPATH" ]; then
     if [ "$perm" = "600" ]; then pass "unix bridge socket 0600"; else fail "unix bridge socket 0600 (perm=$perm)"; fi
 else
     fail "unix bridge socket exists"
+fi
+
+# winit backendでは、pending black frame後の`locked` eventでdirtyを消費して
+# lock content frameを描画しなくなる可能性がある。lock surfaceのframe callbackが
+# 実際にcontent present後に届くことを確認し、初回content frameの欠落を検出する。
+if [ "$booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_BIN" ]; then
+    rm -f "$WLOCK_STATE"
+    WAYLAND_DISPLAY="$SOCK" FAKE_SESSION_LOCK_STATE="$WLOCK_STATE" \
+    FAKE_SESSION_LOCK_EXPECT_FRAME_CALLBACK=1 FAKE_SESSION_LOCK_UNLOCK=1 \
+        timeout 20 "$FAKE_SESSION_LOCK_BIN" >"$WLOCK_LOG" 2>&1
+    wlock_rc=$?
+    if [ "$wlock_rc" -eq 0 ] && \
+        grep -q '^status=locked$' "$WLOCK_STATE" && \
+        grep -q '^frame_callbacks_done=1$' "$WLOCK_STATE" && \
+        grep -q '^finished=false$' "$WLOCK_STATE"; then
+        pass "P0 session-lock (winit): first lock-content frame reaches frame callback"
+    else
+        fail "P0 session-lock (winit): first content frame (rc=$wlock_rc)"
+        cat "$WLOCK_STATE" 2>/dev/null || true
+        cat "$WLOCK_LOG" 2>/dev/null || true
+    fi
 fi
 
 echo "== state / config / errors / eval =="
@@ -428,7 +497,7 @@ fi
 echo "== protocol globals =="
 if command -v wayland-info >/dev/null 2>&1; then
     info=$(WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null)
-    for g in wp_pointer_constraints_v1 wp_keyboard_shortcuts_inhibit_manager_v1 zwlr_data_control_manager_v1 ext_data_control_manager_v1 wp_tearing_control_manager_v1 ext_session_lock_manager_v1 zwlr_screencopy_manager_v1 zwp_pointer_gestures_v1 zxdg_exporter_v2 zxdg_importer_v2 wp_security_context_manager_v1; do
+    for g in zwp_pointer_constraints_v1 zwp_keyboard_shortcuts_inhibit_manager_v1 zwlr_data_control_manager_v1 ext_data_control_manager_v1 wp_tearing_control_manager_v1 ext_session_lock_manager_v1 zwlr_screencopy_manager_v1 zwp_pointer_gestures_v1 zxdg_exporter_v2 zxdg_importer_v2 wp_security_context_manager_v1; do
         if echo "$info" | grep -q "$g"; then pass "$g advertised"; else fail "$g advertised"; fi
     done
 else
@@ -537,7 +606,7 @@ api=$(echo "$ver" | python3 -c 'import json,sys; print(json.load(sys.stdin).get(
 if [ "$api" = "1" ]; then pass "version (api=1)"; else fail "version ($ver)"; fi
 caps=$(curl -sf --max-time 5 "$BASE/api/capabilities" 2>/dev/null)
 missing=""
-for c in windows spawn apps theme stats animations effects keybinds keyboard drag style input-policy window-flags workspaces window-close state errors eval config input hit-test ime layer-shell screencopy pointer-gestures pointer-constraints keyboard-shortcuts-inhibit data-control ext-data-control tearing-control session-lock xdg-foreign security-context touch multi-output output-focus keybind-conditions; do
+for c in windows spawn apps theme stats animations effects keybinds keyboard drag style input-policy window-flags workspaces window-close state errors eval config input hit-test ime layer-shell screencopy pointer-gestures pointer-constraints keyboard-shortcuts-inhibit data-control ext-data-control tearing-control session-lock xdg-foreign security-context touch multi-output output-focus output-management keybind-conditions; do
     echo "$caps" | grep -q "\"$c\"" || missing="$missing $c"
 done
 if [ -z "$missing" ]; then pass "capabilities (all present)"; else fail "capabilities (missing:$missing)"; fi
@@ -2583,8 +2652,769 @@ fi
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 
+# P0 protocol lifecycleは、main E2Eの窓・lock状態を巻き込まないよう別の
+# headless compositorで検証する。debug buildと短い実protocol event列だけを
+# 使い、release buildは使用しない。
+echo "== P0 pointer-constraints / session-lock protocol lifecycle =="
+P0_SOCK="wayland-nexus-p0-$$-$RANDOM"
+P0_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+P0_BASE="http://127.0.0.1:$P0_PORT"
+P0_LOG=$(mktemp /tmp/nexus-p0-e2e.XXXXXX.log)
+P0_POINTER_STATE="/tmp/nexus-p0-pointer-$$-$RANDOM.state"
+P0_POINTER_CONFINED_STATE="/tmp/nexus-p0-pointer-confined-$$-$RANDOM.state"
+P0_POINTER_UNMAP_STATE="/tmp/nexus-p0-pointer-unmap-$$-$RANDOM.state"
+P0_POINTER_LEAF_STATE="/tmp/nexus-p0-pointer-leaf-$$-$RANDOM.state"
+P0_SESSION_STATE="/tmp/nexus-p0-session-$$-$RANDOM.state"
+P0_SESSION_RETRY_STATE="/tmp/nexus-p0-session-retry-$$-$RANDOM.state"
+P0_SESSION_DENIED_STATE="/tmp/nexus-p0-session-denied-$$-$RANDOM.state"
+P0_SESSION_DENIED_CLIENT_STATE="/tmp/nexus-p0-session-denied-client-$$-$RANDOM.state"
+P0_SESSION_COMMIT_STATE="/tmp/nexus-p0-session-commit-$$-$RANDOM.state"
+P0_SESSION_VIEWPORT_STATE="/tmp/nexus-p0-session-viewport-$$-$RANDOM.state"
+P0_SESSION_CONSTRUCTED_STATE="/tmp/nexus-p0-session-constructed-$$-$RANDOM.state"
+P0_DEADLINE_STATE="/tmp/nexus-p0-session-deadline-$$-$RANDOM.state"
+P0_OUTPUT_STATE="/tmp/nexus-p0-output-$$-$RANDOM.state"
+P0_POINTER_LOG="/tmp/nexus-p0-pointer-$$-$RANDOM.log"
+P0_POINTER_CONFINED_LOG="/tmp/nexus-p0-pointer-confined-$$-$RANDOM.log"
+P0_POINTER_UNMAP_LOG="/tmp/nexus-p0-pointer-unmap-$$-$RANDOM.log"
+P0_POINTER_LEAF_LOG="/tmp/nexus-p0-pointer-leaf-$$-$RANDOM.log"
+P0_SESSION_LOG="/tmp/nexus-p0-session-$$-$RANDOM.log"
+P0_SESSION_RETRY_LOG="/tmp/nexus-p0-session-retry-$$-$RANDOM.log"
+P0_SESSION_DENIED_LOG="/tmp/nexus-p0-session-denied-$$-$RANDOM.log"
+P0_SESSION_DENIED_CLIENT_LOG="/tmp/nexus-p0-session-denied-client-$$-$RANDOM.log"
+P0_SESSION_COMMIT_LOG="/tmp/nexus-p0-session-commit-$$-$RANDOM.log"
+P0_SESSION_VIEWPORT_LOG="/tmp/nexus-p0-session-viewport-$$-$RANDOM.log"
+P0_SESSION_CONSTRUCTED_LOG="/tmp/nexus-p0-session-constructed-$$-$RANDOM.log"
+P0_DEADLINE_LOG="/tmp/nexus-p0-session-deadline-$$-$RANDOM.log"
+P0_OUTPUT_LOG="/tmp/nexus-p0-output-$$-$RANDOM.log"
+P0_OUTPUT_HOTPLUG_CONTROL="/tmp/nexus-p0-output-hotplug-$$-$RANDOM.control"
+P0_OUTPUT_RESIZE_CONTROL="/tmp/nexus-p0-output-resize-$$-$RANDOM.control"
+P0_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-$$-p0.sock"
+P0_DEADLINE_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-$$-p0-deadline.sock"
+# Protocol regressionは既定AtlasのJS layoutへ依存しない。空configで通常窓を
+# compositor-nativeな配置のまま focus/constraint検証へ進める。
+P0_CONFIG="$RUNTIME_DIR/nexus-p0-empty-$$.js"
+printf '%s\n' '// P0 protocol regression: intentionally empty JS config' >"$P0_CONFIG"
+P0_DEADLINE_SOCK="wayland-nexus-p0-deadline-$$-$RANDOM"
+P0_DEADLINE_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+P0_DEADLINE_BASE="http://127.0.0.1:$P0_DEADLINE_PORT"
+rm -f "$P0_POINTER_STATE" "$P0_POINTER_CONFINED_STATE" "$P0_POINTER_UNMAP_STATE" \
+    "$P0_POINTER_LEAF_STATE" "$P0_SESSION_STATE" "$P0_SESSION_RETRY_STATE" \
+    "$P0_SESSION_DENIED_STATE" "$P0_SESSION_DENIED_CLIENT_STATE" \
+    "$P0_SESSION_COMMIT_STATE" "$P0_SESSION_VIEWPORT_STATE" \
+    "$P0_SESSION_CONSTRUCTED_STATE" "$P0_DEADLINE_STATE" "$P0_OUTPUT_STATE" \
+    "$P0_POINTER_LOG" "$P0_POINTER_CONFINED_LOG" "$P0_POINTER_UNMAP_LOG" \
+    "$P0_POINTER_LEAF_LOG" "$P0_SESSION_LOG" "$P0_SESSION_RETRY_LOG" \
+    "$P0_SESSION_DENIED_LOG" "$P0_SESSION_DENIED_CLIENT_LOG" \
+    "$P0_SESSION_COMMIT_LOG" "$P0_SESSION_VIEWPORT_LOG" \
+    "$P0_SESSION_CONSTRUCTED_LOG" "$P0_DEADLINE_LOG" \
+    "$P0_OUTPUT_LOG" "$P0_OUTPUT_HOTPLUG_CONTROL" "$P0_OUTPUT_RESIZE_CONTROL" \
+    "$RUNTIME_DIR/$P0_SOCK" "$RUNTIME_DIR/$P0_SOCK.lock" "$P0_BRIDGE_SOCK" \
+    "$P0_DEADLINE_BRIDGE_SOCK" \
+    "$RUNTIME_DIR/$P0_DEADLINE_SOCK" "$RUNTIME_DIR/$P0_DEADLINE_SOCK.lock"
+NEXUS_BACKEND=headless NEXUS_HEADLESS_SIZE=800x600 NEXUS_HEADLESS_OUTPUTS=2 NEXUS_NO_XWAYLAND=1 \
+NEXUS_CONFIG="$P0_CONFIG" \
+NEXUS_HEADLESS_HOTPLUG_CONTROL="$P0_OUTPUT_HOTPLUG_CONTROL" \
+NEXUS_HEADLESS_RESIZE_CONTROL="$P0_OUTPUT_RESIZE_CONTROL" \
+NEXUS_SOCKET="$P0_SOCK" NEXUS_BRIDGE_PORT="$P0_PORT" NEXUS_BRIDGE_SOCK="$P0_BRIDGE_SOCK" \
+NEXUS_BRIDGE_INSECURE=1 NEXUS_SESSION_LOCK_CLIENTS="$FAKE_SESSION_LOCK_BIN" \
+    "$BIN" >"$P0_LOG" 2>&1 &
+P0_PID=$!
+p0_booted=0
+for _ in $(seq 1 100); do
+    if command curl -sf --max-time 1 "$P0_BASE/api/output" >/dev/null 2>&1; then
+        p0_booted=1
+        break
+    fi
+    if ! kill -0 "$P0_PID" 2>/dev/null; then break; fi
+    sleep 0.1
+done
+if [ "$p0_booted" -eq 1 ]; then
+    pass "P0 protocol lifecycle: headless compositor boot"
+else
+    fail "P0 protocol lifecycle: headless compositor boot"
+    tail -n 40 "$P0_LOG" 2>/dev/null || true
+fi
+
+if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_POINTER_CONSTRAINTS_BIN" ]; then
+    WAYLAND_DISPLAY="$P0_SOCK" FAKE_POINTER_CONSTRAINTS_STATE="$P0_POINTER_STATE" \
+    FAKE_POINTER_CONSTRAINTS_TIMEOUT_SECONDS=30 FAKE_POINTER_CONSTRAINTS_HOLD_SECONDS=2 \
+        "$FAKE_POINTER_CONSTRAINTS_BIN" >"$P0_POINTER_LOG" 2>&1 &
+    P0_CLIENT_PID=$!
+    p0_ready=0
+    for _ in $(seq 1 200); do
+        if [ -f "$P0_POINTER_STATE" ] && grep -q '"ready": true' "$P0_POINTER_STATE"; then
+            p0_ready=1
+            break
+        fi
+        sleep 0.05
+    done
+    if [ "$p0_ready" -eq 1 ]; then
+        # focus前pendingのままabsolute motionを送り、focus/region条件成立後の
+        # activationとlocked eventを確認する。layer geometryの反映前に届いた
+        # 1回ではactivationしないことがあるため、locked eventまで同じ位置へ
+        # absolute motionを繰り返す。
+        p0_locked=0
+        for _ in $(seq 1 100); do
+            command curl -sf -X POST -H 'Content-Type: application/json' \
+                -d '{"type":"pointer-motion","x":100,"y":100,"forward":true}' \
+                "$P0_BASE/api/input" >/dev/null 2>&1
+            if grep -q '"locked": true' "$P0_POINTER_STATE"; then
+                p0_locked=1
+                break
+            fi
+            sleep 0.05
+        done
+        # locked中のrelative motionは維持し、absolute motionは送られないこと。
+        command curl -sf -X POST -H 'Content-Type: application/json' \
+            -d '{"type":"pointer-motion","relative":true,"dx":7,"dy":-3,"dxUnaccel":2,"dyUnaccel":-1,"forward":true}' \
+            "$P0_BASE/api/input" >/dev/null 2>&1
+        p0_relative=0
+        for _ in $(seq 1 200); do
+            if grep -Eq '"relative_after_lock": [1-9]' "$P0_POINTER_STATE"; then
+                p0_relative=1
+                break
+            fi
+            sleep 0.05
+        done
+        command curl -sf -X POST -H 'Content-Type: application/json' \
+            -d '{"type":"pointer-motion","x":120,"y":120,"forward":true}' \
+            "$P0_BASE/api/input" >/dev/null 2>&1
+        wait "$P0_CLIENT_PID"
+        p0_pointer_rc=$?
+        P0_CLIENT_PID=""
+        if [ "$p0_locked" -eq 1 ] && [ "$p0_relative" -eq 1 ] && [ "$p0_pointer_rc" -eq 0 ] && \
+            python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("locked") is True, d; assert d.get("motion_after_lock",0)==0, d; assert [7.0,-3.0] in d.get("locked_relative_deltas",[]), d; assert [2.0,-1.0] in d.get("locked_relative_unaccel_deltas",[]), d; assert [20.0,20.0] in d.get("locked_relative_deltas",[]), d; assert d.get("unlocked_count",0)==0, d; assert d.get("error") is None, d' "$P0_POINTER_STATE" 2>/dev/null; then
+            pass "P0 pointer-constraints: pending -> locked, absolute motion suppressed, relative/unaccel retained"
+        else
+            fail "P0 pointer-constraints lifecycle (rc=$p0_pointer_rc)"
+            cat "$P0_POINTER_STATE" 2>/dev/null || true
+            cat "$P0_POINTER_LOG" 2>/dev/null || true
+        fi
+    else
+        fail "P0 pointer-constraints: request became ready"
+        cat "$P0_POINTER_STATE" 2>/dev/null || true
+        cat "$P0_POINTER_LOG" 2>/dev/null || true
+        kill "$P0_CLIENT_PID" 2>/dev/null || true
+        wait "$P0_CLIENT_PID" 2>/dev/null || true
+        P0_CLIENT_PID=""
+    fi
+fi
+
+if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_POINTER_LEAF_BIN" ]; then
+    # XDG root上のsubsurfaceを実際のpointer focus対象にする。subsurface自身へ
+    # lockをrequestし、leaf-local motion座標とlocked eventを検証する。
+    rm -f "$P0_POINTER_LEAF_STATE"
+    WAYLAND_DISPLAY="$P0_SOCK" FAKE_POINTER_LEAF_STATE="$P0_POINTER_LEAF_STATE" \
+    FAKE_POINTER_LEAF_TIMEOUT_SECONDS=25 FAKE_POINTER_LEAF_HOLD_SECONDS=2 \
+        "$FAKE_POINTER_LEAF_BIN" >"$P0_POINTER_LEAF_LOG" 2>&1 &
+    P0_CLIENT_PID=$!
+    p0_leaf_ready=0
+    for _ in $(seq 1 200); do
+        if [ -f "$P0_POINTER_LEAF_STATE" ] && grep -q '"configured": true' "$P0_POINTER_LEAF_STATE"; then
+            p0_leaf_ready=1
+            break
+        fi
+        sleep 0.05
+    done
+    if [ "$p0_leaf_ready" -eq 1 ]; then
+        # APIのwindow geometryからsubsurface中心のglobal座標を算出する。
+        p0_leaf_point=""
+        for _ in $(seq 1 100); do
+            p0_leaf_point=$(command curl -sf --max-time 2 "$P0_BASE/api/windows" 2>/dev/null | \
+                python3 -c 'import json,sys; d=json.load(sys.stdin); w=d[0] if d else {}; x=int(w.get("x",0)); y=int(w.get("y",0)); ww=int(w.get("w",0)); hh=int(w.get("h",0)); print(f"{x + round(ww * 200 / 800)} {y + round(hh * 200 / 600)}") if ww > 0 and hh > 0 else None' 2>/dev/null || true)
+            if [ -n "$p0_leaf_point" ]; then
+                break
+            fi
+            sleep 0.05
+        done
+        p0_leaf_locked=0
+        if [ -n "$p0_leaf_point" ]; then
+            p0_leaf_x=${p0_leaf_point%% *}
+            p0_leaf_y=${p0_leaf_point##* }
+            for _ in $(seq 1 100); do
+                command curl -sf -X POST -H 'Content-Type: application/json' \
+                    -d "{\"type\":\"pointer-motion\",\"x\":$p0_leaf_x,\"y\":$p0_leaf_y,\"forward\":true}" \
+                    "$P0_BASE/api/input" >/dev/null 2>&1
+                if grep -q '"locked": true' "$P0_POINTER_LEAF_STATE"; then
+                    p0_leaf_locked=1
+                    break
+                fi
+                sleep 0.05
+            done
+        fi
+        wait "$P0_CLIENT_PID"
+        p0_pointer_leaf_rc=$?
+        P0_CLIENT_PID=""
+        if [ "$p0_leaf_locked" -eq 1 ] && [ "$p0_pointer_leaf_rc" -eq 0 ] && \
+            python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("locked") is True, d; assert d.get("enter_count",0)>0, d; assert d.get("leaf_enter_count",0)>0, d; assert d.get("motion_count",0)>0, d; m=d.get("last_motion"); assert m is not None, d; assert abs(m[0]-100.0)<1.0 and abs(m[1]-100.0)<1.0, d; assert d.get("error") is None, d' "$P0_POINTER_LEAF_STATE" 2>/dev/null; then
+            pass "P0 pointer-constraints: XDG subsurface is leaf focus and supports constraint"
+        else
+            fail "P0 pointer-constraints XDG subsurface leaf lifecycle (rc=$p0_pointer_leaf_rc)"
+            cat "$P0_POINTER_LEAF_STATE" 2>/dev/null || true
+            cat "$P0_POINTER_LEAF_LOG" 2>/dev/null || true
+        fi
+    else
+        fail "P0 pointer-constraints: XDG subsurface request became ready"
+        cat "$P0_POINTER_LEAF_STATE" 2>/dev/null || true
+        cat "$P0_POINTER_LEAF_LOG" 2>/dev/null || true
+        kill "$P0_CLIENT_PID" 2>/dev/null || true
+        wait "$P0_CLIENT_PID" 2>/dev/null || true
+        P0_CLIENT_PID=""
+    fi
+fi
+
+if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_POINTER_CONSTRAINTS_BIN" ]; then
+    # locked surfaceをnull-bufferでunmapする。constraint解除処理中や解除後の
+    # motionで`wl_pointer.motion`が送られないことを確認する。
+    rm -f "$P0_POINTER_UNMAP_STATE"
+    WAYLAND_DISPLAY="$P0_SOCK" FAKE_POINTER_CONSTRAINTS_STATE="$P0_POINTER_UNMAP_STATE" \
+    FAKE_POINTER_CONSTRAINTS_UNMAP=1 FAKE_POINTER_CONSTRAINTS_TIMEOUT_SECONDS=20 \
+    FAKE_POINTER_CONSTRAINTS_HOLD_SECONDS=4 \
+        "$FAKE_POINTER_CONSTRAINTS_BIN" >"$P0_POINTER_UNMAP_LOG" 2>&1 &
+    P0_CLIENT_PID=$!
+    p0_unmap_ready=0
+    for _ in $(seq 1 200); do
+        if [ -f "$P0_POINTER_UNMAP_STATE" ] && grep -q '"ready": true' "$P0_POINTER_UNMAP_STATE"; then
+            p0_unmap_ready=1
+            break
+        fi
+        sleep 0.05
+    done
+    if [ "$p0_unmap_ready" -eq 1 ]; then
+        p0_unmap_locked=0
+        for _ in $(seq 1 100); do
+            command curl -sf -X POST -H 'Content-Type: application/json' \
+                -d '{"type":"pointer-motion","x":100,"y":100,"forward":true}' \
+                "$P0_BASE/api/input" >/dev/null 2>&1
+            if grep -q '"locked": true' "$P0_POINTER_UNMAP_STATE"; then
+                p0_unmap_locked=1
+                break
+            fi
+            sleep 0.05
+        done
+        if [ "$p0_unmap_locked" -eq 1 ]; then
+            # clientはrelative motion受信後にnull-buffer commitを送る。
+            command curl -sf -X POST -H 'Content-Type: application/json' \
+                -d '{"type":"pointer-motion","relative":true,"dx":11,"dy":-5,"dxUnaccel":4,"dyUnaccel":-2,"forward":true}' \
+                "$P0_BASE/api/input" >/dev/null 2>&1
+            p0_unmapped=0
+            for _ in $(seq 1 200); do
+                if grep -q '"unmapped": true' "$P0_POINTER_UNMAP_STATE"; then
+                    p0_unmapped=1
+                    break
+                fi
+                sleep 0.05
+            done
+            if [ "$p0_unmapped" -eq 1 ]; then
+                # unmap後のabsolute proposalでもclientへmotionを送らない。
+                command curl -sf -X POST -H 'Content-Type: application/json' \
+                    -d '{"type":"pointer-motion","x":140,"y":140,"forward":true}' \
+                    "$P0_BASE/api/input" >/dev/null 2>&1
+            fi
+        fi
+        wait "$P0_CLIENT_PID"
+        p0_pointer_unmap_rc=$?
+        P0_CLIENT_PID=""
+        if [ "$p0_unmap_locked" -eq 1 ] && [ "$p0_unmapped" -eq 1 ] && \
+            [ "$p0_pointer_unmap_rc" -eq 0 ] && \
+            python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("unmapped") is True, d; assert d.get("unlocked_count",0)==1, d; assert d.get("motion_after_lock",0)==0, d; assert d.get("motion_after_unmap",0)==0, d; assert [11.0,-5.0] in d.get("locked_relative_deltas",[]), d; assert [4.0,-2.0] in d.get("locked_relative_unaccel_deltas",[]), d; assert d.get("error") is None, d' "$P0_POINTER_UNMAP_STATE" 2>/dev/null; then
+            pass "P0 pointer-constraints: locked surface unmap suppresses motion"
+        else
+            fail "P0 pointer-constraints unmap lifecycle (rc=$p0_pointer_unmap_rc)"
+            cat "$P0_POINTER_UNMAP_STATE" 2>/dev/null || true
+            cat "$P0_POINTER_UNMAP_LOG" 2>/dev/null || true
+        fi
+    else
+        fail "P0 pointer-constraints: unmap request became ready"
+        cat "$P0_POINTER_UNMAP_STATE" 2>/dev/null || true
+        cat "$P0_POINTER_UNMAP_LOG" 2>/dev/null || true
+        kill "$P0_CLIENT_PID" 2>/dev/null || true
+        wait "$P0_CLIENT_PID" 2>/dev/null || true
+        P0_CLIENT_PID=""
+    fi
+fi
+
+if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_POINTER_CONSTRAINTS_BIN" ]; then
+    # confined pointerの領域外移動ではabsolute位置を保持する一方、
+    # clipping前のunclipped relative motionをdropしないことを確認する。
+    rm -f "$P0_POINTER_CONFINED_STATE"
+    WAYLAND_DISPLAY="$P0_SOCK" FAKE_POINTER_CONSTRAINTS_STATE="$P0_POINTER_CONFINED_STATE" \
+    FAKE_POINTER_CONSTRAINTS_MODE=confined FAKE_POINTER_CONSTRAINTS_EXPECTED_RELATIVE=1000,1000 \
+    FAKE_POINTER_CONSTRAINTS_TIMEOUT_SECONDS=20 \
+        "$FAKE_POINTER_CONSTRAINTS_BIN" >"$P0_POINTER_CONFINED_LOG" 2>&1 &
+    P0_CLIENT_PID=$!
+    p0_confined_ready=0
+    for _ in $(seq 1 200); do
+        if [ -f "$P0_POINTER_CONFINED_STATE" ] && grep -q '"ready": true' "$P0_POINTER_CONFINED_STATE"; then
+            p0_confined_ready=1
+            break
+        fi
+        sleep 0.05
+    done
+    if [ "$p0_confined_ready" -eq 1 ]; then
+        p0_confined=0
+        for _ in $(seq 1 100); do
+            command curl -sf -X POST -H 'Content-Type: application/json' \
+                -d '{"type":"pointer-motion","x":100,"y":100,"forward":true}' \
+                "$P0_BASE/api/input" >/dev/null 2>&1
+            if grep -q '"confined": true' "$P0_POINTER_CONFINED_STATE"; then
+                p0_confined=1
+                break
+            fi
+            sleep 0.05
+        done
+        if [ "$p0_confined" -eq 1 ]; then
+            # activationに使ったabsolute motionは正当に転送済みなので、
+            # outward relative motionの前後でwl_pointer.motion件数を比較する。
+            # activation eventとmotion eventのdelivery順序にraceがあるため、
+            # 件数が連続して安定してからbaselineを記録する。
+            p0_confined_motion_before=""
+            p0_confined_motion_prev=""
+            p0_confined_motion_stable=0
+            for _ in $(seq 1 20); do
+                p0_confined_motion_now=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("motion_after_confined",0))' "$P0_POINTER_CONFINED_STATE" 2>/dev/null || true)
+                if [ -n "$p0_confined_motion_now" ] && \
+                    [ "$p0_confined_motion_now" = "$p0_confined_motion_prev" ]; then
+                    p0_confined_motion_stable=$((p0_confined_motion_stable + 1))
+                else
+                    p0_confined_motion_stable=0
+                fi
+                p0_confined_motion_prev="$p0_confined_motion_now"
+                if [ "$p0_confined_motion_stable" -ge 3 ]; then
+                    p0_confined_motion_before="$p0_confined_motion_now"
+                    break
+                fi
+                sleep 0.05
+            done
+            # 800x600 outputのregion外へ大きくproposed relative moveを送る。
+            # absolute位置は保持し、元の1000x1000 deltaがrelative eventへ残る。
+            command curl -sf -X POST -H 'Content-Type: application/json' \
+                -d '{"type":"pointer-motion","relative":true,"dx":1000,"dy":1000,"forward":true}' \
+                "$P0_BASE/api/input" >/dev/null 2>&1
+        fi
+        wait "$P0_CLIENT_PID"
+        p0_pointer_confined_rc=$?
+        P0_CLIENT_PID=""
+        if [ "$p0_confined" -eq 1 ] && [ "$p0_pointer_confined_rc" -eq 0 ] && \
+            python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); before=int(sys.argv[2]); assert d.get("confined") is True, d; assert d.get("motion_after_confined",0)==before, (before,d); assert [1000.0,1000.0] in d.get("confined_relative_deltas",[]), d; assert d.get("unconfined_count",0)==0, d; assert d.get("error") is None, d' "$P0_POINTER_CONFINED_STATE" "${p0_confined_motion_before:-}" 2>/dev/null; then
+            pass "P0 pointer-constraints: confined clipping retains unclipped relative motion"
+        else
+            fail "P0 pointer-constraints confined lifecycle (rc=$p0_pointer_confined_rc)"
+            cat "$P0_POINTER_CONFINED_STATE" 2>/dev/null || true
+            cat "$P0_POINTER_CONFINED_LOG" 2>/dev/null || true
+        fi
+    else
+        fail "P0 pointer-constraints: confined request became ready"
+        cat "$P0_POINTER_CONFINED_STATE" 2>/dev/null || true
+        cat "$P0_POINTER_CONFINED_LOG" 2>/dev/null || true
+        kill "$P0_CLIENT_PID" 2>/dev/null || true
+        wait "$P0_CLIENT_PID" 2>/dev/null || true
+        P0_CLIENT_PID=""
+    fi
+fi
+
+if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_BIN" ]; then
+    # pending lock objectをdestroyして同一connection/outputで再試行し、
+    # さらにlock-surface protocol resourceだけをdestroyする。underlying
+    # wl_surfaceはclient内に残す。
+    rm -f "$P0_SESSION_RETRY_STATE"
+    WAYLAND_DISPLAY="$P0_SOCK" FAKE_SESSION_LOCK_STATE="$P0_SESSION_RETRY_STATE" \
+    FAKE_SESSION_LOCK_RETRY_PENDING=1 FAKE_SESSION_LOCK_DESTROY_RESOURCE=1 \
+    FAKE_SESSION_LOCK_UNLOCK=1 FAKE_SESSION_LOCK_HOLD_SECONDS=3 \
+        "$FAKE_SESSION_LOCK_BIN" >"$P0_SESSION_RETRY_LOG" 2>&1 &
+    P0_CLIENT_PID=$!
+    p0_fallback=0
+    for _ in $(seq 1 200); do
+        p0_stats=$(command curl -sf --max-time 2 "$P0_BASE/api/stats/frame" 2>/dev/null)
+        if echo "$p0_stats" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("session_locked") is True, d; assert d.get("session_lock_confirmed") is True, d; assert d.get("session_lock_fallback_outputs")==1, d' 2>/dev/null; then
+            p0_fallback=1
+            break
+        fi
+        sleep 0.05
+    done
+    wait "$P0_CLIENT_PID"
+    p0_session_retry_rc=$?
+    P0_CLIENT_PID=""
+    if [ "$p0_session_retry_rc" -eq 0 ] && \
+        grep -q '^retried_pending=true$' "$P0_SESSION_RETRY_STATE" && \
+        grep -q '^destroyed_resource=true$' "$P0_SESSION_RETRY_STATE"; then
+        pass "P0 session-lock: pending retry reuses output after lock destroy"
+    else
+        fail "P0 session-lock: pending retry (rc=$p0_session_retry_rc)"
+        cat "$P0_SESSION_RETRY_STATE" 2>/dev/null || true
+        cat "$P0_SESSION_RETRY_LOG" 2>/dev/null || true
+    fi
+    if [ "$p0_fallback" -eq 1 ]; then
+        pass "P0 session-lock: lock-surface resource destroy triggers one-output fallback"
+    else
+        fail "P0 session-lock: lock-surface resource destroy fallback"
+        cat "$P0_SESSION_RETRY_STATE" 2>/dev/null || true
+        cat "$P0_SESSION_RETRY_LOG" 2>/dev/null || true
+    fi
+    p0_stats=$(command curl -sf --max-time 2 "$P0_BASE/api/stats/frame" 2>/dev/null)
+    if echo "$p0_stats" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("session_locked") is False, d' 2>/dev/null; then
+        pass "P0 session-lock: unlock restores idle state after resource regression"
+    else
+        fail "P0 session-lock: unlock after resource regression ($p0_stats)"
+    fi
+fi
+
+if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_BIN" ]; then
+    # active lockがある状態でdenied objectを同一connectionからdestroyし、
+    # さらに別connectionのdenied object切断後もactive lockが維持されることを
+    # 確認する。denied objectのlock surface作成もactive surface registryへ
+    # 混ざらないことをstatsのfallback countで検証する。
+    rm -f "$P0_SESSION_DENIED_STATE" "$P0_SESSION_DENIED_CLIENT_STATE"
+    WAYLAND_DISPLAY="$P0_SOCK" FAKE_SESSION_LOCK_STATE="$P0_SESSION_DENIED_STATE" \
+    FAKE_SESSION_LOCK_DENIED_OBJECT=1 FAKE_SESSION_LOCK_UNLOCK=1 \
+    FAKE_SESSION_LOCK_HOLD_SECONDS=4 \
+        "$FAKE_SESSION_LOCK_BIN" >"$P0_SESSION_DENIED_LOG" 2>&1 &
+    P0_CLIENT_PID=$!
+    p0_denied_ready=0
+    for _ in $(seq 1 200); do
+        if [ -f "$P0_SESSION_DENIED_STATE" ] && \
+            grep -q '^active_locked_after_denied_destroy=true$' "$P0_SESSION_DENIED_STATE"; then
+            p0_denied_ready=1
+            break
+        fi
+        sleep 0.05
+    done
+    p0_stats=$(command curl -sf --max-time 2 "$P0_BASE/api/stats/frame" 2>/dev/null)
+    if [ "$p0_denied_ready" -eq 1 ] && echo "$p0_stats" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("session_locked") is True, d; assert d.get("session_lock_confirmed") is True, d; assert d.get("session_lock_fallback_outputs")==0, d' 2>/dev/null; then
+        pass "P0 session-lock: denied object surface/destroy does not affect active lock"
+    else
+        fail "P0 session-lock: denied object destroy isolation ($p0_stats)"
+        cat "$P0_SESSION_DENIED_STATE" 2>/dev/null || true
+        cat "$P0_SESSION_DENIED_LOG" 2>/dev/null || true
+    fi
+
+    # 別clientのdenied objectはfinished後に切断される。denied resourceの
+    # destroy callbackがactive lockをabort/finishしないことを確認する。
+    WAYLAND_DISPLAY="$P0_SOCK" FAKE_SESSION_LOCK_STATE="$P0_SESSION_DENIED_CLIENT_STATE" \
+    FAKE_SESSION_LOCK_DENIED_ONLY=1 \
+        "$FAKE_SESSION_LOCK_BIN" >"$P0_SESSION_DENIED_CLIENT_LOG" 2>&1
+    p0_denied_client_rc=$?
+    p0_stats=$(command curl -sf --max-time 2 "$P0_BASE/api/stats/frame" 2>/dev/null)
+    if [ "$p0_denied_client_rc" -eq 0 ] && \
+        grep -q '^status=denied$' "$P0_SESSION_DENIED_CLIENT_STATE" && \
+        grep -q '^denied_finished=true$' "$P0_SESSION_DENIED_CLIENT_STATE" && \
+        grep -q '^finished=false$' "$P0_SESSION_DENIED_CLIENT_STATE" && \
+        echo "$p0_stats" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("session_locked") is True, d; assert d.get("session_lock_confirmed") is True, d; assert d.get("session_lock_fallback_outputs")==0, d' 2>/dev/null; then
+        pass "P0 session-lock: denied object disconnect does not affect active lock"
+    else
+        fail "P0 session-lock: denied object disconnect isolation (rc=$p0_denied_client_rc, $p0_stats)"
+        cat "$P0_SESSION_DENIED_CLIENT_STATE" 2>/dev/null || true
+        cat "$P0_SESSION_DENIED_CLIENT_LOG" 2>/dev/null || true
+    fi
+
+    wait "$P0_CLIENT_PID"
+    p0_denied_rc=$?
+    P0_CLIENT_PID=""
+    if [ "$p0_denied_rc" -eq 0 ] && \
+        grep -q '^active_locked_after_denied_destroy=true$' "$P0_SESSION_DENIED_STATE" && \
+        grep -q '^denied_destroyed=true$' "$P0_SESSION_DENIED_STATE" && \
+        grep -q '^denied_surface_destroyed=true$' "$P0_SESSION_DENIED_STATE"; then
+        pass "P0 session-lock: denied object configure ack and cleanup completed"
+    else
+        fail "P0 session-lock: denied object cleanup (rc=$p0_denied_rc)"
+        cat "$P0_SESSION_DENIED_STATE" 2>/dev/null || true
+        cat "$P0_SESSION_DENIED_LOG" 2>/dev/null || true
+    fi
+fi
+
+if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_BIN" ]; then
+    # 新しいbufferをattachしないcommitは、直前のcurrent bufferをeffective
+    # contentとして寸法検証へ渡せなければならない。protocol errorなしで
+    # lockedへ到達することを確認する。
+    rm -f "$P0_SESSION_COMMIT_STATE"
+    WAYLAND_DISPLAY="$P0_SOCK" FAKE_SESSION_LOCK_STATE="$P0_SESSION_COMMIT_STATE" \
+    FAKE_SESSION_LOCK_COMMIT_WITHOUT_BUFFER=1 FAKE_SESSION_LOCK_UNLOCK=1 \
+        "$FAKE_SESSION_LOCK_BIN" >"$P0_SESSION_COMMIT_LOG" 2>&1
+    p0_commit_rc=$?
+    if [ "$p0_commit_rc" -eq 0 ] && \
+        grep -q '^status=locked$' "$P0_SESSION_COMMIT_STATE" && \
+        grep -q '^commit_without_new_buffer=true$' "$P0_SESSION_COMMIT_STATE" && \
+        grep -q '^finished=false$' "$P0_SESSION_COMMIT_STATE"; then
+        pass "P0 session-lock: commit without a new buffer keeps current content valid"
+    else
+        fail "P0 session-lock: commit without a new buffer (rc=$p0_commit_rc)"
+        cat "$P0_SESSION_COMMIT_STATE" 2>/dev/null || true
+        cat "$P0_SESSION_COMMIT_LOG" 2>/dev/null || true
+    fi
+fi
+
+if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_BIN" ]; then
+    # wp_viewportのsource-only cropは、destinationなしでもsource rectangleを
+    # surfaceの有効寸法として扱う。2倍bufferをconfigure寸法だけcropして
+    # commitし、buffer logical sizeへの誤fallbackがdimensions_mismatchに
+    # ならないことを確認する。
+    rm -f "$P0_SESSION_VIEWPORT_STATE"
+    WAYLAND_DISPLAY="$P0_SOCK" FAKE_SESSION_LOCK_STATE="$P0_SESSION_VIEWPORT_STATE" \
+    FAKE_SESSION_LOCK_SOURCE_VIEWPORT=1 FAKE_SESSION_LOCK_UNLOCK=1 \
+        "$FAKE_SESSION_LOCK_BIN" >"$P0_SESSION_VIEWPORT_LOG" 2>&1
+    p0_viewport_rc=$?
+    if [ "$p0_viewport_rc" -eq 0 ] && \
+        grep -q '^status=locked$' "$P0_SESSION_VIEWPORT_STATE" && \
+        grep -q '^finished=false$' "$P0_SESSION_VIEWPORT_STATE"; then
+        pass "P0 session-lock: source-only viewport uses effective source dimensions"
+    else
+        fail "P0 session-lock: source-only viewport dimensions (rc=$p0_viewport_rc)"
+        cat "$P0_SESSION_VIEWPORT_STATE" 2>/dev/null || true
+        cat "$P0_SESSION_VIEWPORT_LOG" 2>/dev/null || true
+    fi
+fi
+
+if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_BIN" ]; then
+    # 先に空commitされたsurfaceをget_lock_surfaceへ渡した場合は
+    # already_constructed protocol errorになること。
+    rm -f "$P0_SESSION_CONSTRUCTED_STATE"
+    WAYLAND_DISPLAY="$P0_SOCK" FAKE_SESSION_LOCK_STATE="$P0_SESSION_CONSTRUCTED_STATE" \
+    FAKE_SESSION_LOCK_EXPECT_ALREADY_CONSTRUCTED=1 \
+        "$FAKE_SESSION_LOCK_BIN" >"$P0_SESSION_CONSTRUCTED_LOG" 2>&1
+    p0_constructed_rc=$?
+    if [ "$p0_constructed_rc" -eq 0 ] && \
+        grep -q '^status=already-constructed$' "$P0_SESSION_CONSTRUCTED_STATE" && \
+        grep -q '^already_constructed=true$' "$P0_SESSION_CONSTRUCTED_STATE"; then
+        pass "P0 session-lock: previously committed surface is already_constructed"
+    else
+        fail "P0 session-lock: already_constructed protocol error (rc=$p0_constructed_rc)"
+        cat "$P0_SESSION_CONSTRUCTED_STATE" 2>/dev/null || true
+        cat "$P0_SESSION_CONSTRUCTED_LOG" 2>/dev/null || true
+    fi
+fi
+
+if [ -x "$FAKE_SESSION_LOCK_BIN" ]; then
+    # required black frameが永久にpresentされないheadless模擬環境。2秒の
+    # terminal deadlineでrequestがfinishedへ終端し、sessionがidleへ戻ることを
+    # 実protocol eventで確認する。
+    rm -f "$P0_DEADLINE_STATE"
+    NEXUS_BACKEND=headless NEXUS_HEADLESS_SIZE=800x600 NEXUS_HEADLESS_OUTPUTS=1 \
+    NEXUS_NO_XWAYLAND=1 NEXUS_HEADLESS_SESSION_LOCK_PRESENT=0 \
+    NEXUS_SOCKET="$P0_DEADLINE_SOCK" NEXUS_BRIDGE_PORT="$P0_DEADLINE_PORT" \
+    NEXUS_BRIDGE_SOCK="$P0_DEADLINE_BRIDGE_SOCK" \
+    NEXUS_BRIDGE_INSECURE=1 NEXUS_SESSION_LOCK_CLIENTS="$FAKE_SESSION_LOCK_BIN" \
+        "$BIN" >"$P0_DEADLINE_LOG" 2>&1 &
+    P0_DEADLINE_PID=$!
+    p0_deadline_booted=0
+    for _ in $(seq 1 100); do
+        if command curl -sf --max-time 1 "$P0_DEADLINE_BASE/api/output" >/dev/null 2>&1; then
+            p0_deadline_booted=1
+            break
+        fi
+        if ! kill -0 "$P0_DEADLINE_PID" 2>/dev/null; then break; fi
+        sleep 0.1
+    done
+    if [ "$p0_deadline_booted" -eq 1 ]; then
+        WAYLAND_DISPLAY="$P0_DEADLINE_SOCK" FAKE_SESSION_LOCK_STATE="$P0_DEADLINE_STATE" \
+        FAKE_SESSION_LOCK_EXPECT_FINISHED=1 \
+            "$FAKE_SESSION_LOCK_BIN" >/dev/null 2>&1
+        p0_deadline_rc=$?
+    else
+        p0_deadline_rc=1
+    fi
+    p0_deadline_stats=$(command curl -sf --max-time 2 "$P0_DEADLINE_BASE/api/stats/frame" 2>/dev/null)
+    if [ "$p0_deadline_booted" -eq 1 ] && [ "$p0_deadline_rc" -eq 0 ] && \
+        grep -q '^status=finished$' "$P0_DEADLINE_STATE" && \
+        grep -q '^finished=true$' "$P0_DEADLINE_STATE" && \
+        grep -q '^locked=false$' "$P0_DEADLINE_STATE" && \
+        echo "$p0_deadline_stats" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("session_locked") is False, d; assert d.get("session_lock_confirmed") is False, d' 2>/dev/null; then
+        pass "P0 session-lock: missing required frame reaches terminal finished deadline"
+    else
+        fail "P0 session-lock: terminal deadline (rc=$p0_deadline_rc, $p0_deadline_stats)"
+        cat "$P0_DEADLINE_STATE" 2>/dev/null || true
+        tail -n 60 "$P0_DEADLINE_LOG" 2>/dev/null || true
+    fi
+    kill "$P0_DEADLINE_PID" 2>/dev/null || true
+    wait "$P0_DEADLINE_PID" 2>/dev/null || true
+    P0_DEADLINE_PID=""
+fi
+
+if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_BIN" ]; then
+    WAYLAND_DISPLAY="$P0_SOCK" FAKE_SESSION_LOCK_STATE="$P0_SESSION_STATE" \
+    FAKE_SESSION_LOCK_DESTROY_RESOURCE=1 FAKE_SESSION_LOCK_REUSE_RETAINED_SURFACE=1 \
+        "$FAKE_SESSION_LOCK_BIN" >"$P0_SESSION_LOG" 2>&1 &
+    P0_CLIENT_PID=$!
+    p0_session_locked=0
+    for _ in $(seq 1 200); do
+        if [ -f "$P0_SESSION_STATE" ] && grep -q '^status=role-rejected$' "$P0_SESSION_STATE"; then
+            p0_session_locked=1
+            break
+        fi
+        sleep 0.05
+    done
+    p0_stats=$(command curl -sf --max-time 2 "$P0_BASE/api/stats/frame" 2>/dev/null)
+    if [ "$p0_session_locked" -eq 1 ] && echo "$p0_stats" | \
+        python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("session_locked") is True, d; assert d.get("session_lock_confirmed") is True, d' 2>/dev/null; then
+        pass "P0 session-lock: all outputs locked/confirmed while client is connected"
+    else
+        fail "P0 session-lock locked state ($p0_stats)"
+    fi
+    wait "$P0_CLIENT_PID"
+    p0_session_rc=$?
+    P0_CLIENT_PID=""
+    if [ "$p0_session_rc" -eq 0 ] && grep -q '^status=role-rejected$' "$P0_SESSION_STATE" && \
+        grep -q '^locked=true$' "$P0_SESSION_STATE" && \
+        grep -q '^destroyed_resource=true$' "$P0_SESSION_STATE" && \
+        grep -q '^retained_surface_rejected=true$' "$P0_SESSION_STATE" && \
+        grep -q '^outputs=2$' "$P0_SESSION_STATE" && \
+        grep -q '^surfaces=2$' "$P0_SESSION_STATE" && \
+        grep -q '^configures=2$' "$P0_SESSION_STATE"; then
+        pass "P0 session-lock: lock surface created/configured for every output"
+        pass "P0 session-lock: retained lock surface reuse is rejected"
+    else
+        fail "P0 session-lock lifecycle (rc=$p0_session_rc)"
+        cat "$P0_SESSION_STATE" 2>/dev/null || true
+        cat "$P0_SESSION_LOG" 2>/dev/null || true
+    fi
+    # ext-session-lock-v1仕様では、locked event送信後のclient切断でも
+    # compositorがsessionをunlockしてはいけない。black fallbackのままlocked維持する。
+    p0_disconnected=0
+    for _ in $(seq 1 100); do
+        p0_stats=$(command curl -sf --max-time 2 "$P0_BASE/api/stats/frame" 2>/dev/null)
+        if echo "$p0_stats" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("session_locked") is True, d; assert d.get("session_lock_confirmed") is True, d' 2>/dev/null; then
+            p0_disconnected=1
+            break
+        fi
+        sleep 0.05
+    done
+    if [ "$p0_disconnected" -eq 1 ]; then
+        pass "P0 session-lock: client disconnect keeps session locked"
+    else
+        fail "P0 session-lock unlocked after client disconnect ($p0_stats)"
+    fi
+fi
+
+if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_OUTPUT_MGMT_BIN" ]; then
+    # headless test controlでoutputを追加・削除し、bound managerへ
+    # head add/finishedと新しいmanager.doneが届くこと、古いserialの
+    # configurationがcancelledになることを確認する。
+    rm -f "$P0_OUTPUT_STATE"
+    if WAYLAND_DISPLAY="$P0_SOCK" FAKE_OUTPUT_MGMT_STATE="$P0_OUTPUT_STATE" \
+        FAKE_OUTPUT_MGMT_SCENARIO=hotplug \
+        FAKE_OUTPUT_MGMT_HOTPLUG_CONTROL="$P0_OUTPUT_HOTPLUG_CONTROL" \
+        "$FAKE_OUTPUT_MGMT_BIN" >"$P0_OUTPUT_LOG" 2>&1 && \
+        grep -q '^status=ok$' "$P0_OUTPUT_STATE" && \
+        grep -q '^scenario=hotplug$' "$P0_OUTPUT_STATE" && \
+        grep -q '^outcomes=cancelled,succeeded$' "$P0_OUTPUT_STATE"; then
+        pass "P0 output-management: hotplug head add/remove and stale serial"
+    else
+        fail "P0 output-management: hotplug head add/remove"
+        cat "$P0_OUTPUT_STATE" 2>/dev/null || true
+        cat "$P0_OUTPUT_LOG" 2>/dev/null || true
+    fi
+
+    # output-management外のresizeでも、mode/current_mode/position変更と
+    # serial advance、manager.doneがbound managerへ通知されることを確認する。
+    rm -f "$P0_OUTPUT_STATE"
+    if WAYLAND_DISPLAY="$P0_SOCK" FAKE_OUTPUT_MGMT_STATE="$P0_OUTPUT_STATE" \
+        FAKE_OUTPUT_MGMT_SCENARIO=resize \
+        FAKE_OUTPUT_MGMT_RESIZE_CONTROL="$P0_OUTPUT_RESIZE_CONTROL" \
+        "$FAKE_OUTPUT_MGMT_BIN" >"$P0_OUTPUT_LOG" 2>&1 && \
+        grep -q '^status=ok$' "$P0_OUTPUT_STATE" && \
+        grep -q '^scenario=resize$' "$P0_OUTPUT_STATE"; then
+        pass "P0 output-management: external resize publishes mode/current_mode/done"
+    else
+        fail "P0 output-management: external resize publishes mode/current_mode/done"
+        cat "$P0_OUTPUT_STATE" 2>/dev/null || true
+        cat "$P0_OUTPUT_LOG" 2>/dev/null || true
+    fi
+
+    # output-managementは全headをちょうど一度ずつ有効/無効化する
+    # configuration state machineと、stale serial/property errorを実protocolで検証する。
+    rm -f "$P0_OUTPUT_STATE"
+    if WAYLAND_DISPLAY="$P0_SOCK" FAKE_OUTPUT_MGMT_STATE="$P0_OUTPUT_STATE" \
+        FAKE_OUTPUT_MGMT_SCENARIO=lifecycle "$FAKE_OUTPUT_MGMT_BIN" >"$P0_OUTPUT_LOG" 2>&1 && \
+        grep -q '^status=ok$' "$P0_OUTPUT_STATE" && \
+        grep -q '^outcomes=succeeded,succeeded,failed,cancelled,failed$' "$P0_OUTPUT_STATE"; then
+        pass "P0 output-management: test/apply/failed/cancelled lifecycle"
+    else
+        fail "P0 output-management lifecycle"
+        cat "$P0_OUTPUT_STATE" 2>/dev/null || true
+        cat "$P0_OUTPUT_LOG" 2>/dev/null || true
+    fi
+
+    rm -f "$P0_OUTPUT_STATE"
+    if WAYLAND_DISPLAY="$P0_SOCK" FAKE_OUTPUT_MGMT_STATE="$P0_OUTPUT_STATE" \
+        FAKE_OUTPUT_MGMT_SCENARIO=manager-stop "$FAKE_OUTPUT_MGMT_BIN" \
+        >"$P0_OUTPUT_LOG" 2>&1 && \
+        grep -q '^status=ok$' "$P0_OUTPUT_STATE" && \
+        grep -q '^scenario=manager-stop$' "$P0_OUTPUT_STATE" && \
+        grep -q '^manager_finished=true$' "$P0_OUTPUT_STATE" && \
+        grep -q '^manager_invalidated=true$' "$P0_OUTPUT_STATE" && \
+        grep -q '^manager_alive=false$' "$P0_OUTPUT_STATE"; then
+        pass "P0 output-management: manager stop invalidates manager without retiring heads"
+    else
+        fail "P0 output-management: manager stop lifecycle"
+        cat "$P0_OUTPUT_STATE" 2>/dev/null || true
+        cat "$P0_OUTPUT_LOG" 2>/dev/null || true
+    fi
+
+    rm -f "$P0_OUTPUT_STATE"
+    if WAYLAND_DISPLAY="$P0_SOCK" FAKE_OUTPUT_MGMT_STATE="$P0_OUTPUT_STATE" \
+        FAKE_OUTPUT_MGMT_SCENARIO=manager-capacity "$FAKE_OUTPUT_MGMT_BIN" \
+        >"$P0_OUTPUT_LOG" 2>&1 && \
+        grep -q '^status=ok$' "$P0_OUTPUT_STATE" && \
+        grep -q '^scenario=manager-capacity$' "$P0_OUTPUT_STATE" && \
+        grep -q '^manager_finished=true$' "$P0_OUTPUT_STATE" && \
+        grep -q '^manager_invalidated=true$' "$P0_OUTPUT_STATE" && \
+        grep -q '^manager_alive=false$' "$P0_OUTPUT_STATE"; then
+        pass "P0 output-management: manager capacity refusal invalidates manager"
+    else
+        fail "P0 output-management: manager capacity lifecycle"
+        cat "$P0_OUTPUT_STATE" 2>/dev/null || true
+        cat "$P0_OUTPUT_LOG" 2>/dev/null || true
+    fi
+
+    rm -f "$P0_OUTPUT_STATE"
+    if WAYLAND_DISPLAY="$P0_SOCK" FAKE_OUTPUT_MGMT_STATE="$P0_OUTPUT_STATE" \
+        FAKE_OUTPUT_MGMT_SCENARIO=disconnect-rebind "$FAKE_OUTPUT_MGMT_BIN" \
+        >"$P0_OUTPUT_LOG" 2>&1 && \
+        grep -q '^status=ok$' "$P0_OUTPUT_STATE" && \
+        grep -q '^disconnect_cycles=70$' "$P0_OUTPUT_STATE"; then
+        pass "P0 output-management: disconnected manager records are reclaimed"
+    else
+        fail "P0 output-management: disconnected manager records are reclaimed"
+        cat "$P0_OUTPUT_STATE" 2>/dev/null || true
+        cat "$P0_OUTPUT_LOG" 2>/dev/null || true
+    fi
+
+    rm -f "$P0_OUTPUT_STATE"
+    if WAYLAND_DISPLAY="$P0_SOCK" FAKE_OUTPUT_MGMT_STATE="$P0_OUTPUT_STATE" \
+        FAKE_OUTPUT_MGMT_SCENARIO=unsupported-scale "$FAKE_OUTPUT_MGMT_BIN" \
+        >"$P0_OUTPUT_LOG" 2>&1 && \
+        grep -q '^status=failed$' "$P0_OUTPUT_STATE" && \
+        grep -q '^scenario=unsupported-scale$' "$P0_OUTPUT_STATE"; then
+        pass "P0 output-management: unsupported positive scale fails configuration"
+    else
+        fail "P0 output-management: unsupported positive scale fails configuration"
+        cat "$P0_OUTPUT_STATE" 2>/dev/null || true
+        cat "$P0_OUTPUT_LOG" 2>/dev/null || true
+    fi
+
+    for p0_output_scenario in duplicate-head omitted-head already-set already-used invalid-scale \
+        negative-scale invalid-custom-size negative-refresh second-apply config-destroy \
+        foreign-mode foreign-manager-mode; do
+        rm -f "$P0_OUTPUT_STATE"
+        if WAYLAND_DISPLAY="$P0_SOCK" FAKE_OUTPUT_MGMT_STATE="$P0_OUTPUT_STATE" \
+            FAKE_OUTPUT_MGMT_SCENARIO="$p0_output_scenario" \
+            "$FAKE_OUTPUT_MGMT_BIN" >"$P0_OUTPUT_LOG" 2>&1 && \
+            grep -q '^status=protocol-error$' "$P0_OUTPUT_STATE" && \
+            grep -q "^scenario=$p0_output_scenario$" "$P0_OUTPUT_STATE"; then
+            pass "P0 output-management: $p0_output_scenario protocol error"
+        else
+            fail "P0 output-management: $p0_output_scenario protocol error"
+            cat "$P0_OUTPUT_STATE" 2>/dev/null || true
+            cat "$P0_OUTPUT_LOG" 2>/dev/null || true
+        fi
+    done
+fi
+
+kill "$P0_PID" 2>/dev/null || true
+wait "$P0_PID" 2>/dev/null || true
+P0_PID=""
+
 echo "== allowlist fail-closed =="
-# data-control / session-lock は実行ファイル名の許可リスト制で、
+# data-control / session-lock はcanonical path + device/inodeの許可リスト制で、
 # 環境変数が未設定なら **どのクライアントにも広告しない** (fail-closed)。
 # 許可リスト unset の状態で起動し直して検証する。
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"

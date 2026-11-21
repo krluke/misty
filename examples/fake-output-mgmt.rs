@@ -1,28 +1,97 @@
-//! テスト用の最小 wlr-output-management クライアント。
+//! テスト用の wlr-output-management クライアント。
 //!
-//! `zwlr_output_manager_v1` を bind し、head/mode の広告を受信して
-//! 最初の head 名を表示して終了する。output-management サーバ実装の検証用。
+//! 既定は head 広告の読み出しだけを行う。`FAKE_OUTPUT_MGMT_SCENARIO` で
+//! configuration の状態機械を実際の Wayland protocol 経由でも検証できる。
 //!
 //! 使い方:
 //!   WAYLAND_DISPLAY=wayland-nexus-0 cargo run --example fake-output-mgmt
+//!   FAKE_OUTPUT_MGMT_SCENARIO=lifecycle \
+//!     WAYLAND_DISPLAY=wayland-nexus-0 cargo run --example fake-output-mgmt
+//!
+//! scenario:
+//! - `readback` (既定): head 名を表示する。
+//! - `lifecycle`: valid test/apply、physical disableのfailed、stale serialのcancelled、
+//!   `refresh=0` custom mode受理を確認する。
+//! - `duplicate-head`, `omitted-head`, `already-set`, `already-used`, `foreign-mode`,
+//!   `foreign-manager-mode`: 対応するprotocol errorで接続が切断されることを確認する。
+//! - `invalid-scale`, `negative-scale`: 0/負のscaleをprotocol errorにする。
+//! - `invalid-custom-size`, `negative-refresh`: 不正custom modeをprotocol errorにする。
+//! - `second-apply`: test/apply後の再requestをprotocol errorにする。
+//! - `config-destroy`: configuration destroyでchild headも消されることを確認する。
+//! - `unsupported-scale`: compositor未対応の正のscaleをconfiguration failedにする。
+//! - `hotplug`: headless test controlで出力を追加・削除し、head add/remove、
+//!   serial advance、stale configuration cancellationを確認する。
+//! - `resize`: headless test controlでmode/current_mode/positionを変更し、
+//!   serial advanceとmanager.doneを確認する。
+//! - `disconnect-rebind`: manager clientを多数切断してもserver recordが回収され、
+//!   新しいclientが引き続き`done`を受信できることを確認する。
+//! - `manager-stop`: manager.stop後のdestructor eventとserver-side invalidationを
+//!   確認し、head/modeは `finished` されないことを確認する。
+//! - `manager-capacity`: manager上限超過時の `finished` とserver-side invalidation
+//!   を確認する。
+
+use std::{
+    collections::{HashMap, HashSet},
+    env, fs,
+    process::Command,
+};
 
 use wayland_client::protocol::wl_registry;
-use wayland_client::{Connection, Dispatch, QueueHandle};
+use wayland_client::{backend::ObjectId, Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 use wayland_protocols_wlr::output_management::v1::client::{
+    zwlr_output_configuration_head_v1::{self, ZwlrOutputConfigurationHeadV1},
+    zwlr_output_configuration_v1::{self, ZwlrOutputConfigurationV1},
     zwlr_output_head_v1::{self, ZwlrOutputHeadV1},
     zwlr_output_manager_v1::{self, ZwlrOutputManagerV1},
     zwlr_output_mode_v1::{self, ZwlrOutputModeV1},
 };
 
+/// server-sideのper-client manager上限を超えるScenarioでbindするmanager数。
+const CAPACITY_SCENARIO_MANAGER_COUNT: usize = 9;
+
+#[derive(Clone)]
+struct HeadState {
+    head: ZwlrOutputHeadV1,
+    /// このheadを広告したmanager proxyのprotocol id。
+    manager_id: u32,
+    name: String,
+    modes: Vec<ZwlrOutputModeV1>,
+    current_mode: Option<ObjectId>,
+    finished: bool,
+    x: Option<i32>,
+    y: Option<i32>,
+    position_updates: usize,
+}
+
+#[derive(Clone)]
+struct ModeState {
+    owner_head_id: u32,
+    finished: bool,
+    width: Option<i32>,
+    height: Option<i32>,
+}
+
 #[derive(Default)]
 struct State {
-    head_name: Option<String>,
-    head_seen: bool,
+    manager: Option<ZwlrOutputManagerV1>,
+    secondary_manager: Option<ZwlrOutputManagerV1>,
+    /// manager-capacity scenarioでadditional managerを保持する。
+    capacity_managers: Vec<ZwlrOutputManagerV1>,
+    /// destructor eventを受け取ったmanagerのprotocol id。
+    /// scenarioではevent dispatch後にproxyがinvalidになることも確認する。
+    finished_manager_ids: HashSet<u32>,
+    /// `finished` eventのdispatch後にproxyがinvalidになったmanagerのprotocol id。
+    invalidated_manager_ids: HashSet<u32>,
+    heads: Vec<HeadState>,
+    modes: HashMap<u32, ModeState>,
+    serial: Option<u32>,
+    done_count: usize,
+    outcomes: Vec<String>,
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
     fn event(
-        _state: &mut Self,
+        state: &mut Self,
         registry: &wl_registry::WlRegistry,
         event: wl_registry::Event,
         _: &(),
@@ -33,8 +102,20 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
             name, interface, ..
         } = event
         {
-            if interface == "zwlr_output_manager_v1" {
-                registry.bind::<ZwlrOutputManagerV1, _, _>(name, 1, qh, ());
+            if interface == "zwlr_output_manager_v1" && state.manager.is_none() {
+                let manager = registry.bind::<ZwlrOutputManagerV1, _, _>(name, 1, qh, ());
+                state.manager = Some(manager);
+                let scenario = env::var("FAKE_OUTPUT_MGMT_SCENARIO").unwrap_or_default();
+                if scenario == "foreign-manager-mode" {
+                    let manager = registry.bind::<ZwlrOutputManagerV1, _, _>(name, 1, qh, ());
+                    state.secondary_manager = Some(manager);
+                }
+                if scenario == "manager-capacity" {
+                    for _ in 1..CAPACITY_SCENARIO_MANAGER_COUNT {
+                        let manager = registry.bind::<ZwlrOutputManagerV1, _, _>(name, 1, qh, ());
+                        state.capacity_managers.push(manager);
+                    }
+                }
             }
         }
     }
@@ -43,7 +124,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
 impl Dispatch<ZwlrOutputManagerV1, ()> for State {
     fn event(
         state: &mut Self,
-        _proxy: &ZwlrOutputManagerV1,
+        proxy: &ZwlrOutputManagerV1,
         event: zwlr_output_manager_v1::Event,
         _: &(),
         _: &Connection,
@@ -51,21 +132,25 @@ impl Dispatch<ZwlrOutputManagerV1, ()> for State {
     ) {
         match event {
             zwlr_output_manager_v1::Event::Head { head } => {
-                let _ = &head;
-                state.head_seen = true;
+                state.heads.push(HeadState {
+                    head,
+                    manager_id: proxy.id().protocol_id(),
+                    name: String::new(),
+                    modes: Vec::new(),
+                    current_mode: None,
+                    finished: false,
+                    x: None,
+                    y: None,
+                    position_updates: 0,
+                });
             }
             zwlr_output_manager_v1::Event::Done { serial } => {
-                eprintln!("fake-output-mgmt: done serial={serial}");
-                if state.head_seen {
-                    println!(
-                        "fake-output-mgmt: head={}",
-                        state.head_name.as_deref().unwrap_or("<unnamed>")
-                    );
-                } else {
-                    println!("fake-output-mgmt: no-heads");
-                }
+                state.serial = Some(serial);
+                state.done_count = state.done_count.saturating_add(1);
             }
-            zwlr_output_manager_v1::Event::Finished => {}
+            zwlr_output_manager_v1::Event::Finished => {
+                state.finished_manager_ids.insert(proxy.id().protocol_id());
+            }
             _ => {}
         }
     }
@@ -78,14 +163,43 @@ impl Dispatch<ZwlrOutputManagerV1, ()> for State {
 impl Dispatch<ZwlrOutputHeadV1, ()> for State {
     fn event(
         state: &mut Self,
-        _proxy: &ZwlrOutputHeadV1,
+        proxy: &ZwlrOutputHeadV1,
         event: zwlr_output_head_v1::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let zwlr_output_head_v1::Event::Name { name } = event {
-            state.head_name = Some(name);
+        let Some(head) = state
+            .heads
+            .iter_mut()
+            .find(|head| head.head.id() == proxy.id())
+        else {
+            return;
+        };
+        match event {
+            zwlr_output_head_v1::Event::Name { name } => head.name = name,
+            zwlr_output_head_v1::Event::Mode { mode } => {
+                state.modes.insert(
+                    mode.id().protocol_id(),
+                    ModeState {
+                        owner_head_id: proxy.id().protocol_id(),
+                        finished: false,
+                        width: None,
+                        height: None,
+                    },
+                );
+                head.modes.push(mode);
+            }
+            zwlr_output_head_v1::Event::CurrentMode { mode } => {
+                head.current_mode = Some(mode.id());
+            }
+            zwlr_output_head_v1::Event::Position { x, y } => {
+                head.x = Some(x);
+                head.y = Some(y);
+                head.position_updates = head.position_updates.saturating_add(1);
+            }
+            zwlr_output_head_v1::Event::Finished => head.finished = true,
+            _ => {}
         }
     }
 
@@ -96,9 +210,54 @@ impl Dispatch<ZwlrOutputHeadV1, ()> for State {
 
 impl Dispatch<ZwlrOutputModeV1, ()> for State {
     fn event(
+        state: &mut Self,
+        proxy: &ZwlrOutputModeV1,
+        event: zwlr_output_mode_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_output_mode_v1::Event::Size { width, height } => {
+                if let Some(mode) = state.modes.get_mut(&proxy.id().protocol_id()) {
+                    mode.width = Some(width);
+                    mode.height = Some(height);
+                }
+            }
+            zwlr_output_mode_v1::Event::Finished => {
+                if let Some(mode) = state.modes.get_mut(&proxy.id().protocol_id()) {
+                    mode.finished = true;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwlrOutputConfigurationV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _proxy: &ZwlrOutputConfigurationV1,
+        event: zwlr_output_configuration_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let outcome = match event {
+            zwlr_output_configuration_v1::Event::Succeeded => "succeeded",
+            zwlr_output_configuration_v1::Event::Failed => "failed",
+            zwlr_output_configuration_v1::Event::Cancelled => "cancelled",
+            _ => return,
+        };
+        state.outcomes.push(outcome.to_string());
+    }
+}
+
+impl Dispatch<ZwlrOutputConfigurationHeadV1, ()> for State {
+    fn event(
         _state: &mut Self,
-        _proxy: &ZwlrOutputModeV1,
-        _event: zwlr_output_mode_v1::Event,
+        _proxy: &ZwlrOutputConfigurationHeadV1,
+        _event: zwlr_output_configuration_head_v1::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
@@ -106,17 +265,852 @@ impl Dispatch<ZwlrOutputModeV1, ()> for State {
     }
 }
 
-fn main() {
-    let conn = Connection::connect_to_env().expect("wayland connect");
+fn state_marker(text: &str) {
+    if let Ok(path) = env::var("FAKE_OUTPUT_MGMT_STATE") {
+        if let Err(error) = fs::write(path, text) {
+            eprintln!("fake-output-mgmt: failed to write state marker: {error}");
+        }
+    }
+}
+
+fn roundtrip(queue: &mut EventQueue<State>, state: &mut State) -> Result<(), String> {
+    queue
+        .roundtrip(state)
+        .map(|_| ())
+        .map_err(|error| format!("roundtrip failed: {error}"))
+}
+
+fn wait_initial(queue: &mut EventQueue<State>, state: &mut State) -> Result<(), String> {
+    for _ in 0..8 {
+        roundtrip(queue, state)?;
+        if state.serial.is_some() && !state.heads.is_empty() {
+            return Ok(());
+        }
+    }
+    Err("manager did not advertise a head and serial".to_string())
+}
+
+fn wait_outcome(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    previous: usize,
+) -> Result<String, String> {
+    for _ in 0..8 {
+        roundtrip(queue, state)?;
+        if let Some(outcome) = state.outcomes.get(previous) {
+            return Ok(outcome.clone());
+        }
+    }
+    Err("configuration terminal event was not received".to_string())
+}
+
+fn enable_all(
+    config: &ZwlrOutputConfigurationV1,
+    state: &State,
+    qh: &QueueHandle<State>,
+) -> Vec<ZwlrOutputConfigurationHeadV1> {
+    state
+        .heads
+        .iter()
+        .map(|head| config.enable_head(&head.head, qh, ()))
+        .collect()
+}
+
+fn enable_active_all(
+    config: &ZwlrOutputConfigurationV1,
+    state: &State,
+    qh: &QueueHandle<State>,
+) -> Vec<ZwlrOutputConfigurationHeadV1> {
+    state
+        .heads
+        .iter()
+        .filter(|head| !head.finished)
+        .map(|head| config.enable_head(&head.head, qh, ()))
+        .collect()
+}
+
+fn active_head_count(state: &State) -> usize {
+    state.heads.iter().filter(|head| !head.finished).count()
+}
+
+fn finished_head_count(state: &State) -> usize {
+    state.heads.iter().filter(|head| head.finished).count()
+}
+
+fn expect_protocol_error(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    keyword: &str,
+) -> Result<(), String> {
+    for _ in 0..8 {
+        match queue.roundtrip(state) {
+            Ok(_) => continue,
+            Err(error) => {
+                let message = error.to_string();
+                if message.contains(keyword) {
+                    return Ok(());
+                }
+                return Err(format!(
+                    "expected protocol error containing {keyword:?}, got {message}"
+                ));
+            }
+        }
+    }
+    Err(format!("expected protocol error containing {keyword:?}"))
+}
+
+fn write_hotplug_count(count: usize) -> Result<(), String> {
+    let path = env::var("FAKE_OUTPUT_MGMT_HOTPLUG_CONTROL")
+        .map_err(|_| "FAKE_OUTPUT_MGMT_HOTPLUG_CONTROL is not set".to_string())?;
+    let temporary = format!("{path}.tmp.{}", std::process::id());
+    fs::write(&temporary, format!("{count}\n"))
+        .map_err(|error| format!("failed to write hotplug control: {error}"))?;
+    fs::rename(&temporary, &path)
+        .map_err(|error| format!("failed to replace hotplug control: {error}"))?;
+    Ok(())
+}
+
+fn write_resize_size(width: i32, height: i32) -> Result<(), String> {
+    let path = env::var("FAKE_OUTPUT_MGMT_RESIZE_CONTROL")
+        .map_err(|_| "FAKE_OUTPUT_MGMT_RESIZE_CONTROL is not set".to_string())?;
+    let temporary = format!("{path}.tmp.{}", std::process::id());
+    fs::write(&temporary, format!("{width}x{height}\n"))
+        .map_err(|error| format!("failed to write resize control: {error}"))?;
+    fs::rename(&temporary, &path)
+        .map_err(|error| format!("failed to replace resize control: {error}"))?;
+    Ok(())
+}
+
+fn wait_for_heads(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    expected_active: usize,
+    previous_done: usize,
+) -> Result<(), String> {
+    for _ in 0..100 {
+        roundtrip(queue, state)?;
+        if active_head_count(state) == expected_active && state.done_count > previous_done {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Err(format!(
+        "hotplug head state did not converge (active={}, finished={}, done={})",
+        active_head_count(state),
+        finished_head_count(state),
+        state.done_count
+    ))
+}
+
+fn hotplug_scenario(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    qh: &QueueHandle<State>,
+) -> Result<(), String> {
+    let manager = state.manager.clone().ok_or("manager is not bound")?;
+    let initial_heads = active_head_count(state);
+    if initial_heads == 0 || initial_heads >= 8 {
+        return Err(format!(
+            "hotplug scenario requires 1..7 initial outputs, got {initial_heads}"
+        ));
+    }
+    let initial_serial = state.serial.ok_or("manager serial is missing")?;
+    let initial_done = state.done_count;
+    let initial_head_ids: HashSet<u32> = state
+        .heads
+        .iter()
+        .map(|head| head.head.id().protocol_id())
+        .collect();
+    if initial_heads > 1
+        && state
+            .heads
+            .iter()
+            .filter(|head| !head.finished)
+            .all(|head| head.x.is_none_or(|x| x == 0))
+    {
+        return Err("headless head positions were not synchronized with Space layout".to_string());
+    }
+
+    // add前にconfigurationを作る。output追加でserialがadvanceすると、
+    // このconfigurationはcancelledになる。
+    let stale_config = manager.create_configuration(initial_serial, qh, ());
+    enable_active_all(&stale_config, state, qh);
+
+    write_hotplug_count(initial_heads + 1)?;
+    wait_for_heads(queue, state, initial_heads + 1, initial_done)?;
+    let added_head = state
+        .heads
+        .iter()
+        .find(|head| !initial_head_ids.contains(&head.head.id().protocol_id()) && !head.finished)
+        .ok_or("hotplug did not advertise the added head")?;
+    let added_head_id = added_head.head.id().protocol_id();
+    let added_mode_ids: Vec<u32> = added_head
+        .modes
+        .iter()
+        .map(|mode| mode.id().protocol_id())
+        .collect();
+
+    let outcome_count = state.outcomes.len();
+    stale_config.test();
+    let stale_outcome = wait_outcome(queue, state, outcome_count)?;
+    if stale_outcome != "cancelled" {
+        return Err(format!(
+            "stale hotplug configuration returned {stale_outcome}"
+        ));
+    }
+    stale_config.destroy();
+
+    // 直近に追加したoutputを取り外す。head.finishedと新しいmanager.doneを
+    // 受け取り、終了後に作成するheadがcurrent head集合と一致することを確認。
+    let done_before_remove = state.done_count;
+    write_hotplug_count(initial_heads)?;
+    wait_for_heads(queue, state, initial_heads, done_before_remove)?;
+    if finished_head_count(state) == 0 {
+        return Err("removed output head did not receive finished".to_string());
+    }
+    if !state
+        .heads
+        .iter()
+        .any(|head| head.head.id().protocol_id() == added_head_id && head.finished)
+    {
+        return Err("removed output head did not receive finished".to_string());
+    }
+    for mode_id in added_mode_ids {
+        let Some(mode) = state.modes.get(&mode_id) else {
+            return Err("removed output mode state is missing".to_string());
+        };
+        if mode.owner_head_id != added_head_id || !mode.finished {
+            return Err("removed output mode did not receive finished".to_string());
+        }
+    }
+    let current_serial = state
+        .serial
+        .ok_or("manager serial disappeared after hotplug")?;
+    if current_serial == initial_serial {
+        return Err("manager serial did not advance after hotplug".to_string());
+    }
+
+    let config = manager.create_configuration(current_serial, qh, ());
+    enable_active_all(&config, state, qh);
+    let outcome_count = state.outcomes.len();
+    config.test();
+    let outcome = wait_outcome(queue, state, outcome_count)?;
+    if outcome != "succeeded" {
+        return Err(format!("configuration after hotplug returned {outcome}"));
+    }
+    config.destroy();
+
+    println!(
+        "fake-output-mgmt: status=ok scenario=hotplug outcomes={}",
+        state.outcomes.join(",")
+    );
+    state_marker(&format!(
+        "status=ok\nscenario=hotplug\ninitial_heads={initial_heads}\nactive_heads={}\nfinished_heads={}\ndone_count={}\noutcomes={}\n",
+        active_head_count(state),
+        finished_head_count(state),
+        state.done_count,
+        state.outcomes.join(",")
+    ));
+    Ok(())
+}
+
+fn resize_scenario(queue: &mut EventQueue<State>, state: &mut State) -> Result<(), String> {
+    if state.heads.len() < 2 {
+        return Err("resize scenario requires at least two outputs".to_string());
+    }
+    let initial_done = state.done_count;
+    let initial_serial = state.serial.ok_or("manager serial is missing")?;
+    let initial_mode_count = state.heads[0].modes.len();
+    let initial_current_mode = state.heads[0]
+        .current_mode
+        .clone()
+        .ok_or("head current mode is missing")?;
+    let initial_second_x = state.heads[1].x.ok_or("second head position is missing")?;
+
+    write_resize_size(640, 480)?;
+    for _ in 0..100 {
+        roundtrip(queue, state)?;
+        let mode_added = state.heads[0].modes.len() > initial_mode_count;
+        let current_mode_changed =
+            state.heads[0].current_mode.as_ref() != Some(&initial_current_mode);
+        let position_changed = state.heads[1].x != Some(initial_second_x);
+        if mode_added && current_mode_changed && position_changed && state.done_count > initial_done
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    if state.heads[0].modes.len() <= initial_mode_count {
+        return Err("resize did not advertise the new mode".to_string());
+    }
+    if state.heads[0].current_mode.as_ref() == Some(&initial_current_mode) {
+        return Err("resize did not update current_mode".to_string());
+    }
+    if state.heads[1].x == Some(initial_second_x) {
+        return Err("resize did not repack the remaining head position".to_string());
+    }
+    if state.done_count <= initial_done {
+        return Err("resize did not publish a new manager.done".to_string());
+    }
+    if state.serial == Some(initial_serial) {
+        return Err("resize did not advance the manager serial".to_string());
+    }
+
+    println!("fake-output-mgmt: status=ok scenario=resize");
+    state_marker(&format!(
+        "status=ok\nscenario=resize\ndone_count={}\n",
+        state.done_count
+    ));
+    Ok(())
+}
+
+fn wait_for_manager_invalidation(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    manager: &ZwlrOutputManagerV1,
+) -> Result<(), String> {
+    let manager_id = manager.id().protocol_id();
+    for _ in 0..8 {
+        roundtrip(queue, state)?;
+        if state.finished_manager_ids.contains(&manager_id) {
+            if manager.is_alive() {
+                continue;
+            }
+            state.invalidated_manager_ids.insert(manager_id);
+            return Ok(());
+        }
+    }
+    if !state.finished_manager_ids.contains(&manager_id) {
+        return Err("manager did not receive its finished destructor event".to_string());
+    }
+    Err("manager remained alive after its finished destructor event".to_string())
+}
+
+fn manager_stop_scenario(queue: &mut EventQueue<State>, state: &mut State) -> Result<(), String> {
+    let manager = state.manager.clone().ok_or("manager is not bound")?;
+    let manager_id = manager.id().protocol_id();
+    let done_before = state.done_count;
+    let head_ids: HashSet<u32> = state
+        .heads
+        .iter()
+        .map(|head| head.head.id().protocol_id())
+        .collect();
+    let mode_ids: HashSet<u32> = state.modes.keys().copied().collect();
+
+    manager.stop();
+    wait_for_manager_invalidation(queue, state, &manager)?;
+    if !state.invalidated_manager_ids.contains(&manager_id) {
+        return Err("manager proxy remained valid after its finished event".to_string());
+    }
+    // destructor eventのdelete_idまで処理完后、manager eventが 추가로届かないこと。
+    roundtrip(queue, state)?;
+
+    if state.done_count != done_before {
+        return Err("stopped manager received an additional done event".to_string());
+    }
+    if state
+        .heads
+        .iter()
+        .any(|head| head_ids.contains(&head.head.id().protocol_id()) && head.finished)
+    {
+        return Err("manager.stop incorrectly retired a still-present head".to_string());
+    }
+    if state
+        .modes
+        .iter()
+        .any(|(mode_id, mode)| mode_ids.contains(mode_id) && mode.finished)
+    {
+        return Err("manager.stop incorrectly retired a still-present mode".to_string());
+    }
+    if state
+        .heads
+        .iter()
+        .filter(|head| head_ids.contains(&head.head.id().protocol_id()))
+        .any(|head| !head.head.is_alive())
+    {
+        return Err("manager.stop invalidated a still-present head resource".to_string());
+    }
+    for head in state
+        .heads
+        .iter()
+        .filter(|head| head_ids.contains(&head.head.id().protocol_id()))
+    {
+        for mode in &head.modes {
+            if !mode.is_alive() {
+                return Err("manager.stop invalidated a still-present mode resource".to_string());
+            }
+        }
+    }
+
+    println!("fake-output-mgmt: status=ok scenario=manager-stop");
+    state_marker(
+        "status=ok\nscenario=manager-stop\nmanager_finished=true\nmanager_invalidated=true\nmanager_alive=false\n",
+    );
+    Ok(())
+}
+
+fn manager_capacity_scenario(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+) -> Result<(), String> {
+    let primary = state.manager.clone().ok_or("manager is not bound")?;
+    let mut managers = vec![primary];
+    managers.extend(state.capacity_managers.iter().cloned());
+    if managers.len() != CAPACITY_SCENARIO_MANAGER_COUNT {
+        return Err(format!(
+            "manager-capacity scenario requires {CAPACITY_SCENARIO_MANAGER_COUNT} managers, got {}",
+            managers.len()
+        ));
+    }
+
+    let refused = managers.last().expect("manager list is not empty");
+    let refused_id = refused.id().protocol_id();
+    wait_for_manager_invalidation(queue, state, refused)?;
+    if !state.invalidated_manager_ids.contains(&refused_id) {
+        return Err("capacity-refused manager proxy remained valid after finished".to_string());
+    }
+
+    for manager in &managers[..managers.len() - 1] {
+        if !manager.is_alive() {
+            return Err("accepted manager was unexpectedly invalidated".to_string());
+        }
+    }
+    if state.finished_manager_ids.len() != 1 || !state.finished_manager_ids.contains(&refused_id) {
+        return Err("capacity-refused manager did not uniquely receive finished".to_string());
+    }
+    if state.heads.iter().any(|head| head.finished) {
+        return Err("capacity-refused manager incorrectly retired a head".to_string());
+    }
+    if state.modes.values().any(|mode| mode.finished) {
+        return Err("capacity-refused manager incorrectly retired a mode".to_string());
+    }
+
+    println!("fake-output-mgmt: status=ok scenario=manager-capacity");
+    state_marker(
+        "status=ok\nscenario=manager-capacity\nmanager_finished=true\nmanager_invalidated=true\nmanager_alive=false\n",
+    );
+    Ok(())
+}
+
+fn lifecycle(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    qh: &QueueHandle<State>,
+) -> Result<(), String> {
+    let manager = state.manager.clone().ok_or("manager is not bound")?;
+    let serial = state.serial.ok_or("manager serial is missing")?;
+    if state.heads.len() < 2 {
+        return Err("lifecycle scenario requires at least two outputs".to_string());
+    }
+
+    // Space layoutとhead位置が一致し、2つ目以降のheadが(0,0)へ
+    // collapseしていないことを確認する。
+    if state
+        .heads
+        .iter()
+        .filter(|head| !head.finished)
+        .all(|head| head.x == Some(0))
+    {
+        return Err("output head positions do not match Space layout".to_string());
+    }
+
+    // 1. 全headを有効化するvalid configurationをtestする。
+    let config = manager.create_configuration(serial, qh, ());
+    enable_all(&config, state, qh);
+    config.test();
+    let outcome_count = state.outcomes.len();
+    let outcome = wait_outcome(queue, state, outcome_count)?;
+    if outcome != "succeeded" {
+        return Err(format!("valid test returned {outcome}"));
+    }
+    config.destroy();
+    roundtrip(queue, state)?;
+    // wayland-clientの `is_alive` はserver-side delete後もclient側mapを
+    // 保持するため、child headへのrequest拒否を別scenarioで検証する。
+
+    // 2. 実際のposition変更をapplyし、configuration success、head position
+    // event、manager.doneを両方受け取る。
+    let done_before = state.done_count;
+    let position_updates_before = state.heads[0].position_updates;
+    let current_x = state.heads[0].x.ok_or("head position is missing")?;
+    let current_y = state.heads[0].y.ok_or("head position is missing")?;
+    let next_y = current_y.saturating_add(1);
+    let config = manager.create_configuration(serial, qh, ());
+    let config_heads = enable_all(&config, state, qh);
+    config_heads[0].set_position(current_x, next_y);
+    config.apply();
+    let outcome_count = state.outcomes.len();
+    let outcome = wait_outcome(queue, state, outcome_count)?;
+    if outcome != "succeeded" {
+        return Err(format!("valid apply returned {outcome}"));
+    }
+    if state.done_count <= done_before {
+        return Err("apply did not publish a new manager.done".to_string());
+    }
+    if state.heads[0].position_updates <= position_updates_before
+        || state.heads[0].x != Some(current_x)
+        || state.heads[0].y != Some(next_y)
+    {
+        return Err("apply did not publish the changed head position".to_string());
+    }
+    config.destroy();
+    let current_serial = state
+        .serial
+        .ok_or("manager serial disappeared after apply")?;
+    if current_serial == serial {
+        return Err("manager serial did not advance after apply".to_string());
+    }
+
+    // 3. physical disableは未実装なのでfailedを返す。誤ったsuccessにはしない。
+    let config = manager.create_configuration(current_serial, qh, ());
+    config.disable_head(&state.heads[0].head);
+    for head in state.heads.iter().skip(1) {
+        config.enable_head(&head.head, qh, ());
+    }
+    config.test();
+    let outcome_count = state.outcomes.len();
+    let outcome = wait_outcome(queue, state, outcome_count)?;
+    if outcome != "failed" {
+        return Err(format!("physical disable returned {outcome}"));
+    }
+    config.destroy();
+
+    // 4. 古いserialのconfigurationはcancelledになる。
+    let config = manager.create_configuration(serial, qh, ());
+    enable_all(&config, state, qh);
+    config.test();
+    let outcome_count = state.outcomes.len();
+    let outcome = wait_outcome(queue, state, outcome_count)?;
+    if outcome != "cancelled" {
+        return Err(format!("stale configuration returned {outcome}"));
+    }
+    config.destroy();
+
+    // 5. refresh=0はunspecified custom modeとしてprotocol errorにならない。
+    // hardware mode変更未実装のため最終結果はfailedになる。
+    let config = manager.create_configuration(current_serial, qh, ());
+    let config_heads = enable_all(&config, state, qh);
+    config_heads[0].set_custom_mode(640, 480, 0);
+    config.test();
+    let outcome_count = state.outcomes.len();
+    let outcome = wait_outcome(queue, state, outcome_count)?;
+    if outcome != "failed" {
+        return Err(format!("custom refresh=0 configuration returned {outcome}"));
+    }
+    config.destroy();
+
+    println!(
+        "fake-output-mgmt: status=ok outcomes={}",
+        state.outcomes.join(",")
+    );
+    state_marker(&format!(
+        "status=ok\noutcomes={}\n",
+        state.outcomes.join(",")
+    ));
+    Ok(())
+}
+
+fn unsupported_scale_scenario(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    qh: &QueueHandle<State>,
+) -> Result<(), String> {
+    let manager = state.manager.clone().ok_or("manager is not bound")?;
+    let serial = state.serial.ok_or("manager serial is missing")?;
+    let config = manager.create_configuration(serial, qh, ());
+    let config_heads = enable_all(&config, state, qh);
+    config_heads[0].set_scale(4.5);
+    config.test();
+    let outcome_count = state.outcomes.len();
+    let outcome = wait_outcome(queue, state, outcome_count)?;
+    if outcome != "failed" {
+        return Err(format!("unsupported scale returned {outcome}"));
+    }
+    config.destroy();
+    println!("fake-output-mgmt: status=failed scenario=unsupported-scale");
+    state_marker("status=failed\nscenario=unsupported-scale\n");
+    Ok(())
+}
+
+fn protocol_error_scenario(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    qh: &QueueHandle<State>,
+    scenario: &str,
+) -> Result<(), String> {
+    let manager = state.manager.clone().ok_or("manager is not bound")?;
+    let serial = state.serial.ok_or("manager serial is missing")?;
+    if state.heads.len() < 2 {
+        return Err("protocol-error scenario requires at least two outputs".to_string());
+    }
+
+    match scenario {
+        "duplicate-head" => {
+            let config = manager.create_configuration(serial, qh, ());
+            config.enable_head(&state.heads[0].head, qh, ());
+            config.enable_head(&state.heads[0].head, qh, ());
+            expect_protocol_error(
+                queue,
+                state,
+                "Protocol error 1 on object zwlr_output_configuration_v1@",
+            )?;
+        }
+        "omitted-head" => {
+            let config = manager.create_configuration(serial, qh, ());
+            config.test();
+            expect_protocol_error(
+                queue,
+                state,
+                "Protocol error 2 on object zwlr_output_configuration_v1@",
+            )?;
+        }
+        "already-set" => {
+            let config = manager.create_configuration(serial, qh, ());
+            let config_head = config.enable_head(&state.heads[0].head, qh, ());
+            config_head.set_position(10, 20);
+            config_head.set_position(30, 40);
+            expect_protocol_error(
+                queue,
+                state,
+                "Protocol error 1 on object zwlr_output_configuration_head_v1@",
+            )?;
+        }
+        "already-used" => {
+            let config = manager.create_configuration(serial, qh, ());
+            enable_all(&config, state, qh);
+            config.test();
+            let outcome_count = state.outcomes.len();
+            let outcome = wait_outcome(queue, state, outcome_count)?;
+            if outcome != "succeeded" {
+                return Err(format!("initial test returned {outcome}"));
+            }
+            config.enable_head(&state.heads[0].head, qh, ());
+            expect_protocol_error(
+                queue,
+                state,
+                "Protocol error 3 on object zwlr_output_configuration_v1@",
+            )?;
+        }
+        "invalid-scale" => {
+            let config = manager.create_configuration(serial, qh, ());
+            let config_head = config.enable_head(&state.heads[0].head, qh, ());
+            config_head.set_scale(0.0);
+            expect_protocol_error(
+                queue,
+                state,
+                "Protocol error 5 on object zwlr_output_configuration_head_v1@",
+            )?;
+        }
+        "negative-scale" => {
+            let config = manager.create_configuration(serial, qh, ());
+            let config_head = config.enable_head(&state.heads[0].head, qh, ());
+            config_head.set_scale(-1.0);
+            expect_protocol_error(
+                queue,
+                state,
+                "Protocol error 5 on object zwlr_output_configuration_head_v1@",
+            )?;
+        }
+        "invalid-custom-size" => {
+            let config = manager.create_configuration(serial, qh, ());
+            let config_head = config.enable_head(&state.heads[0].head, qh, ());
+            config_head.set_custom_mode(0, 480, 60_000);
+            expect_protocol_error(
+                queue,
+                state,
+                "Protocol error 3 on object zwlr_output_configuration_head_v1@",
+            )?;
+        }
+        "negative-refresh" => {
+            let config = manager.create_configuration(serial, qh, ());
+            let config_head = config.enable_head(&state.heads[0].head, qh, ());
+            config_head.set_custom_mode(640, 480, -1);
+            expect_protocol_error(
+                queue,
+                state,
+                "Protocol error 3 on object zwlr_output_configuration_head_v1@",
+            )?;
+        }
+        "second-apply" => {
+            let config = manager.create_configuration(serial, qh, ());
+            enable_all(&config, state, qh);
+            config.apply();
+            let outcome_count = state.outcomes.len();
+            let outcome = wait_outcome(queue, state, outcome_count)?;
+            if outcome != "succeeded" {
+                return Err(format!("initial apply returned {outcome}"));
+            }
+            config.apply();
+            expect_protocol_error(
+                queue,
+                state,
+                "Protocol error 3 on object zwlr_output_configuration_v1@",
+            )?;
+        }
+        "config-destroy" => {
+            let config = manager.create_configuration(serial, qh, ());
+            let config_head = config.enable_head(&state.heads[0].head, qh, ());
+            config.destroy();
+            roundtrip(queue, state)?;
+            // server-side child destroy後は、旧config headへのrequestが
+            // invalid objectになる。
+            config_head.set_position(1, 2);
+            expect_protocol_error(queue, state, "Invalid argument")?;
+        }
+        "foreign-mode" => {
+            let foreign_mode = state.heads[1]
+                .modes
+                .first()
+                .ok_or("second head has no advertised mode")?;
+            let config = manager.create_configuration(serial, qh, ());
+            let config_head = config.enable_head(&state.heads[0].head, qh, ());
+            config_head.set_mode(foreign_mode);
+            expect_protocol_error(
+                queue,
+                state,
+                "Protocol error 2 on object zwlr_output_configuration_head_v1@",
+            )?;
+        }
+        "foreign-manager-mode" => {
+            let secondary = state
+                .secondary_manager
+                .clone()
+                .ok_or("secondary output manager is not bound")?;
+            let primary_id = manager.id().protocol_id();
+            let secondary_id = secondary.id().protocol_id();
+            let mut primary_head = None;
+            let mut foreign_mode = None;
+            for _ in 0..8 {
+                roundtrip(queue, state)?;
+                primary_head = state
+                    .heads
+                    .iter()
+                    .find(|head| head.manager_id == primary_id && !head.finished)
+                    .map(|head| head.head.clone());
+                foreign_mode = state
+                    .heads
+                    .iter()
+                    .find(|head| head.manager_id == secondary_id && !head.finished)
+                    .and_then(|head| head.modes.first().cloned());
+                if primary_head.is_some() && foreign_mode.is_some() {
+                    break;
+                }
+            }
+            let primary_head = primary_head.ok_or("primary manager head is missing")?;
+            let foreign_mode =
+                foreign_mode.ok_or("secondary manager head has no advertised mode")?;
+            let config = manager.create_configuration(serial, qh, ());
+            let config_head = config.enable_head(&primary_head, qh, ());
+            // 同じoutputのmodeでも、別managerの別head objectが広告した
+            // modeはcurrent configuration headのmodeではない。
+            config_head.set_mode(&foreign_mode);
+            expect_protocol_error(
+                queue,
+                state,
+                "Protocol error 2 on object zwlr_output_configuration_head_v1@",
+            )?;
+        }
+        _ => return Err(format!("unknown scenario {scenario:?}")),
+    }
+
+    println!("fake-output-mgmt: status=protocol-error scenario={scenario}");
+    state_marker(&format!("status=protocol-error\nscenario={scenario}\n"));
+    Ok(())
+}
+
+fn disconnect_rebind() -> Result<(), String> {
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let cycles = env::var("FAKE_OUTPUT_MGMT_DISCONNECT_CYCLES")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(70);
+    for cycle in 0..cycles {
+        let status = Command::new(&executable)
+            .env("FAKE_OUTPUT_MGMT_SCENARIO", "bind-once")
+            .env_remove("FAKE_OUTPUT_MGMT_STATE")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_err(|error| format!("failed to start disconnect child {cycle}: {error}"))?;
+        if !status.success() {
+            return Err(format!(
+                "disconnect child {cycle} failed before the server record limit"
+            ));
+        }
+    }
+
+    // 切断 childがserver recordとして残ると、record上限に達した後の
+    // clientはdoneを受け取れない。別connectionでbindし直すことで検証する。
+    let conn =
+        Connection::connect_to_env().map_err(|error| format!("connect to Wayland: {error}"))?;
     let mut queue = conn.new_event_queue::<State>();
     let qh = queue.handle();
     let _registry = conn.display().get_registry(&qh, ());
     let mut state = State::default();
-    // bind と head/done の受信まで数回 roundtrip。
-    for _ in 0..4 {
-        if state.head_name.is_some() {
-            break;
+    wait_initial(&mut queue, &mut state)?;
+
+    println!("fake-output-mgmt: status=ok disconnect_cycles={cycles}");
+    state_marker(&format!("status=ok\ndisconnect_cycles={cycles}\n"));
+    Ok(())
+}
+
+fn run() -> Result<(), String> {
+    let scenario = env::var("FAKE_OUTPUT_MGMT_SCENARIO").unwrap_or_else(|_| "readback".to_string());
+    let conn =
+        Connection::connect_to_env().map_err(|error| format!("connect to Wayland: {error}"))?;
+    let mut queue = conn.new_event_queue::<State>();
+    let qh = queue.handle();
+    let _registry = conn.display().get_registry(&qh, ());
+    let mut state = State::default();
+
+    wait_initial(&mut queue, &mut state)?;
+    match scenario.as_str() {
+        "readback" => {
+            for head in &state.heads {
+                println!(
+                    "fake-output-mgmt: head={}",
+                    if head.name.is_empty() {
+                        "<unnamed>"
+                    } else {
+                        &head.name
+                    }
+                );
+            }
+            state_marker(&format!("status=ok\nheads={}\n", state.heads.len()));
         }
-        queue.roundtrip(&mut state).expect("roundtrip");
+        "lifecycle" => lifecycle(&mut queue, &mut state, &qh)?,
+        "hotplug" => hotplug_scenario(&mut queue, &mut state, &qh)?,
+        "resize" => resize_scenario(&mut queue, &mut state)?,
+        "manager-stop" => manager_stop_scenario(&mut queue, &mut state)?,
+        "manager-capacity" => manager_capacity_scenario(&mut queue, &mut state)?,
+        "bind-once" => {
+            state_marker(&format!("status=ok\nheads={}\n", state.heads.len()));
+        }
+        "disconnect-rebind" => disconnect_rebind()?,
+        "unsupported-scale" => unsupported_scale_scenario(&mut queue, &mut state, &qh)?,
+        "duplicate-head"
+        | "omitted-head"
+        | "already-set"
+        | "already-used"
+        | "invalid-scale"
+        | "negative-scale"
+        | "invalid-custom-size"
+        | "negative-refresh"
+        | "second-apply"
+        | "config-destroy"
+        | "foreign-mode"
+        | "foreign-manager-mode" => {
+            protocol_error_scenario(&mut queue, &mut state, &qh, &scenario)?
+        }
+        _ => return Err(format!("unknown scenario {scenario:?}")),
+    }
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("fake-output-mgmt: failed: {error}");
+        std::process::exit(1);
     }
 }
