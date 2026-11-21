@@ -945,7 +945,11 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
   最初のack前のcommit、null buffer、ack済み寸法と一致しないcommit、
   不正/重複ack serialはprotocol errorです。
 - `locked` eventは全出力のopaque black frameがpresent境界を越えた後にだけ送ります。
-  DRMはvblank完了、winitはswap成功、headlessは仮想presentを境界にします。
+  physical presentを保証できるbackendはDRMだけで、vblank完了を境界に使い、
+  Winitのswap submitは
+  証拠にしません。Winitはscan-out通知がないためdeadlineで`finished`になります。
+  headlessの明示simulation opt-inはprotocol状態機械のテスト専用で、physical
+  evidenceではありません。
 - `locked` eventの次frameからlock surface contentを表示します。
 - 全出力のopaque black frameが2秒以内にpresentできない場合、requestは
   `finished` で終了します。lock surfaceが未作成の出力やunderlying `wl_surface`

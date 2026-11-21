@@ -34,7 +34,6 @@ fn render_locked(
     let size: Size<i32, Physical> = backend.window_size();
     let scale = Scale::from(outputs::scale(output));
     let transform = output.current_transform();
-    let present_tag = state.session_lock.present_tag(output);
 
     {
         let (renderer, mut framebuffer) = backend
@@ -68,13 +67,11 @@ fn render_locked(
         }
         Err(e) => return Err(RenderError::Other(anyhow::anyhow!("submit: {e:?}"))),
     }
-    // winitには物理present通知がないため、swap_buffers成功を実用的な
-    // presentation boundaryとして扱う。locked eventの確定は共通loopの次周へ
-    // 延期し、確定要求でdirtyにしたlock content frameを確実に描画する。
-    if let Some(tag) = present_tag {
-        session_lock::record_presented(state, output, tag);
-    }
-    session_lock::send_frames(state, output, state.clock.now());
+    // Winitのswap_buffers成功はdisplay pipelineへのsubmitであり、scan-out完了
+    // を保証しない。物理present通知がないbackendで`locked`を送ると、旧normal
+    // contentがまだ画面に残っている可能性がある。present evidenceを追加しない
+    // ことでrequestをpendingに保ち、期限内に確定できなければ`finished`へ
+    // 終端させる。
     backend.window().set_cursor_visible(false);
     Ok(())
 }

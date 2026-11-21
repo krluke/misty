@@ -272,6 +272,9 @@ FAKE_SESSION_LOCK_STATE=/tmp/fake-session-lock.state \
   内容ではなくopaque blackだけが各出力へ表示されること。
 - `locked` eventは **両出力のlock-only black frameがpresent済み** の後にだけ
   到着すること。片方だけ古い内容のまま `locked` にならないこと。
+- Winitはswap submitしか得られずscan-out通知がないため、`locked`を送らずdeadlineで
+  `finished`になること。headlessのprotocol simulatorは明示opt-inに限り、
+  physical presentの証拠にはしないこと。
 - `locked` eventの **次frameから** lock surface contentが表示されること。
 - 全出力のopaque black frameが2秒以内にpresentできないrequestは `finished`
   で終了すること。lock surface未作成の出力、underlying `wl_surface` の破棄、

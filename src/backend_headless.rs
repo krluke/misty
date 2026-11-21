@@ -78,22 +78,24 @@ fn parse_headless_refresh(value: &str) -> Option<i32> {
     value.parse::<i32>().ok().map(|r| r.clamp(24, 360))
 }
 
-/// headlessのsession-lock仮想presentを有効にするか。
+/// headlessのsession-lock protocol simulatorを有効にするか。
 ///
-/// `0/false/off` だけ無効。terminal deadlineのE2Eで、required frameが
-/// 永久にpresentされない状態を再現する。
-fn parse_headless_session_lock_present(value: &str) -> bool {
-    !matches!(
-        value.trim().to_ascii_lowercase().as_str(),
-        "0" | "false" | "no" | "off"
+/// headlessにはphysical outputがないため、既定ではpresentをsimulationしない。
+/// 回帰clientだけが明示的に `1` を指定して、virtual presentを模した状態機械を
+/// 検証する。simulation eventはphysical presentの証拠にはしない。
+fn parse_headless_session_lock_simulation(value: Option<&str>) -> bool {
+    matches!(
+        value.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("1" | "true" | "yes" | "on")
     )
 }
 
-fn headless_session_lock_present() -> bool {
-    std::env::var("NEXUS_HEADLESS_SESSION_LOCK_PRESENT")
-        .ok()
-        .map(|value| parse_headless_session_lock_present(&value))
-        .unwrap_or(true)
+fn headless_session_lock_simulate_present() -> bool {
+    parse_headless_session_lock_simulation(
+        std::env::var("NEXUS_HEADLESS_SESSION_LOCK_SIMULATE_PRESENT")
+            .ok()
+            .as_deref(),
+    )
 }
 
 /// headless仮想出力とwl_output global。
@@ -253,7 +255,7 @@ pub(crate) fn run() -> Result<()> {
 
     let mut backend = HeadlessBackend {
         refresh_hz,
-        session_lock_present: headless_session_lock_present(),
+        session_lock_simulate_present: headless_session_lock_simulate_present(),
         outputs,
         next_output_index: count,
         output_size: (w, h),
@@ -264,6 +266,11 @@ pub(crate) fn run() -> Result<()> {
         resize_control: headless_resize_control_path(),
         last_resize: None,
     };
+    if backend.session_lock_simulate_present {
+        tracing::warn!(
+            "headless: session-lock presentation simulation enabled; this is not physical present evidence"
+        );
+    }
     crate::backend::run_loop(
         &mut backend,
         &mut event_loop,
@@ -280,8 +287,10 @@ pub(crate) fn run() -> Result<()> {
 /// 毎周処理 (JS/レイアウト/API) だけが回る。
 struct HeadlessBackend {
     refresh_hz: i32,
-    /// session-lockの仮想presentを行うか。deadline E2Eでは無効化する。
-    session_lock_present: bool,
+    /// 明示指定時だけsession-lockのvirtual presentをsimulateする。
+    /// 既定はfalseで、physical presentを模擬しないheadlessは期限でfinishedへ
+    /// 終端する。
+    session_lock_simulate_present: bool,
     /// 現在存在する仮想出力。
     outputs: Vec<HeadlessOutput>,
     /// 次に作る出力の連番。remove後の再追加でもhead identityを区別する。
@@ -393,12 +402,13 @@ impl crate::backend::Backend for HeadlessBackend {
         self.reconcile_resize(state);
         self.reconcile_hotplug(state);
 
-        // headlessには物理displayがないため、仮想出力をpresent済みとして扱う。
-        // protocol lifecycleと状態遷移のe2e検証にだけ使い、実機presentの保証には
-        // winitのswap boundary / DRMのvblankを使う。
+        // headlessにはphysical displayがないため、既定ではpresentをsimulation
+        // しない。protocol lifecycleの回帰clientだけが明示的なsimulationを
+        // opt-inする。physical presentを保証するbackendはDRMのvblankだけであり、
+        // Winitのswap submitやheadless defaultを`locked`の根拠にしない。
         if state.session_lock.active() {
             let outputs: Vec<Output> = state.space.outputs().cloned().collect();
-            if self.session_lock_present {
+            if self.session_lock_simulate_present {
                 for output in &outputs {
                     if let Some(tag) = state.session_lock.present_tag(output) {
                         session_lock::record_presented(state, output, tag);
@@ -407,7 +417,7 @@ impl crate::backend::Backend for HeadlessBackend {
             }
             // present不能在検証するため、decision処理は常に行う。
             session_lock::maybe_confirm_lock(state);
-            if self.session_lock_present {
+            if self.session_lock_simulate_present {
                 for output in outputs {
                     session_lock::send_frames(state, &output, state.clock.now());
                 }
@@ -435,7 +445,7 @@ impl crate::backend::Backend for HeadlessBackend {
 mod tests {
     use super::{
         parse_headless_hotplug_count, parse_headless_output_count, parse_headless_refresh,
-        parse_headless_scale, parse_headless_session_lock_present, parse_headless_size,
+        parse_headless_scale, parse_headless_session_lock_simulation, parse_headless_size,
     };
 
     #[test]
@@ -473,11 +483,13 @@ mod tests {
     }
 
     #[test]
-    fn headless_session_lock_present_can_be_disabled_for_deadline_test() {
-        assert!(parse_headless_session_lock_present("1"));
-        assert!(parse_headless_session_lock_present("true"));
-        assert!(!parse_headless_session_lock_present("0"));
-        assert!(!parse_headless_session_lock_present("false"));
-        assert!(!parse_headless_session_lock_present("off"));
+    fn headless_session_lock_presentation_simulation_is_explicit_opt_in() {
+        assert!(!parse_headless_session_lock_simulation(None));
+        assert!(parse_headless_session_lock_simulation(Some("1")));
+        assert!(parse_headless_session_lock_simulation(Some("true")));
+        assert!(parse_headless_session_lock_simulation(Some("on")));
+        assert!(!parse_headless_session_lock_simulation(Some("0")));
+        assert!(!parse_headless_session_lock_simulation(Some("false")));
+        assert!(!parse_headless_session_lock_simulation(Some("off")));
     }
 }

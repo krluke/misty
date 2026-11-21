@@ -310,22 +310,22 @@ else
     fail "unix bridge socket exists"
 fi
 
-# winit backendでは、pending black frame後の`locked` eventでdirtyを消費して
-# lock content frameを描画しなくなる可能性がある。lock surfaceのframe callbackが
-# 実際にcontent present後に届くことを確認し、初回content frameの欠落を検出する。
+# Winitのswap_buffers成功はscan-out完了を保証しない。Winit固有のpresent通知が
+# ないため、session-lock requestは`locked`をtrusted surfaceへ送らず、deadlineで
+# `finished`へ終端しなければならない。
 if [ "$booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_BIN" ]; then
     rm -f "$WLOCK_STATE"
     WAYLAND_DISPLAY="$SOCK" FAKE_SESSION_LOCK_STATE="$WLOCK_STATE" \
-    FAKE_SESSION_LOCK_EXPECT_FRAME_CALLBACK=1 FAKE_SESSION_LOCK_UNLOCK=1 \
+    FAKE_SESSION_LOCK_EXPECT_FINISHED=1 \
         timeout 20 "$FAKE_SESSION_LOCK_BIN" >"$WLOCK_LOG" 2>&1
     wlock_rc=$?
     if [ "$wlock_rc" -eq 0 ] && \
-        grep -q '^status=locked$' "$WLOCK_STATE" && \
-        grep -q '^frame_callbacks_done=1$' "$WLOCK_STATE" && \
-        grep -q '^finished=false$' "$WLOCK_STATE"; then
-        pass "P0 session-lock (winit): first lock-content frame reaches frame callback"
+        grep -q '^status=finished$' "$WLOCK_STATE" && \
+        grep -q '^locked=false$' "$WLOCK_STATE" && \
+        grep -q '^finished=true$' "$WLOCK_STATE"; then
+        pass "P0 session-lock (winit): no scan-out evidence terminates with finished"
     else
-        fail "P0 session-lock (winit): first content frame (rc=$wlock_rc)"
+        fail "P0 session-lock (winit): premature present rejected (rc=$wlock_rc)"
         cat "$WLOCK_STATE" 2>/dev/null || true
         cat "$WLOCK_LOG" 2>/dev/null || true
     fi
@@ -2715,6 +2715,7 @@ NEXUS_BACKEND=headless NEXUS_HEADLESS_SIZE=800x600 NEXUS_HEADLESS_OUTPUTS=2 NEXU
 NEXUS_CONFIG="$P0_CONFIG" \
 NEXUS_HEADLESS_HOTPLUG_CONTROL="$P0_OUTPUT_HOTPLUG_CONTROL" \
 NEXUS_HEADLESS_RESIZE_CONTROL="$P0_OUTPUT_RESIZE_CONTROL" \
+NEXUS_HEADLESS_SESSION_LOCK_SIMULATE_PRESENT=1 \
 NEXUS_SOCKET="$P0_SOCK" NEXUS_BRIDGE_PORT="$P0_PORT" NEXUS_BRIDGE_SOCK="$P0_BRIDGE_SOCK" \
 NEXUS_BRIDGE_INSECURE=1 NEXUS_SESSION_LOCK_CLIENTS="$FAKE_SESSION_LOCK_BIN" \
     "$BIN" >"$P0_LOG" 2>&1 &
@@ -3189,7 +3190,7 @@ if [ -x "$FAKE_SESSION_LOCK_BIN" ]; then
     # 実protocol eventで確認する。
     rm -f "$P0_DEADLINE_STATE"
     NEXUS_BACKEND=headless NEXUS_HEADLESS_SIZE=800x600 NEXUS_HEADLESS_OUTPUTS=1 \
-    NEXUS_NO_XWAYLAND=1 NEXUS_HEADLESS_SESSION_LOCK_PRESENT=0 \
+    NEXUS_NO_XWAYLAND=1 NEXUS_HEADLESS_SESSION_LOCK_SIMULATE_PRESENT=0 \
     NEXUS_SOCKET="$P0_DEADLINE_SOCK" NEXUS_BRIDGE_PORT="$P0_DEADLINE_PORT" \
     NEXUS_BRIDGE_SOCK="$P0_DEADLINE_BRIDGE_SOCK" \
     NEXUS_BRIDGE_INSECURE=1 NEXUS_SESSION_LOCK_CLIENTS="$FAKE_SESSION_LOCK_BIN" \
