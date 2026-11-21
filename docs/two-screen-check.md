@@ -203,8 +203,11 @@ NEXUS_SCALE=1.5 NEXUS_DPMS_TIMEOUT=0 NEXUS_CONFIG=examples/multi-output-example.
   - 大きさが 1.5倍なのに **右下寄り** なら「シーン要素が scale 倍された」旧バグ。
   - 文字が **小さい** (1/1.5倍) なら「screencopy が実バッファの2倍サイズを要求した」旧バグ。
 - 方眼 (`Nexus.configure({grid:{show:true}})` 相当) の **間隔が論理px基準**で保たれること。
-- layer-shell bar/wallpaperの端は、Smithay `LayerMap`のscale→round→transform順との
-  差で最大1pxずれる既知制限があります。1pxを超えるずれは不具合として記録します。
+- layer-shell bar/wallpaperの端は、Smithay 0.7.0の`LayerMap`の
+  scale→round→transform順と`Space`のtransform→scale→ceil順との差で最大1px
+  ずれる既知制限があります。`LayerMap`のprivate geometryをapplication側からは
+  補正できないため、現状はlocal dependency patch待ちです。1pxを超えるずれは
+  不具合として記録します。
 - `NEXUS_DPMS_TIMEOUT=0` を付けると無入力での画面消灯を防げる (確認中は推奨)。
 
 ### 8b. キャプチャ (screencopy) の確認
@@ -238,6 +241,12 @@ od -An -tu4 -j16 -N8 --endian=big /tmp/shotA.png    # → 1920 1080
   使われること。
 - `Nexus.setMarks` / `/api/marks` の矩形は **global座標** であること。境界をまたぐ
   矩形をAPIで設定し、どの出力の HitTest/描画へ反映されるか確認する。
+- F1: DRM absolute device (touch/tablet)が `Device::output_name()` で指定された
+  kernel connector出力へ対応すること。`eDP-1`のdeviceはeDP-1側、`HDMI-A-1`の
+  deviceはHDMI側だけへ座標を写像し、出力境界で飛ばないことを確認する。
+  connector対応がないdeviceはfallbackした先頭出力の全域を使う。
+- F3: 異なるabsolute deviceを交互に動かしても、一方の移動履歴を他方へ持ち込まない。
+  各deviceの最初のsampleで不自然な移動 eventが加算されないことを確認する。
 
 ### 9.2 session-lock (全出力surface + present境界)
 
@@ -335,6 +344,10 @@ FAKE_POINTER_LEAF_STATE=/tmp/fake-pointer-leaf.state \
   座標が概ね `(100, 100)` であること。
 - focus/region条件成立後に `locked` が届き、lock後はabsolute
   `wl_pointer.motion` が停止すること。
+- F4: surface Aで開始したclick/DnD grabを保持したまま、surface Bをunmap/destroy
+  してもgrab Aが解除されないこと。surface A自身がunmap/destroyされた時だけ
+  対象grabが解除されることを確認する。session-lock開始時はglobal isolationとして
+  pre-lock grabをすべて解除する既存動作も変わらないこと。
 
 ### 9.4 output-management
 
@@ -382,7 +395,7 @@ headless hotplugは回帰専用hookです。Compositorへ
 +1/元へ変更してhead add/removeを検証します。Compositor側のhook未設定では
 runtime hotplug通知は無効です。
 
-### 9.5 page-flip timing / tearing
+### 9.5 page-flip timing / tearing / surface-tree描画順
 
 - DRM版的page flipはqueue受理ではなく `DrmCompositor::frame_submitted()` の
   vblank完了をpresent境界にすること。
@@ -394,6 +407,12 @@ runtime hotplug通知は無効です。
   present完了後に進むこと。APIはmonitor別FPSを個別公開しないため、
   各refresh周期の判断はvblank latency logと実画面で行います。
 - session-lock中もlock frameが両出力でvblank完了後に進むこと。
+- F2: XDG root surface、そのchild subsurface、rootと重なるoverlay subsurfaceを
+  描画するclientで `root < child < overlay` の前関係になること。旧実装の
+  `child < overlay < root` (rootが全面を隠す) になっていないことを確認する。
+- XDG popupとlayer-shell popupはそれぞれのparentより前面、popup親子ではchildが
+  parentより前面に出ること。複数windowのz-orderと複数layerのz-orderは、
+  surface-tree修正前と変わらないことを確認する。
 
 ---
 
@@ -415,11 +434,14 @@ runtime hotplug通知は無効です。
 | 12 | pointer-constraints | focus/region後activation・locked/confinedともabsolute停止/relative維持 (activation時の領域内motionは正当)・XDG subsurfaceはleaf focus/leaf-local motion |
 | 13 | output-management | 全headを一度ずつ設定・current modeのtest/apply成功・staleはcancelled・未対応変更/scaleはfailed・切断後manager record回収・manager stop/capacityのdestructor invalidation・hotplug head add/remove通知 |
 | 14 | page-flip timing | vblank完了をpresent境界・tearing/遅延なし |
+| 15 | F1/F3 absolute入力 | deviceが対応connector出力へ写像・device別履歴・初回delta 0 |
+| 16 | F2 surface-tree描画順 | root < child < overlay、popupはparentより前面、window/layer z-order不変 |
+| 17 | F4 grab cleanup | 別surface開始grabはtarget cleanupで維持、対象surface開始grabのみ解除 |
 
 全部クリアで **P0の2画面実機検証完了**。1つでも落ちた項目は
 `/tmp/nexus-2screen.log` と上記JSONを添えて報告する。
 
-## P0自動回帰結果 (2026-11-21)
+## P0自動回帰結果 (2026-11-22)
 
 debug profileで次を確認済みです。実機の画面・vblank/page-flipは下の「実測結果》及
 ユーザー実施チェックと分離し、release buildは使用していません。
@@ -427,12 +449,13 @@ debug profileで次を確認済みです。実機の画面・vblank/page-flipは
 - `cargo fmt --check`: 成功
 - `cargo clippy --all-targets --locked -- -D warnings`: 成功
 - `cargo clippy --all-targets --locked --features drm -- -D warnings`: 成功
-- `cargo test --locked`: **214 passed / 0 failed**
-- `cargo test --locked --features drm`: **225 passed / 0 failed**
+- `cargo test --locked`: **218 passed / 0 failed**
+- `cargo test --locked --features drm`: **232 passed / 0 failed**
 - `cargo build --locked --features drm`: 成功
 - `scripts/headless-smoke.sh`: **5 passed / 0 failed**
-- `tests/e2e.sh`: **275 passed / 0 failed**（subsurface leaf focus、
-  session-lock lifecycle、output-management hotplug/resize/stop/capacityを含む）
+- `tests/e2e.sh`: **276 passed / 0 failed**（F2のroot/child/overlay実ピクセル順、
+  subsurface leaf focus、session-lock lifecycle、output-management
+  hotplug/resize/stop/capacityを含む）
 - deno_core 0.412の構文検証isolateはTokio context内で生成・実行します。context外で
   生成するとV8の遅延GCタスクが`process::abort()`するため、parallel unitの
   非再現SIGABRTを回避する回帰testを追加済みです。

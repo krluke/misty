@@ -887,12 +887,16 @@ focused_window}` を返す。IMEが繋がると `keyboard_grabbed` や `popups` 
 layer-shell クライアントをそのまま起動できる。JS API は不要。
 
 - 描画順: Background → Bottom → 通常窓 → Top → Overlay → IME候補 → カーソル
+- 各surface treeは内部でbottom-to-top（root → subsurface → より上の
+  subsurface）へ正規化します。window間・layer間・popup間のz-orderは維持します
 - 入力: Overlay/Top は通常窓より優先。クリックした面が
   `keyboard_interactivity` を要求していればキーボードフォーカスを移す
 - `exclusive_zone` は Smithay の `LayerMap` が処理し、レイヤー面の
   anchor/size/margin 変更はコミット時に再配置される
-- fractional-scale時はlayer-shellのgeometryとrender位置がSmithay `LayerMap`の
-  scale→round→transform順との差で最大1pxずれる既知制限があります
+- fractional-scale時はlayer-shellのgeometryとrender位置がSmithay 0.7.0の
+  `LayerMap` (scale→round→transform) と`Space` (transform→scale→ceil) の
+  丸め順差で最大1pxずれる既知制限があります。privateな`LayerMap` geometryを
+  application側からは補正できないため、local dependency patchが必要です
 - 排他ゾーンは内蔵グリッド (`compute_rust_grid`) の最大化/タイル配置にも反映される
   (`Nexus.output().usable` と同値)
 - レイヤー面のポップアップ (メニュー等) も追従描画する

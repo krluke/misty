@@ -118,6 +118,20 @@ Wayland core・描画・運用を5観点で監査し、優先度付きのP0修�
 | P0 | privileged allowlist | basename照合を廃止。許可項目をcanonical path + device/inode + size/mode/owner/ctimeへ固定し、global bind clientの`/proc/<pid>/exe`と全項目を照合。root/current user所有とgroup/other非書込を要求し、PATH検索名（PATH directoryは絶対directoryのみ）または絶対pathのみ許可。allowlist未設定はfail-closed | identity/metadata更新検知/owner/書込権限/相対path/basename衝突の単体テスト、許可済みsession-lock clientと未設定fail-closedのE2E | pathname/device/inode方式は`LD_PRELOAD`や起動前のsame-user改変を認証できない。security境界にはcompositor-launched helperのinherited fd/token等が必要 |
 | P0 | multi-output座標 | window/Marks/cursor/IME/layer-shell hit-testをglobal↔output-localへ統一。IME候補windowのparent originはxdg toplevel/popup、layer-shell root/popup、subsurface親鎖から解決。scene cacheも出力名別に分離し、frame callback/present対象を出力限定。出力の論理サイズはtransform→scale→ceilで計算し、headless出力位置も論理幅で連結 | output-local変換/layer hit-test/IME popup origin/cache origin keyの単体テスト、headless 2出力e2e | 通常窓・layer-shell・lock surfaceの2画面実機検証待ち。fractional-scaleのlayer-shell geometryはSmithay `LayerMap`とのround順序差で最大1pxずれ得る |
 
+### 残存P0監査 F1〜F5 (2026-11-22)
+
+前段のP0修正後に残った入力・描画・cleanup差分を再監査しました。F1〜F4は
+debug buildの自動回帰テストまで追加済みです。F5はapplication側だけで直せない
+Smithay内部の丸め順差として既知制限に残します。
+
+| ID | 判定 | 修正・調査結果 | 回帰確認 | 残課題 |
+|---|---|---|---|---|
+| F1 | 修正済み | DRM/libinputのabsolute deviceをkernel connector (`eDP-1`, `HDMI-A-1`等)単位の出力へ関連付け。`Device::output_name()`の一致を優先し、未指定・不一致時は先頭mapped outputへfallback。関連付けはDeviceRemovedまで変更せず、device sampleはtransform→scale→ceilのlogical寸法とSpace originからglobal座標へ変換 | output別origin/transform/logical寸法の単体テスト、DRM device関連付けとdevice別履歴の単体テスト | 実機tablet/touchのconnector跨ぎ移動はユーザー実機確認待ち |
+| F2 | 修正済み | Smithay 0.7のsurface treeはtop-firstで返るため、Nexus固有のbottom-to-top描画規約へgroup内で正規化。XDG window、window popup、layer root、layer popup、closing window、cursor surfaceへ適用し、window間・layer間・popup間の既存z-orderは維持 | group内反転の単体テスト、root/child/overlay subsurfaceを実ピクセルで比較するE2E | XDG popupの親子menuと実機2画面上の重なりはユーザー実機確認待ち |
+| F3 | 修正済み | absolute motion履歴をphysical deviceの`Device::sysname()`単位へ分離し、synthetic入力は別namespaceで保持。各deviceの初回sampleはdelta 0とし、device間の前回位置を混用しない | device別履歴・初回delta・synthetic分離の単体テスト | 複数physical deviceを同時使用する実機Tablet+NVIDIA構成は未検証 |
+| F4 | 修正済み | focus対象surfaceのunmap/destroy cleanupで、active pointer grabの開始surface (`GrabStartData.focus`) が対象surfaceと一致する場合だけgrabを解除。別surface開始・開始focusなしのgrabは維持。session-lockのglobal grab isolationは意図を維持し変更しない | matching/other/noneのdecision-matrix単体テスト | 実機mouseのclick grabとclient DnD併用はユーザー実機確認待ち |
+| F5 | 既知制限 | Smithay 0.7.0の`LayerMap`はscale→round→transform、Wayland `Space`はtransform→scale→ceilで丸めます。`LayerMap`のzone/output rectangleはprivateで、application側だけで両者の順序を一致させるAPIがありません | fractional-scaleの1px差を許容する実機checkへ反映 | 最大1pxのずれが残るため、修正にはSmithay 0.7.0のlocal dependency patch (順序統一またはpublic geometry API)が必要 |
+
 ### 既知の制限と残タスク
 
 - session-lockのlock/lock-surface request dispatchはNexus側へ実装し、
@@ -143,8 +157,11 @@ Wayland core・描画・運用を5観点で監査し、優先度付きのP0修�
   layer-shellのroot/childを、committed surface-local bounds/input region/constraint
   regionで行うように統一済みです。ただし実機mouse/tabletのrelative motionと
   click grab併用は未検証です。
-- fractional-scaleのlayer-shell geometryは、Smithay `LayerMap`のscale→round→transform
-  順とNexusの座標変換順の違いで最大1pxのずれが残る既知制限です。
+- fractional-scaleのlayer-shell geometryは、Smithay 0.7.0の`LayerMap`が
+  scale→round→transform、Wayland `Space`がtransform→scale→ceilで丸めるため、
+  最大1pxのずれが残る既知制限です。`LayerMap`のzone/output rectangleはprivateで
+  application側からは順序を統一できないため、修正にはSmithay 0.7.0のlocal
+  dependency patch (丸め順の統一またはpublic geometry API)が必要です。
 - 内蔵Blitzのtexture/hash/描画状態は出力別ですが、DOM engine自体は
   `NexusState`内で共有です。出力別`UiScene`分離はP1 roadmapの残項目です。
 - DRM present判定はqueue受理ではなく`DrmCompositor::frame_submitted()`のvblank完了を
@@ -859,7 +876,7 @@ swapが暗黙同期を提供)。
   (ドラッグ移動/右ドラッグリサイズを保持)/最小化/常に前面/所属ワークスペースを指定でき、
   `Nexus.setWorkspace` で表示集合を切り替える。
 
-## 現状評価 (2026-11-21)
+## 現状評価 (2026-11-22)
 
 実測 (コード量・プロトコル面・テスト・実行ログ) とコード/設定レビューに基づく自己評価。
 **位置づけ: Beta相当。Phase 2/5 完了、Phase 3 は HWカーソルまで、Phase 4 は
@@ -877,7 +894,7 @@ explicit-sync・P0 2画面protocol/vblank実機検証・Phase 6 のDRM自動テ�
 | 入力 | ○ | 生入力フック・IME・拘束/抑止/ロック・touch・疑似ジェスチャAPI対応。**XKBレイアウト/リピートを実行時設定可 (`Nexus.configure({keyboard})`)、libinputデバイス設定 (タップ/自然スクロール/加速/左右入替) 対応**。実ジェスチャ未配線・tabletはスタブ |
 | 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。xwayland の潜在panicも修正済み |
 | セキュリティ | ○ | ブリッジは unix socket＋トークン+Origin検査で堅牢。`/api/eval` は既定無効 (`NEXUS_ALLOW_EVAL=1`)、設定JSの読込は所有権検査 (本人/root所有かつgroup/other書込不可)、CWD設定は `NEXUS_TRUST_CWD=1` 限定、privileged globalは canonical path + device/inode + metadata許可リスト、未設定なら **広告しない** (fail-closed)、screencopy保留は64件上限、接続処理は固定ワーカープool。残: `spawn`とLD_PRELOAD耐性を持つhelper token方式 |
-| テスト | ○ | 単体214 (golden/Blitz描画含む)/DRM225＋e2e (275項目)＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
+| テスト | ○ | 単体218 (golden/Blitz描画含む)/DRM232＋e2e (276項目)＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
 | 構造 | ○− | `main.rs` 2.4k行。共通コアループ (`backend::run_loop`)・描画要素 (`render`)・CLI (`cli`)・ポインタ/ヒットテスト (`pointer`)・全ハンドラ群 (`handlers`)・`NexusState` メソッド (`state`)・キーバインド型 (`keybinds`) は抽出済み。残るは `NexusState` struct 定義とプロトコル global 初期化 |
 
 詳細な課題・セキュリティ所見・改善計画は「[総合レビューと改善計画](#総合レビューと改善計画-2026-10)」を参照。
