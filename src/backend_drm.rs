@@ -14,7 +14,7 @@ use anyhow::Result;
 
 use std::{
     cell::RefCell,
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     os::fd::OwnedFd,
     path::{Path, PathBuf},
     rc::Rc,
@@ -178,6 +178,9 @@ type DrmCompositorOutput = DrmCompositor<
 /// 1つの出力 (connector + CRTC + DrmCompositor + wl_output)。
 struct DrmOutput {
     connector: connector::Handle,
+    /// kernel/libinput connector名 (例: `eDP-1`, `HDMI-A-1`)。
+    /// publicな`wl_output`名とは別に保持し、input deviceの関連付けに使う。
+    connector_name: String,
     crtc: crtc::Handle,
     compositor: DrmCompositorOutput,
     scene: render::DrmScene,
@@ -188,6 +191,44 @@ struct DrmOutput {
     global: smithay::reexports::wayland_server::backend::GlobalId,
 }
 
+/// libinput deviceからDRM connectorへの安定関連付け。
+///
+/// `Device::output_name()`がkernel connector名と一致する出力preferする。
+/// 一致なし/未指定時は最初のmapped outputへfallbackし、DeviceRemovedまで
+/// 同じ関連付けを維持する。sampleごとに再選択しないため、hotplug後の出力
+/// 並び替えで座標境界が飞跃しない。
+#[derive(Default)]
+struct InputOutputAssociations {
+    by_device: HashMap<String, String>,
+}
+
+impl InputOutputAssociations {
+    fn associate(&mut self, sysname: &str, output_name: Option<&str>, connector_names: &[String]) {
+        if self.by_device.contains_key(sysname) {
+            return;
+        }
+        let selected = output_name
+            .and_then(|wanted| {
+                connector_names
+                    .iter()
+                    .find(|candidate| candidate.as_str() == wanted)
+            })
+            .or_else(|| connector_names.first())
+            .cloned();
+        if let Some(connector) = selected {
+            self.by_device.insert(sysname.to_string(), connector);
+        }
+    }
+
+    fn connector_for(&self, sysname: &str) -> Option<&str> {
+        self.by_device.get(sysname).map(String::as_str)
+    }
+
+    fn remove(&mut self, sysname: &str) {
+        self.by_device.remove(sysname);
+    }
+}
+
 /// DRMバックエンドの状態。毎周処理は `crate::backend::run_loop` が担い、
 /// ここでは入力の取り込み (libinput/session)・出力の増減・1フレーム描画を提供する。
 struct DrmBackend {
@@ -196,6 +237,8 @@ struct DrmBackend {
     renderer: GlesRenderer,
     display_handle: DisplayHandle,
     outputs: Vec<DrmOutput>,
+    /// absolute input deviceのsysname → kernel connector関連付け。
+    input_output_associations: InputOutputAssociations,
     output_scale: f64,
     refresh_hz: i32,
     color_formats: [Fourcc; 2],
@@ -215,6 +258,53 @@ struct DrmBackend {
 }
 
 impl DrmBackend {
+    /// libinput deviceをkernel connector出力へ関連付ける。
+    ///
+    /// 一度関連付けたdeviceはDeviceRemovedまで関連付けを変更しない。
+    fn ensure_input_device_association(&mut self, device: &smithay::reexports::input::Device) {
+        let connector_names: Vec<String> = self
+            .outputs
+            .iter()
+            .map(|output| output.connector_name.clone())
+            .collect();
+        self.input_output_associations.associate(
+            device.sysname(),
+            device.output_name(),
+            &connector_names,
+        );
+    }
+
+    /// device固有のabsolute sampleを対応出力のglobal logical座標へ写像するcontext。
+    fn input_context_for_device(
+        &mut self,
+        state: &NexusState,
+        device: &smithay::reexports::input::Device,
+    ) -> input::InputEventContext {
+        self.ensure_input_device_association(device);
+        let history_key = AbsoluteDeviceKey::Physical(device.sysname().to_string());
+        let connector = self
+            .input_output_associations
+            .connector_for(device.sysname())
+            .map(str::to_string);
+        let Some(output) = connector.and_then(|connector| {
+            self.outputs
+                .iter()
+                .find(|output| output.connector_name == connector)
+        }) else {
+            return input::InputEventContext::unavailable(self.output_scale, history_key);
+        };
+        let mapping = input::OutputAbsoluteMapping::new(
+            crate::outputs::logical_size(&output.output),
+            crate::outputs::origin(state, &output.output),
+            output.output.current_transform(),
+        );
+        input::InputEventContext::output(
+            crate::outputs::scale(&output.output),
+            mapping,
+            history_key,
+        )
+    }
+
     /// 接続済みコネクタを走査し、切断された出力を外し、新規接続を追加する。
     /// udevを待たず2秒間隔で呼ぶことで、挿抜に追従する。
     fn scan_outputs(&mut self, state: &mut NexusState) {
@@ -281,6 +371,7 @@ impl DrmBackend {
                 continue;
             }
             let name = connector_name(*conn, info);
+            let kernel_name = kernel_connector_name(info);
             if !output_selected(&self.selected, &name, *conn, idx) {
                 continue;
             }
@@ -314,6 +405,7 @@ impl DrmBackend {
                 mode,
                 mm,
                 name,
+                kernel_name,
                 self.output_scale,
                 next_x,
             ) {
@@ -379,22 +471,48 @@ impl crate::backend::Backend for DrmBackend {
             }
         }
 
-        let absolute_size = self.outputs.first().map(|o| o.size);
-        while let Some(event) = self.pending_input.borrow_mut().pop_front() {
+        // startupで先に列挙したdeviceにも、output scanner後の関連付けを与える。
+        let tracked_devices = state.input_devices.clone();
+        for device in tracked_devices {
+            self.ensure_input_device_association(&device);
+        }
+
+        let pending = std::mem::take(&mut *self.pending_input.borrow_mut());
+        for event in pending {
             had_input = true;
             match event {
                 smithay::backend::input::InputEvent::DeviceAdded { mut device } => {
                     let cfg = state.input_device_config.clone();
                     apply_device_config(&mut device, &cfg);
+                    self.ensure_input_device_association(&device);
                     if !state.input_devices.contains(&device) {
                         state.input_devices.push(device);
                     }
                 }
                 smithay::backend::input::InputEvent::DeviceRemoved { device } => {
+                    let sysname = device.sysname().to_string();
+                    self.input_output_associations.remove(&sysname);
+                    state
+                        .absolute_history
+                        .remove(&AbsoluteDeviceKey::Physical(sysname));
                     state.input_devices.retain(|d| d != &device);
                 }
                 event => {
-                    input::process_input_event(state, js, event, self.output_scale, absolute_size);
+                    use smithay::backend::input::Event as _;
+                    let context = match &event {
+                        smithay::backend::input::InputEvent::PointerMotionAbsolute {
+                            event,
+                            ..
+                        } => self.input_context_for_device(state, &event.device()),
+                        smithay::backend::input::InputEvent::TouchDown { event, .. } => {
+                            self.input_context_for_device(state, &event.device())
+                        }
+                        smithay::backend::input::InputEvent::TouchMotion { event, .. } => {
+                            self.input_context_for_device(state, &event.device())
+                        }
+                        _ => input::InputEventContext::direct(self.output_scale),
+                    };
+                    input::process_input_event(state, js, event, context);
                 }
             }
         }
@@ -686,6 +804,11 @@ fn connector_name(_conn: connector::Handle, info: &connector::Info) -> String {
     format!("nexus-drm-{:?}-{}", info.interface(), info.interface_id())
 }
 
+/// kernel/libinputが使うconnector名 (例: `eDP-1`, `HDMI-A-1`)。
+fn kernel_connector_name(info: &connector::Info) -> String {
+    format!("{}-{}", info.interface().as_str(), info.interface_id())
+}
+
 /// `NEXUS_OUTPUT` (カンマ区切り: 出力名 / コネクタid / 接続順index) を解析する。
 /// 未設定・空・`all` は全出力。
 fn parse_output_filter() -> Option<Vec<String>> {
@@ -757,6 +880,7 @@ fn create_output(
     mode: smithay::reexports::drm::control::Mode,
     mm: (u32, u32),
     name: String,
+    kernel_name: String,
     output_scale: f64,
     x: i32,
 ) -> Result<DrmOutput> {
@@ -819,6 +943,7 @@ fn create_output(
     );
     Ok(DrmOutput {
         connector: conn,
+        connector_name: kernel_name,
         crtc,
         compositor,
         scene,
@@ -1102,6 +1227,7 @@ pub(crate) fn run() -> Result<()> {
         renderer,
         display_handle: display_handle.clone(),
         outputs: Vec::new(),
+        input_output_associations: InputOutputAssociations::default(),
         output_scale,
         refresh_hz: desired_refresh.unwrap_or(60),
         color_formats,
@@ -1218,5 +1344,40 @@ mod tests {
         assert!(output_selected(&filter, "DP-1", conn(2), 1));
         assert!(!output_selected(&filter, "DP-2", conn(3), 5));
         assert!(output_selected(&None, "anything", conn(9), 4));
+    }
+
+    #[test]
+    fn input_device_uses_kernel_connector_name() {
+        let mut associations = InputOutputAssociations::default();
+        let connectors = vec!["eDP-1".to_string(), "HDMI-A-1".to_string()];
+        associations.associate("event-touchscreen", Some("HDMI-A-1"), &connectors);
+        assert_eq!(
+            associations.connector_for("event-touchscreen"),
+            Some("HDMI-A-1")
+        );
+    }
+
+    #[test]
+    fn input_device_fallback_is_stable_until_removal() {
+        let mut associations = InputOutputAssociations::default();
+        let connectors = vec!["eDP-1".to_string(), "HDMI-A-1".to_string()];
+        associations.associate("event-touchpad", None, &connectors);
+        assert_eq!(associations.connector_for("event-touchpad"), Some("eDP-1"));
+
+        // outputの並び替え/追加では既存deviceの関連付けを動かさない。
+        let reordered = vec!["HDMI-A-1".to_string(), "DP-1".to_string()];
+        associations.associate("event-touchpad", Some("DP-1"), &reordered);
+        assert_eq!(associations.connector_for("event-touchpad"), Some("eDP-1"));
+
+        associations.remove("event-touchpad");
+        assert_eq!(associations.connector_for("event-touchpad"), None);
+    }
+
+    #[test]
+    fn unknown_output_name_falls_back_to_first_mapped_output() {
+        let mut associations = InputOutputAssociations::default();
+        let connectors = vec!["eDP-1".to_string(), "HDMI-A-1".to_string()];
+        associations.associate("event-unknown", Some("missing-1"), &connectors);
+        assert_eq!(associations.connector_for("event-unknown"), Some("eDP-1"));
     }
 }

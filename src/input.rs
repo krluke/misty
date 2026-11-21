@@ -27,39 +27,133 @@ fn winit_logical_scale(state: &NexusState) -> f64 {
         .unwrap_or(1.0)
 }
 
-/// 絶対座標イベントを論理座標へ変換する。
+/// 1つのDRM出力へraw absolute sampleを写像する座標変換。
 ///
-/// winit の絶対座標はウィンドウ内の物理ピクセルなので `absolute_size` は
-/// `None`。libinput の絶対座標はデバイス固有の座標空間なので、出力サイズを
-/// 渡して `x_transformed`/`y_transformed` で変換する。
-fn absolute_location<B, E>(
-    event: &E,
+/// libinput sampleはdevice固有の座標空間なので、まず`x_transformed(1)`で
+/// 0..1へ正規化する。次にoutput transformを適用し、transform後のlogical
+/// 寸法とSpace上のglobal originからglobal logical座標を作る。
+#[cfg_attr(not(feature = "drm"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OutputAbsoluteMapping {
+    logical_size: (i32, i32),
+    origin: Point<f64, Logical>,
+    transform: Transform,
+}
+
+#[cfg_attr(not(feature = "drm"), allow(dead_code))]
+impl OutputAbsoluteMapping {
+    pub(crate) fn new(
+        logical_size: (i32, i32),
+        origin: Point<f64, Logical>,
+        transform: Transform,
+    ) -> Self {
+        Self {
+            logical_size,
+            origin,
+            transform,
+        }
+    }
+
+    fn map_normalized(&self, x: f64, y: f64) -> Point<f64, Logical> {
+        let unit = Size::<f64, Logical>::from((1.0, 1.0));
+        let point = self
+            .transform
+            .transform_point_in(Point::from((x, y)), &unit);
+        self.origin
+            + Point::from((
+                point.x * self.logical_size.0 as f64,
+                point.y * self.logical_size.1 as f64,
+            ))
+    }
+}
+
+/// 絶対座標イベントの座標空間。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum AbsoluteCoordinateSpace {
+    /// winitのウィンドウ内物理座標。出力scaleでlogical化する。
+    Direct,
+    /// DRM/libinputのdevice固有sampleを、指定出力のglobal logical座標へ写像する。
+    #[cfg(feature = "drm")]
+    Output(OutputAbsoluteMapping),
+    /// 関連output vanishedなど、利用可能な座標空間がない状態。
+    #[cfg(feature = "drm")]
+    Unavailable,
+}
+
+/// backendが1個の入力イベントへ渡す座標・履歴context。
+#[derive(Clone, Debug)]
+pub(crate) struct InputEventContext {
     logical_scale: f64,
-    absolute_size: Option<Size<i32, Physical>>,
-) -> Point<f64, Logical>
+    absolute_space: AbsoluteCoordinateSpace,
+    absolute_history_key: Option<AbsoluteDeviceKey>,
+}
+
+impl InputEventContext {
+    pub(crate) fn direct(logical_scale: f64) -> Self {
+        Self {
+            logical_scale,
+            absolute_space: AbsoluteCoordinateSpace::Direct,
+            absolute_history_key: None,
+        }
+    }
+
+    #[cfg(feature = "drm")]
+    pub(crate) fn output(
+        logical_scale: f64,
+        mapping: OutputAbsoluteMapping,
+        history_key: AbsoluteDeviceKey,
+    ) -> Self {
+        Self {
+            logical_scale,
+            absolute_space: AbsoluteCoordinateSpace::Output(mapping),
+            absolute_history_key: Some(history_key),
+        }
+    }
+
+    #[cfg(feature = "drm")]
+    pub(crate) fn unavailable(logical_scale: f64, history_key: AbsoluteDeviceKey) -> Self {
+        Self {
+            logical_scale,
+            absolute_space: AbsoluteCoordinateSpace::Unavailable,
+            absolute_history_key: Some(history_key),
+        }
+    }
+}
+
+/// 絶対座標イベントをglobal logical座標へ変換する。
+fn absolute_location<B, E>(event: &E, context: &InputEventContext) -> Option<Point<f64, Logical>>
 where
     B: smithay::backend::input::InputBackend,
     E: smithay::backend::input::AbsolutePositionEvent<B>,
 {
-    let (x, y) = match absolute_size {
-        Some(size) => (event.x_transformed(size.w), event.y_transformed(size.h)),
-        None => (event.x(), event.y()),
-    };
-    Point::from((x / logical_scale, y / logical_scale))
+    match context.absolute_space {
+        AbsoluteCoordinateSpace::Direct => Some(Point::from((
+            event.x() / context.logical_scale,
+            event.y() / context.logical_scale,
+        ))),
+        #[cfg(feature = "drm")]
+        AbsoluteCoordinateSpace::Output(mapping) => {
+            Some(mapping.map_normalized(event.x_transformed(1), event.y_transformed(1)))
+        }
+        #[cfg(feature = "drm")]
+        AbsoluteCoordinateSpace::Unavailable => None,
+    }
 }
 
 /// 連続するraw absolute sampleのdeltaを返す。
 ///
 /// compositorの`pointer_pos`はlocked constraint中は固定されるため、deltaの
-/// 基準にそのまま使うと同一sampleでdeltaが累積する。raw absolute履歴を
-/// 別管理し、constraintで位置を保持してもrelative motionだけ連続する。
+/// 基準にそのまま使うと同一sampleでdeltaが累積する。履歴はdevice別に分け、
+/// 各deviceの最初のsampleは他deviceやheld positionを基準にせずdelta 0とする。
 fn next_absolute_delta(
-    last_absolute: &mut Option<Point<f64, Logical>>,
+    history: &mut HashMap<AbsoluteDeviceKey, Point<f64, Logical>>,
+    key: &AbsoluteDeviceKey,
     location: Point<f64, Logical>,
-    fallback: Point<f64, Logical>,
 ) -> Point<f64, Logical> {
-    let previous = last_absolute.replace(location);
-    location - previous.unwrap_or(fallback)
+    match history.insert(key.clone(), location) {
+        Some(previous) => location - previous,
+        None => Point::from((0.0, 0.0)),
+    }
 }
 
 /// global logical deltaをfocused surfaceのlocal logical deltaへ変換する。
@@ -72,16 +166,15 @@ fn local_pointer_delta(delta: Point<f64, Logical>, scale: (f64, f64)) -> Point<f
 
 /// バックエンド非依存の入力処理。ウィンドウへ転送し、ホットキー・ドラッグ/
 /// リサイズ・touch・セッションロック入力を処理する。
-/// `logical_scale` は物理座標→論理座標の係数 (出力scale)。
-/// `absolute_size` は絶対座標の変換先サイズ (winitは `None`、libinputは出力の物理サイズ)。
+/// `context` はこのevent固有の座標空間とdevice別のabsolute履歴キーを保持する。
 pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
     state: &mut NexusState,
     js: &mut js::NexusJs,
     event: smithay::backend::input::InputEvent<B>,
-    logical_scale: f64,
-    absolute_size: Option<Size<i32, Physical>>,
+    context: InputEventContext,
 ) {
     state.redraw_dirty = true;
+    let logical_scale = context.logical_scale;
     use smithay::backend::input::{
         Axis, ButtonState, Event, InputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent,
         PointerButtonEvent, PointerMotionEvent, TouchEvent,
@@ -145,7 +238,9 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
             InputEvent::PointerMotionAbsolute { event, .. } => {
                 let serial = SERIAL_COUNTER.next_serial();
                 let time = event.time() as u32;
-                let location = absolute_location(&event, logical_scale, absolute_size);
+                let Some(location) = absolute_location(&event, &context) else {
+                    return;
+                };
                 state.pointer_pos = location;
                 let target = pointer_target(state, location);
                 let focus = target.as_ref().map(|t| (t.surface.clone(), t.origin));
@@ -253,7 +348,9 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
             }
             InputEvent::TouchDown { event, .. } => {
                 let time = event.time() as u32;
-                let pos = absolute_location(&event, logical_scale, absolute_size);
+                let Some(pos) = absolute_location(&event, &context) else {
+                    return;
+                };
                 let focus = pointer_target(state, pos).map(|t| (t.surface, t.origin));
                 if let Some(touch) = state.seat.get_touch() {
                     touch.down(
@@ -271,7 +368,9 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
             }
             InputEvent::TouchMotion { event, .. } => {
                 let time = event.time() as u32;
-                let pos = absolute_location(&event, logical_scale, absolute_size);
+                let Some(pos) = absolute_location(&event, &context) else {
+                    return;
+                };
                 let focus = pointer_target(state, pos).map(|t| (t.surface, t.origin));
                 if let Some(touch) = state.seat.get_touch() {
                     touch.motion(
@@ -470,11 +569,13 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
         InputEvent::PointerMotionAbsolute { event, .. } => {
             let serial = SERIAL_COUNTER.next_serial();
             let time = event.time() as u32;
-            // winitの物理座標を出力scaleで論理座標へ変換する。
-            let s = logical_scale;
-            let location = absolute_location(&event, s, absolute_size);
-            let delta =
-                next_absolute_delta(&mut state.last_absolute_pos, location, state.pointer_pos);
+            let Some(location) = absolute_location(&event, &context) else {
+                return;
+            };
+            let delta = match context.absolute_history_key.as_ref() {
+                Some(key) => next_absolute_delta(&mut state.absolute_history, key, location),
+                None => Point::from((0.0, 0.0)),
+            };
             pointer_motion_at(
                 state,
                 js,
@@ -765,8 +866,9 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
         InputEvent::TouchDown { event, .. } => {
             let serial = SERIAL_COUNTER.next_serial();
             let time = event.time() as u32;
-            let s = logical_scale;
-            let pos = absolute_location(&event, s, absolute_size);
+            let Some(pos) = absolute_location(&event, &context) else {
+                return;
+            };
             let focus = pointer_target(state, pos).map(|t| (t.surface, t.origin));
             if let Some(touch) = state.seat.get_touch() {
                 touch.down(
@@ -784,8 +886,9 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
         }
         InputEvent::TouchMotion { event, .. } => {
             let time = event.time() as u32;
-            let s = logical_scale;
-            let pos = absolute_location(&event, s, absolute_size);
+            let Some(pos) = absolute_location(&event, &context) else {
+                return;
+            };
             let focus = pointer_target(state, pos).map(|t| (t.surface, t.origin));
             if let Some(touch) = state.seat.get_touch() {
                 touch.motion(
@@ -850,7 +953,7 @@ pub(crate) fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, 
         }
         WinitEvent::Input(event) => {
             let logical_scale = winit_logical_scale(state);
-            process_input_event(state, js, event, logical_scale, None);
+            process_input_event(state, js, event, InputEventContext::direct(logical_scale));
         }
         _ => {}
     }
@@ -1266,8 +1369,11 @@ pub(crate) fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJ
                     return;
                 };
                 let location = Point::<f64, Logical>::from((x, y));
-                let delta =
-                    next_absolute_delta(&mut state.last_absolute_pos, location, state.pointer_pos);
+                let delta = next_absolute_delta(
+                    &mut state.absolute_history,
+                    &AbsoluteDeviceKey::Synthetic,
+                    location,
+                );
                 (location, delta, delta, true)
             };
         let serial = SERIAL_COUNTER.next_serial();
@@ -1536,29 +1642,81 @@ fn synthetic_key(state: &mut NexusState, ev: &serde_json::Value) {
 
 #[cfg(test)]
 mod absolute_motion_tests {
-    use super::{local_pointer_delta, next_absolute_delta};
-    use smithay::utils::{Logical, Point};
+    use std::collections::HashMap;
+
+    use super::{local_pointer_delta, next_absolute_delta, OutputAbsoluteMapping};
+    use crate::AbsoluteDeviceKey;
+    use smithay::utils::{Logical, Point, Transform};
 
     #[test]
-    fn absolute_delta_uses_raw_sample_history_instead_of_held_pointer() {
-        let mut last = None;
-        let held = Point::<f64, Logical>::from((100.0, 100.0));
-        let first = Point::<f64, Logical>::from((120.0, 140.0));
-        let second = Point::<f64, Logical>::from((140.0, 180.0));
-        let repeated = Point::<f64, Logical>::from((140.0, 180.0));
+    fn absolute_delta_is_isolated_per_device_and_first_sample_is_zero() {
+        let mut history = HashMap::new();
+        let device_a = AbsoluteDeviceKey::Physical("event-a".into());
+        let device_b = AbsoluteDeviceKey::Physical("event-b".into());
+        let a1 = Point::<f64, Logical>::from((120.0, 140.0));
+        let a2 = Point::<f64, Logical>::from((140.0, 180.0));
+        let b1 = Point::<f64, Logical>::from((20.0, 30.0));
+        let b2 = Point::<f64, Logical>::from((25.0, 35.0));
+
+        // 最初のsampleは他deviceやheld pointer位置を基準にせずdelta 0。
+        assert_eq!(
+            next_absolute_delta(&mut history, &device_a, a1),
+            Point::from((0.0, 0.0))
+        );
+        assert_eq!(
+            next_absolute_delta(&mut history, &device_a, a2),
+            Point::from((20.0, 40.0))
+        );
+        assert_eq!(
+            next_absolute_delta(&mut history, &device_b, b1),
+            Point::from((0.0, 0.0))
+        );
+        assert_eq!(
+            next_absolute_delta(&mut history, &device_b, b2),
+            Point::from((5.0, 5.0))
+        );
+        assert_eq!(
+            next_absolute_delta(&mut history, &device_b, b2),
+            Point::from((0.0, 0.0))
+        );
+    }
+
+    #[test]
+    fn synthetic_absolute_history_is_separate_from_physical_devices() {
+        let mut history = HashMap::new();
+        let physical = AbsoluteDeviceKey::Physical("event-a".into());
+        let synthetic = AbsoluteDeviceKey::Synthetic;
+        let physical_point = Point::<f64, Logical>::from((100.0, 100.0));
+        let synthetic_point = Point::<f64, Logical>::from((500.0, 500.0));
 
         assert_eq!(
-            next_absolute_delta(&mut last, first, held),
-            Point::from((20.0, 40.0))
-        );
-        // logical positionは100,100に保持されても、raw deltaは連続する。
-        assert_eq!(
-            next_absolute_delta(&mut last, second, held),
-            Point::from((20.0, 40.0))
-        );
-        assert_eq!(
-            next_absolute_delta(&mut last, repeated, held),
+            next_absolute_delta(&mut history, &physical, physical_point),
             Point::from((0.0, 0.0))
+        );
+        assert_eq!(
+            next_absolute_delta(&mut history, &synthetic, synthetic_point),
+            Point::from((0.0, 0.0))
+        );
+        assert_eq!(
+            next_absolute_delta(&mut history, &synthetic, synthetic_point),
+            Point::from((0.0, 0.0))
+        );
+    }
+
+    #[test]
+    fn output_mapping_applies_transform_before_logical_size_and_origin() {
+        let normal =
+            OutputAbsoluteMapping::new((1920, 1080), Point::from((1920.0, 0.0)), Transform::Normal);
+        assert_eq!(
+            normal.map_normalized(0.5, 0.25),
+            Point::from((2880.0, 270.0))
+        );
+
+        let rotated =
+            OutputAbsoluteMapping::new((1080, 1920), Point::from((0.0, 0.0)), Transform::_90);
+        assert_eq!(
+            rotated.map_normalized(0.25, 0.5),
+            Point::from((540.0, 480.0))
         );
     }
 

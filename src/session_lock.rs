@@ -1127,7 +1127,7 @@ fn isolate_input(state: &mut NexusState) {
     state.drag = None;
     state.resize = None;
     state.held_hotkey = None;
-    state.last_absolute_pos = None;
+    state.absolute_history.clear();
     state.cursor_status = CursorImageStatus::Hidden;
     state.redraw_dirty = true;
 }
@@ -1188,7 +1188,7 @@ fn restore_input(state: &mut NexusState, saved: SavedInputState) {
     }
 
     state.cursor_status = saved.cursor_status;
-    state.last_absolute_pos = None;
+    state.absolute_history.clear();
     state.redraw_dirty = true;
 }
 

@@ -780,6 +780,17 @@ type GridTexKey = (i32, i32, i32, i32, u8, u8, u8, u8, u8, u8, u8);
 /// Marks縁テクスチャのキー: (w,h,radius,r,g,b,bw)
 type MarkTexKey = (i32, i32, i32, u8, u8, u8, i32);
 
+/// 絶対座標のraw sample履歴を分けるキー。
+///
+/// 物理deviceはlibinputのsysnameで分離し、合成入力は専用namespaceへ置く。
+/// 異なるdeviceの座標をdeltaとして比較しないためだけに使う。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum AbsoluteDeviceKey {
+    #[cfg(any(feature = "drm", test))]
+    Physical(String),
+    Synthetic,
+}
+
 struct NexusState {
     display_handle: DisplayHandle,
     space: Space<Window>,
@@ -802,9 +813,9 @@ struct NexusState {
     pointer_constraints: ConstraintTracker,
     /// winitのボタンイベントは座標を持たないため、直近のmotion位置を保持
     pointer_pos: Point<f64, Logical>,
-    /// 直近のraw absolute座標。constraintでlogical位置を保持しても
-    /// absolute入力由来のrelative deltaが累積しないようにする。
-    last_absolute_pos: Option<Point<f64, Logical>>,
+    /// device別のraw absolute座標履歴。constraintでlogical位置を保持しても
+    /// absolute入力由来のrelative deltaが累積しない。最初のsampleはdelta 0。
+    absolute_history: HashMap<AbsoluteDeviceKey, Point<f64, Logical>>,
     /// click-to-focusやSuper+J/Kで操作対象にするウィンドウ
     active_window: Option<Window>,
     /// Ctrl+Alt+左ドラッグ中の窓移動 (タイルスナップ)

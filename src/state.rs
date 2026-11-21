@@ -509,7 +509,7 @@ impl NexusState {
             pointer,
             pointer_constraints: ConstraintTracker::default(),
             pointer_pos: Point::from((0.0, 0.0)),
-            last_absolute_pos: None,
+            absolute_history: HashMap::new(),
             active_window: None,
             drag: None,
             resize: None,
