@@ -72,6 +72,7 @@ mod session;
 mod session_lock;
 mod state;
 mod stats;
+mod surface_tree;
 mod tearing;
 mod ui;
 mod windows;

@@ -37,6 +37,15 @@ const ROOT_HEIGHT: u32 = 600;
 const CHILD_X: i32 = 100;
 const CHILD_Y: i32 = 100;
 const CHILD_SIZE: u32 = 200;
+// pointer-constraint E2Eがchild中心 (200,200) をleaf focusへ使うため、
+// overlayはそこから外しつつchildとは重なる位置へ置く。
+const OVERLAY_X: i32 = 250;
+const OVERLAY_Y: i32 = 250;
+const OVERLAY_SIZE: u32 = 50;
+// 色はlogical RGB。XRGB8888のlittle-endian memoryはB,G,R,Xの順で保存する。
+const ROOT_COLOR: [u8; 4] = [0x80, 0x40, 0x20, 0xff];
+const CHILD_COLOR: [u8; 4] = [0xf0, 0x00, 0x00, 0xff];
+const OVERLAY_COLOR: [u8; 4] = [0x00, 0xf0, 0x00, 0xff];
 
 #[derive(Debug)]
 struct State {
@@ -53,14 +62,19 @@ struct State {
     toplevel: Option<xdg_toplevel::XdgToplevel>,
     child_surface: Option<wl_surface::WlSurface>,
     child_subsurface: Option<wl_subsurface::WlSubsurface>,
+    overlay_surface: Option<wl_surface::WlSurface>,
+    overlay_subsurface: Option<wl_subsurface::WlSubsurface>,
     locked_pointer: Option<zwp_locked_pointer_v1::ZwpLockedPointerV1>,
 
     root_file: Option<File>,
     child_file: Option<File>,
+    overlay_file: Option<File>,
     root_pool: Option<wl_shm_pool::WlShmPool>,
     child_pool: Option<wl_shm_pool::WlShmPool>,
+    overlay_pool: Option<wl_shm_pool::WlShmPool>,
     root_buffer: Option<wl_buffer::WlBuffer>,
     child_buffer: Option<wl_buffer::WlBuffer>,
+    overlay_buffer: Option<wl_buffer::WlBuffer>,
 
     configured: bool,
     constraint_requested: bool,
@@ -89,13 +103,18 @@ impl State {
             toplevel: None,
             child_surface: None,
             child_subsurface: None,
+            overlay_surface: None,
+            overlay_subsurface: None,
             locked_pointer: None,
             root_file: None,
             child_file: None,
+            overlay_file: None,
             root_pool: None,
             child_pool: None,
+            overlay_pool: None,
             root_buffer: None,
             child_buffer: None,
+            overlay_buffer: None,
             configured: false,
             constraint_requested: false,
             locked: false,
@@ -174,6 +193,7 @@ impl State {
         &mut self,
         width: u32,
         height: u32,
+        color: [u8; 4],
         qh: &QueueHandle<Self>,
     ) -> Option<(File, wl_shm_pool::WlShmPool, wl_buffer::WlBuffer)> {
         let shm = self.shm.as_ref()?;
@@ -193,7 +213,8 @@ impl State {
             return None;
         }
         file.seek(SeekFrom::Start(0)).ok()?;
-        let pixels = vec![0x40_u8; size];
+        let bgrx = [color[2], color[1], color[0], color[3]];
+        let pixels = bgrx.iter().copied().cycle().take(size).collect::<Vec<u8>>();
         file.write_all(&pixels).ok()?;
         file.seek(SeekFrom::Start(0)).ok()?;
         let pool = shm.create_pool(file.as_fd(), size as i32, qh, ());
@@ -228,7 +249,7 @@ impl State {
         xdg.set_window_geometry(0, 0, ROOT_WIDTH as i32, ROOT_HEIGHT as i32);
 
         let Some((root_file, root_pool, root_buffer)) =
-            self.create_buffer(ROOT_WIDTH, ROOT_HEIGHT, qh)
+            self.create_buffer(ROOT_WIDTH, ROOT_HEIGHT, ROOT_COLOR, qh)
         else {
             return;
         };
@@ -239,13 +260,28 @@ impl State {
         let subsurface = subcompositor.get_subsurface(&child, &root, qh, ());
         subsurface.set_position(CHILD_X, CHILD_Y);
         let Some((child_file, child_pool, child_buffer)) =
-            self.create_buffer(CHILD_SIZE, CHILD_SIZE, qh)
+            self.create_buffer(CHILD_SIZE, CHILD_SIZE, CHILD_COLOR, qh)
         else {
             return;
         };
         child.attach(Some(&child_buffer), 0, 0);
         child.damage_buffer(0, 0, CHILD_SIZE as i32, CHILD_SIZE as i32);
+
+        // childの上に重なるsubsurface。実際の描画順 (root < child < overlay)
+        // をピクセルで検証する。
+        let overlay = compositor.create_surface(qh, ());
+        let overlay_subsurface = subcompositor.get_subsurface(&overlay, &root, qh, ());
+        overlay_subsurface.set_position(OVERLAY_X, OVERLAY_Y);
+        let Some((overlay_file, overlay_pool, overlay_buffer)) =
+            self.create_buffer(OVERLAY_SIZE, OVERLAY_SIZE, OVERLAY_COLOR, qh)
+        else {
+            return;
+        };
+        overlay.attach(Some(&overlay_buffer), 0, 0);
+        overlay.damage_buffer(0, 0, OVERLAY_SIZE as i32, OVERLAY_SIZE as i32);
+
         child.commit();
+        overlay.commit();
         root.commit();
 
         self.root_file = Some(root_file);
@@ -256,6 +292,11 @@ impl State {
         self.child_buffer = Some(child_buffer);
         self.child_surface = Some(child);
         self.child_subsurface = Some(subsurface);
+        self.overlay_file = Some(overlay_file);
+        self.overlay_pool = Some(overlay_pool);
+        self.overlay_buffer = Some(overlay_buffer);
+        self.overlay_surface = Some(overlay);
+        self.overlay_subsurface = Some(overlay_subsurface);
         self.configured = true;
         self.try_request_constraint(qh);
         self.write_state();
@@ -278,6 +319,12 @@ impl State {
             "child_x": CHILD_X,
             "child_y": CHILD_Y,
             "child_size": CHILD_SIZE,
+            "overlay_x": OVERLAY_X,
+            "overlay_y": OVERLAY_Y,
+            "overlay_size": OVERLAY_SIZE,
+            "root_color": ROOT_COLOR,
+            "child_color": CHILD_COLOR,
+            "overlay_color": OVERLAY_COLOR,
             "root_width": ROOT_WIDTH,
             "root_height": ROOT_HEIGHT,
             "error": self.error,

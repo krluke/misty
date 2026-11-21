@@ -133,9 +133,16 @@ cleanup() {
     if [ -n "${DOM_PROBE:-}" ]; then
         rm -f "$DOM_PROBE"
     fi
+    if [ -n "${ORDER_CONFIG:-}" ]; then
+        rm -f "$ORDER_CONFIG"
+    fi
     if [ -n "${IME_PID:-}" ]; then
         kill "$IME_PID" 2>/dev/null || true
         wait "$IME_PID" 2>/dev/null || true
+    fi
+    if [ -n "${ORDER_CLIENT_PID:-}" ]; then
+        kill "$ORDER_CLIENT_PID" 2>/dev/null || true
+        wait "$ORDER_CLIENT_PID" 2>/dev/null || true
     fi
     if [ -n "${NEXUS_BRIDGE_SOCK:-}" ]; then
         rm -f "$NEXUS_BRIDGE_SOCK"
@@ -178,7 +185,8 @@ cleanup() {
         "${P0_DEADLINE_LOG:-}" "${P0_OUTPUT_LOG:-}" \
         "${P0_OUTPUT_HOTPLUG_CONTROL:-}" "${P0_OUTPUT_RESIZE_CONTROL:-}" \
         "${P0_BRIDGE_SOCK:-}" "${P0_DEADLINE_BRIDGE_SOCK:-}" "${P0_LOG:-}" \
-        "${P0_CONFIG:-}" "${WLOCK_STATE:-}" "${WLOCK_LOG:-}"; do
+        "${P0_CONFIG:-}" "${WLOCK_STATE:-}" "${WLOCK_LOG:-}" \
+        "${ORDER_STATE:-}" "${ORDER_LOG:-}" "${ORDER_PPM:-}"; do
         [ -n "$f" ] && rm -f "$f"
     done
     if [ -n "${P0_SOCK:-}" ]; then
@@ -2165,6 +2173,145 @@ fi
 
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
+sleep 1
+
+echo "== surface tree draw order =="
+# XDG root + child subsurface + overlay subsurfaceを実ピクセルで描画し、
+# surface tree group内のbottom-to-top順 (root < child < overlay) を確認する。
+# 旧実装はrootを最後に描くため、child/overlayがrootへ隠される。
+ORDER_CONFIG="$(mktemp /tmp/nexus-surface-order.XXXXXX.js)"
+ORDER_STATE="/tmp/nexus-surface-order-$$-$RANDOM.state"
+ORDER_LOG="/tmp/nexus-surface-order-$$-$RANDOM.log"
+ORDER_PPM="/tmp/nexus-surface-order-$$-$RANDOM.ppm"
+ORDER_CLIENT_PID=""
+cat >"$ORDER_CONFIG" <<'ORDER_JS'
+Nexus.configure({overlay:false,cursor:false,effects:{enabled:false}});
+globalThis.__nexus_on_layout = (windows) => windows.map((w) => ({
+  id: w.id, x: 0, y: 0, w: 800, h: 600, z: 0
+}));
+ORDER_JS
+rm -f "$ORDER_STATE" "$ORDER_LOG" "$ORDER_PPM"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+NEXUS_CONFIG="$ORDER_CONFIG" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
+order_booted=0
+for _ in $(seq 1 125); do
+    if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then
+        order_booted=1
+        break
+    fi
+    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then
+        break
+    fi
+    sleep 0.2
+done
+if [ "$order_booted" -eq 1 ] && [ -x "$FAKE_POINTER_LEAF_BIN" ]; then
+    WAYLAND_DISPLAY="$SOCK" FAKE_POINTER_LEAF_STATE="$ORDER_STATE" \
+    FAKE_POINTER_LEAF_TIMEOUT_SECONDS=30 FAKE_POINTER_LEAF_HOLD_SECONDS=20 \
+        "$FAKE_POINTER_LEAF_BIN" >"$ORDER_LOG" 2>&1 &
+    ORDER_CLIENT_PID=$!
+    order_client_ready=0
+    for _ in $(seq 1 200); do
+        if [ -f "$ORDER_STATE" ] && grep -q '"configured": true' "$ORDER_STATE"; then
+            order_client_ready=1
+            break
+        fi
+        sleep 0.05
+    done
+    order_window_ready=0
+    if [ "$order_client_ready" -eq 1 ]; then
+        for _ in $(seq 1 100); do
+            order_window=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | \
+                python3 -c 'import json,sys; d=json.load(sys.stdin); print("1" if any((not w.get("hidden")) and int(w.get("w",0))==800 and int(w.get("h",0))==600 for w in d) else "0")' 2>/dev/null || true)
+            if [ "$order_window" = "1" ]; then
+                order_window_ready=1
+                break
+            fi
+            sleep 0.05
+        done
+    fi
+    if [ "$order_client_ready" -eq 1 ] && [ "$order_window_ready" -eq 1 ]; then
+        sleep 0.3
+        order_capture=0
+        if timeout 10s env WAYLAND_DISPLAY="$SOCK" grim \
+            -g "0,0 800x600" -t ppm "$ORDER_PPM" >/dev/null 2>&1 && [ -s "$ORDER_PPM" ]; then
+            order_capture=1
+        fi
+        if [ "$order_capture" -eq 1 ]; then
+            order_result=$(ORDER_PPM="$ORDER_PPM" ORDER_STATE="$ORDER_STATE" python3 - <<'PYEOF' 2>/dev/null
+import json
+import os
+import sys
+
+def read_ppm(path):
+    data = open(path, 'rb').read()
+    if not data.startswith(b'P6'):
+        raise ValueError('not p6')
+    pos = 2
+    values = []
+    while len(values) < 3:
+        while pos < len(data) and data[pos:pos+1].isspace():
+            pos += 1
+        if data[pos:pos+1] == b'#':
+            while data[pos:pos+1] != b'\n':
+                pos += 1
+            continue
+        start = pos
+        while pos < len(data) and not data[pos:pos+1].isspace():
+            pos += 1
+        values.append(int(data[start:pos]))
+    pos += 1
+    width, height, max_value = values
+    if max_value != 255:
+        raise ValueError('max value')
+    pixels = data[pos:pos + width * height * 3]
+    if len(pixels) != width * height * 3:
+        raise ValueError('short pixels')
+    return width, height, pixels
+
+try:
+    width, height, pixels = read_ppm(os.environ['ORDER_PPM'])
+    state = json.load(open(os.environ['ORDER_STATE']))
+    root = tuple(state['root_color'][:3])
+    child = tuple(state['child_color'][:3])
+    overlay = tuple(state['overlay_color'][:3])
+    if (width, height) != (800, 600):
+        raise ValueError(f'size {width}x{height}')
+    samples = [(50, 50, root), (120, 120, child), (275, 275, overlay)]
+    actual = []
+    for x, y, expected in samples:
+        offset = (y * width + x) * 3
+        got = tuple(pixels[offset:offset+3])
+        actual.append(got)
+        if got != expected:
+            raise ValueError(f'({x},{y}) {got} != {expected}')
+except Exception as error:
+    print(f'error:{error}')
+    sys.exit(0)
+print('ok:root<child<overlay')
+PYEOF
+)
+            case "$order_result" in
+                ok:*) pass "surface tree pixel order ($order_result)" ;;
+                *) fail "surface tree pixel order (${order_result:-no-result})" ;;
+            esac
+        else
+            fail "surface tree pixel order (grim capture failed)"
+        fi
+    else
+        fail "surface tree pixel order (client/window not ready)"
+        cat "$ORDER_STATE" 2>/dev/null || true
+        cat "$ORDER_LOG" 2>/dev/null || true
+    fi
+    kill "$ORDER_CLIENT_PID" 2>/dev/null || true
+    wait "$ORDER_CLIENT_PID" 2>/dev/null || true
+    ORDER_CLIENT_PID=""
+else
+    fail "surface tree pixel order (compositor/client unavailable)"
+fi
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+NEXUS_PID=""
 sleep 1
 
 echo "== config hot reload =="

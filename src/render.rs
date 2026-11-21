@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::ui::UiEngine as _;
+use smithay::desktop::WindowSurface;
 
 /// render()の失敗理由。ContextLostはバックエンド再作成で回復する可能性がある。
 pub(crate) enum RenderError {
@@ -326,6 +327,51 @@ fn mark_physical_geometry(
     let position = local.to_physical_precise_round(scale);
     let inset = ((border_width as f64 * scale.x).round() as i32).max(0);
     (position, inset)
+}
+
+/// windowのsurface tree群をNexusのbottom-to-top描画順で返す。
+///
+/// XDG root surfaceを先に描き、そのsurfaceに属するpopup treeを前面へ置く。
+/// 各surface tree内部だけを反転し、window間の既存z-orderは維持する。
+fn render_window_tree(
+    renderer: &mut GlesRenderer,
+    window: &Window,
+    location: Point<i32, Physical>,
+    scale: Scale<f64>,
+    alpha: f32,
+) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
+    match window.underlying_surface() {
+        WindowSurface::Wayland(surface) => {
+            let mut out = Vec::new();
+            out.extend(crate::surface_tree::render_elements_bottom_to_top::<
+                _,
+                WaylandSurfaceRenderElement<GlesRenderer>,
+            >(
+                renderer, surface.wl_surface(), location, scale, alpha
+            ));
+            // PopupManagerはtop-firstの順序で返す。bottom-to-topのgroupへ
+            // するため、popup間の既存z-orderを保ったまま順序を反転する。
+            let mut popups =
+                PopupManager::popups_for_surface(surface.wl_surface()).collect::<Vec<_>>();
+            popups.reverse();
+            for (popup, popup_offset) in popups {
+                let offset = (window.geometry().loc + popup_offset - popup.geometry().loc)
+                    .to_physical_precise_round(scale);
+                out.extend(crate::surface_tree::render_elements_bottom_to_top::<
+                    _,
+                    WaylandSurfaceRenderElement<GlesRenderer>,
+                >(
+                    renderer,
+                    popup.wl_surface(),
+                    location + offset,
+                    scale,
+                    alpha,
+                ));
+            }
+            out
+        }
+        _ => window.render_elements(renderer, location, scale, alpha),
+    }
 }
 
 fn prepare_scene(
@@ -677,7 +723,7 @@ fn prepare_scene(
             if scaled {
                 // 光学ズーム: 各要素をunderlying surface原点基準で表示サイズへ
                 // スケールする。
-                for elem in window.render_elements(renderer, surface_phys, scale, alpha) {
+                for elem in render_window_tree(renderer, window, surface_phys, scale, alpha) {
                     elements.push(NexusRenderElement::ScaledSurface(
                         elem,
                         surface_phys,
@@ -687,8 +733,7 @@ fn prepare_scene(
                 }
             } else {
                 elements.extend(
-                    window
-                        .render_elements(renderer, surface_phys, scale, alpha)
+                    render_window_tree(renderer, window, surface_phys, scale, alpha)
                         .into_iter()
                         .map(NexusRenderElement::Surface),
                 );
@@ -804,8 +849,7 @@ fn prepare_scene(
             let phys = crate::outputs::local_point(loc.to_f64(), output_origin)
                 .to_physical_precise_round(scale);
             elements.extend(
-                c.window
-                    .render_elements(renderer, phys, scale, alpha)
+                render_window_tree(renderer, &c.window, phys, scale, alpha)
                     .into_iter()
                     .map(NexusRenderElement::Surface),
             );
@@ -836,10 +880,12 @@ fn prepare_scene(
     match &cursor_draw {
         Some(CursorDraw::ClientSurface(surface, pos)) => {
             cursor.extend(
-                smithay::desktop::space::SurfaceTree::from_surface(surface)
-                    .render_elements(renderer, *pos, scale, 1.0)
-                    .into_iter()
-                    .map(NexusRenderElement::CursorSurface),
+                crate::surface_tree::render_elements_bottom_to_top::<
+                    _,
+                    WaylandSurfaceRenderElement<GlesRenderer>,
+                >(renderer, surface, *pos, scale, 1.0)
+                .into_iter()
+                .map(NexusRenderElement::CursorSurface),
             );
         }
         Some(CursorDraw::Named(icon, pos)) => {

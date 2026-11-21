@@ -8,13 +8,7 @@
 use std::time::Duration;
 
 use smithay::{
-    backend::renderer::{
-        element::{
-            surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
-            Kind,
-        },
-        gles::GlesRenderer,
-    },
+    backend::renderer::{element::surface::WaylandSurfaceRenderElement, gles::GlesRenderer},
     desktop::{
         layer_map_for_output, LayerMap, LayerSurface, PopupKind, PopupManager, WindowSurfaceType,
     },
@@ -225,11 +219,24 @@ pub fn render_layers(
                 continue;
             };
             let location = root_location.to_physical_precise_round(scale);
+            // root surface treeを先に描き、そのsurfaceに属するpopup treeを
+            // 前面へ置く。各tree内部はbottom-to-topへ正規化する。
+            out.extend(crate::surface_tree::render_elements_bottom_to_top::<
+                _,
+                WaylandSurfaceRenderElement<GlesRenderer>,
+            >(
+                renderer, surface.wl_surface(), location, scale, 1.0
+            ));
             // ポップアップ (メニュー等) はレイヤー面より前面に描く
-            for (popup, popup_location) in PopupManager::popups_for_surface(surface.wl_surface()) {
+            // PopupManagerはtop-firstの順序で返す。popup間の既存z-orderを
+            // 保ったままbottom-to-topへ並べる。
+            let mut popups =
+                PopupManager::popups_for_surface(surface.wl_surface()).collect::<Vec<_>>();
+            popups.reverse();
+            for (popup, popup_location) in popups {
                 let offset =
                     (popup_location - popup.geometry().loc).to_physical_precise_round(scale);
-                out.extend(render_elements_from_surface_tree::<
+                out.extend(crate::surface_tree::render_elements_bottom_to_top::<
                     _,
                     WaylandSurfaceRenderElement<GlesRenderer>,
                 >(
@@ -238,20 +245,8 @@ pub fn render_layers(
                     location + offset,
                     scale,
                     1.0,
-                    Kind::Unspecified,
                 ));
             }
-            out.extend(render_elements_from_surface_tree::<
-                _,
-                WaylandSurfaceRenderElement<GlesRenderer>,
-            >(
-                renderer,
-                surface.wl_surface(),
-                location,
-                scale,
-                1.0,
-                Kind::Unspecified,
-            ));
         }
     }
     out
