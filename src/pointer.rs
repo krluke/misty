@@ -803,6 +803,17 @@ pub(crate) fn active_constraint(
     Some((surface, kind, geometry))
 }
 
+/// focus解除後に解除対象grabへ戻す必要があるかを判定する。
+///
+/// active grabの開始surfaceが対象surfaceと一致する場合だけ解除する。
+/// 別surface開始のgrabや開始focusなしのgrabは巻き込み解除しない。
+fn should_unset_grab_after_focus_clear<T: PartialEq>(
+    grab_start_focus: Option<&T>,
+    target: &T,
+) -> bool {
+    grab_start_focus == Some(target)
+}
+
 /// constraint対象面が利用不能になった時のcleanup。
 ///
 /// targetを消しただけで拘束を黙って残すことを防ぎ、pointer focusを終了して
@@ -826,7 +837,15 @@ pub(crate) fn on_target_unavailable(state: &mut NexusState, surface: &WlSurface)
                 time: now,
             },
         );
-        pointer.unset_grab(state, SERIAL_COUNTER.next_serial(), now);
+        // active grabの開始surfaceが対象surfaceと一致する場合だけ解除する。
+        // 別surface開始のgrabをこのcleanupで巻き込み解除しない。
+        let grab_start_focus = pointer
+            .grab_start_data()
+            .and_then(|data| data.focus)
+            .map(|(focus, _)| focus);
+        if should_unset_grab_after_focus_clear(grab_start_focus.as_ref(), surface) {
+            pointer.unset_grab(state, SERIAL_COUNTER.next_serial(), now);
+        }
         pointer.frame(state);
     } else {
         deactivate_constraint(state, surface);
@@ -1119,8 +1138,8 @@ pub(crate) fn update_hit_scene(state: &NexusState) {
 mod pointer_tests {
     use super::{
         constraint_activation_allowed, constraint_motion_decision, inverse_scaled,
-        window_surface_local_point, window_surface_origin, zoom_scroll_steps, ConstraintGeometry,
-        ConstraintKind, ConstraintMotionDecision,
+        should_unset_grab_after_focus_clear, window_surface_local_point, window_surface_origin,
+        zoom_scroll_steps, ConstraintGeometry, ConstraintKind, ConstraintMotionDecision,
     };
     use smithay::utils::{Logical, Point, Rectangle, Size};
 
@@ -1180,6 +1199,21 @@ mod pointer_tests {
         assert!(!constraint_activation_allowed(false, true, true));
         assert!(!constraint_activation_allowed(true, false, true));
         assert!(!constraint_activation_allowed(true, true, false));
+    }
+
+    #[test]
+    fn target_cleanup_only_releases_a_grab_started_on_the_target() {
+        let target = "target";
+
+        // 対象surface開始のgrabは、motionでfocusが外れた後も解除する。
+        assert!(should_unset_grab_after_focus_clear(Some(&target), &target,));
+        // 別surface開始のgrabは巻き込み解除しない。
+        assert!(!should_unset_grab_after_focus_clear(
+            Some(&"other"),
+            &target,
+        ));
+        // 開始focusなしのgrabも対象 所有とみなさず維持する。
+        assert!(!should_unset_grab_after_focus_clear(None, &target));
     }
 
     #[test]
