@@ -102,23 +102,37 @@ text-input-v3 プロトコルリソースへ直接転送** する:
 
 fcitx5 は `zwp_input_method_manager_v2` だけでは input method を生成せず、
 `zwp_virtual_keyboard_manager_v1` も広告されていないと初期化を中止する
-(fcitx5 issue #260)。そのため `NexusState::new` で
-`VirtualKeyboardManagerState::new::<Self, _>(&display_handle, |_| true)` を
-常に広告する (`delegate_virtual_keyboard_manager!` も必要)。
+(fcitx5 issue #260)。そのため `NexusState::new` では
+`InputMethodManagerState` と `VirtualKeyboardManagerState` の両方を
+`ime_global_filter` 付きで初期化する (`delegate_virtual_keyboard_manager!` も必要)。
+この2つのglobalは、許可された実行fileのclientにだけ広告される。
 
-これで fcitx5 が `get_input_method` を呼び、フォーカス時に `activate` →
+許可されたfcitx5が `get_input_method` を呼び、フォーカス時に `activate` →
 キーボード grab → 変換結果が `commit_string`/`preedit_string` で届く。
 実機 (fcitx5 5.1.23 + mozc) で「にほんご」→ 変換 → `Commit("日本語")` を確認済み。
 
 注意 (セキュリティ): これらのグローバルを任意クライアントへ広告すると、
 input-method の keyboard grab による**キー入力の傍受**や virtual-keyboard に
-よる**任意キー注入**を許してしまう。そのため実行ファイル名の許可リストで制限する。
+よる**任意キー注入**を許してしまう。そのため実行fileの許可リストで制限する。
 
-- 既定: `fcitx5,fcitx,ibus-daemon,ibus` のみ許可。
-- 変更: 環境変数 `NEXUS_IME_CLIENTS` (カンマ区切りの basename)。空文字で全拒否。
-- 判定: 接続時の SO_PEERCRED の pid → `/proc/<pid>/exe` の basename。
-  pid は exec で変わらないため実行ファイル名として信頼できる
-  (wayland-server の `Client::get_credentials`)。
+- 既定: `fcitx5,fcitx,ibus-daemon,ibus` をPATHから解決して許可。
+- 変更: 環境変数 `NEXUS_IME_CLIENTS` (カンマ区切り)。項目はPATH検索名または
+  絶対path。空文字で全拒否。
+- 起動時に各項目をcanonical path + device/inode + size/mode/owner/ctimeの
+  metadata stampへ固定する。各項目は独立して解決され、1項目の失敗で他を
+  無効化しない。global bind時はSO_PEERCREDのPIDから `/proc/<pid>/exe` を取り、
+  許可項目と全項目を照合する。basenameだけの比較や相対pathは拒否する。
+- global bind前に別binaryへ`exec`すると新binaryのidentityで判定される。
+  一方、bind後に`exec`しても、その接続が既に得た権限は維持される。
+  接続済みWayland fdを他processへ委譲した場合も、同一connectionの権限が委譲先へ
+  移るため、allowlistは委譲先を個別に再判定できない。
+- `LD_PRELOAD` やcompositor起動前のsame-userによる実行file改変は、この
+  pathname/device/inode方式では判別できない。allowlistは起動時snapshotであり、
+  非改変性・コード完全性を証明する境界ではない。
+
+確実に分離したいIMEは絶対pathで指定し、許可processがWayland接続を委譲しない
+運用とする。より強い境界が必要なら、compositorが起動するhelperが
+inherited fd/tokenを引き継ぐ方式を検討する。
 
 ### カーソル位置と候補ウィンドウ
 
@@ -131,6 +145,21 @@ input-method の keyboard grab による**キー入力の傍受**や virtual-key
 - 同じ矩形の再送は抑止する (`last_cursor`)。fcitx5 は `set_cursor_rectangle` を
   受けると preedit を再送出するため、無条件に再送すると 30ms 周期の
   preedit↔cursor ループになる。
+
+### 外部IME候補windowのparent origin
+
+外部IMEが `zwp_input_method_v2` 経由で作る候補window (`src/ime.rs`) は、
+popupの相対locationへparent surfaceのglobal originを加算して配置します。
+parent originのresolverは次のsurface種別を扱います。
+
+- xdg toplevel root、およびそのxdg popup
+- layer-shell root、およびそのpopup
+- subsurfaceの親鎖 (rootまでの相対offsetを合成)
+
+global logical座標を求めた後、候補windowを含む各出力のoriginへ変換して描画するため、
+2画面境界をまたぐ候補windowやlayer-shell popupもmonitor左上へ飛ばされません。
+parent種別を判別できない場合は、protocol callbackが保持した親locationをfallbackへ
+使います。
 
 ### 複雑スクリプト (CJK) の分節
 
@@ -162,7 +191,8 @@ ICU4X の同梱辞書 (`compiled_data`) で日本語・中国語の単語分割/
   届かない (直接入力モードの ASCII が落ちる)。変換確定は
   `commit_string` 経路なので影響しない。必要なら virtual keyboard の
   キーを in-process クライアントの `wl_keyboard` で受けて UI へ流す。
-- 対象グローバルは実行ファイル名の許可リストで制限している (上記注意)。
-  許可リストに無いIMEを使う場合は `NEXUS_IME_CLIENTS` で追加する。
+- 対象グローバルはcanonical path + device/inode + metadataの許可リストで
+  制限している (上記注意)。許可リストに無いIMEを使う場合は
+  `NEXUS_IME_CLIENTS` で絶対pathを指定する。
 - 周辺テキスト (`set_surrounding_text`) はフォーカス中の入力値と
   カーソル/アンカー (バイト) を送る。変換中 (`composing`) は送らない。

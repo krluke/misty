@@ -106,12 +106,18 @@ firefox templates/_shared/ui/demo.html   # mock-nexus.js でAPI模倣
   `Nexus.onFrame(cb)`（毎フレーム）/ `Nexus.tween(from,to,ms,{easing,...})`。
 - **ブラウザ**: CSS animations / Web Animations / rAF など全て。
 
-## 5. ロードマップ
+## 5. ロードマップ (2026-11監査)
 
 - **M3**: DOM/要素イベント (`Nexus.on("element", …)`、`Nexus.dom.*`) と
   クリック/ホバー/スクロール/テキスト入力は **実装済み** (上記「使える範囲」参照)。
   残るのは、`Nexus.dom.*` の適用の反映タイミングを即時化すること
   (現在はメインループ経由なので次フレームで確定する)。
-- **M6**: GPU描画 (`anyrender_vello`) でゼロコピー合成。
-- **M7**: `webview-wpe`（動画/WebGL/本物JS、CachyOS等）/ `webview-webkitgtk`
-  （NixOS）を任意featureとして追加。
+- **M6**: 出力別のDOM/`UiScene`分離と、Blitz sceneのdamage管理。
+- **M7**: Canvas/WebGL/Three.jsはBlitzへ移植せず、browser/WPEをWayland
+  clientとして起動する。`webview-wpe` / `webview-webkitgtk`連携は任意feature
+  または外部processとして検討する。
+- **GPU**: `wgpu` + Vello等へのrenderer全体migration。部分GPU overlayの
+  hybrid構成は採らない。
+
+Three.js等のページはブラウザ内で完結させる。deno_core設定JSへThree.jsを
+読み込んでも、ブラウザ固有のCanvas/WebGL APIは用意されない。

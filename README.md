@@ -59,6 +59,8 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | `NEXUS_BACKEND` | `winit` / `drm` / `headless` / `auto` (既定 `auto`)。`auto`は親ディスプレイ無し+`/dev/dri/card*`と`/dev/dri/renderD*`の両方があればDRM |
 | `NEXUS_HEADLESS_SIZE` | `headless`: 仮想出力サイズ `WxH` (既定 `1280x800`)。描画は行わない |
 | `NEXUS_HEADLESS_OUTPUTS` | `headless`: 仮想出力の個数 (既定1、最大8)。マルチ出力検証用 |
+| `NEXUS_HEADLESS_HOTPLUG_CONTROL` | `headless` 専用: ファイルへ仮想出力数 (0〜8) を書き、runtime hotplugを再現する回帰用hook。未設定なら無効 |
+| `NEXUS_HEADLESS_RESIZE_CONTROL` | `headless` 専用: ファイルへ `WxH` を書き、output-management外のresize通知を再現する回帰用hook。未設定なら無効 |
 | `NEXUS_DRM_DEVICE` | DRMバックエンドで使う `/dev/dri/cardN` を明示 (既定: udevのprimary GPU) |
 | `NEXUS_SEAT` | DRM: seat名 (既定 `seat0`)。`NEXUS_DRM_NO_SEAT=1` 時の直接openでも seat garture に使う |
 | `NEXUS_DRM_NO_SEAT` | `1` で seat 無しでも `/dev/dri/*` を直接 open する (SSH起動用。VT切替/pause通知は使えない) |
@@ -68,9 +70,9 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | `NEXUS_ALLOW_EVAL` | `1` で `/api/eval` を許可 (既定は無効。任意JS実行のため本番では有効化しない) |
 | `NEXUS_INSPECT` | `1` でテンプレート開発用インスペクタ HUD を表示 (窓/marks/エラー等) |
 | `NEXUS_REDUCE_MOTION` | `1` で `Nexus.reducedMotion()` が true (テンプレートがアニメを抑制) |
-| `NEXUS_IME_CLIENTS` | 外部IMEとして許可する実行ファイル名 (カンマ区切り。既定 `fcitx5,fcitx,ibus-daemon,ibus`)。空でIME無効 |
-| `NEXUS_DATA_CONTROL_CLIENTS` | data-control (クリップボード非フォーカス読取) を許可する実行ファイル名 (カンマ区切り)。**未設定なら誰も使えない** (fail-closed) |
-| `NEXUS_SESSION_LOCK_CLIENTS` | session-lock を許可する実行ファイル名 (カンマ区切り)。**未設定なら誰も使えない** (fail-closed) |
+| `NEXUS_IME_CLIENTS` | 外部IMEとして許可する実行ファイル (カンマ区切り。項目はPATH上の名前 or 絶対パス)。既定 `fcitx5,fcitx,ibus-daemon,ibus`。canonical path + device/inode + metadataを起動時に固定。空でIME無効 |
+| `NEXUS_DATA_CONTROL_CLIENTS` | data-control (クリップボード非フォーカス読取) を許可する実行ファイル (カンマ区切り。PATH上の名前 or 絶対パス)。canonical path + device/inode + metadataを起動時に固定。**未設定なら誰も使えない** (fail-closed) |
+| `NEXUS_SESSION_LOCK_CLIENTS` | session-lock を許可する実行ファイル (カンマ区切り。PATH検索名 or 絶対path。`./foo`等の相対path不可)。canonical path + device/inode + metadata (size/mode/owner/ctime) を照合。**未設定なら誰も使えない** (fail-closed) |
 | `NEXUS_TRUST_CWD` | `1` で作業ディレクトリ相対の設定 (`./nexus.js` 等) を無条件に読込 (既定は自分所有or root所有かつgroup/other書込不可なら読込、他は無視) |
 | `NEXUS_JS_TEST` | `1` でJS→foot起動の非同期往復テスト |
 | `NEXUS_SESSION_RESTORE` | `1` でセッション復元を有効化 (起動argv/フラグを自動保存、次回起動時に再実行) |
@@ -78,6 +80,74 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | `NEXUS_UI_TEST` / `NEXUS_UI_TEST_HTML` | 内蔵HTMLレンダラのPNG出力テスト |
 | `RUST_LOG` | ログレベル (例: `RUST_LOG=warn cargo run`) |
 | `XCURSOR_THEME` / `XCURSOR_SIZE` | 名前付きカーソルのテーマ・サイズ |
+
+privileged global (IME / data-control / session-lock) の許可項目は、起動時に
+PATH検索名または絶対pathからcanonical pathへ解決し、device/inodeと
+size/mode/owner/ctimeのmetadata stampへ固定する。各項目は独立して解決され、
+1項目の解決失敗で他の項目を無効化しない。global bind時はconnection credentialのPIDを
+`/proc/<pid>/exe` で再確認し、同じ全項目を照合する。basenameだけの比較は
+行わず、相対path・相対/空のPATH directory・group/other書込可能file・root/current
+user以外が所有するfileを拒否する。確実に分離したい実行fileは絶対pathで指定できる。
+
+この許可リストには次の実行境界がある。
+
+- `exec`はconnection credentialのPIDを変えない。global bind前に別binaryへ`exec`すると
+  `/proc/<pid>/exe`は新binaryを示し、そのbinaryがallowlistedでなければ拒否される。
+  global bind後に`exec`した場合、その接続が既に得たglobal権限は維持される。
+- 接続済みのWayland socket/fdを別processへ委譲すると、委譲先も同じconnection権限を
+  得る。allowlistは接続単位の判定であり、委譲されたprocessを個別に再判定できない。
+  したがって権限を委譲しないhelperだけをallowlistへ追加する。
+- PIDは接続credentialから取得し、global bind時に`/proc`で参照する。通常の接続後
+  PID再利用は拒否されるが、bind直前にprocessが終了して同じPIDが別processへ
+  再利用される短いraceは残る。
+- `LD_PRELOAD`、起動前のsame-userによる実行file改変、起動後のprocess内メモリ改変は
+  pathname/device/inode方式では判別できない。allowlistは起動時snapshotであり、
+  非改変性・コード完全性を証明する境界ではない。
+
+## P0監査と修正状況 (2026-11)
+
+Wayland core・描画・運用を5観点で監査し、優先度付きのP0修正を実装済みです。
+自動回帰テストはdebug buildで実行し、実機2画面のDRM/vblank確認は別途実施します。
+
+| 優先度 | 項目 | 実装内容 | 回帰確認 | 残課題 |
+|---|---|---|---|---|
+| P0 | session-lock | `Idle → Pending → Locked` 状態機械。通常描画・通常入力はpending中から停止し、pending中はlock surfaceではなくopaque blackだけを表示。全出力のlock-only frameがpresent境界を越えた後だけ`locked` eventを送り、その次frameからlock surfaceを表示。DRMはvblank、winitはswap成功、headlessは仮想present。全出力のblack frameが2秒以内にpresentできなければrequestは`finished`で終了。lock surface未作成やunderlying `wl_surface`破棄、`ext_session_lock_surface_v1` resource単独破棄はopaque black fallback。subsurface descendantの所属とcontent epochを保持し、古いcontentのframe callbackを進めない。source-only viewport寸法とsurface resource単位のconfigure/ackを検証し、denied lock objectのsurface/destroy/disconnectをactive sessionから隔離。pending中のlock destroy/切断はrequestを破棄して再試行可能。locked中の切断はprotocol仕様どおりunlockせずblack fallbackでlocked維持 | 状態/scale/90度回転/descendant/content epoch/source viewport/configure-ackの単体テスト、2出力protocol client e2e、pending再試行/denied object/resource destroy/frame callback/unlock/切断e2e | 実機2画面・hotplug・page-flip timingと認証済みsecure recovery UIはユーザー実機検証/将来課題 |
+| P0 | output-management | 全headをちょうど一度ずつenable/disableするconfiguration state machineを実装。duplicate/omitted head、test/apply後のrequest、property重複、foreign-head modeをprotocol error化。古いserialは`cancelled`、未接続/未対応hardware modeとphysical disableは`failed`にして誤ったsuccessを返さない。apply成功後はhead変更・layer-shell再配置と新しい`manager.done`を通知。live output set変更時はremoved headへ`finished`、added headを再広告してserialを進め、古いconfigurationを`cancelled`にする。custom modeは寸法positive/refresh非負、`refresh=0` (unspecified)を許容。共通scale範囲は0.5〜4.0、0/負数は`invalid_scale`、未対応の正のscaleはconfiguration `failed`。切断callbackでmanager recordを回収し、1clientあたり8件・全体64件へ制限。manager上限超過や`manager.stop`ではmanagerへ`finished`を送ってserver resourceを無効化するが、`manager.stop`はmonitorのunplugを意味せず、残存head/modeへ`finished`は送らない | custom mode/transform/scale/`refresh=0`/manager上限の単体テスト、terminal event・protocol error・切断再bind・hotplug・manager stop/capacityのE2E | physical output disableとDRM hardware mode切替は未実装。実機monitorの物理mode/transform変更は未検証 |
+| P0 | pointer-constraints | 要求直後の即時activeを廃止。現在のpointer focusとcommitted underlying `wl_surface` bounds/input region/constraint regionの交差条件成立後にactive化。XDG window geometryのsurface-local offsetは光学ズーム倍率でscaleせず、global→surface-local変換へ正しく戻す。focus/hit-testはXDG subsurface/popupの実際のleaf surfaceを対象とし、constraintもleaf-localのcommitted bounds/input region/constraint regionで判定する。lockedはabsolute motionを抑止し、absolute入力から算出したdeltaもrelative-pointer eventとして維持する。confinedも領域外ではabsolute位置を保持してmotionを抑止するが、clipping前のrelative motionはdropせず、別surfaceのhit targetでbypassしない。target破棄/unmap時に解除 | activation/motion policy/座標変換の単体テスト、XDG geometry offset＋非1倍光学ズームの回帰テスト、subsurface leaf focus/leaf-local motion、locked/confinedのabsolute→relative保持を含むprotocol client e2e | 実機mouse/tabletのrelative motion、click grab併用は未検証 |
+| P0 | privileged allowlist | basename照合を廃止。許可項目をcanonical path + device/inode + size/mode/owner/ctimeへ固定し、global bind clientの`/proc/<pid>/exe`と全項目を照合。root/current user所有とgroup/other非書込を要求し、PATH検索名（PATH directoryは絶対directoryのみ）または絶対pathのみ許可。allowlist未設定はfail-closed | identity/metadata更新検知/owner/書込権限/相対path/basename衝突の単体テスト、許可済みsession-lock clientと未設定fail-closedのE2E | pathname/device/inode方式は`LD_PRELOAD`や起動前のsame-user改変を認証できない。security境界にはcompositor-launched helperのinherited fd/token等が必要 |
+| P0 | multi-output座標 | window/Marks/cursor/IME/layer-shell hit-testをglobal↔output-localへ統一。IME候補windowのparent originはxdg toplevel/popup、layer-shell root/popup、subsurface親鎖から解決。scene cacheも出力名別に分離し、frame callback/present対象を出力限定。出力の論理サイズはtransform→scale→ceilで計算し、headless出力位置も論理幅で連結 | output-local変換/layer hit-test/IME popup origin/cache origin keyの単体テスト、headless 2出力e2e | 通常窓・layer-shell・lock surfaceの2画面実機検証待ち。fractional-scaleのlayer-shell geometryはSmithay `LayerMap`とのround順序差で最大1pxずれ得る |
+
+### 既知の制限と残タスク
+
+- session-lockのlock/lock-surface request dispatchはNexus側へ実装し、
+  `ext_session_lock_surface_v1` resource単独のdestroyもfallbackへ反映します。
+  ただしlock中のhotplugによる出力再広告と認証済みsecure recovery UIは未実装です。
+- locked event送信後にlock clientが切断された場合、protocol仕様によりunlockは
+  できません。compositorはopaque black fallbackでsessionをlockedのまま維持します。
+  認証済みのsecure recovery UIは未実装で、画面復帰にはCompositor再起動が必要です。
+- privileged allowlistのpathname/device/inode + metadata照合は、`LD_PRELOAD` や
+  compositor起動前のsame-userによる実行file改変をspoof-proofには区別できません。
+  真正的境界には、compositorが起動するhelperがinherited fd/tokenを引き継ぐ方式が
+  必要です。
+- output-managementのphysical output disableとDRM hardware mode切替は未実装です。
+  対象を含むTest/Applyは `failed` にし、誤ったsuccessは返しません。hotplug時の
+  head再広告とstale configuration cancellationは実装済みですが、raw wireで未知の
+  transform enumを送るのはgenerated clientでは表現できないため、unknown transform
+  拒否はhelperの単体テスト境界です。
+- pointer-constraintsの座標判定はXDG toplevelとXDG subsurface/popup leaf、および
+  layer-shellのroot/childを、committed surface-local bounds/input region/constraint
+  regionで行うように統一済みです。ただし実機mouse/tabletのrelative motionと
+  click grab併用は未検証です。
+- fractional-scaleのlayer-shell geometryは、Smithay `LayerMap`のscale→round→transform
+  順とNexusの座標変換順の違いで最大1pxのずれが残る既知制限です。
+- 内蔵Blitzのtexture/hash/描画状態は出力別ですが、DOM engine自体は
+  `NexusState`内で共有です。出力別`UiScene`分離はP1 roadmapの残項目です。
+- DRM present判定はqueue受理ではなく`DrmCompositor::frame_submitted()`のvblank完了を
+  境界にします。window/layerのframe callbackとpresentation feedbackもvblank完了
+  まで保留し、queue失敗時はcallback復元・feedback discardとします。実機2画面の
+  timing計測とhotplug/page-flip検証が残ります。
+- release buildはP0検証では使用せず、debug build/check/testのみをCI相当として
+  実行します。
 
 Atlas固有 (`NEXUS_TILES_ONLY` / `NEXUS_TILE_TERM` / `NEXUS_SUPER`) は
 [Atlas README](templates/atlas/README.md) を参照。
@@ -287,34 +357,42 @@ nexus-compositor --new-template my-theme   # templates/my-theme/ を生成
 
 ## 表現力の拡張計画 (Web UI / Canvas / アニメーション)
 
-> 状態: **一部実装済み**。内蔵はBlitzへ移行済み (本物CSS/画像/transform/transition/アニメ)。以下は残りの計画。
+> 状態: **一部実装済み**。内蔵Blitz (HTML/CSS) はCPU full-rasterとして維持する。
+> 2026-11監査で、Canvas/WebGL/Three.jsをdeno_core内へ直接追加する方針は
+> 中止し、**外部browser/WPE processをWayland clientとして描画する**方針に
+> 確定した。GPU (wgpu/Vello) は部分overlayの追加ではなく、renderer全体の
+> migrationとして扱う。
 
 ### 目的
 
-- メニュー・バー・装飾・背景・カスタムタイルを、設定JSから**HTML/CSS/Canvas**で
-  自由に表現する。
+- メニュー・バー・装飾・背景・カスタムタイルを、設定JSからHTML/CSSで表現する。
+- Canvas 2D / WebGL / Three.js のような高表現力コンテンツは、ブラウザ/WPE
+  processをWayland clientとして起動し、通常のsurfaceとして合成する。
 - 動的なアニメーションと、静かで落ち着いたデザインの両方を同じ基盤で実現する。
 - Rustを再ビルドせず、ユーザー（開発者）が設定とJSだけで拡張できるようにする。
 - 「コンポジタは最小・UIはJS」という既存方針を維持する。
 
-### 設計方針
+### 技術境界 (2026-11監査)
 
-1. **二層の描画API**
-   - 宣言的: HTMLサブセット + CSS (レイアウト・装飾・画像・グラデーション)
-   - 命令的: Canvas 2D (図形・パス・テキスト・画像合成・毎フレーム描画)
-2. **3つのアンカー**
-   - `overlay`: 画面全体 (既存 `Nexus.setOverlay`)
-   - `layer`: 出力ごとのバー/パネル (新規)
-   - `window`/`tile`: 窓・タイルに追従する装飾・背景・カスタムタイル (新規)
-3. **静的UIは再描画しない、動的UIはフレーム駆動**
-   - 内容ハッシュ + dirty矩形。アニメ中だけ `Nexus.on("frame")` で更新する。
+1. **内蔵UI: Blitz/Stylo/Taffy/Parley → anyrender/vello_cpu**
+   - 本物のHTML/CSS、レイアウト、transition/animation、画像を扱う。
+   - CPU full-rasterを基本とする。Blitzはbetaのためpanic隔離とtexture cacheを持つ。
+   - 現在のDOM engineは`NexusState`内で共有だが、texture/hash/描画状態は出力別。
+     DOM engine自体の出力別`UiScene`分離は未着手。
+2. **Canvas/WebGL/Three.js: 外部process**
+   - 外部browser (Chromium/Firefox) またはWPEをlayer-shell/xdg-shell clientとして
+     起動し、Blitz内にCanvas命令を実装しない。
+   - Three.jsをdeno_coreのJS設定へ直接追加しても、WebGL contextやCanvas APIは
+     用意されない。ブラウザprocess境界を前提とする。
+   - compositor側は surface合成・focus・座標・screencopyだけを担当する。
+3. **GPU描画: renderer migration**
+   - `wgpu` + Vello/任意のGPU rasterizerへの一括移行を候補とする。
+   - 既存CPU sceneを一部だけGPU overlay化する hybridは、座標・damage・present
+     順序を二重管理するため採らない。
 4. **安全側のデフォルト**
-   - 外部URL・ネットワーク読込は既定で禁止 (明示許可制)。
-   - HTML深さ・画像サイズ・Canvasサイズ・1フレームの描画命令数に上限。
-   - 解析/描画失敗時はそのレイヤだけスキップし、コンポジタは落とさない。
-5. **段階的進化**
-   - CPU (Blitz/vello_cpu) → GPU (anyrender_vello) → フルWeb (WPE/WebKitGTK, 任意feature)。
-   - フルWebエンジンは既定にせず、feature か外部クライアントを推奨。
+   - 内蔵Blitzの外部URL・network読込は禁止。assetは`/ui/`配下に限定する。
+   - 外部browser/WPEは別process・別sandbox이며、privileged globalとは分離する。
+   - 解析/描画失敗時はそのsurface/UIだけを隔離し、コンポジタ全体を落とさない。
 
 ### 現状のベースライン (2026-10)
 
@@ -333,22 +411,23 @@ nexus-compositor --new-template my-theme   # templates/my-theme/ を生成
 ### アーキテクチャ
 
 ```
-設定JS (Nexus.*)
-   │  JsRequest
-   ▼
-UiScene: HTML/CSS + Canvas 2D 命令
-   │
-   ├─ html5ever  → DOM
-   ├─ Stylo      → CSS (スタイル解決)
-   ├─ taffy      → レイアウト
-   ├─ parley     → テキスト整形
-   └─ anyrender/vello_cpu → 背景/枠/図形/画像 (CPU)
-   │
-   ▼
-Pixmap (dirty矩形) ──> GLテクスチャ
-   │
-   ▼
-render.rs: background → decoration → window → layer → overlay → IME/cursor
+内蔵UI                                      外部Web process
+設定JS (Nexus.*)                            browser/WPE
+   │ JsRequest                                  │ Canvas/WebGL/Three.js
+   ▼                                            ▼
+Blitz: HTML/CSS                         Wayland surface (xdg/layer-shell)
+   ├─ html5ever → DOM                        │
+   ├─ Stylo     → CSS                        │
+   ├─ taffy     → レイアウト                  │
+   ├─ parley    → テキスト整形                │
+   └─ vello_cpu → CPU raster                  │
+   │                                            │
+   ▼                                            │
+Pixmap ──> GL texture                         │
+   │                                            │
+   └──────────────┬─────────────────────────────┘
+                  ▼
+render.rs: background → window → layer → overlay → IME/cursor
 ```
 
 追加/拡張するモジュール (予定):
@@ -356,70 +435,59 @@ render.rs: background → decoration → window → layer → overlay → IME/cu
 | モジュール | 役割 |
 |---|---|
 | `src/ui/blitz.rs` | Blitz(本物CSS) UIエンジン、`/ui/`資産ローダ |
-| `src/canvas.rs` (新規) | Canvas 2Dサブセット、パス/グラデ/テキスト/画像 |
-| `src/image_cache.rs` (新規) | PNG/JPEG/WebP/SVGのデコードとLRU |
-| `src/ui_scene.rs` (新規) | overlay/layer/window のシーン管理とz順・入力 |
-| `src/render.rs` | レイヤ合成、dirty矩形、テクスチャ再利用 |
-| `src/boot.js` | 新API、`frame` イベント、Canvasラッパ |
+| `src/image_cache.rs` (候補) | PNG/JPEG/WebP/SVGのdecode/cache。Blitz対応範囲を確認する |
+| `src/ui_scene.rs` (候補) | 出力別DOM engine、overlay/layer/windowのz順・入力 |
+| `src/web_surface.rs` (候補) | 外部browser/WPEのprocess起動とWayland surface管理 |
+| `src/render.rs` | レイヤ合成、damage、テクスチャ再利用 |
+| `src/boot.js` | 新APIと`frame`イベント。Canvas命令は内蔵しない |
 | `docs/js-api.md` | APIリファレンス |
 
 ### 対象要素とAPI草案
 
 ```js
-// 1) 全画面オーバーレイ (既存の拡張)
+// 1) 全画面オーバーレイ (実装済み)
 await Nexus.setOverlay(`<div style="...">...</div>`);
 
-// 2) 出力バー/パネル (新規)
+// 2) 出力バー/パネル (候補API)
 await Nexus.setLayer("bar", {
   output: "eDP-1", anchor: "top", height: 34,
   html: `<div style="...">...</div>`,
-  input: true,          // HTML要素へクリックを渡す
+  input: true,
 });
 
-// 3) 窓・タイル装飾 (新規)
+// 3) 窓・タイル装飾 (候補API)
 globalThis.__nexus_on_decoration = (win) => ({
   html: `<div class="frame" style="...">...</div>`,
   inset: 6,
 });
-await Nexus.setTileOverlay(tileId, { html: `...`, input: false });
 
-// 4) 背景 (新規)
-await Nexus.setBackground({ type: "gradient", angle: 135, colors: ["#0d1122", "#1a2138"] });
-await Nexus.setBackground({ type: "image", src: "file:///home/me/wall.png", fit: "cover" });
-
-// 5) Canvas 2D (新規)
-const c = Nexus.canvas({ id: "clock", w: 320, h: 120 });
-const g = c.getContext("2d");
-g.fillStyle = "#0d1122"; g.fillRect(0, 0, 320, 120);
-g.fillStyle = "#9fe6a0"; g.font = "28px sans-serif";
-g.fillText("12:34", 24, 72);
-await c.commit();
-
-// 6) フレーム駆動アニメーション (新規)
-Nexus.on("frame", (e) => {           // {t, dt, output}
-  const a = (e.t / 1000) % 1;
-  g.clearRect(0, 0, 320, 120);
-  g.globalAlpha = 0.5 + 0.5 * Math.sin(a * Math.PI * 2);
-  g.fillRect(0, 0, 320, 120);
-  c.commit();
-});
+// 4) 外部Canvas/WebGL/Three.js
+// 新しいcompositor APIは作らず、browser/WPEを通常のWayland clientとして
+// 起動する。clientはxdg-shellまたはlayer-shellで全画面/出力固定にする。
 ```
 
-- `input: true` のレイヤは HTML ヒットテストを行い、`Nexus.on("html-click")` /
-  `html-hover` / `html-focus` を配送する (Marksの代替ではなく併用)。
-- Canvasは `id` 単位でテクスチャを保持し、`commit()` 時のみ転送する。
-- `__nexus_on_decoration` は窓ごとに呼ばれ、結果をキャッシュする。
+外部browserはたとえば次のような別processで起動でき、Three.js/Canvas APIは
+browser内で完結する。
+
+```sh
+WAYLAND_DISPLAY=wayland-nexus-0 chromium \
+  --ozone-platform=wayland --app=file:///home/me/three-demo/index.html
+```
+
+- 候補の`input: true` layerはHTML hit-testと`html-click`/`html-hover`配送を行う。
+- `__nexus_on_decoration`は窓ごとに結果をcacheする。
+- 外部browser contentはcompositorのBlitz engineを経由せず、通常のWayland
+  surfaceとしてfocus/damage/screencopy処理へ参加する。
 
 ### 実装フェーズ
 
-| フェーズ | 内容 | 主なAPI | 優先度 |
+| フェーズ | 内容 | 主なAPI/方式 | 優先度 |
 |---|---|---|---|
-| A | CSS表現力 + dirty矩形 | 既存 `setOverlay`/`setLayer` | P0 |
-| B | 画像・SVG・背景 | `<img>`, `setBackground` | P1 |
-| C | Canvas 2D + 入力 | `Nexus.canvas`, `on("frame")`, `on("html-*")` | P1 |
-| D | レイヤ/アンカー | `setLayer`, `__nexus_on_decoration`, `setTileOverlay` | P1 |
-| E | GPU描画 + アニメ基盤 | `vello/wgpu`, easing/timeline | P2 |
-| F | フルWebエンジン (任意) | WebKitGTK feature / 外部クライアント | P3 |
+| A | CSS表現力 + damage/再描画 | 既存 `setOverlay`、`on("frame")` | 実装済み |
+| B | 出力別UiScene | overlay/layer/window scene、DOM engine分離 | P1 |
+| C | 外部browser content | browser/WPEをWayland clientとして起動 | P1 |
+| D | GPU renderer migration | wgpu + Vello/rasterizerへの一括移行 | P2 |
+| E | 任意WPE/WebKitGTK連携 | 任意feature、外部process境界 | P3 |
 
 #### Phase A: CSS表現力と再描画効率
 
@@ -436,57 +504,64 @@ Nexus.on("frame", (e) => {           // {t, dt, output}
 - デコード結果をLRUキャッシュ (サイズ上限付き)。背景は `cover/contain/tile`。
 - 目標: 壁紙・アイコン・ロゴを設定だけで表示。
 
-#### Phase C: Canvas 2Dとインタラクション
+#### Phase C: 外部browserによるCanvas/WebGL/Three.js
 
-- `fillRect`/`strokeRect`/`clearRect`/`beginPath`/`moveTo`/`lineTo`/`arc`/
-  `closePath`/`fill`/`stroke`/`fillText`/`drawImage`/`globalAlpha`/`save`/`restore`/
-  `translate`/`scale`/`rotate`/グラデーション。
-- `Nexus.on("frame")` (t, dt, output) と `requestAnimationFrame` 相当。
-- HTML要素のヒットテストと `html-click`/`html-hover`/`html-focus`。
-- 目標: 時計・メーター・簡易グラフ・アニメ背景をJSだけで描く。
+- Canvas 2D/WebGL/WebGPU/Three.jsはbrowser process内で実行する。
+- compositorはbrowserをxdg-shellまたはlayer-shell clientとして起動し、surface
+  focus、damage、screencopy、座標変換だけを共通経路へ載せる。
+- `Nexus.on("frame")`は内蔵CSS UIの更新通知として残す。browser側の描画loopは
+  browser compositorが担当し、deno_coreへCanvas命令を移植しない。
+- 目標: 既存ブラウザ資産とThree.jsエコシステムをCompositorのWayland surfaceとして
+  再利用し、Compositor側にWeb engine依存を増やさない。
 
 #### Phase D: レイヤ/アンカー
 
 - `overlay` (全画面) に加え、`layer` (出力別バー) と `window/tile` (装飾・タイル) を
   シーンとして管理。z順は background → decoration → window → layer → overlay。
 - 出力ごとの排他ゾーン (`usable`) と連動し、バーが窓を隠さない。
-- 目標: 出力別バー、窓枠/影/ラベル、カスタムタイル (HTML/Canvas) を実現。
+- 目標: 出力別バー、窓枠/影/ラベル、カスタムタイル (HTML/CSS) を実現。
 
-#### Phase E: GPU描画とアニメーション基盤
+#### Phase E: GPU renderer migration
 
-- `vello`/`wgpu` によるベクタ・文字・影・ブラーのGPU描画 (CPUフォールバック維持)。
-- easing/タイムライン、`reduceMotion` 連動、フレーム予算 (例: 8ms) と
-  動的品質 (アニメ中は影を簡略化)。
+- `wgpu` + Vello/任意のGPU rasterizerへ、scene生成からpresentまでを一括移行する。
+- CPU版はfallback/比較用として維持できるが、CPU/GPUを同じsceneへ部分mixする
+  hybridは採らない。
+- easing/timeline、`reduceMotion`連動、frame budget (例: 8ms)、動的品質
+  (アニメ中はshadowを簡略化)もrendererと 함께設計する。
 - 目標: 60fpsの滑らかなアニメと大画面での軽量描画。
 
-#### Phase F: フルWebエンジン (任意・非コア)
+#### Phase F: WPE/WebKitGTK (任意・非コア)
 
-- WebKitGTK等をfeature化、またはlayer-shellクライアントとして外部実行。
-- フルHTML5/動画/フォームが必要な場合の逃げ道。コアの依存は増やさない。
+- WebKitGTK/WPE連携を任意featureまたは外部processとして検討する。
+- フルHTML5/動画/フォームが必要な場合の逃げ道。コアの必須依存にはしない。
 
 ### 性能目標
 
 - 静的UI: アイドル時にオーバーレイ再描画0回/秒。
 - アニメ: 1920x1080で60fps、1フレーム8ms以内 (CPUは30fps目標)。
-- 変更時のみテクスチャ転送。Canvasは `commit()` 単位。
+- 内蔵UIは変更時のみtexture転送。外部browser contentは通常のWayland surface
+  としてdamage/presentする。
 
 ### セキュリティと安定性
 
-- 外部リソースは許可リスト制。`data:`/`file://` はサイズ上限。
-- HTML深さ (既存256)、画像/Canvasの最大辺・総ピクセル、命令数/フレームに上限。
-- 失敗はレイヤ単位で隔離 (パース/デコード/描画エラーで全体を落とさない)。
-- `Nexus.setOverlay` 等は信頼済み設定からのみ呼ばれる前提を維持。
+- 内蔵UIの外部リソースは許可リスト制。`data:`/`file://`はサイズ上限。
+- HTML深さ (既存256) と画像最大辺・総ピクセルに上限を設ける。
+- 外部browser/WPEは別process・別sandbox。privileged global権限を渡さない。
+- 失敗はlayer/surface単位で隔離 (parse/decode/render errorで全体を落とさない)。
+- `Nexus.setOverlay`等は信頼済み設定からのみ呼ばれる前提を維持。
 
 ### テスト計画
 
-- 単体: CSSパーサ/レイアウト、Canvas命令、画像デコード、ヒットテスト。
-- ピクセル: 既存 `NEXUS_UI_TEST` を拡張 (グラデ/影/画像/Canvasのゴールデン)。
-- e2e: レイヤ/装飾/タイルの描画、`html-click`、`frame` アニメ、出力別バー。
-- 性能: `damage_area`/`last_frame_ms` で静的時の再描画0を検証。
+- 単体: CSS parser/layout、画像decode、hit-test、座標変換。
+- ピクセル: 既存 `NEXUS_UI_TEST` を拡張 (グラデ/影/画像のgolden)。
+- e2e: layer/装飾/タイル描画、`html-click`、`frame`アニメ、出力別bar。
+- browser/WPEは任意profileで、surface合成・focus・座標・screencopyを検証。
+- 性能: `damage_area`/`last_frame_ms`で静的時の再描画0を検証。
 
 ### 非目標
 
-- 汎用ブラウザの再実装、任意の `<script>` 実行、3D、ネットワーク既定許可。
+- 汎用browser engineの再実装、任意の `<script>` 実行、ネットワーク既定許可。
+  3D/Canvascontentは外部processに委譲する。
 - Rustプラグイン機構 (JS/HTMLで足りる範囲を優先)。
 
 ### マイルストーン (目安)
@@ -510,8 +585,9 @@ Nexus.on("frame", (e) => {           // {t, dt, output}
   `anyrender::ImageRenderer` 経由に変更。`/api/stats/frame` に `overlay_ms` /
   `overlay_renders` / `overlay_animating` を追加。
   1080p のアニメ継続で **デバッグ 278ms→約70ms (約4倍)、リリース約1.8ms/フレーム**。
-  残: GPU (`anyrender_vello` + dmabuf/EGLImage) によるゼロコピー、dirty領域のみの再描画。
-- M6 未 (任意): フルWebエンジン連携 (`webview-wpe` / `webview-webkitgtk`)。
+  残: GPU renderer (`wgpu` + Vello等) への一括migration、dirty領域のみの再描画。
+- M6 未 (任意): 外部browser/WPE連携。Canvas/WebGL/Three.jsは内蔵せず、
+  Wayland clientとして合成する。
 
 ## HTTPブリッジ
 
@@ -558,14 +634,14 @@ DRM masterを奪い合うため動かない)。既定ビルド (winit) には影
 DRM、それ以外はwinitを選ぶ。
 
 ```bash
-# ビルド
-nix develop --command cargo build --release --features drm
+# P0検証はdebug buildのみを使う
+nix develop --command cargo build --locked --features drm --bin nexus-compositor
 
 # TTY (Ctrl+Alt+F3等) に切り替えてから
-NEXUS_BACKEND=drm ./target/release/nexus-compositor
+NEXUS_BACKEND=drm ./target/debug/nexus-compositor
 # デバイス/モードを明示する例 (vkms・第2GPU・120Hz優先モード)
 NEXUS_BACKEND=drm NEXUS_DRM_DEVICE=/dev/dri/card1 NEXUS_REFRESH=120 \
-  NEXUS_SUPER=1 ./target/release/nexus-compositor
+  NEXUS_SUPER=1 ./target/debug/nexus-compositor
 ```
 
 前提:
@@ -719,7 +795,7 @@ e2e は compositor を起動し、HTTPブリッジ経由で起動・spawn・装�
 session-lock)・フレーム統計・生入力/ヒットテスト・UI PNG・Atlasタイル/航行/
 カメラアニメ・ウィンドウルール・レイアウト契約v2・セッション復元 (argv含む)・
 XWayland (X11窓のマップ/close)・ログ衛生・golden画像一致 (CPU描画と実フレーム)
-を検証する (現状 235 項目)。CIは `.github/workflows/ci.yml`
+を検証する (現状 267 項目)。CIは `.github/workflows/ci.yml`
 (fmt/clippy/test/e2e、`--features drm` のテスト含む)。Cargo registryと `target/` は
 依存lock/rustc/nixpkgsをキーにした `actions/cache` で再利用できる。
 
@@ -744,7 +820,7 @@ swapが暗黙同期を提供)。
 | コア | `wl_compositor` `wl_shm` `wl_seat` `wl_output` `wl_data_device` `primary-selection` |
 | shell | `xdg_wm_base` (装飾=server-side固定) `xdg_popup` `xdg-activation` `xdg-decoration` `xdg-dialog` `xdg-toplevel-icon` `xdg-system-bell` `xdg-foreign-v2` `xdg-toplevel-tag` |
 | 入力 | `wl_pointer/keyboard` `wl_touch` `relative-pointer` `pointer-constraints` (locked/confined) `keyboard-shortcuts-inhibit` `pointer-gestures` (疑似入力で発火可) `tablet`(無) |
-| IME | `zwp_text_input_manager_v3` `zwp_input_method_manager_v2` (候補ウィンドウ追従) `zwp_virtual_keyboard_manager_v1` (実行ファイル名の許可リスト制) |
+| IME | `zwp_text_input_manager_v3` `zwp_input_method_manager_v2` (候補ウィンドウ追従) `zwp_virtual_keyboard_manager_v1` (canonical path + device/inode + metadata許可リスト制) |
 | 表示 | `wlr-layer-shell` `wp-tearing-control-v1` `fractional-scale` `viewporter` `presentation-time` `content-type` `alpha-modifier` `commit-timing` `fifo` `single-pixel-buffer` `cursor-shape` `wlr-output-management-v1` |
 | dmabuf | `zwp_linux_dmabuf_v1` (explicit-sync/feedback は無) |
 | 選択 | `wl_data_device` `primary-selection` `zwlr-data-control-v1` `ext-data-control-v1` (クリップボードマネージャ向け。許可リスト未設定なら非広告) |
@@ -778,25 +854,26 @@ swapが暗黙同期を提供)。
   (ドラッグ移動/右ドラッグリサイズを保持)/最小化/常に前面/所属ワークスペースを指定でき、
   `Nexus.setWorkspace` で表示集合を切り替える。
 
-## 現状評価 (2026-10-31)
+## 現状評価 (2026-11-21)
 
 実測 (コード量・プロトコル面・テスト・実行ログ) とコード/設定レビューに基づく自己評価。
 **位置づけ: Beta相当。Phase 2/5 完了、Phase 3 は HWカーソルまで、Phase 4 は
-マルチ出力＋udevホットプラグ＋`wlr-output-management-v1` (読み出し＋apply/test) まで実装済み。残る穴は direct scanout・
-explicit-sync・2画面実機検証・Phase 6 のDRM自動テスト、
+マルチ出力＋udevホットプラグ＋`wlr-output-management-v1` (configuration状態機械、
+test/apply、apply後・hotplug時のmanager通知) まで実装済み。残る穴は direct scanout・
+explicit-sync・P0 2画面protocol/vblank実機検証・Phase 6 のDRM自動テスト、
 および `main.rs` モノリス分割。**
 
 | 観点 | 評価 | 根拠 |
 |---|---|---|
 | アーキテクチャ思想 | ◎ | JS/HTTP駆動設定＋HTTPブリッジで挙動を1ファイルに記述。ホットリロード＋失敗時フォールバック |
-| プロトコル実装量 | ○ | 41委譲。IME/layer-shell/pointer-constraints/ショートカット抑止/data-control/session-lock/tearing-control/screencopy/XWayland/xdg-toplevel-tag/XWayland-keyboard-grab/wlr-output-management 対応 |
+| プロトコル実装量 | ○ | Smithay delegate macro 39個。IME/layer-shell/pointer-constraints/ショートカット抑止/data-control/session-lock/tearing-control/screencopy/XWayland/xdg-toplevel-tag/XWayland-keyboard-grab/wlr-output-management 対応 |
 | ウィンドウ管理 | ○ | 配置はJS委託＋排他ゾーン反映。フロート (移動/リサイズ)/最小化/常に前面/WS毎表示集合をネイティブ指定可 |
 | 描画性能 | ○ | 無変化スキップ＋FPS観測＋シーン再利用＋refresh基準frame pacing。**DRMでDPMS・部分再描画・HWカーソルを実機検証済み**。dmabuf v4 feedbackも実装。occlusion短絡・direct scanout (事前合成のため)・explicit-sync・GPUテキストは未。UI(Blitz)のCPUラスタは `multithreading` で並列化 (1080pで約4倍) |
 | 入力 | ○ | 生入力フック・IME・拘束/抑止/ロック・touch・疑似ジェスチャAPI対応。**XKBレイアウト/リピートを実行時設定可 (`Nexus.configure({keyboard})`)、libinputデバイス設定 (タップ/自然スクロール/加速/左右入替) 対応**。実ジェスチャ未配線・tabletはスタブ |
 | 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。xwayland の潜在panicも修正済み |
-| セキュリティ | ○ | ブリッジは unix socket＋トークン+Origin検査で堅牢。`/api/eval` は既定無効 (`NEXUS_ALLOW_EVAL=1`)、設定JSの読込は所有権検査 (本人/root所有かつgroup/other書込不可)、CWD設定は `NEXUS_TRUST_CWD=1` 限定、data-control/session-lock は許可リスト未設定なら **広告しない** (fail-closed)、screencopy保留は64件上限、接続処理は固定ワーカープール。残: `spawn` |
-| テスト | ○ | 単体159 (golden/Blitz描画含む)/DRM169＋e2e (235項目)＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
-| 構造 | ○− | `main.rs` 2.2k行。共通コアループ (`backend::run_loop`)・描画要素 (`render`)・CLI (`cli`)・ポインタ/ヒットテスト (`pointer`)・全ハンドラ群 (`handlers`)・`NexusState` メソッド (`state`)・キーバインド型 (`keybinds`) は抽出済み。残るは `NexusState` struct 定義とプロトコル global 初期化 |
+| セキュリティ | ○ | ブリッジは unix socket＋トークン+Origin検査で堅牢。`/api/eval` は既定無効 (`NEXUS_ALLOW_EVAL=1`)、設定JSの読込は所有権検査 (本人/root所有かつgroup/other書込不可)、CWD設定は `NEXUS_TRUST_CWD=1` 限定、privileged globalは canonical path + device/inode + metadata許可リスト、未設定なら **広告しない** (fail-closed)、screencopy保留は64件上限、接続処理は固定ワーカープool。残: `spawn`とLD_PRELOAD耐性を持つhelper token方式 |
+| テスト | ○ | 単体213 (golden/Blitz描画含む)/DRM224＋e2e (275項目)＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
+| 構造 | ○− | `main.rs` 2.4k行。共通コアループ (`backend::run_loop`)・描画要素 (`render`)・CLI (`cli`)・ポインタ/ヒットテスト (`pointer`)・全ハンドラ群 (`handlers`)・`NexusState` メソッド (`state`)・キーバインド型 (`keybinds`) は抽出済み。残るは `NexusState` struct 定義とプロトコル global 初期化 |
 
 詳細な課題・セキュリティ所見・改善計画は「[総合レビューと改善計画](#総合レビューと改善計画-2026-10)」を参照。
 Atlas固有の評価は [Atlas README](templates/atlas/README.md#評価-2026-10) を参照。
@@ -844,19 +921,19 @@ CORSは `*` にしない、接続上限 (64/16)、変更系の監査ログ、乱
 | 高 (設計上) | `POST /api/spawn` | 認証済みなら任意プログラム実行。トークン漏洩＝セッション掌握 |
 | ~~高~~ 低 | `POST /api/eval` | **既定無効**。`NEXUS_ALLOW_EVAL=1` のときのみ任意JS実行 (起動時に警告ログ) |
 | ~~中~~ 低 | CWDの設定読込 | 自分所有or root所有かつgroup/other書込不可のときのみ読込。他は無視し警告。`NEXUS_TRUST_CWD=1` で強制可 |
-| ~~中~~ 低 | data-control述語 | `NEXUS_DATA_CONTROL_CLIENTS` で実行ファイル名を制限。**未設定なら誰も使えず、グローバルも広告しない** (fail-closed) |
-| ~~低-中~~ 低 | session-lock | `NEXUS_SESSION_LOCK_CLIENTS` で制限。**未設定なら誰も使えず、グローバルも広告しない** (fail-closed) |
-| ~~高~~ 低 | input-method / virtual-keyboard | 実行ファイル名の許可リストで制限 (`NEXUS_IME_CLIENTS`、既定 IME のみ) |
+| ~~中~~ 低 | data-control述語 | `NEXUS_DATA_CONTROL_CLIENTS` のcanonical path + device/inode + metadataで制限。**未設定なら誰も使えず、グローバルも広告しない** (fail-closed) |
+| ~~低-中~~ 低 | session-lock | `NEXUS_SESSION_LOCK_CLIENTS` のcanonical path + device/inode + metadataで制限。**未設定なら誰も使えず、グローバルも広告しない** (fail-closed) |
+| ~~高~~ 低 | input-method / virtual-keyboard | canonical path + device/inode + metadataの許可リストで制限 (`NEXUS_IME_CLIENTS`、既定 IME のみ) |
 | ~~低~~ 低 | 資源枯渇 | screencopy pendingは64件上限、bridge接続は64件上限＋固定ワーカープール (接続毎にOSスレッドを作らない) |
 | 低 | レート制限 | プロセス全体で1バケット (per-peerでない)。読み取りは対象外 |
 
 ### C. 機能・プロトコルの欠落 (daily driverを阻む順)
 
 - **マルチ出力は部分対応**: 接続済みconnectorをすべて確保し、udevイベント＋
-  2秒ポーリングで挿抜に追従。`wlr-output-management-v1` は読み出し＋構成 apply/test
-  まで実装 (能動ブロードキャスト/DRM実モード切替は未)。出力別オーバーレイは
-  `Nexus.setOverlayFor` で実装済み (描画状態も出力ごとに独立)。残: 2画面での
-  実機検証 (2台目モニタ未所持)。
+  2秒ポーリングで挿抜に追従。`wlr-output-management-v1` は読み出し＋構成 apply/test、
+  apply後とhotplug時のbound manager通知まで実装 (DRM実モード切替/physical disableは未)。
+  出力別オーバーレイは `Nexus.setOverlayFor` で実装済み (描画状態も出力ごとに独立)。
+  残: P0 protocol/vblankと実機monitorの物理mode/transform変更の検証。
 - **explicit-sync 無し**: GPUアプリのカクつき/tearing (linux-dmabuf v4 feedback
   は実装済み)。
 - **XWaylandスケーリング無し** (HiDPIでX11アプリが小さい/ぼやける)、X11の
@@ -894,7 +971,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | # | 項目 | 難度 | 状態 |
 |---|---|---|---|
 | 1 | explicit-sync | 高 | 未着手 (linux-dmabuf v4 feedback は完了) |
-| 2 | マルチ出力 / DRMバックエンド実機 | 高 | 一部 (`--features drm` でマルチ出力＋udevイベント/2秒ポーリングの挿抜追従、HWカーソル、wlr-output-management の読み出し＋apply/test。出力別オーバーレイ (`Nexus.setOverlayFor`) も実装済み。残: 能動ブロードキャスト・DRM実モード切替、direct scanout、2画面の実機検証) |
+| 2 | マルチ出力 / DRMバックエンド実機 | 高 | 一部 (`--features drm` でマルチ出力＋udevイベント/2秒ポーリングの挿抜追従、HWカーソル、wlr-output-management の読み出し＋apply/test＋apply後/hotplug時のmanager通知。出力別オーバーレイ (`Nexus.setOverlayFor`) も実装済み。残: DRM実モード切替・physical disable、direct scanout、P0 2画面の実機検証) |
 | 3 | `main.rs` 分割 / `NexusState` サブステート化 | 高 | ほぼ完了 (stats/windows/caches/protocols/render要素/cli/pointer/handlers 群/`NexusState`メソッド を抽出。残: struct定義と global 初期化) |
 | 4 | touch / pointer-gestures | 中 | 一部 (winit touch転送＋疑似ジェスチャAPI。実ジェスチャはDRM後) |
 | 5 | 入力バインド拡張 (任意JSアクション / 条件 / ジェスチャ) | 中 | 一部 (`when` 条件＋疑似ジェスチャAPI。実ジェスチャはDRM後) |
@@ -916,17 +993,19 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | **1. 単一出力DRM安定化** | 完了 | 実機の穴を潰す | pause/activateのbuffer再構成、XWayland/dmabuf/screencopy実機検証、seatd/logind差 | `scripts/drm-smoke.sh` と実機チェックリストが緑 |
 | **2. バックエンド抽象化＋ループ統合** | 完了 | 重複解消・テスト土台 | winit/DRMの共通コアループ抽出、`Backend` trait、headlessバックエンド新設 | winit/DRM/headless が同一コアを共有、回帰なし |
 | **3. 描画性能** | 大部分完了 (DPMS・部分再描画・HWカーソル・dmabuf feedback) | 体感品質 | 部分再描画、HWカーソル(DRM)、direct scanout、explicit-sync、GPUテキスト | アイドル低負荷・スクロール滑らか |
-| **4. マルチ出力/ホットプラグ** | 一部 | daily driverの必須要件 | 複数connector/CRTC同時駆動、udevイベント＋2秒ポーリングで挿抜追従、`NEXUS_OUTPUT`、`wlr-output-management-v1` (読み出し＋apply/test)。出力別オーバーレイ (`Nexus.setOverlayFor`) も実装。残: 能動ブロードキャスト・DRM実モード切替、2画面検証 | 抜き差し・2画面が安定 |
+| **4. マルチ出力/ホットプラグ** | 一部 | daily driverの必須要件 | 複数connector/CRTC同時駆動、udevイベント＋2秒ポーリングで挿抜追従、`NEXUS_OUTPUT`、`wlr-output-management-v1` (読み出し＋apply/test＋apply後/hotplug時のmanager通知)。出力別オーバーレイ (`Nexus.setOverlayFor`) も実装。残: DRM実モード切替・physical disable、P0 2画面protocol/vblank検証 | 抜き差し・2画面が安定 |
 | **5. セッション/運用** | 概ね完了 | 実運用 | NixOS module (`programs.nexus`)・flake app/package・自動再起動・CLI。残: DRM lease、`wp-security-context` | display-manager から起動可 |
-| **6. 自動テスト/リリース** | 一部 (winit e2e 235件、flake app/package あり) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
+| **6. 自動テスト/リリース** | 一部 (winit e2e 267件、flake app/package あり) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
 
-> 現況 (2026-10-31): Phase 1・2 完了。Phase 3 は DPMS・部分再描画・
+> 現況 (2026-11-21): Phase 1・2 完了。Phase 3 は DPMS・部分再描画・
 > HWカーソル・linux-dmabuf v4 feedback を実機 (i915) 確認済み。Phase 4 は
-> マルチ出力＋udevホットプラグまで。Phase 5 は `programs.nexus` モジュール・
-> flake package/app・自動再起動・CLI を実装。`wlr-output-management-v1` も
-> 読み出し＋apply/test を実装。残る大物は direct scanout
-> (要素ベース合成への移行)、explicit-sync、Phase 6 のDRM自動テスト。
-> 詳細は「総合レビューと改善計画 (2026-10)」。
+> マルチ出力＋udevホットプラグまで。基本的な2画面描画は実機確認済みで、
+> session-lock・pointer-constraints・output-management・page-flip timingの
+> P0確認は別途実施する。Phase 5 は `programs.nexus` モジュール・
+> flake package/app・自動再起動・CLI を実装。`wlr-output-management-v1` は
+> configuration状態機械、test/apply、apply後のmanager通知まで実装。
+> 残る大物は direct scanout (要素ベース合成への移行)、explicit-sync、
+> Phase 6 のDRM自動テスト。詳細は「総合レビューと改善計画 (2026-10)」。
 
 ### 「日常使いできる」の達成基準
 
@@ -934,7 +1013,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 - [~] ネット・クリップボード・スクショ (screencopy→grim) は動く。音は対象外、
   画面共有は portal/xdg-desktop-portal 未対応
 - [~] 蓋を閉じてスリープ→復帰は logind＋libseat で追従 (inhibitor は無し)
-- [~] 外部モニタの挿抜は udev＋ポーリングで追従。2画面同時駆動は実機未検証
+- [~] 外部モニタの挿抜は udev＋ポーリングで追従。基本的な2画面同時駆動は実機確認済み。session-lock/pointer-constraints/output-management/page-flip timingのP0実機確認は残作業
 - [~] 2〜3時間の電池/ファンは部分再描画・DPMS・HWカーソルで改善 (連続計測は未)
 - [x] クラッシュ時は `programs.nexus` の `Restart=always` で自動再起動
 - [x] `programs.nexus.enable = true;` のように入れて更新できる (再現性)
@@ -989,9 +1068,12 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 > 進捗: DRMを `Vec<DrmOutput>` 構造へ移行し、接続済みconnectorをすべて左から右へ
 > 並べて同時描画する。udevのDRMイベントで即時再走査し、2秒ポーリングを保険として
 > 残す。`NEXUS_OUTPUT` で名前/コネクタid/接続順indexにより出力を絞れる。
-> `wlr-output-management-v1` は読み出し＋apply/test を実装 (能動ブロードキャスト・
-> DRM実モード切替は未)。出力別オーバーレイ (`Nexus.setOverlayFor`) は実装済み。
-> 2画面の実機検証は未実施 (手順は [2画面 実機検証チェックリスト](docs/two-screen-check.md))。
+> `wlr-output-management-v1` は全headをちょうど一度ずつ設定するconfiguration
+> 状態機械、test/apply、apply後とhotplug時のbound manager通知まで実装
+> (DRM実モード切替・physical disableは未)。出力別オーバーレイ
+> (`Nexus.setOverlayFor`) は実装済み。基本的な2画面描画は実機確認済みだが、
+> P0 protocol/vblankの実機検証は未実施 (手順は
+> [2画面 実機検証チェックリスト](docs/two-screen-check.md))。
 
 ### Phase 5: 運用・セッション (実運用)
 

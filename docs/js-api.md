@@ -891,6 +891,8 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
   `keyboard_interactivity` を要求していればキーボードフォーカスを移す
 - `exclusive_zone` は Smithay の `LayerMap` が処理し、レイヤー面の
   anchor/size/margin 変更はコミット時に再配置される
+- fractional-scale時はlayer-shellのgeometryとrender位置がSmithay `LayerMap`の
+  scale→round→transform順との差で最大1pxずれる既知制限があります
 - 排他ゾーンは内蔵グリッド (`compute_rust_grid`) の最大化/タイル配置にも反映される
   (`Nexus.output().usable` と同値)
 - レイヤー面のポップアップ (メニュー等) も追従描画する
@@ -902,16 +904,95 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
 
 | プロトコル | 挙動 | capability |
 |---|---|---|
-| `wp_pointer_constraints_v1` | locked/confined pointer を移動時に適用 (領域外/不動を弾く) | `pointer-constraints` |
-| `wp_keyboard_shortcuts_inhibit_v1` | 有効化中はコンポジタのホットキーを抑止しキーを面へ流す | `keyboard-shortcuts-inhibit` |
+| `zwp_pointer_constraints_v1` | focus/有効region成立後にlocked/confinedをactive化。XDG subsurface/popupはleaf-local座標で判定。lockedはabsolute motionを停止し、absolute入力から算出したdeltaもrelative-pointer eventとして維持。confinedも領域外ではabsolute位置を保持してmotionを停止するが、clipping前のrelative motionは維持 | `pointer-constraints` |
+| `zwp_keyboard_shortcuts_inhibit_v1` | 有効化中はコンポジタのホットキーを抑止しキーを面へ流す | `keyboard-shortcuts-inhibit` |
 | `zwlr_data_control_v1` | クリップボードマネージャ (wl-clipboard等) 向け。primary選択も可 | `data-control` |
 | `ext_data_control_v1` | wlr-data-controlの後継。クリップボードマネージャ向け。primary選択も可 | `ext-data-control` |
 | `wp_tearing_control_v1` | ヒントを受理 (winitのため描画には未反映) | `tearing-control` |
-| `ext_session_lock_v1` | ロック中はロック面のみ描画し入力をロック面へ集中 | `session-lock` |
+| `ext_session_lock_v1` | lock要求直後から通常描画/入力を停止。pendingはopaque blackのみ表示し、全出力のblack frame present後だけ`locked`を送出、その次frameからlock contentを表示。surface破棄時はblack fallback、denied objectはactive lockから隔離 | `session-lock` |
+| `zwlr_output_manager_v1` | 全headをちょうど一度ずつ設定するconfiguration状態機械。test/apply、stale serial、protocol error、apply後・hotplug時のmanager通知を実装 | `output-management` |
 | `zwlr_screencopy_manager_v1` | 出力を wl_shm バッファへコピー (grim等)。`capture_output`/`capture_output_region`、`copy`/`copy_with_damage` (ready前に全画面 `damage`)、`flags`(y-invert)/`ready`/`failed`。dmabuf コピーとカーソル除外は未対応 | `screencopy` |
 | `zwp_pointer_gestures_v1` | swipe/pinch/hold のグローバルを広告。疑似入力 (`/api/input` の `gesture-*`) で `PointerHandle` へ流せる (実入力はDRM後) | `pointer-gestures` |
 | `zxdg_exporter_v2` / `zxdg_importer_v2` | サーフェスを他クライアントへエクスポート/インポート (タブ共有等) | `xdg-foreign` |
 | `wp_security_context_manager_v1` | サンドボックス用の隔離ソケットを作成し、接続クライアントを追跡する | `security-context` |
+
+### `zwp_pointer_constraints_v1` の実挙動
+
+- constraint要求直後ではなく、**対象surfaceが現在のpointer focusを持つ** かつ
+  cursorが有効region内にある後に `locked` / `confined` を送ります。
+- 有効regionは「committed underlying `wl_surface` bounds・surface input region・
+  constraint region」の交差です。constraint regionがnullのときはsurface input
+  regionを使います。XDG window geometryがsurface-local offsetを持つ場合は、その
+  offsetを光学ズーム倍率でscaleせず、global→surface-local座標へ戻します。
+- locked中は `wl_pointer.motion` を送りません。相対入力に加え、absolute入力から
+  算出したdeltaも `zwp_relative_pointer_v1.relative_motion` として維持します。
+- confined中は有効region外へのabsolute motionで位置を保持し、`wl_pointer.motion`も
+  送りません。ただしclipping前のunclipped relative motionは
+  `zwp_relative_pointer_v1.relative_motion` として維持します。別surfaceのhit target
+  へfocusを移して拘束をbypassすることはできません。
+- persistent constraintはfocus regain後に再active化できます。対象surfaceの
+  unmap/destroy時には拘束を解除します。
+- XDG windowのfocus/hit-testはsubsurface/popupを含む実際のleaf surfaceを対象にします。
+  constraintのgeometry、有効region、motion座標も同じleaf-local座標系で判定し、
+  layer-shellのroot/childもcommitted surface-local bounds/input regionで扱います。
+
+### `ext_session_lock_v1` の実挙動
+
+- `lock()`受理直後から **pending** となり、通常の描画内容とkeyboard/pointer/
+  button/axis/touch入力を止めます。pending中はlock surfaceの内容ではなく
+  opaque blackだけを各出力へ表示します。
+- clientは各 `wl_output` に対してlock surfaceを作り、configureへ応答します。
+  最初のack前のcommit、null buffer、ack済み寸法と一致しないcommit、
+  不正/重複ack serialはprotocol errorです。
+- `locked` eventは全出力のopaque black frameがpresent境界を越えた後にだけ送ります。
+  DRMはvblank完了、winitはswap成功、headlessは仮想presentを境界にします。
+- `locked` eventの次frameからlock surface contentを表示します。
+- 全出力のopaque black frameが2秒以内にpresentできない場合、requestは
+  `finished` で終了します。lock surfaceが未作成の出力やunderlying `wl_surface`
+  の破棄、`ext_session_lock_surface_v1` resource単独の破棄は、locked中も
+  opaque black fallbackです。resource単独破棄はNexus側Dispatchのdestroy
+  callbackで検出します。
+- pending中のlock object destroyはrequestを破棄して通常状態へ戻し、同一接続で
+  新しいlock object/output_surfaceを生成して再試行できます。pending中のclient切断も
+  同じabort動作です。locked event送信後の切断ではprotocol仕様どおりsessionを
+  unlockせず、opaque black fallbackのままlockedを維持します。認証済みのsecure
+  recovery UIは未実装で、この状態からの画面復帰にはCompositor再起動が必要です。
+- unlock時はlock前のkeyboard/pointer focusとclipboard focusを復元します。
+- session-lock権限は `NEXUS_SESSION_LOCK_CLIENTS` で許可します。各項目は
+  PATH検索名または絶対pathとしてcanonical path + device/inode + size/mode/owner/ctimeを
+  照合し、root/current user所有・group/other非書込・絶対PATH directoryを要求します。
+  未設定または空文字なら **誰も許可しない** fail-closed動作です。項目ごとの
+  解決は独立し、1項目の失敗・相対path・不正権限で他の有効項目を無効化しません。
+  許可snapshotは起動時に固定され、global bind時はconnection credentialのPIDを
+  `/proc/<pid>/exe` で再照合します。接続済みfdの委譲やbind後の`exec`では既に得た
+  接続権限は維持され、`LD_PRELOAD` や起動前のsame-user改変も判別できません。
+  強い境界にはcompositor-launched helperのinherited fd/token等が必要です。
+
+### `zwlr_output_manager_v1` の実挙動
+
+- head/mode/transform/scale/positionを広告し、configurationのTest/Applyを実装します。
+- configurationでは現在の全headを **ちょうど一度ずつ** enableまたはdisableする必要があり、
+  duplicate/omitted headはprotocol errorです。Test/Apply後のrequestとproperty重複も
+  protocol errorです。
+- 別headのmodeを指定するとprotocol errorです。custom modeは寸法positive、
+  refresh非負が条件で、refresh `0` はunspecifiedとして正当です。
+- manager serialより古いconfigurationは `cancelled`、未対応のhardware mode変更と
+  physical output disableは `failed` です。誤ったsuccessは返しません。
+- 出力scaleの共通サポート範囲は0.5〜4.0です。0/負数は `invalid_scale` protocol
+  error、範囲外の正のscaleはconfiguration `failed` として扱います。
+- Apply成功後はhead変更・layer-shell再配置と新しい `manager.done` を通知します。
+  manager recordはclient切断callbackで回収し、1clientあたり8件・全体64件へ制限します。
+  上限超過時は新規managerへ `finished` を送ってserver resourceも無効化します。
+- `manager.stop` はmanagerのevent購読を終了するrequestです。managerへ `finished` を
+  送ってserver resourceを無効化しますが、monitorが unplugされたわけではないため、
+  残存するhead/modeには `finished` を送りません。head/modeの `finished` は実際の
+  hotplug retraction時だけ送ります。
+- live output setが変わるとserialを進め、removed headへ `finished`、added headを
+  再広告して新しい `manager.done` を通知します。変更前に作られたconfigurationは
+  `cancelled` になります。
+- DRM hardware mode切替とphysical output disableは未実装です。未知のtransform enum
+  は `invalid_transform` として拒否しますが、generated clientは未知enumを生成できな
+  いため、この境界はraw-wire E2Eではなく単体テストで検証しています。
 
 ## マルチ出力・タッチ・ジェスチャ・セッション・XWayland
 
@@ -920,6 +1001,8 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
 - `multi-output` / `output-focus`: `Nexus.outputs()` に全出力と
   `active` (ポインタ直下 > アクティブ窓 > 先頭) を公開する。内蔵グリッドも
   出力ごとに独立して配置する。`active_output` はポインタ位置で切り替わる。
+  IME候補windowのparent originはxdg toplevel/popup、layer-shell root/popup、
+  subsurface親鎖からglobal logical座標へ解決します。
 - `fractional-scale`: `NEXUS_SCALE` (0.5〜4.0) で出力scaleを設定し、winit入力の
   物理座標を論理座標へ変換する。`Nexus.outputs()` の `scale` に現れる。窓が
   載る出力に応じて `wp_fractional_scale_v1` の preferred scale を通知する
@@ -994,7 +1077,7 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 | GET | `/api/stats/memory` | `{totalKb,availKb}` |
 | GET | `/api/stats/battery` | `{present,capacity,status,ac}` |
 | GET | `/api/stats/network` | `{wifi,connected,interface,signal,wired,online}` |
-| GET | `/api/stats/frame` | フレーム統計 `{frames_total,frames_skipped,last_frame_ms,fps,textures,windows,commits,session_locked,layer_surfaces,damage_full,damage_rects,damage_area,scene_cache_hits,scene_cache_misses}` |
+| GET | `/api/stats/frame` | フレーム統計 `{frames_total,frames_skipped,last_frame_ms,fps,textures,windows,commits,session_locked,session_lock_confirmed,session_lock_fallback_outputs,layer_surfaces,damage_full,damage_rects,damage_area,scene_cache_hits,scene_cache_misses}` |
 | GET | `/api/ime` | IME状態 `{available,protocols,keyboard_grabbed,popups,focused_window}` |
 | GET | `/api/layers` | layer-shell面 `[{namespace,layer,x,y,w,h,exclusive_zone,anchor,margin,keyboard}]` |
 | GET | `/events` | SSEで `window-opened/closed/updated` を生配信 |
@@ -1009,7 +1092,7 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 | POST | `/api/configure` `{...}` | `Nexus.configure` 相当 |
 | POST | `/api/launch` `{"id"}` | アプリID指定起動 |
 | POST | `/api/keybinds` `[...]` | `Nexus.setKeybinds` 相当 |
-| POST | `/api/input` `{"type":...}` | 疑似入力 (`key`/`pointer-*`/`gesture-swipe-*`/`gesture-pinch-*`/`gesture-hold-*`)。`__nexus_on_input` と最小WM挙動、ジェスチャは `PointerHandle` へも配送 (テスト・自動化用) |
+| POST | `/api/input` `{"type":...}` | 疑似入力 (`key`/`pointer-*`/`gesture-swipe-*`/`gesture-pinch-*`/`gesture-hold-*`)。`__nexus_on_input` と最小WM挙動、ジェスチャは `PointerHandle` へも配送。`pointer-motion` に `forward:true` を付けるとclientへ配送する実入力相当の経路を使う。`relative:true` + `dx`/`dy` はrelative motion、既定の `x`/`y` はabsolute motionで、absolute入力由来deltaもrelative-pointer eventとして検証できる (テスト・自動化用) |
 | POST | `/api/hit-test` `{"x","y"}` | `Nexus.hitTest` 相当 |
 | POST | `/api/overlay` `{"html"}` | `Nexus.setOverlay` 相当 |
 | POST | `/api/overlay-for` `{"output","html"}` | `Nexus.setOverlayFor` 相当 (`html` 空文字で解除) |
@@ -1049,6 +1132,9 @@ TCPを起動しない (fail closed)。
 再利用/再構築回数。`damage_full`/`damage_rects`/`damage_area` は直前フレームの
 変化領域の推定値。ウィンドウ内容の commit・窓数変化・アニメーション中は
 `damage_full=true`、ポインタ移動のみなら `false` で概算矩形数を返す。
+`session_locked` はpendingを含むlock active、`session_lock_confirmed` は`locked`
+event送出済み、`session_lock_fallback_outputs` はopaque black fallbackを使う出力数
+を示します。
 
 winit バックエンドのスワップチェーンはフレームバッファ内容を保持しないため、
 コンポジタ自身の描画は常に全面 clear + 全面 draw + 全面 submit のままで、

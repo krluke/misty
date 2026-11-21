@@ -1,11 +1,14 @@
 # 2画面 実機検証チェックリスト
 
-出力別オーバーレイ (`Nexus.setOverlayFor`)・fractional scale 対応・import
-ホットリロードの**実機 (DRM) 確認**手順。Phase 4 の最後の穴。
+出力別オーバーレイ (`Nexus.setOverlayFor`)、fractional scale、import
+ホットリロードに加え、P0修正後の **multi-output座標・session-lock・
+pointer-constraints・output-management・page-flip timing** を実機 (DRM) で
+確認する手順です。
 
 - 対象: 2台目のモニターを接続した DRM 実機 (i915/AMD、TTY から起動)
 - 対応済み: `c6f95ce` (出力別overlay) / `5d9f09d` (出力別描画状態・scale修正・importホットリロード)
-- 開発機では release ビルドが重いので、**実機で release ビルド**する
+- P0自動回帰は debug build/check/test で行います。この実機確認も release
+  buildは使わず、**debug build**のDRMバイナリを使います
 
 ---
 
@@ -15,17 +18,34 @@
 
 ```bash
 cd /home/krluke/Personal/Compositor
-tar --exclude=target --exclude=.git --exclude=result -czf - . \
-  | ssh luke@192.168.3.3 'tar -xzf - -C /home/luke/Compositor'
+# 実機の `deployed` branchへ、確定済みcommitを反映する。bundle経由なので
+# GitHub認証に依存せず、remoteの未追跡ファイルも削除しない。
+git bundle create /tmp/opencode/nexus-main.bundle main
+scp /tmp/opencode/nexus-main.bundle luke@192.168.3.3:/tmp/nexus-main.bundle
+ssh luke@192.168.3.3 'cd /home/luke/Compositor && \
+  git fetch /tmp/nexus-main.bundle main && git reset --hard FETCH_HEAD && \
+  rm -f /tmp/nexus-main.bundle'
+rm -f /tmp/opencode/nexus-main.bundle
 ```
+
+> `git reset --hard` はtracked変更を同期するための操作です。実行前に
+> `ssh luke@192.168.3.3 'cd /home/luke/Compositor && git status --short'` で
+> tracked変更がないことを確認してください。`??` として表示されるユーザー所有の
+> 未追跡ファイルは、同期対象のtracked pathと衝突しない限り削除せず、反映後も
+> `git status --short` で残っていることを確認します。
 
 実機で:
 
 ```bash
 ssh luke@192.168.3.3
 cd ~/Compositor
-nix develop -c cargo build --release --features drm --bin nexus-compositor
+nix develop -c cargo build --locked --features drm --bin nexus-compositor
+# P0 protocol回帰clientもdebugでビルドする
+nix develop -c cargo build --locked --examples
 ```
+
+生成物は `target/debug/nexus-compositor` と `target/debug/examples/*` です。
+release buildはP0検証では使用しません。
 
 ## 1. 2台目のモニターを接続する
 
@@ -44,13 +64,13 @@ cat /sys/class/drm/card*-*/status      # connected / disconnected
 cd ~/Compositor
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 NEXUS_CONFIG=examples/multi-output-example.js \
-  nix develop .#runtime --command ./target/release/nexus-compositor 2>&1 | tee /tmp/nexus-2screen.log
+  nix develop .#runtime --command ./target/debug/nexus-compositor 2>&1 | tee /tmp/nexus-2screen.log
 ```
 
 > `--features drm` は **cargo build** のオプションであって、実行バイナリの
 > オプションではありません (`nexus-compositor --features drm` は
 > 不明なオプションで終了します)。DRM版は事前に
-> `cargo build --release --features drm` でビルドしたバイナリを使います。
+> `cargo build --locked --features drm` でビルドしたdebugバイナリを使います。
 
 > `examples/multi-output-example.js` は「出力ごとに `DISPLAY n` を出す」サンプル。
 > Atlas (既定) はメニュー1画面前提なので、まず出力分離の確認にはこちらを使う。
@@ -81,7 +101,7 @@ export XDG_RUNTIME_DIR=/run/user/$(id -u)
 NEXUS_DRM_NO_SEAT=1 \
 NEXUS_DRM_DEVICE=/dev/dri/card1 \
 NEXUS_CONFIG=examples/multi-output-example.js \
-  nix develop .#runtime --command ./target/release/nexus-compositor > /tmp/nexus-2screen.log 2>&1 &
+  nix develop .#runtime --command ./target/debug/nexus-compositor > /tmp/nexus-2screen.log 2>&1 &
 ```
 
 ログに `seat-less direct device access` が出て、続けて出力が 2つ認識されれば成功。
@@ -170,19 +190,21 @@ tail -n 50 /tmp/nexus-2screen.log
 - `nexus-compositor` の CPU が Constant な高値 (30%以上) なら idle Sleep が効いていない疑い。
 - ログに `overlay render failed` / `overlay texture import failed` が繰り返し出る場合は要調査。
 
-## 8. fractional scale (P0-4 の実測)
+## 8. fractional scale (multi-output実測)
 
 別|scale| で起動し直し、**オーバーレイと方眼が scale 倍で拡大されていない**か確認:
 
 ```bash
 NEXUS_SCALE=1.5 NEXUS_DPMS_TIMEOUT=0 NEXUS_CONFIG=examples/multi-output-example.js \
-  nix develop .#runtime --command ./target/release/nexus-compositor
+  nix develop .#runtime --command ./target/debug/nexus-compositor
 ```
 
 - `DISPLAY n` の文字が **1.5倍** (物理px換算) で、**画面中央**に見えるのが正しい。
   - 大きさが 1.5倍なのに **右下寄り** なら「シーン要素が scale 倍された」旧バグ。
   - 文字が **小さい** (1/1.5倍) なら「screencopy が実バッファの2倍サイズを要求した」旧バグ。
 - 方眼 (`Nexus.configure({grid:{show:true}})` 相当) の **間隔が論理px基準**で保たれること。
+- layer-shell bar/wallpaperの端は、Smithay `LayerMap`のscale→round→transform順との
+  差で最大1pxずれる既知制限があります。1pxを超えるずれは不具合として記録します。
 - `NEXUS_DPMS_TIMEOUT=0` を付けると無入力での画面消灯を防げる (確認中は推奨)。
 
 ### 8b. キャプチャ (screencopy) の確認
@@ -201,6 +223,175 @@ od -An -tu4 -j16 -N8 --endian=big /tmp/shotA.png    # → 1920 1080
 - 2枚が **別々の内容** (DISPLAY 1 / DISPLAY 2) であること。
 - 文字が画面中央にあること (隅や右下に寄っていないこと)。
 
+## 9. P0 protocol / 2画面実機確認
+
+### 9.1 multi-outputのglobal座標
+
+- 通常窓を左右 monitor境界までドラッグし、窓の左上global座標と clientが受け取る
+  `wl_surface`配置が一致すること。
+- `swaybg -o <出力名>` を各出力へ1枚ずつ起動し(layer-shell)、左右それぞれへ
+  置かれること。Top/Overlay barも出力境界をまたいで描かないこと。
+- cursorを左右境界来回移動し、表示位置が1 monitor分だけ飛ばないこと。
+- IME候補窓 (fcitx5) を出力境界上で開いたとき、候補窓がcursorのglobal座標へ
+  追従し、別monitorの左上や表示座標0へ戻らないこと。xdg toplevel popup、
+  layer-shell popup、subsurfaceをparentにした候補窓でも同じparent-origin解決が
+  使われること。
+- `Nexus.setMarks` / `/api/marks` の矩形は **global座標** であること。境界をまたぐ
+  矩形をAPIで設定し、どの出力の HitTest/描画へ反映されるか確認する。
+
+### 9.2 session-lock (全出力surface + present境界)
+
+session-lock権限は実行fileのcanonical path + device/inode + size/mode/owner/ctimeを
+照合し、root/current user所有・group/other非書込を要求します。Compositor起動前に、
+build済みclientの **絶対path** を指定してください。pathname/device/inode方式は
+`LD_PRELOAD` や起動前のsame-user改変までは区別できないため、実機では接続許可と
+fallback状態を含めて確認してください。
+
+```bash
+cd ~/Compositor
+export NEXUS_SESSION_LOCK_CLIENTS="$PWD/target/debug/examples/fake-session-lock"
+NEXUS_DPMS_TIMEOUT=0 NEXUS_CONFIG=examples/multi-output-example.js \
+  nix develop .#runtime --command ./target/debug/nexus-compositor \
+  > /tmp/nexus-2screen.log 2>&1 &
+```
+
+別端末/SSHで:
+
+```bash
+cd ~/Compositor
+export WAYLAND_DISPLAY=wayland-nexus-0
+FAKE_SESSION_LOCK_STATE=/tmp/fake-session-lock.state \
+  ./target/debug/examples/fake-session-lock
+```
+
+期待:
+
+- clientが全 `wl_output` へlock surfaceを作り、各surfaceのconfigureを受け取る。
+- lock要求直後は **pending** となり、通常窓・通常描画が消え、keyboard/pointer/
+  button/axis/touchが通常のclientへ漏れないこと。pending中はlock surfaceの
+  内容ではなくopaque blackだけが各出力へ表示されること。
+- `locked` eventは **両出力のlock-only black frameがpresent済み** の後にだけ
+  到着すること。片方だけ古い内容のまま `locked` にならないこと。
+- `locked` eventの **次frameから** lock surface contentが表示されること。
+- 全出力のopaque black frameが2秒以内にpresentできないrequestは `finished`
+  で終了すること。lock surface未作成の出力、underlying `wl_surface` の破棄、
+  `ext_session_lock_surface_v1` resource単独の破棄はopaque black fallbackとなること。
+  lock-surface resourceだけを破棄してunderlying surfaceを別outputで再利用すると
+  `role` protocol errorになること。
+- lock rootのsubsurfaceを破棄した場合はroot残る間だけcontent世代を更新し、
+  古いcontentのframe callbackを進めないこと。root自体の破棄はopaque black
+  fallbackへ戻ること。
+- `wp_viewport`のsource-only lock surfaceでは、source rectangleの寸法が
+  configure/ackの寸法判定に使われること。
+- active lockが存在する状態で別のlock objectが `finished` を受けた場合、その
+  denied objectのsurface作成・破棄・切断がactive lockへ影響しないこと。
+- pending中にlock objectを破棄するとrequestは破棄され、通常描画・通常入力へ戻って
+  同一接続で再試行できること。pending中のclient切断もrequestを破棄するが、切断済み
+  接続は再接続が必要。locked event到着後にclientが終了した場合は
+  protocol仕様どおりunlockせず、opaque black fallbackのまま
+  `session_locked: true` が維持されること。
+- lock中の `/api/stats/frame` は `session_locked: true`、
+  `session_lock_confirmed: true` であり、fallback出力がある場合だけ
+  `session_lock_fallback_outputs` が1以上になること。
+- unlock後は `session_locked: false` と `session_lock_confirmed: false` へ戻り、
+  lock前のfocus/clipboard focusが戻ること。
+
+### 9.3 pointer-constraints (focus/region/relative motion)
+
+```bash
+export WAYLAND_DISPLAY=wayland-nexus-0
+FAKE_POINTER_CONSTRAINTS_STATE=/tmp/fake-pointer-constraints.state \
+  ./target/debug/examples/fake-pointer-constraints
+```
+
+期待:
+
+- target surfaceへpointer focusが入るまでは `locked` が到着しないこと。
+- lock発動後、clientは `wl_pointer.motion` を受け取らないこと。
+- mouseを動かしても `zwp_relative_pointer_v1.relative_motion` のdeltaは維持されること。
+  absolute入力から算出したdeltaもrelative-pointer eventとして残ること。
+- focusを別surfaceへ移すproposalでlockをbypassできず、absolute位置も動かないこと。
+- targetのunmap/destroy後は拘束が解除され、通常のpointer motionへ戻ること。
+- `FAKE_POINTER_CONSTRAINTS_MODE=confined` ではactivationに使った領域内absolute
+  motionは正当に転送されます。領域外 proposalではabsolute位置を保持して
+  `wl_pointer.motion`を抑止しますが、clipping前のrelative deltaは維持されること。
+
+subsurfaceをleaf focus対象にしたclientも実機で確認します。
+
+```bash
+export WAYLAND_DISPLAY=wayland-nexus-0
+FAKE_POINTER_LEAF_STATE=/tmp/fake-pointer-leaf.state \
+  ./target/debug/examples/fake-pointer-leaf
+```
+
+期待:
+
+- XDG root上、(100,100) から200x200のsubsurfaceへポインタ已进入ると
+  `wl_pointer.enter` がrootではなくsubsurfaceへ届くこと。
+- constraint request前はsubsurface-localの `wl_pointer.motion` が届き、
+  座標が概ね `(100, 100)` であること。
+- focus/region条件成立後に `locked` が届き、lock後はabsolute
+  `wl_pointer.motion` が停止すること。
+
+### 9.4 output-management
+
+```bash
+export WAYLAND_DISPLAY=wayland-nexus-0
+FAKE_OUTPUT_MGMT_SCENARIO=lifecycle \
+  ./target/debug/examples/fake-output-mgmt
+```
+
+期待:
+
+- `zwlr_output_manager_v1` が `wayland-info` に現れること。
+- `fake-output-mgmt` が全headとmodeを列挙でき、接続中headの現在modeを使う
+  Test/Applyが `succeeded` になること。Apply後はhead変更と新しい `manager.done`
+  が通知されること。
+- configurationでは **全headをちょうど一度ずつ** enableまたはdisableすること。
+  duplicate/omitted head、Test/Apply後のrequest、property重複、別headのmode指定は
+  protocol errorになること。
+- manager serialより古いconfigurationは `cancelled` になること。
+- 未対応のhardware mode変更とphysical output disableは Test/Apply とも `failed`
+  になり、誤って「変更成功」にしないこと。
+- custom modeの寸法不正、負のrefresh、0/負のscaleがprotocol errorになること。
+  refresh `0` (unspecified) は正当値として受理されること。未知のtransform enumは
+  `invalid_transform` ですが、generated clientは未知enumを生成できないため、
+  この境界はraw-wire E2Eではなく単体テストで検証しています。
+- 0.5〜4.0のscaleは受理されること。範囲外の正のscaleはconfiguration `failed` で、
+  誤ったsuccessにならないこと。
+- manager client切断後もserver recordが回収され、多数の切断後も新しいclientが
+  `manager.done` を受信できること。
+- `manager.stop` 後はmanagerへ `finished` が届き、client側proxyもinvalidになること。
+  monitorが unplugされたわけではないため、残存head/modeへ `finished` は届かず、
+  head/mode resourceもinvalid化されないこと。
+- 1clientのmanager上限を超えると超過分へ `finished` が届き、server resourceも
+  invalid化されること。 accepted managerは有効なままであること。
+- monitor/outputの追加・削除時にserialが進み、removed headへ `finished`、
+  added headの再広告と新しい `manager.done` が届くこと。変更前のconfigurationは
+  `cancelled` になること。
+
+回帰clientは2出力以上が必要です。`NEXUS_HEADLESS_OUTPUTS=2` のheadless環境では
+lifecycle期待値が `succeeded,succeeded,failed,cancelled,failed` になります。
+headless hotplugは回帰専用hookです。Compositorへ
+`NEXUS_HEADLESS_HOTPLUG_CONTROL=/tmp/nexus-hotplug-count` を設定し、client側では
+`FAKE_OUTPUT_MGMT_HOTPLUG_CONTROL` へ同じpathを指定して
+`FAKE_OUTPUT_MGMT_SCENARIO=hotplug` を実行すると、clientが出力数を一時的に
++1/元へ変更してhead add/removeを検証します。Compositor側のhook未設定では
+runtime hotplug通知は無効です。
+
+### 9.5 page-flip timing / tearing
+
+- DRM版的page flipはqueue受理ではなく `DrmCompositor::frame_submitted()` の
+  vblank完了をpresent境界にすること。
+- 高速な動画/terminal scrollでtearing (上下端の時刻ずれ) がないこと。
+- `RUST_LOG=nexus_compositor=debug` で起動した場合、`DRM: present ... latency=...ms`
+  のqueue→vblank acknowledgement latency logを確認し、各CRTCで1 refresh周期を
+  著しく超えた待ちが連続しないこと。
+- `/api/stats/frame` のaggregate `fps` が安定し、frame callbackが
+  present完了後に進むこと。APIはmonitor別FPSを個別公開しないため、
+  各refresh周期の判断はvblank latency logと実画面で行います。
+- session-lock中もlock frameが両出力でvblank完了後に進むこと。
+
 ---
 
 ## 判定
@@ -216,9 +407,29 @@ od -An -tu4 -j16 -N8 --endian=big /tmp/shotA.png    # → 1920 1080
 | 7 | CPU | idle で高値にならない |
 | 8 | `NEXUS_SCALE=1.5` | オーバーレイ/方眼が scale 倍で拡大されない・画面中央にある |
 | 9 | `grim -o <出力>` | PNG が物理pxサイズ (1920x1080)・2枚が別内容 |
+| 10 | multi-output座標 | window/layer/cursor/IME/Marksがglobal座標で一致 |
+| 11 | session-lock | pendingはblack-only・全出力present後`locked`・次frameからlock content・surface resource破棄はfallback・pending切断/破棄はabort/再試行・locked切断はblack fallback維持 |
+| 12 | pointer-constraints | focus/region後activation・locked/confinedともabsolute停止/relative維持 (activation時の領域内motionは正当)・XDG subsurfaceはleaf focus/leaf-local motion |
+| 13 | output-management | 全headを一度ずつ設定・current modeのtest/apply成功・staleはcancelled・未対応変更/scaleはfailed・切断後manager record回収・manager stop/capacityのdestructor invalidation・hotplug head add/remove通知 |
+| 14 | page-flip timing | vblank完了をpresent境界・tearing/遅延なし |
 
-全部クリアで **Phase 4 (マルチ出力) 完了**。1つでも落ちた項目は
+全部クリアで **P0の2画面実機検証完了**。1つでも落ちた項目は
 `/tmp/nexus-2screen.log` と上記JSONを添えて報告する。
+
+## P0自動回帰結果 (2026-11-21)
+
+debug profileで次を確認済みです。実機の画面・vblank/page-flipは下の「実測結果》及
+ユーザー実施チェックと分離し、release buildは使用していません。
+
+- `cargo fmt --check`: 成功
+- `cargo clippy --all-targets --locked -- -D warnings`: 成功
+- `cargo clippy --all-targets --locked --features drm -- -D warnings`: 成功
+- `cargo test --locked`: **213 passed / 0 failed**
+- `cargo test --locked --features drm`: **224 passed / 0 failed**
+- `cargo build --locked --features drm`: 成功
+- `scripts/headless-smoke.sh`: **5 passed / 0 failed**
+- `tests/e2e.sh`: **275 passed / 0 failed**（subsurface leaf focus、
+  session-lock lifecycle、output-management hotplug/resize/stop/capacityを含む）
 
 ## 実測結果 (2026-11-19)
 
