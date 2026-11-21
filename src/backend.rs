@@ -124,11 +124,15 @@ pub(crate) fn run_loop<B: Backend>(
         display.dispatch_clients(state)?;
         display.flush_clients()?;
         // オーバーレイの外部IMEイベント (commit/preedit) を取り込む。
-        let ime_events = state
-            .ime_overlay
-            .as_mut()
-            .map(|ime| ime.pump())
-            .unwrap_or_default();
+        let ime_events = if state.session_lock.active() {
+            Vec::new()
+        } else {
+            state
+                .ime_overlay
+                .as_mut()
+                .map(|ime| ime.pump())
+                .unwrap_or_default()
+        };
         if !ime_events.is_empty() {
             for ev in ime_events {
                 tracing::debug!("overlay IME apply: {ev:?}");
@@ -139,11 +143,17 @@ pub(crate) fn run_loop<B: Backend>(
             state.refresh_overlay_ime_cursor();
         }
         state.space.refresh();
+        session_lock::check_client_alive(state);
+        session_lock::refresh_outputs(state);
         state.protocols.popups.cleanup();
         state.reap_children();
 
         // バックエンド固有入力の取り込み (libinput/session等)。
+        // DRMのpending vblank evidenceもここでdrainする。lock deadline判定より
+        // 先に最終black frameのpresent evidenceを取り込み、境界直前のvblankを
+        //誤ってfinished扱いしない。
         let had_input = backend.post_dispatch(state, js);
+        session_lock::maybe_confirm_lock(state);
 
         // バックエンド非依存の毎周処理を一括実行する。
         let core = core_loop.step(state, js);

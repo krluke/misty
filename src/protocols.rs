@@ -17,7 +17,7 @@ pub(crate) struct Protocols {
     pub(crate) text_input_state: TextInputManagerState,
     pub(crate) input_method_state: InputMethodManagerState,
     /// fcitx5等の外部IMEは zwp_virtual_keyboard_manager_v1 が無いと
-    /// 初期化しないため (fcitx5 issue #260)、常に広告する。
+    /// 初期化しないため (fcitx5 issue #260)、許可されたclientに広告する。
     pub(crate) virtual_keyboard_state: VirtualKeyboardManagerState,
     pub(crate) input_popups: ime::InputPopups,
     /// オーバーレイIME用のプロセス内クライアントの ClientId。

@@ -63,6 +63,7 @@ mod overlay;
 #[cfg(test)]
 mod pixel_tests;
 mod pointer;
+mod privileged;
 mod protocols;
 mod render;
 mod rules;
@@ -117,8 +118,7 @@ use smithay::{
         winit::{self, WinitEvent},
     },
     desktop::{
-        find_popup_root_surface, get_popup_toplevel_coords, space::SpaceElement, PopupKind,
-        PopupManager, Space, Window,
+        find_popup_root_surface, get_popup_toplevel_coords, PopupKind, PopupManager, Space, Window,
     },
     input::{
         keyboard::{FilterResult, XkbConfig},
@@ -225,9 +225,8 @@ use smithay::{
 use smithay::{
     delegate_data_control, delegate_ext_data_control, delegate_input_method_manager,
     delegate_keyboard_shortcuts_inhibit, delegate_pointer_constraints, delegate_pointer_gestures,
-    delegate_security_context, delegate_session_lock, delegate_text_input_manager,
-    delegate_virtual_keyboard_manager, delegate_xdg_toplevel_tag, delegate_xwayland_keyboard_grab,
-    delegate_xwayland_shell,
+    delegate_security_context, delegate_text_input_manager, delegate_virtual_keyboard_manager,
+    delegate_xdg_toplevel_tag, delegate_xwayland_keyboard_grab, delegate_xwayland_shell,
 };
 
 /// フィールドはOptionにせず省略時は現状維持とする
@@ -799,8 +798,13 @@ struct NexusState {
     inhibitors: std::collections::HashSet<WlSurface>,
     seat: Seat<NexusState>,
     pointer: PointerHandle<NexusState>,
+    /// surfaceごとのpointer constraint状態 (pending/active/deactivated)。
+    pointer_constraints: ConstraintTracker,
     /// winitのボタンイベントは座標を持たないため、直近のmotion位置を保持
     pointer_pos: Point<f64, Logical>,
+    /// 直近のraw absolute座標。constraintでlogical位置を保持しても
+    /// absolute入力由来のrelative deltaが累積しないようにする。
+    last_absolute_pos: Option<Point<f64, Logical>>,
     /// click-to-focusやSuper+J/Kで操作対象にするウィンドウ
     active_window: Option<Window>,
     /// Ctrl+Alt+左ドラッグ中の窓移動 (タイルスナップ)
@@ -832,8 +836,8 @@ struct NexusState {
     stats: FrameStats,
     /// 描画テクスチャキャッシュ (タイトル/方眼/Marks縁/screencopy)
     tex: TexCaches,
-    /// ポインタ移動のみのフレームで使い回すシーン要素キャッシュ
-    scene: SceneCache,
+    /// 出力ごとのシーン要素キャッシュ (出力名 → cache)。
+    scenes: HashMap<String, SceneCache>,
     /// 内蔵HTMLオーバーレイのレンダラ (Blitz)
     ui_engine: ui::blitz::BlitzEngine,
     /// オーバーレイ用のプロセス内 text-input-v3 クライアント (外部IME連携)
@@ -901,7 +905,7 @@ struct NexusState {
 fn default_float_rect(state: &NexusState, size: (i32, i32)) -> wm::FloatRect {
     let (ux, uy, uw, uh) = active_output(state)
         .map(|o| {
-            let u = layer_shell::usable_area(&o);
+            let u = crate::outputs::usable_area(state, &o);
             (u.loc.x, u.loc.y, u.size.w.max(1), u.size.h.max(1))
         })
         .unwrap_or((0, 0, 1280, 800));
@@ -1035,7 +1039,6 @@ delegate_keyboard_shortcuts_inhibit!(NexusState);
 delegate_data_control!(NexusState);
 delegate_ext_data_control!(NexusState);
 delegate_security_context!(NexusState);
-delegate_session_lock!(NexusState);
 delegate_idle_inhibit!(NexusState);
 delegate_idle_notify!(NexusState);
 delegate_content_type!(NexusState);
@@ -1333,22 +1336,26 @@ fn config_snapshot_json(state: &NexusState, config_path: Option<String>) -> Stri
     .to_string()
 }
 
-/// 外部IME (input-method-v2 / virtual-keyboard-v1) を許すクライアントの
-/// 実行ファイル名 (basename) リスト。
+/// 外部IME (input-method-v2 / virtual-keyboard-v1) を許す実行ファイル。
 ///
 /// これらグローバルを任意クライアントへ広告すると、キー入力の傍受
 /// (input-method の keyboard grab) や任意キー注入 (virtual-keyboard) を
 /// 許してしまう。既定では主要IMEのみに制限する。`NEXUS_IME_CLIENTS`
-/// (カンマ区切り) で上書き、空文字なら一切許可しない。
-fn allowed_ime_clients() -> Arc<Vec<String>> {
+/// (カンマ区切り) で上書き、空文字なら一切許可しない。各項目は起動時に
+/// PATH/絶対パスからcanonical path + device/inode + metadataへ解決する。
+fn allowed_ime_clients() -> Arc<Vec<privileged::ExecutableIdentity>> {
     let list = std::env::var("NEXUS_IME_CLIENTS")
         .unwrap_or_else(|_| "fcitx5,fcitx,ibus-daemon,ibus".to_string());
-    Arc::new(
-        list.split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect(),
-    )
+    let entries: Vec<String> = list
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let resolved = privileged::resolve_allowlist(&entries);
+    for unresolved in &resolved.unresolved {
+        tracing::warn!("NEXUS_IME_CLIENTS: unresolved entry {unresolved}");
+    }
+    Arc::new(resolved.identities)
 }
 
 /// 環境変数 `name` がフラグとして有効か。
@@ -1361,42 +1368,29 @@ pub(crate) fn env_flag(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// `/proc/<pid>/exe` の basename が許可リストにあるか。
+/// 環境変数 `name` のカンマ区切り実行ファイル許可リスト。
 ///
-/// pid は接続時の SO_PEERCRED 由来 (wayland-server)。exe は exec 後は変わらないため
-/// 実行ファイル名による許可リストとして使える。
-fn client_exe_allowed(pid: i32, allowed: &[String]) -> bool {
-    if pid <= 0 || allowed.is_empty() {
-        return false;
-    }
-    match std::fs::read_link(format!("/proc/{pid}/exe")) {
-        Ok(exe) => exe
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .map(|name| allowed.iter().any(|a| a == &name))
-            .unwrap_or(false),
-        Err(_) => false,
-    }
-}
-
-/// 環境変数 `name` のカンマ区切り実行ファイル名リスト。
-///
-/// 未設定・空文字のときは **空リスト** (= 誰も許可しない) を返す。
-/// セキュリティ上 fail-closed にするため。
-fn client_allowlist(name: &str) -> Arc<Vec<String>> {
+/// 各項目は起動時にPATH/絶対パスからcanonical path + device/inode + metadataへ
+/// 解決する。未設定・空文字は **空リスト** (= 誰も許可しない) とする。
+/// 個別の解決失敗はその項目だけを無効化し、他の有効項目は維持する。
+fn client_allowlist(name: &str) -> Arc<Vec<privileged::ExecutableIdentity>> {
     let list = std::env::var(name).unwrap_or_default();
-    Arc::new(
-        list.split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect(),
-    )
+    let entries: Vec<String> = list
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let resolved = privileged::resolve_allowlist(&entries);
+    for unresolved in &resolved.unresolved {
+        tracing::warn!("{name}: unresolved entry {unresolved}");
+    }
+    Arc::new(resolved.identities)
 }
 
-/// グローバル向けの実行ファイル名許可リストフィルタ。
+/// グローバル向けの実行ファイル許可リストフィルタ。
 ///
-/// `env_name` に列挙した実行ファイル名のクライアントだけがグローバルを
-/// 買える。**未設定なら誰も買えない** (fail-closed)。
+/// `env_name` に列挙したcanonical path + device/inode + metadataを持つ
+/// クライアントだけがグローバルを買える。**未設定なら誰も買えない** (fail-closed)。
 ///
 /// data-control (クリップボードを非フォーカスで読める) や session-lock
 /// (画面をロックできる) は、任意のクライアントに晒すと DoS・フィッシングに
@@ -1411,13 +1405,13 @@ fn allowlist_client_filter(
             "{env_name} is not set; the global is disabled for every client (fail-closed)"
         );
     } else {
-        tracing::info!("{env_name}: allowed = {}", allowed.join(","));
+        tracing::info!("{env_name}: resolved {} executable(s)", allowed.len());
     }
     move |client: &Client| {
         let Ok(creds) = client.get_credentials(&display_handle) else {
             return false;
         };
-        let ok = client_exe_allowed(creds.pid, &allowed);
+        let ok = privileged::client_exe_allowed(creds.pid, &allowed);
         if !ok {
             tracing::debug!("{env_name}: denied client pid={}", creds.pid);
         }
@@ -1429,13 +1423,13 @@ fn allowlist_client_filter(
 /// を広告してよいクライアントかを判定するフィルタを作る。
 fn ime_global_filter(
     display_handle: DisplayHandle,
-    allowed: Arc<Vec<String>>,
+    allowed: Arc<Vec<privileged::ExecutableIdentity>>,
 ) -> impl Fn(&Client) -> bool + Send + Sync + 'static {
     move |client: &Client| {
         let Ok(creds) = client.get_credentials(&display_handle) else {
             return false;
         };
-        let ok = client_exe_allowed(creds.pid, &allowed);
+        let ok = privileged::client_exe_allowed(creds.pid, &allowed);
         if !ok {
             tracing::debug!("ime global denied for client pid={}", creds.pid);
         }
@@ -1443,13 +1437,25 @@ fn ime_global_filter(
     }
 }
 
-/// キーボードフォーカスを変更し、data-device / primary-selection のフォーカスも追従させる。
-fn set_keyboard_focus(state: &mut NexusState, focus: Option<WlSurface>) {
+/// キーボードフォーカスだけを変更する。
+///
+/// session-lock中はlock surface以外へのfocus変更を許可しないため、selection
+/// focusを変えずisolate/restoreできる内部helperを分離する。
+pub(crate) fn set_keyboard_focus_only(state: &mut NexusState, focus: Option<WlSurface>) {
     state.style_dirty = true;
     let serial = SERIAL_COUNTER.next_serial();
     if let Some(kb) = state.seat.get_keyboard() {
         kb.set_focus(state, focus.clone(), serial);
     }
+}
+
+/// キーボードフォーカスを変更し、data-device / primary-selection のフォーカスも追従させる。
+fn set_keyboard_focus(state: &mut NexusState, focus: Option<WlSurface>) {
+    // lock中も通常windowへfocusを奪わせない。lock surfaceだけがkeyboard focusを持てる。
+    if state.session_lock.active() && !session_lock::is_lock_surface(state, focus.as_ref()) {
+        return;
+    }
+    set_keyboard_focus_only(state, focus.clone());
     // JS側へフォーカス通知 (Atlasの緑タイル追従等)
     if let Some(id) = focus
         .as_ref()
@@ -1651,8 +1657,7 @@ fn main() -> anyhow::Result<()> {
     // フラクショナルスケール (物理px ↔ 論理px)。既定1.0。0.5〜4.0に制限。
     let output_scale = std::env::var("NEXUS_SCALE")
         .ok()
-        .and_then(|v| v.parse::<f64>().ok())
-        .map(|s| s.clamp(0.5, 4.0))
+        .and_then(|value| outputs::parse_scale(&value))
         .unwrap_or(1.0);
     // 出力リフレッシュレート (Hz)。フレームペーシングの基準に使う。
     let refresh_hz = std::env::var("NEXUS_REFRESH")

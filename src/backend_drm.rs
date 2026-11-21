@@ -155,9 +155,25 @@ impl Session for DrmSession {
     }
 }
 
+/// page flip完了時にDrmCompositorから返すtag。
+#[derive(Debug)]
+struct DrmFrameTag {
+    /// lock中のframeなら、lock要求世代とlock surface content世代。
+    /// normal frameはNone。
+    present_tag: Option<session_lock::PresentTag>,
+    /// queue_frame受理時刻。vblank ackまでの待ち時間を実測するため使う。
+    queued_at: Instant,
+    /// vblank acknowledgementまで保留するclient callback。
+    callbacks: render::PendingFrameCallbacks,
+}
+
 /// DrmCompositorの具体型。カーソル面用にGBMデバイスを渡す。
-type DrmCompositorOutput =
-    DrmCompositor<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>;
+type DrmCompositorOutput = DrmCompositor<
+    GbmAllocator<DrmDeviceFd>,
+    GbmFramebufferExporter<DrmDeviceFd>,
+    DrmFrameTag,
+    DrmDeviceFd,
+>;
 
 /// 1つの出力 (connector + CRTC + DrmCompositor + wl_output)。
 struct DrmOutput {
@@ -213,6 +229,7 @@ impl DrmBackend {
             connected.iter().map(|(c, _)| *c).collect();
 
         // 切断された出力を外す。
+        let mut output_set_changed = false;
         let mut removed = Vec::new();
         for (i, o) in self.outputs.iter().enumerate() {
             if !connected_set.contains(&o.connector) {
@@ -224,6 +241,7 @@ impl DrmBackend {
             state.space.unmap_output(&o.output);
             self.display_handle.remove_global::<NexusState>(o.global);
             tracing::info!("DRM: output {} disconnected", o.output.name());
+            output_set_changed = true;
             state.layout_dirty = true;
             state.redraw_dirty = true;
             // 消えた出力のオーバーレイ状態 (テクスチャ) も捨てる。
@@ -235,6 +253,11 @@ impl DrmBackend {
             Ok(r) => r,
             Err(e) => {
                 tracing::debug!("DRM: resource_handles: {e}");
+                // 出力追加は本次見送るが、既に外したoutputのheadを
+                // `finished` にしないまま残すとserial staleが恒久化する。
+                if output_set_changed {
+                    crate::output_management::notify_output_hotplug(state);
+                }
                 return;
             }
         };
@@ -299,11 +322,16 @@ impl DrmBackend {
                     state.space.map_output(&out.output, (next_x, 0));
                     next_x += lw;
                     self.outputs.push(out);
+                    output_set_changed = true;
                     state.layout_dirty = true;
                     state.redraw_dirty = true;
                 }
                 Err(e) => tracing::warn!("DRM: failed to create output: {e:?}"),
             }
+        }
+
+        if output_set_changed {
+            crate::output_management::notify_output_hotplug(state);
         }
 
         if !self.outputs.is_empty() {
@@ -375,8 +403,30 @@ impl crate::backend::Backend for DrmBackend {
         let crtcs = std::mem::take(&mut *self.vblank.borrow_mut());
         for crtc in crtcs {
             if let Some(o) = self.outputs.iter_mut().find(|o| o.crtc == crtc) {
-                if let Err(e) = o.compositor.frame_submitted() {
-                    tracing::warn!("DRM: frame_submitted: {e:?}");
+                match o.compositor.frame_submitted() {
+                    Ok(Some(tag)) => {
+                        let DrmFrameTag {
+                            present_tag,
+                            queued_at,
+                            callbacks,
+                        } = tag;
+                        let latency_ms = queued_at.elapsed().as_secs_f64() * 1000.0;
+                        tracing::debug!(
+                            "DRM: present output={} latency={latency_ms:.2}ms lock={:?}",
+                            o.output.name(),
+                            present_tag,
+                        );
+                        if let Some(tag) = present_tag {
+                            session_lock::record_presented(state, &o.output, tag);
+                        }
+                        // lock surfaceのframe callbackも実present後へ送る。
+                        session_lock::send_frames(state, &o.output, state.clock.now());
+                        // 通常window/layerのframe callbackとpresentation feedbackも、
+                        // このvblank acknowledgementがpresent完了の境界になる。
+                        callbacks.complete(&o.output, state.clock.now());
+                    }
+                    Ok(None) => {}
+                    Err(e) => tracing::warn!("DRM: frame_submitted: {e:?}"),
                 }
             }
         }
@@ -385,6 +435,24 @@ impl crate::backend::Backend for DrmBackend {
     }
 
     fn update(&mut self, state: &mut NexusState, had_input: bool, _needs_redraw: bool) -> bool {
+        // lock要求中は通常入力 尽管dpms timeoutが到来しても画面をoffにしない。
+        if state.session_lock.active() && self.dpms_off {
+            match self.drm_device.activate(false) {
+                Ok(()) => {
+                    self.dpms_off = false;
+                    for output in &mut self.outputs {
+                        output.compositor.reset_buffers();
+                        let _ = output.compositor.reset_state();
+                    }
+                    tracing::info!("DRM: display on (session lock)");
+                }
+                Err(error) => {
+                    // 表示を戻せない間はlock frameをpresentできないため、
+                    // idle DPMSを再開して直ちに画面をoffへ戻さない。
+                    tracing::warn!("DRM: failed to enable display for session lock: {error:?}");
+                }
+            }
+        }
         // 入力があればDPMSから復帰する (次のpage flipでsurfaceが再有効化される)。
         // 内部再描画 (設定時計の更新等) だけでは復帰しない。
         if had_input {
@@ -396,6 +464,7 @@ impl crate::backend::Backend for DrmBackend {
         }
         // 無入力が一定時間続けばDPMSで画面を消す。
         if !self.dpms_off
+            && !state.session_lock.active()
             && self.dpms_timeout > Duration::ZERO
             && self.last_input.elapsed() >= self.dpms_timeout
             && self.drm_device.is_active()
@@ -451,7 +520,7 @@ impl crate::backend::Backend for DrmBackend {
         let _ = (pointer_moved, last_pointer); // カーソルはHWカーソル面が扱う
 
         for o in &mut self.outputs {
-            let (damage, cursor) = match render::render_drm_frame(
+            let (damage, cursor, mut callbacks) = match render::render_drm_frame(
                 state,
                 &mut self.renderer,
                 &o.output,
@@ -475,7 +544,7 @@ impl crate::backend::Backend for DrmBackend {
             // 前面がカーソル、背面がシーンを焼いたテクスチャ。
             let mut elems: Vec<NexusRenderElement> = cursor;
             elems.push(NexusRenderElement::Texture(
-                o.scene.element(o.output.current_scale().fractional_scale()),
+                o.scene.element(outputs::scale(&o.output)),
             ));
 
             let clear = [0.05, 0.06, 0.12, 1.0];
@@ -487,8 +556,17 @@ impl crate::backend::Backend for DrmBackend {
                     let queued = !result.is_empty;
                     drop(result);
                     if queued {
-                        match o.compositor.queue_frame(()) {
+                        let queued_at = Instant::now();
+                        let presentation_seq = state.stats.presentation_seq;
+                        callbacks.set_presentation_seq(presentation_seq);
+                        match o.compositor.queue_frame(DrmFrameTag {
+                            present_tag: state.session_lock.present_tag(&o.output),
+                            queued_at,
+                            callbacks,
+                        }) {
                             Ok(()) => {
+                                state.stats.presentation_seq =
+                                    state.stats.presentation_seq.saturating_add(1);
                                 outcome.queued = true;
                                 outcome.full |= full;
                                 outcome.rects = outcome.rects.saturating_add(rects);
@@ -849,8 +927,7 @@ pub(crate) fn run() -> Result<()> {
 
     let output_scale = std::env::var("NEXUS_SCALE")
         .ok()
-        .and_then(|v| v.parse::<f64>().ok())
-        .map(|s| s.clamp(0.5, 4.0))
+        .and_then(|value| outputs::parse_scale(&value))
         .unwrap_or(1.0);
 
     let mut state = NexusState::new(display_handle.clone(), event_loop.handle());

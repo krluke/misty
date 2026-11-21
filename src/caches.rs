@@ -25,6 +25,9 @@ pub(crate) struct SceneKey {
     pub(crate) windows: usize,
     pub(crate) scale: f64,
     pub(crate) transform: Transform,
+    /// 出力のグローバル論理原点。出力移動後の古い要素再利用を防ぐ。
+    pub(crate) origin_x: f64,
+    pub(crate) origin_y: f64,
 }
 
 /// ポインタ移動だけのフレームで要素構築を省略するためのキャッシュ。
@@ -53,6 +56,8 @@ mod tests {
             windows: 2,
             scale: 1.5,
             transform: Transform::Normal,
+            origin_x: 0.0,
+            origin_y: 0.0,
         }
     }
 
@@ -64,6 +69,9 @@ mod tests {
         assert_ne!(key(), changed);
         changed = key();
         changed.scale = 2.0;
+        assert_ne!(key(), changed);
+        changed = key();
+        changed.origin_x = 1920.0;
         assert_ne!(key(), changed);
     }
 

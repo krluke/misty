@@ -494,6 +494,7 @@ pub(crate) fn capabilities_json() -> String {
         "touch",
         "multi-output",
         "output-focus",
+        "output-management",
         "keybind-conditions",
         "backend-winit",
         "fractional-scale",

@@ -15,7 +15,9 @@ use smithay::{
         },
         gles::GlesRenderer,
     },
-    desktop::{layer_map_for_output, LayerSurface, PopupKind, PopupManager, WindowSurfaceType},
+    desktop::{
+        layer_map_for_output, LayerMap, LayerSurface, PopupKind, PopupManager, WindowSurfaceType,
+    },
     output::Output,
     reexports::wayland_server::protocol::{wl_output::WlOutput, wl_surface::WlSurface},
     utils::{IsAlive, Logical, Point, Rectangle, Scale},
@@ -63,6 +65,7 @@ impl WlrLayerShellHandler for NexusState {
     }
 
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
+        crate::pointer::on_target_unavailable(self, surface.wl_surface());
         for output in self.space.outputs().cloned().collect::<Vec<_>>() {
             let mut map = layer_map_for_output(&output);
             let found = map
@@ -124,6 +127,76 @@ fn output_for_surface(state: &NexusState, surface: &WlSurface) -> Option<Output>
         .cloned()
 }
 
+/// merged tree bboxからroot layerのarranged locationを取り出す。
+///
+/// Smithayの`LayerMap::layer_geometry`はroot+subsurfaceのmerged bboxに
+/// arranged locationを加えた値 merged = bbox + location を返す。したがって
+/// `merged.loc - bbox.loc`で、childの負offsetに影響されないroot位置を復元できる。
+fn arranged_root_location(
+    merged: Rectangle<i32, Logical>,
+    relative_bbox: Rectangle<i32, Logical>,
+) -> Point<i32, Logical> {
+    merged.loc - relative_bbox.loc
+}
+
+/// root layerのarranged location (output-local)を取得する。
+fn layer_root_location(map: &LayerMap, layer: &LayerSurface) -> Option<Point<i32, Logical>> {
+    let merged = map.layer_geometry(layer)?;
+    let relative_bbox = layer.bbox();
+    Some(arranged_root_location(merged, relative_bbox))
+}
+
+/// layer root/popup tree内のtarget surfaceをroot-relative位置で返す。
+fn layer_surface_relative_location(
+    layer: &LayerSurface,
+    target: &WlSurface,
+) -> Option<Point<i32, Logical>> {
+    let root = layer.wl_surface();
+    if let Some(location) = crate::pointer::surface_tree_location(root, target, Point::from((0, 0)))
+    {
+        return Some(location);
+    }
+
+    for (popup, popup_location) in PopupManager::popups_for_surface(root) {
+        let base = popup_location - popup.geometry().loc;
+        if let Some(location) =
+            crate::pointer::surface_tree_location(popup.wl_surface(), target, base)
+        {
+            return Some(location);
+        }
+    }
+    None
+}
+
+/// レイヤー面surface treeのglobal originとlogical sizeを返す。
+///
+/// root layerだけでなくsubsurface/popupも、root-relative位置と各surfaceの
+/// committed sizeから解決する。merged bboxをroot geometryとして誤用しない。
+pub(crate) fn surface_geometry(
+    state: &NexusState,
+    surface: &WlSurface,
+) -> Option<(Point<f64, Logical>, (i32, i32))> {
+    for output in state.space.outputs() {
+        let map = layer_map_for_output(output);
+        let Some(layer) = map.layer_for_surface(surface, WindowSurfaceType::ALL) else {
+            continue;
+        };
+        let Some(root_location) = layer_root_location(&map, layer) else {
+            continue;
+        };
+        let Some(relative) = layer_surface_relative_location(layer, surface) else {
+            continue;
+        };
+        let Some(size) = crate::pointer::committed_surface_size(surface) else {
+            continue;
+        };
+        let origin =
+            crate::outputs::origin(state, output) + root_location.to_f64() + relative.to_f64();
+        return Some((origin, size));
+    }
+    None
+}
+
 /// レイヤー面のコミット後に配置を更新する。`arrange` はサイズ変化時に
 /// configure を自動送信する (初期configure送信後)。
 pub fn on_commit(state: &mut NexusState, surface: &WlSurface) {
@@ -148,10 +221,10 @@ pub fn render_layers(
             if !surface.alive() {
                 continue;
             }
-            let Some(geo) = map.layer_geometry(surface) else {
+            let Some(root_location) = layer_root_location(&map, surface) else {
                 continue;
             };
-            let location = geo.loc.to_physical_precise_round(scale);
+            let location = root_location.to_physical_precise_round(scale);
             // ポップアップ (メニュー等) はレイヤー面より前面に描く
             for (popup, popup_location) in PopupManager::popups_for_surface(surface.wl_surface()) {
                 let offset =
@@ -184,27 +257,52 @@ pub fn render_layers(
     out
 }
 
+/// 出力ローカル座標とレイヤーローカル座標からヒットテスト座標を作る。
+///
+/// `layer_origin` は LayerMap 内の出力ローカル原点、`global` は画面全体の
+/// 論理座標。返り値は出力ローカル座標。
+fn hit_test_position(
+    global: Point<f64, Logical>,
+    output_origin: Point<f64, Logical>,
+    layer_origin: Point<f64, Logical>,
+) -> Point<f64, Logical> {
+    crate::outputs::local_point(global, output_origin) - layer_origin
+}
+
 /// 指定レイヤー群のうちカーソル下にある面 (前面優先) を返す。
 /// 戻り値は (実際の入力面, そのグローバル原点, レイヤー面ハンドル)。
 pub fn target_under(
+    state: &NexusState,
     output: &Output,
     pos: Point<f64, Logical>,
     layers: &[Layer],
 ) -> Option<(WlSurface, Point<f64, Logical>, LayerSurface)> {
+    let output_origin = crate::outputs::origin(state, output);
     let map = layer_map_for_output(output);
     for layer in layers {
         for surface in map.layers_on(*layer).rev() {
-            let Some(geo) = map.layer_geometry(surface) else {
+            let Some(root_location) = layer_root_location(&map, surface) else {
                 continue;
             };
-            if let Some((wl_surface, offset)) =
-                surface.surface_under(pos - geo.loc.to_f64(), WindowSurfaceType::ALL)
+            let local = hit_test_position(pos, output_origin, root_location.to_f64());
+            if let Some((wl_surface, offset)) = surface.surface_under(local, WindowSurfaceType::ALL)
             {
-                return Some((wl_surface, (geo.loc + offset).to_f64(), surface.clone()));
+                let global_origin = output_origin + (root_location + offset).to_f64();
+                return Some((wl_surface, global_origin, surface.clone()));
             }
         }
     }
     None
+}
+
+/// frame callbackを予約するレイヤー面のroot surface一覧。
+#[cfg(feature = "drm")]
+pub fn frame_surfaces(output: &Output) -> Vec<WlSurface> {
+    layer_map_for_output(output)
+        .layers()
+        .filter(|surface| surface.alive())
+        .map(|surface| surface.wl_surface().clone())
+        .collect()
 }
 
 /// レイヤー面へframeコールバックを送る。
@@ -244,7 +342,10 @@ pub fn status_json(state: &NexusState) -> String {
     for output in state.space.outputs() {
         let map = layer_map_for_output(output);
         for surface in map.layers() {
-            let Some(geo) = map.layer_geometry(surface) else {
+            let Some(location) = layer_root_location(&map, surface) else {
+                continue;
+            };
+            let Some(size) = crate::pointer::committed_surface_size(surface.wl_surface()) else {
                 continue;
             };
             let cached = surface.cached_state();
@@ -254,10 +355,10 @@ pub fn status_json(state: &NexusState) -> String {
                 "output": output.name(),
                 "namespace": surface.namespace(),
                 "layer": format!("{:?}", surface.layer()).to_lowercase(),
-                "x": geo.loc.x,
-                "y": geo.loc.y,
-                "w": geo.size.w,
-                "h": geo.size.h,
+                "x": location.x,
+                "y": location.y,
+                "w": size.0,
+                "h": size.1,
                 // -1 は「面のサイズを使用」の意味
                 "exclusive_zone": i32::from(cached.exclusive_zone),
                 "anchor": anchor_json(anchor),
@@ -276,8 +377,15 @@ pub fn status_json(state: &NexusState) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::anchor_json;
-    use smithay::wayland::shell::wlr_layer::Anchor;
+    use super::{anchor_json, arranged_root_location, hit_test_position};
+    use smithay::{
+        utils::{Logical, Point, Rectangle},
+        wayland::shell::wlr_layer::Anchor,
+    };
+
+    fn p(x: f64, y: f64) -> Point<f64, Logical> {
+        Point::from((x, y))
+    }
 
     #[test]
     fn anchor_flags_are_exposed_individually() {
@@ -286,5 +394,29 @@ mod tests {
         assert_eq!(json["left"], true);
         assert_eq!(json["bottom"], false);
         assert_eq!(json["right"], false);
+    }
+
+    #[test]
+    fn layer_hit_test_converts_global_to_output_local() {
+        let hit = hit_test_position(p(2000.0, 300.0), p(1920.0, 0.0), p(10.0, 20.0));
+        assert_eq!(hit, p(70.0, 280.0));
+    }
+
+    #[test]
+    fn merged_layer_bbox_does_not_move_the_root_origin() {
+        // root 100x100 at (0,0), child 40x40 at (-20,-20):
+        // merged bbox = (-20,-20,140,140), relative bboxも同値。
+        let merged = Rectangle::new(
+            Point::<i32, Logical>::from((-20, -20)),
+            (140_i32, 140_i32).into(),
+        );
+        let relative = Rectangle::new(
+            Point::<i32, Logical>::from((-20, -20)),
+            (140_i32, 140_i32).into(),
+        );
+        assert_eq!(
+            arranged_root_location(merged, relative),
+            Point::<i32, Logical>::from((0, 0))
+        );
     }
 }

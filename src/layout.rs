@@ -487,6 +487,9 @@ fn hide_window(state: &mut NexusState, id: u32, by_wm: bool) {
     };
     let loc = state.space.element_location(&win).unwrap_or((0, 0).into());
     let was_active = state.active_window.as_ref() == Some(&win);
+    if let Some(surface) = window_wl_surface(&win) {
+        crate::pointer::on_target_unavailable(state, &surface);
+    }
     state.space.unmap_elem(&win);
     state.windows.hidden_windows.insert(id, (win, loc.x, loc.y));
     state.anim.remove(id);
@@ -552,21 +555,28 @@ fn apply_placements(
             tracing::warn!("layout: skipping invalid placement (id={})", p.id);
             continue;
         }
-        // 出力指定: 名前解決し、その原点相対で配置する (不明名は主出力扱い)
-        let (ox, oy) = match &p.output {
+        // 出力指定: 名前解決し、その原点相対で配置する (不明/未指定はactive出力)。
+        // placement座標はoutput-localなのでglobal位置へ変換する。
+        let target_output = match &p.output {
             Some(name) => state
                 .space
                 .outputs()
                 .find(|o| &o.name() == name)
-                .and_then(|o| state.space.output_geometry(o).map(|g| (g.loc.x, g.loc.y)))
-                .unwrap_or_else(|| {
+                .cloned()
+                .or_else(|| {
                     tracing::warn!("layout: unknown output '{}', using active", name);
-                    (0, 0)
+                    active_output(state)
                 }),
-            None => (0, 0),
+            None => active_output(state),
         };
-        let mut x = (p.x + ox).max(0);
-        let mut y = (p.y + oy).max(0);
+        let (ox, oy) = target_output
+            .as_ref()
+            .and_then(|output| state.space.output_geometry(output))
+            .map(|geometry| (geometry.loc.x, geometry.loc.y))
+            .unwrap_or((0, 0));
+        // 出力原点が負のscreen配置もvalidなのでglobal zeroへclampしない。
+        let mut x = p.x + ox;
+        let mut y = p.y + oy;
         let mut dw = p.w;
         let mut dh = p.h;
         // 窓余白: タイル内に収め、下のタイル基盤を見せる
@@ -579,8 +589,9 @@ fn apply_placements(
         }
         // フロート指定はタイル配置を上書きする (余白も適用しない)
         if let Some(f) = flags.floating {
-            x = f.x.max(0);
-            y = f.y.max(0);
+            // native floating rectはglobal座標。負のscreen配置も保持する。
+            x = f.x;
+            y = f.y;
             dw = f.w.max(1);
             dh = f.h.max(1);
         } else {

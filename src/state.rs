@@ -162,6 +162,7 @@ impl NexusState {
             self.active_window = None;
             set_keyboard_focus(self, None);
         }
+        crate::pointer::on_target_unavailable(self, &surface);
         self.space.unmap_elem(&win);
         self.layout_dirty = true;
         self.redraw_dirty = true;
@@ -386,7 +387,8 @@ impl NexusState {
         let idle_notifier_state = IdleNotifierState::new(&display_handle, loop_handle.clone());
         let primary_selection_state = PrimarySelectionState::new::<Self>(&display_handle);
         // data-control はクリップボードを非フォーカスで読めるため、実行
-        // ファイル名の許可リスト制 (未設定なら誰も使えない = fail-closed)。
+        // ファイルのcanonical path + device/inode + metadata許可リスト制
+        // (未設定なら誰も使えない = fail-closed)。
         let data_control_state = DataControlState::new::<Self, _>(
             &display_handle,
             Some(&primary_selection_state),
@@ -432,7 +434,8 @@ impl NexusState {
             tearing_state: tearing::TearingControlState::new(&display_handle),
             screencopy_state: screencopy::ScreencopyState::new(&display_handle),
             // 任意クライアントがロック画面を出せる (DoS/フィッシング)。
-            // 実行ファイル名の許可リスト制 (未設定なら誰も使えない = fail-closed)。
+            // 実行ファイルのcanonical path + device/inode + metadata許可リスト制
+            // (未設定なら誰も使えない = fail-closed)。
             session_lock_state: SessionLockManagerState::new::<Self, _>(
                 &display_handle,
                 allowlist_client_filter("NEXUS_SESSION_LOCK_CLIENTS", display_handle.clone()),
@@ -504,7 +507,9 @@ impl NexusState {
             inhibitors: std::collections::HashSet::new(),
             seat,
             pointer,
+            pointer_constraints: ConstraintTracker::default(),
             pointer_pos: Point::from((0.0, 0.0)),
+            last_absolute_pos: None,
             active_window: None,
             drag: None,
             resize: None,
@@ -525,7 +530,7 @@ impl NexusState {
                 ..Default::default()
             },
             tex: TexCaches::default(),
-            scene: SceneCache::default(),
+            scenes: HashMap::new(),
             ui_engine: ui::blitz::BlitzEngine::new(),
             ime_overlay,
             overlay_ime_active: false,

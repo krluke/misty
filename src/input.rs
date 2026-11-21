@@ -48,6 +48,28 @@ where
     Point::from((x / logical_scale, y / logical_scale))
 }
 
+/// 連続するraw absolute sampleのdeltaを返す。
+///
+/// compositorの`pointer_pos`はlocked constraint中は固定されるため、deltaの
+/// 基準にそのまま使うと同一sampleでdeltaが累積する。raw absolute履歴を
+/// 別管理し、constraintで位置を保持してもrelative motionだけ連続する。
+fn next_absolute_delta(
+    last_absolute: &mut Option<Point<f64, Logical>>,
+    location: Point<f64, Logical>,
+    fallback: Point<f64, Logical>,
+) -> Point<f64, Logical> {
+    let previous = last_absolute.replace(location);
+    location - previous.unwrap_or(fallback)
+}
+
+/// global logical deltaをfocused surfaceのlocal logical deltaへ変換する。
+///
+/// relative-pointer eventは`wl_pointer.motion`と同じ座標次元を持つため、
+/// 光学ズーム中もfocus surfaceのunderlying座標へ変換する必要がある。
+fn local_pointer_delta(delta: Point<f64, Logical>, scale: (f64, f64)) -> Point<f64, Logical> {
+    Point::from((delta.x * scale.0, delta.y * scale.1))
+}
+
 /// バックエンド非依存の入力処理。ウィンドウへ転送し、ホットキー・ドラッグ/
 /// リサイズ・touch・セッションロック入力を処理する。
 /// `logical_scale` は物理座標→論理座標の係数 (出力scale)。
@@ -65,18 +87,20 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
         PointerButtonEvent, PointerMotionEvent, TouchEvent,
     };
 
-    // セッションロック中はロック面のみへ入力する (ホットキー抑止)。
-    if state.session_lock.locked {
+    // セッションロックのpending/locked中はlock surfaceのみへ入力する。
+    // ホットキー、drag/resize、overlay、IMEへは一切流さない。
+    if state.session_lock.active() {
         use smithay::backend::input::{
-            Event as _, KeyboardKeyEvent, PointerButtonEvent, TouchEvent,
+            Axis, Event as _, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+            PointerMotionEvent, TouchEvent,
         };
-        let lock_focus = session_lock::target_surface(state)
-            .map(|s| (s.wl_surface().clone(), (0.0f64, 0.0f64).into()));
         match event {
             InputEvent::Keyboard { event, .. } => {
                 let serial = SERIAL_COUNTER.next_serial();
                 let time = event.time() as u32;
                 if let Some(keyboard) = state.seat.get_keyboard() {
+                    // IME等のkeyboard grabがlock surfaceより先にキーを受け取るのを防ぐ。
+                    keyboard.unset_grab(state);
                     let _ = keyboard.input::<(), _>(
                         state,
                         event.key_code(),
@@ -87,18 +111,51 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
                     );
                 }
             }
-            InputEvent::PointerMotionAbsolute { event, .. } => {
+            InputEvent::PointerMotion { event, .. } => {
                 let serial = SERIAL_COUNTER.next_serial();
                 let time = event.time() as u32;
-                let s = logical_scale;
-                let location = absolute_location(&event, s, absolute_size);
+                let delta = event.delta();
+                let delta_unaccel = event.delta_unaccel();
+                let location = state.pointer_pos + delta;
                 state.pointer_pos = location;
+                let target = pointer_target(state, location);
+                let focus = target.as_ref().map(|t| (t.surface.clone(), t.origin));
+                let motion_location = target.as_ref().map(|t| t.location).unwrap_or(location);
                 let pointer = state.pointer.clone();
                 pointer.motion(
                     state,
-                    lock_focus,
+                    focus.clone(),
                     &smithay::input::pointer::MotionEvent {
-                        location,
+                        location: motion_location,
+                        serial,
+                        time,
+                    },
+                );
+                pointer.relative_motion(
+                    state,
+                    focus,
+                    &RelativeMotionEvent {
+                        delta,
+                        delta_unaccel,
+                        utime: state.clock.now().as_micros(),
+                    },
+                );
+                pointer.frame(state);
+            }
+            InputEvent::PointerMotionAbsolute { event, .. } => {
+                let serial = SERIAL_COUNTER.next_serial();
+                let time = event.time() as u32;
+                let location = absolute_location(&event, logical_scale, absolute_size);
+                state.pointer_pos = location;
+                let target = pointer_target(state, location);
+                let focus = target.as_ref().map(|t| (t.surface.clone(), t.origin));
+                let motion_location = target.as_ref().map(|t| t.location).unwrap_or(location);
+                let pointer = state.pointer.clone();
+                pointer.motion(
+                    state,
+                    focus,
+                    &smithay::input::pointer::MotionEvent {
+                        location: motion_location,
                         serial,
                         time,
                     },
@@ -108,7 +165,30 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
             InputEvent::PointerButton { event, .. } => {
                 let serial = SERIAL_COUNTER.next_serial();
                 let time = event.time() as u32;
+                // buttonだけ先に来た場合にも現在のlock surfaceへfocusを確定する。
+                let target = pointer_target(state, state.pointer_pos);
+                let focus = target.as_ref().map(|t| (t.surface.clone(), t.origin));
                 let pointer = state.pointer.clone();
+                pointer.motion(
+                    state,
+                    focus,
+                    &smithay::input::pointer::MotionEvent {
+                        location: state.pointer_pos,
+                        serial: SERIAL_COUNTER.next_serial(),
+                        time,
+                    },
+                );
+                pointer.frame(state);
+                if event.state() == ButtonState::Pressed {
+                    if let Some(PointerFocus::Lock(lock_surface)) =
+                        target.as_ref().map(|target| &target.focus)
+                    {
+                        crate::set_keyboard_focus_only(
+                            state,
+                            Some(lock_surface.wl_surface().clone()),
+                        );
+                    }
+                }
                 pointer.button(
                     state,
                     &smithay::input::pointer::ButtonEvent {
@@ -120,14 +200,65 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
                 );
                 pointer.frame(state);
             }
+            InputEvent::PointerAxis { event, .. } => {
+                let time = event.time() as u32;
+                let source = event.source();
+                // axisはfocus引数を持たないため、現在のlock surfaceを先に確定する。
+                let target = pointer_target(state, state.pointer_pos);
+                let focus = target.as_ref().map(|t| (t.surface.clone(), t.origin));
+                let pointer = state.pointer.clone();
+                pointer.motion(
+                    state,
+                    focus,
+                    &smithay::input::pointer::MotionEvent {
+                        location: state.pointer_pos,
+                        serial: SERIAL_COUNTER.next_serial(),
+                        time,
+                    },
+                );
+                pointer.frame(state);
+                let h = event
+                    .amount(Axis::Horizontal)
+                    .or_else(|| {
+                        event
+                            .amount_v120(Axis::Horizontal)
+                            .map(|v| v * 15.0 / 120.0)
+                    })
+                    .unwrap_or(0.0);
+                let v = event
+                    .amount(Axis::Vertical)
+                    .or_else(|| event.amount_v120(Axis::Vertical).map(|v| v * 15.0 / 120.0))
+                    .unwrap_or(0.0);
+                let mut frame = AxisFrame::new(time)
+                    .source(source)
+                    .relative_direction(
+                        Axis::Horizontal,
+                        event.relative_direction(Axis::Horizontal),
+                    )
+                    .relative_direction(Axis::Vertical, event.relative_direction(Axis::Vertical));
+                if h != 0.0 {
+                    frame = frame.value(Axis::Horizontal, h);
+                    if let Some(s) = event.amount_v120(Axis::Horizontal) {
+                        frame = frame.v120(Axis::Horizontal, s.round() as i32);
+                    }
+                }
+                if v != 0.0 {
+                    frame = frame.value(Axis::Vertical, v);
+                    if let Some(s) = event.amount_v120(Axis::Vertical) {
+                        frame = frame.v120(Axis::Vertical, s.round() as i32);
+                    }
+                }
+                pointer.axis(state, frame);
+                pointer.frame(state);
+            }
             InputEvent::TouchDown { event, .. } => {
                 let time = event.time() as u32;
-                let s = logical_scale;
-                let pos = absolute_location(&event, s, absolute_size);
+                let pos = absolute_location(&event, logical_scale, absolute_size);
+                let focus = pointer_target(state, pos).map(|t| (t.surface, t.origin));
                 if let Some(touch) = state.seat.get_touch() {
                     touch.down(
                         state,
-                        lock_focus.clone(),
+                        focus,
                         &smithay::input::touch::DownEvent {
                             slot: event.slot(),
                             location: pos,
@@ -140,12 +271,12 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
             }
             InputEvent::TouchMotion { event, .. } => {
                 let time = event.time() as u32;
-                let s = logical_scale;
-                let pos = absolute_location(&event, s, absolute_size);
+                let pos = absolute_location(&event, logical_scale, absolute_size);
+                let focus = pointer_target(state, pos).map(|t| (t.surface, t.origin));
                 if let Some(touch) = state.seat.get_touch() {
                     touch.motion(
                         state,
-                        lock_focus.clone(),
+                        focus,
                         &smithay::input::touch::MotionEvent {
                             slot: event.slot(),
                             location: pos,
@@ -321,8 +452,19 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
             let serial = SERIAL_COUNTER.next_serial();
             let time = event.time() as u32;
             let delta = event.delta();
+            let delta_unaccel = event.delta_unaccel();
             let location = state.pointer_pos + delta;
-            pointer_motion_at(state, js, location, delta, serial, time, logical_scale);
+            pointer_motion_at(
+                state,
+                js,
+                location,
+                delta,
+                delta_unaccel,
+                serial,
+                time,
+                logical_scale,
+                false,
+            );
         }
 
         InputEvent::PointerMotionAbsolute { event, .. } => {
@@ -331,8 +473,19 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
             // winitの物理座標を出力scaleで論理座標へ変換する。
             let s = logical_scale;
             let location = absolute_location(&event, s, absolute_size);
-            let delta = location - state.pointer_pos;
-            pointer_motion_at(state, js, location, delta, serial, time, logical_scale);
+            let delta =
+                next_absolute_delta(&mut state.last_absolute_pos, location, state.pointer_pos);
+            pointer_motion_at(
+                state,
+                js,
+                location,
+                delta,
+                delta,
+                serial,
+                time,
+                logical_scale,
+                true,
+            );
         }
         InputEvent::PointerButton { event, .. } => {
             let serial = SERIAL_COUNTER.next_serial();
@@ -680,11 +833,16 @@ pub(crate) fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, 
                     size,
                     refresh: state.refresh_hz.max(1) * 1000,
                 };
-                output.change_current_state(Some(mode), None, None, None);
-                output.set_preferred(mode);
-                // LayerMapは出力サイズを生成時にキャッシュするため、リサイズ後に
-                // 再配置して排他ゾーン (usable area) を更新する。
-                crate::layer_shell::arrange_output(&output);
+                if output.current_mode() != Some(mode) {
+                    output.change_current_state(Some(mode), None, None, None);
+                    output.set_preferred(mode);
+                    // LayerMapは出力サイズを生成時にキャッシュするため、リサイズ後に
+                    // 再配置して排他ゾーン (usable area) を更新する。
+                    crate::layer_shell::arrange_output(&output);
+                    // winit resizeはoutput-management外のstate変更。追加mode、
+                    // current_mode、serial、manager.doneをbound managerへ反映する。
+                    crate::output_management::notify_output_state_changed(state);
+                }
             }
             // 出力サイズが変わったので次回レイアウトし直す
             state.layout_dirty = true;
@@ -903,11 +1061,46 @@ fn pointer_motion_at(
     js: &mut js::NexusJs,
     location: Point<f64, Logical>,
     delta: Point<f64, Logical>,
+    delta_unaccel: Point<f64, Logical>,
     serial: Serial,
     time: u32,
     scale: f64,
+    absolute: bool,
 ) {
     let prev_pos = state.pointer_pos;
+    let mut constrained_focus = None;
+
+    // active constraintは候補hit targetではなく現在のpointer focusで決める。
+    // locked/confinedのclippingはabsolute motionだけを抑止し、unclipped
+    // relative motionは維持する。
+    if let Some((surface, kind, geometry)) = active_constraint(state) {
+        let inside_region = match kind {
+            ConstraintKind::Locked => true,
+            ConstraintKind::Confined => {
+                constraint_position_allowed(state, &surface, geometry, location)
+            }
+        };
+        match constraint_motion_decision(kind, absolute, inside_region) {
+            ConstraintMotionDecision::RelativeOnly => {
+                state.pointer_pos = prev_pos;
+                let pointer = state.pointer.clone();
+                pointer.relative_motion(
+                    state,
+                    Some((surface, geometry.origin())),
+                    &RelativeMotionEvent {
+                        delta: local_pointer_delta(delta, geometry.scale()),
+                        delta_unaccel: local_pointer_delta(delta_unaccel, geometry.scale()),
+                        utime: state.clock.now().as_micros(),
+                    },
+                );
+                pointer.frame(state);
+                return;
+            }
+            ConstraintMotionDecision::Forward => {
+                constrained_focus = Some((surface, geometry));
+            }
+        }
+    }
     state.pointer_pos = location;
     let (capture, grab) = (
         state.input_capture.pointer,
@@ -983,15 +1176,20 @@ fn pointer_motion_at(
     // カーソル下のsurfaceにpointer enter/leaveを流す
     // (closing中・光学ズーム時の逆スケールはpointer_targetが処理)
     let target = pointer_target(state, location);
-    // pointer-constraints: locked/confined面では移動を制限する。
-    if let Some(t) = target.as_ref() {
-        if !pointer_constraint_allows(state, t, location) {
-            state.pointer_pos = prev_pos;
-            return;
-        }
-    }
-    let focus = target.as_ref().map(|t| (t.surface.clone(), t.origin));
-    let motion_location = target.as_ref().map(|t| t.location).unwrap_or(location);
+    let relative_scale = constrained_focus
+        .as_ref()
+        .map(|(_, geometry)| geometry.scale())
+        .or_else(|| target.as_ref().map(|target| target.scale))
+        .unwrap_or((1.0, 1.0));
+    let focus = constrained_focus
+        .as_ref()
+        .map(|(surface, geometry)| (surface.clone(), geometry.origin()))
+        .or_else(|| target.as_ref().map(|t| (t.surface.clone(), t.origin)));
+    let motion_location = constrained_focus
+        .as_ref()
+        .map(|(_, geometry)| geometry.smithay_location(location))
+        .or_else(|| target.as_ref().map(|t| t.location))
+        .unwrap_or(location);
     let pointer = state.pointer.clone();
     pointer.motion(
         state,
@@ -1007,17 +1205,31 @@ fn pointer_motion_at(
         state,
         focus,
         &RelativeMotionEvent {
-            delta,
-            delta_unaccel: delta,
+            delta: local_pointer_delta(delta, relative_scale),
+            delta_unaccel: local_pointer_delta(delta_unaccel, relative_scale),
             utime: state.clock.now().as_micros(),
         },
     );
     pointer.frame(state);
+
+    // focus変更でSmithayが旧constraintをdeactivateした可能性と、新規pending
+    // constraintのactivation条件成立を反映する。
+    reconcile_constraints(state);
+    if let Some(focused) = state.pointer.current_focus() {
+        let pos = state.pointer_pos;
+        activate_constraint_if_ready(state, &focused, pos);
+    }
 }
 
 /// `/api/input` の疑似入力を処理する (テスト・自動化用)。
-/// JSフックへの配送と最小限のWM挙動のみ行い、クライアントへは転送しない。
+/// 通常はJSフックへの配送と最小限のWM挙動だけを行う。`forward:true` の
+/// pointer motionだけが、検証用にclientへの実入力相当motionを配送する。
 pub(crate) fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJs, raw: &str) {
+    // lock中のsynthetic inputも通常client/bridgeを迂回できないようにする。
+    if state.session_lock.active() {
+        tracing::warn!("synthetic input ignored while session lock is active");
+        return;
+    }
     let Ok(mut ev) = serde_json::from_str::<serde_json::Value>(raw) else {
         tracing::warn!("synthetic input: invalid JSON, ignored");
         return;
@@ -1027,6 +1239,53 @@ pub(crate) fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJ
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    // `forward: true` の合成pointer motionは実入力と同じ経路へ流す。
+    // protocol clientのpointer focus/constraint eventをe2eで検証するために使う。
+    if ty == "pointer-motion" && ev["forward"].as_bool().unwrap_or(false) {
+        let (location, delta, delta_unaccel, absolute) =
+            if ev["relative"].as_bool().unwrap_or(false) {
+                let dx = ev["dx"].as_f64().unwrap_or(0.0);
+                let dy = ev["dy"].as_f64().unwrap_or(0.0);
+                // 実deviceのunaccelerated deltaはそのままhardware eventから供給する。
+                // synthetic APIでは省略時をaccelerated deltaへfallbackし、明示指定時
+                // だけ別値をrelative-pointer eventへ渡す。
+                let dx_unaccel = ev["dxUnaccel"]
+                    .as_f64()
+                    .or_else(|| ev["dx_unaccel"].as_f64())
+                    .unwrap_or(dx);
+                let dy_unaccel = ev["dyUnaccel"]
+                    .as_f64()
+                    .or_else(|| ev["dy_unaccel"].as_f64())
+                    .unwrap_or(dy);
+                let delta = Point::<f64, Logical>::from((dx, dy));
+                let delta_unaccel = Point::<f64, Logical>::from((dx_unaccel, dy_unaccel));
+                (state.pointer_pos + delta, delta, delta_unaccel, false)
+            } else {
+                let (Some(x), Some(y)) = (ev["x"].as_f64(), ev["y"].as_f64()) else {
+                    tracing::warn!("synthetic pointer-motion: x/y required");
+                    return;
+                };
+                let location = Point::<f64, Logical>::from((x, y));
+                let delta =
+                    next_absolute_delta(&mut state.last_absolute_pos, location, state.pointer_pos);
+                (location, delta, delta, true)
+            };
+        let serial = SERIAL_COUNTER.next_serial();
+        let time = state.clock.now().as_millis();
+        let scale = winit_logical_scale(state);
+        pointer_motion_at(
+            state,
+            js,
+            location,
+            delta,
+            delta_unaccel,
+            serial,
+            time,
+            scale,
+            absolute,
+        );
+        return;
+    }
     let (capture, grab) = match ty.as_str() {
         "key" => (
             state.input_capture.keyboard,
@@ -1271,6 +1530,48 @@ fn synthetic_key(state: &mut NexusState, ev: &serde_json::Value) {
                 state.redraw_dirty = true;
                 FilterResult::Intercept(())
             },
+        );
+    }
+}
+
+#[cfg(test)]
+mod absolute_motion_tests {
+    use super::{local_pointer_delta, next_absolute_delta};
+    use smithay::utils::{Logical, Point};
+
+    #[test]
+    fn absolute_delta_uses_raw_sample_history_instead_of_held_pointer() {
+        let mut last = None;
+        let held = Point::<f64, Logical>::from((100.0, 100.0));
+        let first = Point::<f64, Logical>::from((120.0, 140.0));
+        let second = Point::<f64, Logical>::from((140.0, 180.0));
+        let repeated = Point::<f64, Logical>::from((140.0, 180.0));
+
+        assert_eq!(
+            next_absolute_delta(&mut last, first, held),
+            Point::from((20.0, 40.0))
+        );
+        // logical positionは100,100に保持されても、raw deltaは連続する。
+        assert_eq!(
+            next_absolute_delta(&mut last, second, held),
+            Point::from((20.0, 40.0))
+        );
+        assert_eq!(
+            next_absolute_delta(&mut last, repeated, held),
+            Point::from((0.0, 0.0))
+        );
+    }
+
+    #[test]
+    fn relative_delta_uses_the_same_scale_as_surface_motion() {
+        let delta = Point::<f64, Logical>::from((10.0, -4.0));
+        assert_eq!(
+            local_pointer_delta(delta, (2.0, 2.0)),
+            Point::from((20.0, -8.0))
+        );
+        assert_eq!(
+            local_pointer_delta(delta, (1.0, 1.0)),
+            Point::from((10.0, -4.0))
         );
     }
 }

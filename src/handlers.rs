@@ -181,16 +181,17 @@ impl PointerConstraintsHandler for NexusState {
         surface: &WlSurface,
         pointer: &smithay::input::pointer::PointerHandle<Self>,
     ) {
-        // 要求された時点で有効化する。ポインタが他の面にある場合は
-        // 移動時の `pointer_constraint_allows` が面の一致まで拘束を課さない。
-        with_pointer_constraint(surface, pointer, |constraint| {
-            if let Some(constraint) = constraint {
-                if !constraint.is_active() {
-                    constraint.activate();
-                    tracing::debug!("pointer constraint activated");
-                }
-            }
+        // 要求時点では無条件にactiveにせず、target surfaceへのpointer focusと
+        // 有効region内への位置を条件としてpending/activeを判定する。
+        let kind = with_pointer_constraint(surface, pointer, |constraint| {
+            constraint.map(|constraint| match &*constraint {
+                PointerConstraint::Locked(_) => ConstraintKind::Locked,
+                PointerConstraint::Confined(_) => ConstraintKind::Confined,
+            })
         });
+        if let Some(kind) = kind {
+            register_constraint(self, surface, kind);
+        }
     }
 
     fn cursor_position_hint(
@@ -285,6 +286,11 @@ impl CompositorHandler for NexusState {
             }
         }
     }
+    fn new_subsurface(&mut self, surface: &WlSurface, parent: &WlSurface) {
+        // session-lockはrootだけでなくsubsurface tree全体をレンダリングする。
+        // destroy callbackではparent linkが既に外れるため、生成時に所属を保存。
+        session_lock::on_subsurface_created(self, surface, parent);
+    }
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
         // insert_client時に必ずClientStateを入れるため通常はSome。
         // 万一欠けてもパニックさせず共有フォールバックを返す。
@@ -299,6 +305,12 @@ impl CompositorHandler for NexusState {
         }
     }
     fn commit(&mut self, surface: &WlSurface) {
+        // lock surfaceのcommitを先に記録する。buffer import処理でsurface stateを
+        // consumeする前の世代を判定するため。
+        session_lock::on_commit(self, surface);
+        // pointer constraintのnull-buffer unmapは、rendererがbuffer assignmentを
+        // consumeする前に検出する。geometryを使う再評価は後段へ遅延する。
+        pointer::on_commit_before_buffer(self, surface);
         // 必須: バッファをRendererSurfaceStateに取り込まないと
         // render_elementsが表面を黙ってスキップし続ける (真っ暗の原因)。
         smithay::backend::renderer::utils::on_commit_buffer_handler::<NexusState>(surface);
@@ -312,7 +324,16 @@ impl CompositorHandler for NexusState {
         }
         // レイヤー面: クライアントのanchor/size/exclusive_zone反映後に再配置する。
         layer_shell::on_commit(self, surface);
+        // Window bboxとconstraint geometryを、新しいrenderer state・layer配置で
+        // 再評価する。
+        pointer::refresh_window_geometry(self, surface);
+        pointer::on_commit_after_geometry(self, surface);
         self.stats.commits += 1;
+    }
+
+    fn destroyed(&mut self, surface: &WlSurface) {
+        session_lock::on_surface_destroyed(self, surface);
+        pointer::on_surface_destroyed(self, surface);
     }
 }
 
@@ -417,6 +438,7 @@ impl XdgShellHandler for NexusState {
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let dead = surface.wl_surface().clone();
+        pointer::on_target_unavailable(self, &dead);
         let wid = self.windows.window_ids.remove(&dead);
         if let Some(wid) = wid {
             js::emit_window_closed(wid);

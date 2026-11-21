@@ -8,9 +8,11 @@
 
 use super::*;
 
+use std::path::PathBuf;
+
 use anyhow::Result;
 
-use smithay::reexports::calloop::EventLoop;
+use smithay::reexports::{calloop::EventLoop, wayland_server::backend::GlobalId};
 
 /// `WxH` を仮想出力サイズへ変換する。
 fn parse_headless_size(value: &str) -> Option<(i32, i32)> {
@@ -41,18 +43,111 @@ fn headless_output_count() -> usize {
         .unwrap_or(1)
 }
 
-/// 仮想出力のscaleを0.5..4.0へ制限して解釈する。
+/// headless hotplug regression control file。
+///
+/// ファイルには希望する仮想出力数 (0..=8) を書く。指定しない場合は
+/// runtime hotplug notificationを無効にする。headless backend専用のtest hook。
+fn headless_hotplug_control_path() -> Option<PathBuf> {
+    std::env::var_os("NEXUS_HEADLESS_HOTPLUG_CONTROL")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// hotplug control fileの出力数。0..=8へ制限する。
+fn parse_headless_hotplug_count(value: &str) -> Option<usize> {
+    value.trim().parse::<usize>().ok().map(|count| count.min(8))
+}
+
+/// headless resize regression control file。
+///
+/// ファイルには `WxH` を書く。output-management外のresizeがheadのmode、
+/// current_mode、position、serial、manager.doneへ反映されることを検証する。
+fn headless_resize_control_path() -> Option<PathBuf> {
+    std::env::var_os("NEXUS_HEADLESS_RESIZE_CONTROL")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// 仮想出力のscaleを共通サポート範囲へ制限して解釈する。
 fn parse_headless_scale(value: &str) -> Option<f64> {
-    value
-        .parse::<f64>()
-        .ok()
-        .filter(|s| s.is_finite())
-        .map(|s| s.clamp(0.5, 4.0))
+    outputs::parse_scale(value)
 }
 
 /// 仮想出力のrefreshを24..360Hzへ制限して解釈する。
 fn parse_headless_refresh(value: &str) -> Option<i32> {
     value.parse::<i32>().ok().map(|r| r.clamp(24, 360))
+}
+
+/// headlessのsession-lock仮想presentを有効にするか。
+///
+/// `0/false/off` だけ無効。terminal deadlineのE2Eで、required frameが
+/// 永久にpresentされない状態を再現する。
+fn parse_headless_session_lock_present(value: &str) -> bool {
+    !matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "0" | "false" | "no" | "off"
+    )
+}
+
+fn headless_session_lock_present() -> bool {
+    std::env::var("NEXUS_HEADLESS_SESSION_LOCK_PRESENT")
+        .ok()
+        .map(|value| parse_headless_session_lock_present(&value))
+        .unwrap_or(true)
+}
+
+/// headless仮想出力とwl_output global。
+struct HeadlessOutput {
+    output: Output,
+    global: GlobalId,
+}
+
+/// 仮想outputをSpaceへmapし、Output側の現在位置も同期する。
+///
+/// `Space::map_output` だけでは `Output::current_location` が更新されないため、
+/// output-managementのhead位置とSpace layoutがずれないよう両方を更新する。
+fn map_headless_output(state: &mut NexusState, output: &Output, logical_x: i32) {
+    let location = Point::<i32, Logical>::from((logical_x, 0));
+    output.change_current_state(None, None, None, Some(location));
+    state.space.map_output(output, (logical_x, 0));
+}
+
+/// 仮想outputをlogical幅で左から右へ並べ直す。
+fn repack_headless_outputs(state: &mut NexusState, outputs: &[HeadlessOutput]) {
+    let mut logical_x = 0;
+    for entry in outputs {
+        map_headless_output(state, &entry.output, logical_x);
+        let (logical_width, _) = crate::outputs::logical_size(&entry.output);
+        logical_x = logical_x.saturating_add(logical_width.max(1));
+    }
+}
+
+/// 仮想outputを作る。
+fn create_headless_output(
+    display_handle: &DisplayHandle,
+    index: usize,
+    _size: (i32, i32),
+    scale: f64,
+    mode: Mode,
+) -> HeadlessOutput {
+    let output = Output::new(
+        format!("nexus-headless-{index}"),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Nexus".into(),
+            model: "Headless".into(),
+        },
+    );
+    let global = output.create_global::<NexusState>(display_handle);
+    output.change_current_state(
+        Some(mode),
+        Some(Transform::Normal),
+        Some(OutputScale::Fractional(scale)),
+        Some((0, 0).into()),
+    );
+    output.set_preferred(mode);
+    HeadlessOutput { output, global }
 }
 
 pub(crate) fn run() -> Result<()> {
@@ -84,34 +179,22 @@ pub(crate) fn run() -> Result<()> {
     // 仮想出力は `NEXUS_HEADLESS_OUTPUTS` 個を左から右へ並べる (既定1)。
     let count = headless_output_count();
     let mut outputs = Vec::with_capacity(count);
-    for i in 0..count {
-        let output = Output::new(
-            format!("nexus-headless-{i}"),
-            PhysicalProperties {
-                size: (0, 0).into(),
-                subpixel: Subpixel::Unknown,
-                make: "Nexus".into(),
-                model: "Headless".into(),
-            },
-        );
-        let _global = output.create_global::<NexusState>(&display_handle);
-        let x = i as i32 * w;
-        output.change_current_state(
-            Some(mode),
-            Some(Transform::Normal),
-            Some(OutputScale::Fractional(output_scale)),
-            Some((x, 0).into()),
-        );
-        output.set_preferred(mode);
-        outputs.push(output);
+    for index in 0..count {
+        outputs.push(create_headless_output(
+            &display_handle,
+            index,
+            (w, h),
+            output_scale,
+            mode,
+        ));
     }
 
     let mut state = NexusState::new(display_handle.clone(), event_loop.handle());
     state.socket_name = socket_name.clone();
     state.refresh_hz = refresh_hz;
-    for (i, output) in outputs.iter().enumerate() {
-        state.space.map_output(output, (i as i32 * w, 0));
-    }
+    // Space上の出力位置はlogical座標。物理mode幅ではなくscale/transformを
+    // 反映した論理幅だけ次の出力を進めない。
+    repack_headless_outputs(&mut state, &outputs);
 
     event_loop.handle().insert_source(socket, |stream, _, s| {
         if let Err(e) = s.display_handle.insert_client(
@@ -168,7 +251,19 @@ pub(crate) fn run() -> Result<()> {
         state.layout_dirty = true;
     }
 
-    let mut backend = HeadlessBackend { refresh_hz };
+    let mut backend = HeadlessBackend {
+        refresh_hz,
+        session_lock_present: headless_session_lock_present(),
+        outputs,
+        next_output_index: count,
+        output_size: (w, h),
+        output_scale,
+        mode,
+        display_handle: display_handle.clone(),
+        hotplug_control: headless_hotplug_control_path(),
+        resize_control: headless_resize_control_path(),
+        last_resize: None,
+    };
     crate::backend::run_loop(
         &mut backend,
         &mut event_loop,
@@ -185,11 +280,140 @@ pub(crate) fn run() -> Result<()> {
 /// 毎周処理 (JS/レイアウト/API) だけが回る。
 struct HeadlessBackend {
     refresh_hz: i32,
+    /// session-lockの仮想presentを行うか。deadline E2Eでは無効化する。
+    session_lock_present: bool,
+    /// 現在存在する仮想出力。
+    outputs: Vec<HeadlessOutput>,
+    /// 次に作る出力の連番。remove後の再追加でもhead identityを区別する。
+    next_output_index: usize,
+    output_size: (i32, i32),
+    output_scale: f64,
+    mode: Mode,
+    display_handle: DisplayHandle,
+    /// 任意output数の変更を要求するtest-only control file。
+    hotplug_control: Option<PathBuf>,
+    /// 出力mode/サイズの変更を要求するtest-only control file。
+    resize_control: Option<PathBuf>,
+    /// 最後に適用したresizeサイズ。
+    last_resize: Option<(i32, i32)>,
+}
+
+impl HeadlessBackend {
+    /// control fileの希望出力数を読み取る。
+    fn requested_output_count(&self) -> Option<usize> {
+        let path = self.hotplug_control.as_ref()?;
+        let value = std::fs::read_to_string(path).ok()?;
+        parse_headless_hotplug_count(&value)
+    }
+
+    /// resize control fileの希望サイズを読み取る。
+    fn requested_resize(&self) -> Option<(i32, i32)> {
+        let path = self.resize_control.as_ref()?;
+        let value = std::fs::read_to_string(path).ok()?;
+        parse_headless_size(&value)
+    }
+
+    /// 仮想出力をcontrol fileのWxHへ変更し、output-managementへ通知する。
+    fn reconcile_resize(&mut self, state: &mut NexusState) -> bool {
+        let Some((width, height)) = self.requested_resize() else {
+            return false;
+        };
+        if self.last_resize == Some((width, height)) {
+            return false;
+        }
+        self.last_resize = Some((width, height));
+        self.output_size = (width, height);
+        self.mode.size = Size::<i32, Physical>::from((width, height));
+
+        let Some(first) = self.outputs.first() else {
+            // outputが0個の間にresize指定がある場合、次回の追加modeへ反映する。
+            return false;
+        };
+        first
+            .output
+            .change_current_state(Some(self.mode), None, None, None);
+        first.output.set_preferred(self.mode);
+        crate::layer_shell::arrange_output(&first.output);
+        repack_headless_outputs(state, &self.outputs);
+        crate::output_management::notify_output_state_changed(state);
+        state.layout_dirty = true;
+        state.redraw_dirty = true;
+        true
+    }
+
+    /// 仮想出力数をcontrol fileへ合わせて変更する。
+    fn reconcile_hotplug(&mut self, state: &mut NexusState) -> bool {
+        let Some(desired) = self.requested_output_count() else {
+            return false;
+        };
+        if desired == self.outputs.len() {
+            return false;
+        }
+
+        while self.outputs.len() > desired {
+            let Some(removed) = self.outputs.pop() else {
+                break;
+            };
+            state.space.unmap_output(&removed.output);
+            self.display_handle
+                .remove_global::<NexusState>(removed.global);
+            tracing::info!("headless: output {} disconnected", removed.output.name());
+        }
+        while self.outputs.len() < desired {
+            let index = self.next_output_index;
+            self.next_output_index = self.next_output_index.saturating_add(1);
+            let entry = create_headless_output(
+                &self.display_handle,
+                index,
+                self.output_size,
+                self.output_scale,
+                self.mode,
+            );
+            tracing::info!("headless: output {} connected", entry.output.name());
+            self.outputs.push(entry);
+        }
+
+        // 出力位置をlogical幅で左から右へ並べ直す。
+        repack_headless_outputs(state, &self.outputs);
+
+        crate::output_management::notify_output_hotplug(state);
+        js::set_outputs(state.output_infos());
+        state.layout_dirty = true;
+        state.redraw_dirty = true;
+        true
+    }
 }
 
 impl crate::backend::Backend for HeadlessBackend {
     fn refresh_hz(&self) -> i32 {
         self.refresh_hz
+    }
+
+    fn update(&mut self, state: &mut NexusState, _had_input: bool, _needs_redraw: bool) -> bool {
+        self.reconcile_resize(state);
+        self.reconcile_hotplug(state);
+
+        // headlessには物理displayがないため、仮想出力をpresent済みとして扱う。
+        // protocol lifecycleと状態遷移のe2e検証にだけ使い、実機presentの保証には
+        // winitのswap boundary / DRMのvblankを使う。
+        if state.session_lock.active() {
+            let outputs: Vec<Output> = state.space.outputs().cloned().collect();
+            if self.session_lock_present {
+                for output in &outputs {
+                    if let Some(tag) = state.session_lock.present_tag(output) {
+                        session_lock::record_presented(state, output, tag);
+                    }
+                }
+            }
+            // present不能在検証するため、decision処理は常に行う。
+            session_lock::maybe_confirm_lock(state);
+            if self.session_lock_present {
+                for output in outputs {
+                    session_lock::send_frames(state, &output, state.clock.now());
+                }
+            }
+        }
+        true
     }
 
     fn renders(&self) -> bool {
@@ -210,8 +434,8 @@ impl crate::backend::Backend for HeadlessBackend {
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_headless_output_count, parse_headless_refresh, parse_headless_scale,
-        parse_headless_size,
+        parse_headless_hotplug_count, parse_headless_output_count, parse_headless_refresh,
+        parse_headless_scale, parse_headless_session_lock_present, parse_headless_size,
     };
 
     #[test]
@@ -230,6 +454,14 @@ mod tests {
     }
 
     #[test]
+    fn headless_hotplug_count_allows_zero_and_is_bounded() {
+        assert_eq!(parse_headless_hotplug_count("0"), Some(0));
+        assert_eq!(parse_headless_hotplug_count("2\n"), Some(2));
+        assert_eq!(parse_headless_hotplug_count("99"), Some(8));
+        assert_eq!(parse_headless_hotplug_count("bad"), None);
+    }
+
+    #[test]
     fn headless_scale_and_refresh_are_bounded() {
         assert_eq!(parse_headless_scale("1.5"), Some(1.5));
         assert_eq!(parse_headless_scale("0.1"), Some(0.5));
@@ -238,5 +470,14 @@ mod tests {
         assert_eq!(parse_headless_refresh("1"), Some(24));
         assert_eq!(parse_headless_refresh("144"), Some(144));
         assert_eq!(parse_headless_refresh("1000"), Some(360));
+    }
+
+    #[test]
+    fn headless_session_lock_present_can_be_disabled_for_deadline_test() {
+        assert!(parse_headless_session_lock_present("1"));
+        assert!(parse_headless_session_lock_present("true"));
+        assert!(!parse_headless_session_lock_present("0"));
+        assert!(!parse_headless_session_lock_present("false"));
+        assert!(!parse_headless_session_lock_present("off"));
     }
 }

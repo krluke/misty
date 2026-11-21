@@ -32,17 +32,19 @@ fn render_locked(
     use smithay::utils::{Physical, Size};
 
     let size: Size<i32, Physical> = backend.window_size();
-    let scale = Scale::from(output.current_scale().fractional_scale());
+    let scale = Scale::from(outputs::scale(output));
     let transform = output.current_transform();
+    let present_tag = state.session_lock.present_tag(output);
 
     {
         let (renderer, mut framebuffer) = backend
             .bind()
             .map_err(|e| RenderError::Other(anyhow::anyhow!("bind: {e:?}")))?;
-        let elems: Vec<NexusRenderElement> = session_lock::render_surfaces(state, renderer, scale)
-            .into_iter()
-            .map(NexusRenderElement::Surface)
-            .collect();
+        let elems: Vec<NexusRenderElement> =
+            session_lock::render_surfaces(state, renderer, scale, output)
+                .into_iter()
+                .map(NexusRenderElement::Surface)
+                .collect();
         let mut frame = renderer
             .render(&mut framebuffer, size, transform)
             .map_err(|e| RenderError::Other(anyhow::anyhow!("render start: {e:?}")))?;
@@ -51,7 +53,7 @@ fn render_locked(
             .clear([0.0, 0.0, 0.0, 1.0].into(), &[full])
             .map_err(|e| RenderError::Other(anyhow::anyhow!("clear: {e:?}")))?;
         for elem in elems.iter() {
-            elem.draw(&mut frame, &[full])
+            elem.draw(&mut frame, &[full], scale)
                 .map_err(|e| RenderError::Other(anyhow::anyhow!("locked draw: {e:?}")))?;
         }
         let _syncpoint = frame
@@ -66,8 +68,34 @@ fn render_locked(
         }
         Err(e) => return Err(RenderError::Other(anyhow::anyhow!("submit: {e:?}"))),
     }
+    // winitには物理present通知がないため、swap_buffers成功を実用的な
+    // presentation boundaryとして扱う。locked eventの確定は共通loopの次周へ
+    // 延期し、確定要求でdirtyにしたlock content frameを確実に描画する。
+    if let Some(tag) = present_tag {
+        session_lock::record_presented(state, output, tag);
+    }
     session_lock::send_frames(state, output, state.clock.now());
+    backend.window().set_cursor_visible(false);
     Ok(())
+}
+
+/// 出力のmodeからpresentation feedback用のrefreshを作る。
+///
+/// output-managementでは `refresh = 0` (unspecified) が正当なため、
+/// 0を固定.refreshへ変換してゼロ除算しない。
+fn presentation_refresh(output: &Output) -> Refresh {
+    output
+        .current_mode()
+        .and_then(|mode| {
+            if mode.refresh > 0 {
+                Some(Refresh::Fixed(Duration::from_secs_f64(
+                    1_000f64 / mode.refresh as f64,
+                )))
+            } else {
+                None
+            }
+        })
+        .unwrap_or(Refresh::Unknown)
 }
 
 /// 描画内容の変化検出用の高速ハッシュ (FNV-1a)。
@@ -221,7 +249,7 @@ fn draw_main_scene(
     }
 
     for elem in elements.iter() {
-        elem.draw(frame, damage)
+        elem.draw(frame, damage, scale)
             .map_err(|e| RenderError::Other(anyhow::anyhow!("draw: {e:?}")))?;
     }
 
@@ -248,13 +276,13 @@ fn draw_main_scene(
 
     // カーソル下の要素 (Top/Overlayレイヤー・IME候補)
     for elem in cursor_elements.iter() {
-        elem.draw(frame, damage)
+        elem.draw(frame, damage, scale)
             .map_err(|e| RenderError::Other(anyhow::anyhow!("cursor draw: {e:?}")))?;
     }
 
     // カーソル (全レイヤーの最前面。何にも隠れない)
     for elem in cursor.iter() {
-        elem.draw(frame, damage)
+        elem.draw(frame, damage, scale)
             .map_err(|e| RenderError::Other(anyhow::anyhow!("cursor draw: {e:?}")))?;
     }
 
@@ -267,6 +295,8 @@ struct Prepared {
     full: Rectangle<i32, Physical>,
     scale: Scale<f64>,
     transform: Transform,
+    /// この出力専用のシーン要素キャッシュ。
+    scene_cache: SceneCache,
     grid_draw: Option<(GlesTexture, f32)>,
     overlay: Option<GlesTexture>,
     mark_draws: Vec<(GlesTexture, i32, i32)>,
@@ -284,14 +314,35 @@ struct Prepared {
 
 /// シーン (窓・Marks・レイヤー・オーバーレイ・カーソル) を構築する。
 /// テクスチャ生成のみ `renderer` を使い、出力先フレームバッファには依存しない。
+/// グローバル論理座標のMarkを出力ローカル物理座標へ変換する。
+///
+/// border insetも論理pxなので、同じscaleで物理pxへ変換する。負の出力local座標は
+/// そのまま保持し、出力境界をまたぐMarkをclipする。
+fn mark_physical_geometry(
+    x: i32,
+    y: i32,
+    border_width: i32,
+    output_origin: Point<f64, Logical>,
+    scale: Scale<f64>,
+) -> (Point<i32, Physical>, i32) {
+    let local = Point::<f64, Logical>::from((x as f64, y as f64)) - output_origin;
+    let position = local.to_physical_precise_round(scale);
+    let inset = ((border_width as f64 * scale.x).round() as i32).max(0);
+    (position, inset)
+}
+
 fn prepare_scene(
     state: &mut NexusState,
     renderer: &mut GlesRenderer,
     output: &Output,
     size: Size<i32, Physical>,
 ) -> Prepared {
-    let scale = Scale::from(output.current_scale().fractional_scale());
+    let scale = Scale::from(outputs::scale(output));
     let transform = output.current_transform();
+    let out_name = output.name().to_string();
+    let output_origin = crate::outputs::origin(state, output);
+    // キャッシュは出力単位。構築中はmapから取り出し、描画完了後に戻す。
+    let mut scene_cache = state.scenes.remove(&out_name).unwrap_or_default();
 
     // カーソルの描画先 (クライアント面 or 名前付きテーマ)
     enum CursorDraw {
@@ -299,7 +350,14 @@ fn prepare_scene(
         Named(CursorIcon, Point<i32, Physical>),
     }
     let mut cursor_draw: Option<CursorDraw> = None;
-    if state.render_flags.draw_cursor {
+    let mut cursor_hidden = false;
+    let pointer_on_output = state
+        .space
+        .output_geometry(output)
+        .map(|geometry| geometry.to_f64().contains(state.pointer_pos))
+        .unwrap_or(true);
+    let pointer_local = crate::outputs::local_point(state.pointer_pos, output_origin);
+    if state.render_flags.draw_cursor && pointer_on_output {
         // 死亡カーソル面は破棄して既定に戻す
         if let CursorImageStatus::Surface(surface) = &state.cursor_status {
             if !surface.alive() {
@@ -315,16 +373,16 @@ fn prepare_scene(
                         .map(|attrs| attrs.lock().unwrap_or_else(|e| e.into_inner()).hotspot)
                 })
                 .unwrap_or_else(|| (0, 0).into());
-                let pos = (state.pointer_pos - hotspot.to_f64()).to_physical_precise_round(scale);
+                let pos = (pointer_local - hotspot.to_f64()).to_physical_precise_round(scale);
                 cursor_draw = Some(CursorDraw::ClientSurface(surface, pos));
             }
             CursorImageStatus::Named(icon) => {
                 // hotspotはtexture解決時に判明するため位置は描画側で補正する。
                 // ここではポインタ位置のみ渡す。
-                let pos = state.pointer_pos.to_physical_precise_round(scale);
+                let pos = pointer_local.to_physical_precise_round(scale);
                 cursor_draw = Some(CursorDraw::Named(icon, pos));
             }
-            CursorImageStatus::Hidden => {}
+            CursorImageStatus::Hidden => cursor_hidden = true,
         }
     }
 
@@ -344,8 +402,7 @@ fn prepare_scene(
 
     // 内蔵HTMLオーバーレイ: 出力ごとに独立した状態で描画する。
     // (出力ごとにHTML/アニメ判定を分離し、2画面構成でも相互に影響しない)
-    let out_name = output.name().to_string();
-    let ov_scale = output.current_scale().fractional_scale();
+    let ov_scale = outputs::scale(output);
 
     // この出力に描くHTML: 出力専用 → 全出力共通 → 内蔵既定 の順。
     let html: String = match state.overlay.per_output.get(&out_name) {
@@ -383,8 +440,18 @@ fn prepare_scene(
         ov.tex = None;
     }
 
-    // このフレームで扱うウィンドウ一覧 (描画・frame callback・presentationで共用)
-    let frame_windows: Vec<Window> = state.space.elements().cloned().collect();
+    // この出力で扱うウィンドウ一覧 (描画・frame callback・presentationで共用)。
+    // 全窓を各出力へ描くことはせず、Spaceの出力関連付けに従う。
+    let frame_windows: Vec<Window> = state
+        .space
+        .elements_for_output(output)
+        .filter(|window| {
+            window_wl_surface(window)
+                .map(|surface| !state.is_closing(&surface))
+                .unwrap_or(true)
+        })
+        .cloned()
+        .collect();
 
     // ポインタ移動だけのフレームではシーン要素を再利用する。
     // 見た目が変わり得る要因 (commit・dirty・アニメ・フェード・長押しrepeat) が
@@ -394,8 +461,10 @@ fn prepare_scene(
         h: size.h,
         commits: state.stats.commits,
         windows: frame_windows.len(),
-        scale: output.current_scale().fractional_scale(),
+        scale: outputs::scale(output),
         transform,
+        origin_x: output_origin.x,
+        origin_y: output_origin.y,
     };
     // 時間依存の見た目 (アニメ/フェード/長押しrepeat) を含むフレームは
     // キャッシュ不可。redraw_dirty だけなら構築結果は最終状態なので再利用できる。
@@ -404,9 +473,9 @@ fn prepare_scene(
         || !state.windows.closing.is_empty()
         || state.held_hotkey.is_some();
     let reuse_scene =
-        !state.redraw_dirty && !scene_time_dependent && state.scene.key == Some(scene_key);
+        !state.redraw_dirty && !scene_time_dependent && scene_cache.key == Some(scene_key);
     if reuse_scene {
-        state.scene.hits += 1;
+        scene_cache.hits += 1;
     }
 
     // 先にエレメントを集める (rendererの可変借用が必要なためrender()の前に行う)
@@ -441,14 +510,19 @@ fn prepare_scene(
     // Marksアニメ品質: High は補間サイズで角丸テクスチャを毎フレーム生成する
     let high_marks = state.anim_config.marks == anim::MarkQuality::High;
     if !reuse_scene {
-        state.scene.misses += 1;
+        scene_cache.misses += 1;
         // High用の使い捨て角丸塗りは毎フレーム作り直す
         if high_marks {
             state.effects.clear_anim_fills();
         }
-        let active_surface = state
-            .active_window
-            .as_ref()
+        let active_surface = frame_windows
+            .iter()
+            .find(|window| {
+                state
+                    .active_window
+                    .as_ref()
+                    .is_some_and(|active| active == *window)
+            })
             .and_then(crate::windows::window_wl_surface);
         let mut elements: Vec<NexusRenderElement> = Vec::new();
         // Marks塗りテクスチャを用意 (要素化より前に必要。初回フレーム取りこぼし防止)
@@ -487,7 +561,7 @@ fn prepare_scene(
             let Some(buf) = buf else {
                 continue;
             };
-            let pos = Point::<i32, Physical>::from((mx, my));
+            let (pos, _) = mark_physical_geometry(mx, my, 0, output_origin, scale);
             elements.push(NexusRenderElement::Cursor(
                 TextureRenderElement::from_texture_buffer(
                     pos.to_f64(),
@@ -529,9 +603,9 @@ fn prepare_scene(
             // 表示サイズ (装飾用) とcanvasサイズ (configure済み)。不一致時は
             // 光学スケール描画する (ズームアウトで内容ごと縮小)。
             // アニメ中は補間された位置・サイズを使う (ズーム=サイズ補間)。
-            let (draw_loc, gw, gh, alpha) = match wid.and_then(|id| state.anim.sample(id, now)) {
+            let (draw_global, gw, gh, alpha) = match wid.and_then(|id| state.anim.sample(id, now)) {
                 Some((fx, fy, fw, fh, a)) => (
-                    Point::<f64, Logical>::from((fx, fy)).to_i32_round(),
+                    Point::<f64, Logical>::from((fx, fy)),
                     (fw.round() as i32).max(0),
                     (fh.round() as i32).max(0),
                     a,
@@ -548,21 +622,47 @@ fn prepare_scene(
                                 .or_else(|| state.windows.window_sizes.get(s).copied())
                         })
                         .unwrap_or((0, 0));
-                    (loc, gw, gh, 1.0)
+                    (loc.to_f64(), gw, gh, 1.0)
                 }
             };
-            let (bw, bh) = surface_opt
-                .as_ref()
-                .and_then(|s| state.windows.window_sizes.get(s).copied())
-                .unwrap_or((gw.max(1), gh.max(1)));
-            let (fx, fy) = (gw as f64 / bw.max(1) as f64, gh as f64 / bh.max(1) as f64);
+            // Space上の窓位置はグローバル。出力のフレームバッファへ描く時は
+            // output-localへ移す。underlying surfaceの描画原点はpointer hit-testと
+            // 同じwindow geometry変換から求める。
+            let display_loc =
+                crate::outputs::local_point(draw_global, output_origin).to_i32_round::<i32>();
+            let display_phys = display_loc.to_physical_precise_round(scale);
+            let surface_geometry = surface_opt.as_ref().and_then(|surface| {
+                crate::pointer::window_geometry_for_display(
+                    state,
+                    window,
+                    surface,
+                    draw_global,
+                    (gw as f64, gh as f64),
+                )
+            });
+            let (surface_phys, fx, fy) = if let Some(geometry) = surface_geometry {
+                let origin = crate::outputs::local_point(geometry.render_origin(), output_origin)
+                    .to_i32_round::<i32>();
+                let (fx, fy) = geometry.render_scale();
+                (origin.to_physical_precise_round(scale), fx, fy)
+            } else {
+                let (bw, bh) = surface_opt
+                    .as_ref()
+                    .and_then(|s| state.windows.window_sizes.get(s).copied())
+                    .unwrap_or((gw.max(1), gh.max(1)));
+                (
+                    display_phys,
+                    gw as f64 / bw.max(1) as f64,
+                    gh as f64 / bh.max(1) as f64,
+                )
+            };
             let scaled = (fx - 1.0).abs() > 0.001 || (fy - 1.0).abs() > 0.001;
             // シャドウ (窓の背後。色・ブラー・オフセットはJS設定可)
             if wcfg.effects.shadows_active() && gw > 0 && gh > 0 {
                 let cfg = wcfg.effects;
                 if let Some((buf, pad)) = state.effects.shadow_for(renderer, gw, gh, &cfg) {
                     let (ox, oy) = cfg.shadow_offset;
-                    let shadow_pos: Point<i32, Physical> = (draw_loc.to_f64()
+                    let shadow_pos: Point<i32, Physical> = (display_loc.to_f64()
                         - Point::<i32, Logical>::from((pad - ox, pad - oy)).to_f64())
                     .to_physical_precise_round(scale);
                     elements.push(NexusRenderElement::Cursor(
@@ -577,16 +677,21 @@ fn prepare_scene(
                     ));
                 }
             }
-            let phys = draw_loc.to_physical_precise_round(scale);
             if scaled {
-                // 光学ズーム: 各要素を窓原点基準で表示サイズへスケールする
-                for elem in window.render_elements(renderer, phys, scale, alpha) {
-                    elements.push(NexusRenderElement::ScaledSurface(elem, phys, fx, fy));
+                // 光学ズーム: 各要素をunderlying surface原点基準で表示サイズへ
+                // スケールする。
+                for elem in window.render_elements(renderer, surface_phys, scale, alpha) {
+                    elements.push(NexusRenderElement::ScaledSurface(
+                        elem,
+                        surface_phys,
+                        fx,
+                        fy,
+                    ));
                 }
             } else {
                 elements.extend(
                     window
-                        .render_elements(renderer, phys, scale, alpha)
+                        .render_elements(renderer, surface_phys, scale, alpha)
                         .into_iter()
                         .map(NexusRenderElement::Surface),
                 );
@@ -604,7 +709,7 @@ fn prepare_scene(
                 {
                     elements.push(NexusRenderElement::Cursor(
                         TextureRenderElement::from_texture_buffer(
-                            phys.to_f64(),
+                            display_phys.to_f64(),
                             buf,
                             Some(cfg.dim_strength * alpha),
                             None,
@@ -643,7 +748,7 @@ fn prepare_scene(
                     }
                 }
                 if let Some(buf) = state.tex.title_tex.get(&key) {
-                    let tpos: Point<i32, Physical> = (draw_loc.to_f64()
+                    let tpos: Point<i32, Physical> = (display_loc.to_f64()
                         - Point::<i32, Logical>::from((0, TITLEBAR_H)).to_f64())
                     .to_physical_precise_round(scale);
                     elements.push(NexusRenderElement::Cursor(
@@ -663,7 +768,7 @@ fn prepare_scene(
                 let cfg = wcfg.effects;
                 if let Some(buf) = state.effects.border_for(renderer, gw, gh, &cfg) {
                     let bw = cfg.border_width;
-                    let border_pos: Point<i32, Physical> = (draw_loc.to_f64()
+                    let border_pos: Point<i32, Physical> = (display_loc.to_f64()
                         - Point::<i32, Logical>::from((bw, bw)).to_f64())
                     .to_physical_precise_round(scale);
                     elements.push(NexusRenderElement::Cursor(
@@ -682,6 +787,14 @@ fn prepare_scene(
 
         // 破棄フェードアウト中: 減衰alphaで描画する (失敗時は黙って消える)
         for c in state.windows.closing.clone() {
+            if !state
+                .space
+                .outputs_for_element(&c.window)
+                .iter()
+                .any(|candidate| candidate == output)
+            {
+                continue;
+            }
             let elapsed = now.duration_since(c.start).as_millis() as f32;
             let total = c.duration_ms.max(1) as f32;
             let alpha = (1.0 - elapsed / total).clamp(0.0, 1.0);
@@ -691,7 +804,8 @@ fn prepare_scene(
             let Some(loc) = state.space.element_location(&c.window) else {
                 continue;
             };
-            let phys = loc.to_physical_precise_round(scale);
+            let phys = crate::outputs::local_point(loc.to_f64(), output_origin)
+                .to_physical_precise_round(scale);
             elements.extend(
                 c.window
                     .render_elements(renderer, phys, scale, alpha)
@@ -700,14 +814,14 @@ fn prepare_scene(
             );
         }
 
-        state.scene.elements = elements;
-        state.scene.key = if scene_time_dependent {
+        scene_cache.elements = elements;
+        scene_cache.key = if scene_time_dependent {
             None
         } else {
             Some(scene_key)
         };
     }
-    let scene_elements: &[NexusRenderElement] = &state.scene.elements;
+    let scene_elements: &[NexusRenderElement] = &scene_cache.elements;
 
     // カーソルは別配列に集める。オーバーレイ・方眼・Marksより後 (最前面) に
     // 描画し、何にも隠れないようにする。
@@ -718,7 +832,7 @@ fn prepare_scene(
             .into_iter()
             .map(NexusRenderElement::Surface)
             .collect();
-    cursor_elements.extend(ime::render_popups(state, renderer, scale));
+    cursor_elements.extend(ime::render_popups(state, renderer, scale, output));
     // カーソル要素は別配列に集める。DRMバックエンドはHWカーソル面へ渡し、
     // winit等はシーン最前面へ描画する。
     let mut cursor: Vec<NexusRenderElement> = Vec::new();
@@ -818,7 +932,8 @@ fn prepare_scene(
                 }
             }
             if let Some(t) = state.tex.mark_tex.get(&key) {
-                mark_draws.push((t.clone(), mx - bw, my - bw));
+                let (pos, inset) = mark_physical_geometry(mx, my, bw, output_origin, scale);
+                mark_draws.push((t.clone(), pos.x - inset, pos.y - inset));
             }
         }
     }
@@ -960,6 +1075,7 @@ fn prepare_scene(
         full,
         scale,
         transform,
+        scene_cache,
         grid_draw,
         overlay: overlay_tex,
         mark_draws,
@@ -967,7 +1083,7 @@ fn prepare_scene(
         cursor,
         needs_capture,
         overlay_changed,
-        cursor_visible: cursor_draw.is_none(),
+        cursor_visible: !cursor_hidden && cursor_draw.is_none(),
         frame_windows,
     }
 }
@@ -1072,9 +1188,213 @@ fn collect_surface_damage(
     out
 }
 
-/// DRMフレーム描画の結果: (変化領域, HWカーソル面へ渡すカーソル要素)。
+/// pending callback batchの解決状態。
 #[cfg(feature = "drm")]
-pub(crate) type DrmFrameResult = (Vec<Rectangle<i32, Physical>>, Vec<NexusRenderElement>);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingBatchState {
+    /// present完了を待っている。
+    Pending,
+    /// vblank acknowledgementで完了した。
+    Completed,
+    /// presentされないままdiscardした。
+    Discarded,
+}
+
+/// present完了まで保持するcallback群。
+///
+/// `complete`はitemsを返すだけでsurface/clientへeventを送らないため、
+/// backendがvblank acknowledgementを確定してから明示的にresolveできる。
+#[cfg(feature = "drm")]
+#[derive(Debug)]
+struct PendingBatch<T> {
+    items: Vec<T>,
+    state: PendingBatchState,
+}
+
+#[cfg(feature = "drm")]
+impl<T> Default for PendingBatch<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            state: PendingBatchState::Pending,
+        }
+    }
+}
+
+#[cfg(feature = "drm")]
+impl<T> PendingBatch<T> {
+    fn new(items: Vec<T>) -> Self {
+        Self {
+            items,
+            state: PendingBatchState::Pending,
+        }
+    }
+
+    #[cfg(test)]
+    fn state(&self) -> PendingBatchState {
+        self.state
+    }
+
+    /// vblank完了としてitemsを取り出す。
+    fn complete(&mut self) -> Vec<T> {
+        if self.state == PendingBatchState::Pending {
+            self.state = PendingBatchState::Completed;
+        }
+        std::mem::take(&mut self.items)
+    }
+
+    /// presentされないままitemsを取り出す。
+    fn discard(&mut self) -> Vec<T> {
+        if self.state == PendingBatchState::Pending {
+            self.state = PendingBatchState::Discarded;
+        }
+        std::mem::take(&mut self.items)
+    }
+}
+
+/// DRM frameのpresent完了まで保留するclient callback。
+///
+/// frame callbackとpresentation feedbackは、queue_frameの受付ではなく
+/// vblank acknowledgementまで送らない。queue失敗/output removal時は
+/// frame callbackをsurfaceへ戻し、feedbackをdiscardedにする。
+#[cfg(feature = "drm")]
+#[derive(Debug, Default)]
+pub(crate) struct PendingFrameCallbacks {
+    frame_callbacks: PendingBatch<(
+        WlSurface,
+        smithay::reexports::wayland_server::protocol::wl_callback::WlCallback,
+    )>,
+    presentation_feedbacks:
+        PendingBatch<smithay::wayland::presentation::PresentationFeedbackCallback>,
+    presentation_seq: Option<u64>,
+}
+
+#[cfg(feature = "drm")]
+impl PendingFrameCallbacks {
+    /// 描画対象window/layerからcallbackを取り出す。
+    #[allow(clippy::mutable_key_type)]
+    pub(crate) fn capture(windows: &[Window], layers: &[WlSurface]) -> Self {
+        use smithay::wayland::compositor::{with_surface_tree_downward, TraversalAction};
+
+        let mut roots: Vec<WlSurface> = Vec::new();
+        for window in windows {
+            if let Some(surface) = window.wl_surface() {
+                roots.push(surface.as_ref().clone());
+                roots.extend(
+                    PopupManager::popups_for_surface(&surface)
+                        .map(|(popup, _)| popup.wl_surface().clone()),
+                );
+            }
+        }
+        for surface in layers {
+            roots.push(surface.clone());
+            roots.extend(
+                PopupManager::popups_for_surface(surface)
+                    .map(|(popup, _)| popup.wl_surface().clone()),
+            );
+        }
+
+        let mut frame_callbacks = Vec::new();
+        let mut presentation_feedbacks = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for root in roots {
+            if !seen.insert(root.id()) {
+                continue;
+            }
+            with_surface_tree_downward(
+                &root,
+                (),
+                |_, _, _| TraversalAction::DoChildren(()),
+                |surface, states, _| {
+                    let callbacks = std::mem::take(
+                        &mut states
+                            .cached_state
+                            .get::<smithay::wayland::compositor::SurfaceAttributes>()
+                            .current()
+                            .frame_callbacks,
+                    );
+                    frame_callbacks.extend(
+                        callbacks
+                            .into_iter()
+                            .map(|callback| (surface.clone(), callback)),
+                    );
+                    let feedback = std::mem::take(
+                        &mut states
+                            .cached_state
+                            .get::<PresentationFeedbackCachedState>()
+                            .current()
+                            .callbacks,
+                    );
+                    presentation_feedbacks.extend(feedback);
+                },
+                |_, _, _| true,
+            );
+        }
+
+        Self {
+            frame_callbacks: PendingBatch::new(frame_callbacks),
+            presentation_feedbacks: PendingBatch::new(presentation_feedbacks),
+            presentation_seq: None,
+        }
+    }
+
+    pub(crate) fn set_presentation_seq(&mut self, seq: u64) {
+        self.presentation_seq = Some(seq);
+    }
+
+    /// vblank acknowledgement後のcallback完了処理。
+    pub(crate) fn complete(mut self, output: &Output, time: impl Into<Duration>) {
+        let time = time.into();
+        let frame_callbacks = self.frame_callbacks.complete();
+        let presentation_feedbacks = self.presentation_feedbacks.complete();
+        for (_, callback) in frame_callbacks {
+            callback.done(time.as_millis() as u32);
+        }
+        let refresh = presentation_refresh(output);
+        let seq = self.presentation_seq.unwrap_or(0);
+        for feedback in presentation_feedbacks {
+            feedback.presented(
+                output,
+                time,
+                refresh,
+                seq,
+                wp_presentation_feedback::Kind::Vsync,
+            );
+        }
+    }
+}
+
+#[cfg(feature = "drm")]
+impl Drop for PendingFrameCallbacks {
+    fn drop(&mut self) {
+        // frameはpresentされなかったため、callbackをsurfaceへ戻す。
+        for (surface, callback) in self.frame_callbacks.discard().into_iter().rev() {
+            if !surface.alive() {
+                continue;
+            }
+            with_states(&surface, |states| {
+                states
+                    .cached_state
+                    .get::<smithay::wayland::compositor::SurfaceAttributes>()
+                    .current()
+                    .frame_callbacks
+                    .insert(0, callback);
+            });
+        }
+        // presentation feedbackには破棄を示すdiscarded eventを送る。
+        for feedback in self.presentation_feedbacks.discard() {
+            feedback.discarded();
+        }
+    }
+}
+
+/// DRMフレーム描画の結果: (変化領域, HWカーソル面, present待ちcallback)。
+#[cfg(feature = "drm")]
+pub(crate) type DrmFrameResult = (
+    Vec<Rectangle<i32, Physical>>,
+    Vec<NexusRenderElement>,
+    PendingFrameCallbacks,
+);
 
 /// シーンを焼くオフスクリーンテクスチャとそのdamageトラッカー。
 /// DRMバックエンドがDrmCompositorの主面要素として使う。
@@ -1214,15 +1534,16 @@ pub(crate) fn render_drm_frame(
     use smithay::backend::renderer::{Bind, Frame};
 
     let size = scene.size;
-    let scale = Scale::from(output.current_scale().fractional_scale());
+    let scale = Scale::from(outputs::scale(output));
     let full = Rectangle::from_size(size);
 
     // セッションロック中はロック面のみ (カーソルなし)。
-    if state.session_lock.locked {
-        let elems: Vec<NexusRenderElement> = session_lock::render_surfaces(state, renderer, scale)
-            .into_iter()
-            .map(NexusRenderElement::Surface)
-            .collect();
+    if state.session_lock.active() {
+        let elems: Vec<NexusRenderElement> =
+            session_lock::render_surfaces(state, renderer, scale, output)
+                .into_iter()
+                .map(NexusRenderElement::Surface)
+                .collect();
         let damage = vec![full];
         scene_render(
             renderer,
@@ -1234,21 +1555,22 @@ pub(crate) fn render_drm_frame(
                     .clear([0.0, 0.0, 0.0, 1.0].into(), damage)
                     .map_err(|e| RenderError::Other(anyhow::anyhow!("drm locked clear: {e:?}")))?;
                 for elem in elems.iter() {
-                    elem.draw(frame, damage).map_err(|e| {
+                    elem.draw(frame, damage, scale).map_err(|e| {
                         RenderError::Other(anyhow::anyhow!("drm locked draw: {e:?}"))
                     })?;
                 }
                 Ok(())
             },
         )?;
-        session_lock::send_frames(state, output, state.clock.now());
-        return Ok((damage, Vec::new()));
+        // frame callbackとpresent acknowledgementは、DRM backendのvblank完了後に送る。
+        return Ok((damage, Vec::new(), PendingFrameCallbacks::default()));
     }
 
-    let prepared = prepare_scene(state, renderer, output, size);
+    let mut prepared = prepare_scene(state, renderer, output, size);
 
     // サーフェス内容の変化 (commit) を要素単位で集める。
-    let mut content_damage = collect_surface_damage(&state.scene.elements, scale, surface_commits);
+    let mut content_damage =
+        collect_surface_damage(&prepared.scene_cache.elements, scale, surface_commits);
     content_damage.extend(collect_surface_damage(
         &prepared.cursor_elements,
         scale,
@@ -1273,7 +1595,7 @@ pub(crate) fn render_drm_frame(
     });
 
     if !damage.is_empty() {
-        let scene_elements = &state.scene.elements;
+        let scene_elements = &prepared.scene_cache.elements;
         let grid = prepared.grid_draw.as_ref();
         let overlay = prepared.overlay.as_ref();
         let marks = &prepared.mark_draws;
@@ -1308,48 +1630,19 @@ pub(crate) fn render_drm_frame(
         }
     }
 
-    let time = state.clock.now();
-    for window in &prepared.frame_windows {
-        window.send_frame(output, time, None, |_, _| Some(output.clone()));
-    }
-    layer_shell::send_frames(output, time);
+    // frame callbackとpresentation feedbackはqueue_frame後のvblank完了まで
+    // 保留する。callbackをこの時点で送ると、queue失敗やまだpresentしていない
+    // frameをclientへ完了扱いとして通知してしまう。
+    let callbacks = PendingFrameCallbacks::capture(
+        &prepared.frame_windows,
+        &layer_shell::frame_surfaces(output),
+    );
 
-    let refresh = output
-        .current_mode()
-        .map(|mode| Refresh::Fixed(Duration::from_secs_f64(1_000f64 / mode.refresh as f64)))
-        .unwrap_or(Refresh::Unknown);
-    for window in &prepared.frame_windows {
-        let mut feeds = Vec::new();
-        if let Some(surface) = window.wl_surface() {
-            let mut collect = |surface: &WlSurface| {
-                with_states(surface, |states| {
-                    feeds.append(
-                        &mut states
-                            .cached_state
-                            .get::<PresentationFeedbackCachedState>()
-                            .current()
-                            .callbacks,
-                    );
-                })
-            };
-            collect(&surface);
-            for (popup, _) in PopupManager::popups_for_surface(&surface) {
-                collect(popup.wl_surface());
-            }
-        }
-        for feedback in feeds {
-            feedback.presented(
-                output,
-                time,
-                refresh,
-                state.stats.presentation_seq,
-                wp_presentation_feedback::Kind::Vsync,
-            );
-        }
-    }
-    state.stats.presentation_seq += 1;
-
-    Ok((damage, prepared.cursor))
+    let cursor = std::mem::take(&mut prepared.cursor);
+    state
+        .scenes
+        .insert(output.name().to_string(), prepared.scene_cache);
+    Ok((damage, cursor, callbacks))
 }
 
 pub(crate) fn render(
@@ -1361,7 +1654,7 @@ pub(crate) fn render(
     use smithay::utils::{Physical, Size};
 
     // セッションロック中はロック面のみを描画する。
-    if state.session_lock.locked {
+    if state.session_lock.active() {
         return render_locked(state, backend, output);
     }
 
@@ -1373,7 +1666,7 @@ pub(crate) fn render(
             .bind()
             .map_err(|e| RenderError::Other(anyhow::anyhow!("bind: {e:?}")))?;
         prepared = prepare_scene(state, renderer, output, size);
-        let scene_elements = &state.scene.elements;
+        let scene_elements = &prepared.scene_cache.elements;
         let full = prepared.full;
         let scale = prepared.scale;
         let transform = prepared.transform;
@@ -1479,10 +1772,7 @@ pub(crate) fn render(
 
     // presentation-time: 描画した面に feedback を返す
     let time = state.clock.now();
-    let refresh = output
-        .current_mode()
-        .map(|mode| Refresh::Fixed(Duration::from_secs_f64(1_000f64 / mode.refresh as f64)))
-        .unwrap_or(Refresh::Unknown);
+    let refresh = presentation_refresh(output);
     for window in &prepared.frame_windows {
         let mut feeds = Vec::new();
         if let Some(surface) = window.wl_surface() {
@@ -1516,7 +1806,30 @@ pub(crate) fn render(
 
     backend.window().set_cursor_visible(prepared.cursor_visible);
 
+    state
+        .scenes
+        .insert(output.name().to_string(), prepared.scene_cache);
     Ok(())
+}
+
+#[cfg(all(test, feature = "drm"))]
+mod callback_tests {
+    use super::{PendingBatch, PendingBatchState};
+
+    #[test]
+    fn drm_callbacks_stay_pending_until_vblank_completion() {
+        let mut batch = PendingBatch::new(vec![1_u32, 2]);
+        assert_eq!(batch.state(), PendingBatchState::Pending);
+        assert_eq!(batch.items, vec![1, 2]);
+
+        assert_eq!(batch.complete(), vec![1, 2]);
+        assert_eq!(batch.state(), PendingBatchState::Completed);
+        assert!(batch.complete().is_empty());
+
+        let mut discarded = PendingBatch::new(vec![3_u32]);
+        assert_eq!(discarded.discard(), vec![3]);
+        assert_eq!(discarded.state(), PendingBatchState::Discarded);
+    }
 }
 
 #[cfg(all(test, feature = "drm"))]
@@ -1625,8 +1938,8 @@ impl NexusRenderElement {
         &self,
         frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
         damage: &[Rectangle<i32, smithay::utils::Physical>],
+        scale: Scale<f64>,
     ) -> Result<(), smithay::backend::renderer::gles::GlesError> {
-        let scale = Scale::from(1.0_f64);
         match self {
             Self::Surface(e) => {
                 let geom = e.geometry(scale);
@@ -1800,6 +2113,15 @@ mod element_tests {
         blend_premul_over(&mut dst, &src);
         assert_eq!(&dst[0..4], &[128, 0, 0, 128], "half red over transparent");
         assert_eq!(&dst[4..8], &[0, 0, 255, 255], "opaque blue over black");
+    }
+
+    #[test]
+    fn mark_geometry_converts_logical_origin_and_border_to_physical() {
+        let origin = Point::<f64, Logical>::from((1920.0, 0.0));
+        let scale = Scale::from(1.5_f64);
+        let (position, inset) = mark_physical_geometry(2000, 10, 2, origin, scale);
+        assert_eq!(position, Point::<i32, Physical>::from((120, 15)));
+        assert_eq!(inset, 3);
     }
 
     #[test]

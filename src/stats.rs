@@ -62,6 +62,8 @@ impl NexusState {
     pub(crate) fn frame_stats_json(&self) -> String {
         let textures =
             self.tex.title_tex.len() + self.tex.mark_tex.len() + self.overlay.outputs.len();
+        let scene_hits = self.scenes.values().map(|scene| scene.hits).sum::<u64>();
+        let scene_misses = self.scenes.values().map(|scene| scene.misses).sum::<u64>();
         serde_json::json!({
             "frames_total": self.stats.frames_total,
             "frames_skipped": self.stats.frames_skipped,
@@ -73,13 +75,15 @@ impl NexusState {
             "textures": textures,
             "windows": self.space.elements().count(),
             "commits": self.stats.commits,
-            "session_locked": self.session_lock.locked,
+            "session_locked": self.session_lock.active(),
+            "session_lock_confirmed": self.session_lock.locked,
+            "session_lock_fallback_outputs": session_lock::fallback_output_count(self),
             "layer_surfaces": layer_shell::count(self),
             "damage_full": self.stats.damage_full,
             "damage_rects": self.stats.damage_rects,
             "damage_area": self.stats.damage_area,
-            "scene_cache_hits": self.scene.hits,
-            "scene_cache_misses": self.scene.misses,
+            "scene_cache_hits": scene_hits,
+            "scene_cache_misses": scene_misses,
         })
         .to_string()
     }

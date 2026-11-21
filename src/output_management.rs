@@ -5,12 +5,15 @@
 //!
 //! 制限:
 //! - global は version 1 を広告する (make/model/serial/adaptive-sync は未提供)。
-//! - `set_mode`/`set_custom_mode` はコンポジタ状態と wl_output イベントのみ更新し、
-//!   DRM のハードウェアモード切替までは配線していない。
-//! - 設定変更後の能動的な再広告 (hotplug ブロードキャスト) は未対応。
-//!   クライアントは再 bind で最新状態を取得する。
+//! - DRM のハードウェアモード切替は未実装のため、現在と異なる mode を含む
+//!   configuration は Test/Apply 両方で失敗する (誤った success を返さない)。
+//! - DRM hotplugではremoved headへ `finished` を送り、added headを再広告して
+//!   新しい `manager.done` 通知する。
 
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+};
 
 use smithay::{
     output::{Mode, Output, Scale, WeakOutput},
@@ -23,8 +26,9 @@ use smithay::{
             zwlr_output_mode_v1::{self, ZwlrOutputModeV1},
         },
         wayland_server::{
-            backend::GlobalId, protocol::wl_output::Transform as WlTransform, Client, DataInit,
-            Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
+            backend::{ClientId, GlobalId, ObjectId},
+            protocol::wl_output::Transform as WlTransform,
+            Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
         },
     },
     utils::{Logical, Physical, Point, Size, Transform, SERIAL_COUNTER},
@@ -34,28 +38,122 @@ use crate::NexusState;
 
 const VERSION: u32 = 1;
 
+/// 同時に保持するbound manager record数の上限。
+///
+/// client切断時のdestroy callbackでrecordは回収するが、callback arrives前に
+/// 大量bind话来も compositor memoryが無制限に増えないよう上限を設ける。
+const MAX_MANAGER_RECORDS: usize = 64;
+
+/// 同一clientが保持できるmanager record数の上限。
+///
+/// globalな上限だけだと1clientが全slotを独占し、他のclientがheadを
+/// 広告されないmanagerをbindできる状態になる。
+const MAX_MANAGER_RECORDS_PER_CLIENT: usize = 8;
+
+/// 指定record数で新しいmanagerを保持できるか。
+fn manager_capacity_available(manager_count: usize) -> bool {
+    manager_count < MAX_MANAGER_RECORDS
+}
+
+/// 同一clientのmanager record数が上限未満か。
+fn manager_client_capacity_available(manager_count: usize, client_count: usize) -> bool {
+    client_count < MAX_MANAGER_RECORDS_PER_CLIENT && manager_count < MAX_MANAGER_RECORDS
+}
+
 /// グローバル保持用 (Dropで global が消えるため Protocols が保持する)。
-#[derive(Debug)]
 pub struct OutputManagementState {
     #[allow(dead_code)]
     global: GlobalId,
+    runtime: Arc<Mutex<OutputManagementRuntime>>,
 }
 
 impl OutputManagementState {
     pub fn new(display: &DisplayHandle) -> Self {
         let global = display.create_global::<NexusState, ZwlrOutputManagerV1, _>(VERSION, ());
-        Self { global }
+        Self {
+            global,
+            runtime: Arc::new(Mutex::new(OutputManagementRuntime::default())),
+        }
     }
 }
 
-/// `zwlr_output_head_v1` のオブジェクトデータ (どの出力か)。
+/// bound済みmanagerと、そのclientへ広告したhead/mode resource。
+struct ManagerRecord {
+    manager: ZwlrOutputManagerV1,
+    client_id: ClientId,
+    heads: Vec<ManagerHead>,
+}
+
+struct ManagerHead {
+    head: ZwlrOutputHeadV1,
+    output: WeakOutput,
+    modes: Vec<(Mode, ZwlrOutputModeV1)>,
+    enabled: bool,
+    current_mode: Option<Mode>,
+    position: Point<i32, Logical>,
+    transform: Transform,
+    scale: f64,
+}
+
+/// output configuration全体のserialとbound managerを保持する。
+#[derive(Default)]
+struct OutputManagementRuntime {
+    serial: u32,
+    managers: Vec<ManagerRecord>,
+    /// manager.stop後に残すhead/mode resources。
+    ///
+    /// managerのstopはmonitorの unplugを意味しない。head/modeの `finished`
+    /// は物理的なhotplug retraction時だけ送るため、stop済みmanagerの
+    /// resourcesは別のoutput retractionまで保持する。
+    stopped_heads: Vec<ManagerHead>,
+    /// compositorに現在存在する出力の集合。
+    ///
+    /// live setが変わったserialをincrementし、bound managerへheadの
+    /// add/removeを通知する。WeakOutputを使うため、切断済みoutputを
+    /// 強参照で保持し続けることはない。
+    live_outputs: HashSet<WeakOutput>,
+}
+
+impl OutputManagementRuntime {
+    /// 切断済みresourceのrecordを回収する。
+    fn prune_dead_managers(&mut self) {
+        self.managers.retain(|record| record.manager.is_alive());
+        self.stopped_heads.retain(|head| head.head.is_alive());
+    }
+
+    /// 新しいmanager recordを保持できるかを返す。
+    fn has_manager_capacity(&self) -> bool {
+        manager_capacity_available(self.managers.len())
+    }
+
+    /// 指定clientが新しいmanager recordを保持できるか。
+    fn has_client_capacity(&self, client_id: &ClientId) -> bool {
+        let client_count = self
+            .managers
+            .iter()
+            .filter(|record| &record.client_id == client_id)
+            .count();
+        manager_client_capacity_available(self.managers.len(), client_count)
+    }
+}
+
+/// `zwlr_output_head_v1` のオブジェクトデータ (どの出力・managerか)。
 struct HeadData {
     output: WeakOutput,
+    /// このheadを広告したmanager。別managerのheadをconfigurationへ
+    /// 渡せないようにする。
+    manager_id: ObjectId,
 }
 
 /// `zwlr_output_mode_v1` のオブジェクトデータ。
 struct ModeData {
     mode: Mode,
+    /// modeを広告したhead resourceのobject id。
+    ///
+    /// 同じoutputを複数managerへ広告した場合、output単位だけだと別managerの
+    /// modeを現在のconfiguration headへ渡せてしまう。head object単位で
+    /// 所有者を照合する。
+    head_id: ObjectId,
 }
 
 /// 1つの head に対する構成設定 (未設定は現状維持)。
@@ -65,14 +163,71 @@ struct HeadSettings {
     position: Option<(i32, i32)>,
     transform: Option<Transform>,
     scale: Option<f64>,
+    mode_set: bool,
+    custom_mode_set: bool,
+    position_set: bool,
+    transform_set: bool,
+    scale_set: bool,
 }
 
-/// custom modeの不正な寸法を最小1pxへ補正する。
-fn custom_mode(width: i32, height: i32, refresh: i32) -> Mode {
-    Mode {
-        size: Size::<i32, Physical>::from((width.max(1), height.max(1))),
-        refresh,
+impl HeadSettings {
+    fn set_mode(&mut self, mode: Mode) -> bool {
+        if self.mode_set {
+            return false;
+        }
+        self.mode = Some(mode);
+        self.mode_set = true;
+        true
     }
+
+    fn set_position(&mut self, position: (i32, i32)) -> bool {
+        if self.position_set {
+            return false;
+        }
+        self.position = Some(position);
+        self.position_set = true;
+        true
+    }
+
+    fn set_transform(&mut self, transform: Transform) -> bool {
+        if self.transform_set {
+            return false;
+        }
+        self.transform = Some(transform);
+        self.transform_set = true;
+        true
+    }
+
+    fn set_scale(&mut self, scale: f64) -> bool {
+        if self.scale_set {
+            return false;
+        }
+        self.scale = Some(scale);
+        self.scale_set = true;
+        true
+    }
+}
+
+/// custom modeを検証する。
+///
+/// `refresh == 0` は protocol 上の「refresh rate unspecified」として正当。
+/// 寸法と負のrefreshは不正modeとして拒否する。
+fn custom_mode(width: i32, height: i32, refresh: i32) -> Option<Mode> {
+    if width <= 0 || height <= 0 || refresh < 0 {
+        return None;
+    }
+    Some(Mode {
+        size: Size::<i32, Physical>::from((width, height)),
+        refresh,
+    })
+}
+
+/// protocolのenum値 → smithay Transform。
+///
+/// generated clientは未知のenum値を生成できないが、raw wire clientは送れる。
+/// server側ではunknownを明示的に拒否する。
+fn wl_enum_to_transform(t: WEnum<WlTransform>) -> Result<Transform, ()> {
+    t.into_result().map(wl_to_transform).map_err(|_| ())
 }
 
 /// wl_output.transform → smithay Transform。
@@ -93,8 +248,42 @@ fn wl_to_transform(t: WlTransform) -> Transform {
 /// 1つの configuration オブジェクトが保持する設定。
 #[derive(Default)]
 struct ConfigState {
+    /// create_configurationへ渡されたserial。staleならcancelledにする。
+    base_serial: u32,
+    /// create_configurationしたmanagerのobject id。
+    manager_id: Option<ObjectId>,
+    /// configuration作成時に、そのmanagerへ広告されたheadのスナップショット。
+    heads: Vec<WeakOutput>,
     enabled: Vec<(WeakOutput, HeadSettings)>,
     disabled: Vec<WeakOutput>,
+    /// test/apply後は他のrequestを受け付けない。
+    used: bool,
+    /// configurationのdestroy requestでserver-side destroyするchild head。
+    child_heads: Vec<ObjectId>,
+    /// configuration自体は既にdestroyされたか。
+    destroyed: bool,
+}
+
+impl ConfigState {
+    fn new(base_serial: u32, manager_id: Option<ObjectId>, outputs: &[Output]) -> Self {
+        Self {
+            base_serial,
+            manager_id,
+            heads: outputs.iter().map(Output::downgrade).collect(),
+            enabled: Vec::new(),
+            disabled: Vec::new(),
+            used: false,
+            child_heads: Vec::new(),
+            destroyed: false,
+        }
+    }
+
+    fn is_configured(&self, output: &WeakOutput) -> bool {
+        self.enabled
+            .iter()
+            .any(|(candidate, _)| candidate == output)
+            || self.disabled.iter().any(|candidate| candidate == output)
+    }
 }
 
 /// `zwlr_output_configuration_v1` のオブジェクトデータ。
@@ -107,6 +296,55 @@ struct ConfigHeadData {
     shared: Arc<Mutex<ConfigState>>,
     /// `ConfigState::enabled` のどの要素を更新するか。
     index: usize,
+    /// 対応するmanager head resourceのobject id。
+    ///
+    /// `set_mode` は、このhead自身が広告したmodeだけを受け付ける。
+    head_id: Option<ObjectId>,
+    /// protocol errorをconfiguration objectへ通知するため保持する。
+    config: ZwlrOutputConfigurationV1,
+}
+
+/// 出力のglobal logical位置をSpaceのlayoutから取得する。
+///
+/// `Space::map_output` は `Output::current_location` を更新しないため、
+/// protocolのhead位置は常にSpaceのgeometryを第一の基準にする。
+fn output_position(state: &NexusState, output: &Output) -> Point<i32, Logical> {
+    state
+        .space
+        .output_geometry(output)
+        .map(|geometry| geometry.loc)
+        .unwrap_or_else(|| output.current_location())
+}
+
+/// headへmode resourceを広告する。
+fn advertise_mode(
+    client: &Client,
+    dh: &DisplayHandle,
+    head: &ZwlrOutputHeadV1,
+    output: &Output,
+    mode: Mode,
+) -> Option<ZwlrOutputModeV1> {
+    let resource = client
+        .create_resource::<ZwlrOutputModeV1, ModeData, NexusState>(
+            dh,
+            VERSION,
+            ModeData {
+                mode,
+                head_id: head.id(),
+            },
+        )
+        .ok()?;
+    head.mode(&resource);
+    resource.size(mode.size.w, mode.size.h);
+    // refresh == 0は固定refresh rateが不明というprotocol上の値。
+    // この場合はmode.refresh event itselfを送らない。
+    if mode.refresh > 0 {
+        resource.refresh(mode.refresh);
+    }
+    if Some(mode) == output.preferred_mode() {
+        resource.preferred();
+    }
+    Some(resource)
 }
 
 /// 1つの出力の head/mode を広告する。
@@ -115,16 +353,18 @@ fn advertise_output(
     dh: &DisplayHandle,
     manager: &ZwlrOutputManagerV1,
     output: &Output,
-) {
-    let Ok(head) = client.create_resource::<ZwlrOutputHeadV1, HeadData, NexusState>(
-        dh,
-        VERSION,
-        HeadData {
-            output: output.downgrade(),
-        },
-    ) else {
-        return;
-    };
+    position: Point<i32, Logical>,
+) -> Option<ManagerHead> {
+    let head = client
+        .create_resource::<ZwlrOutputHeadV1, HeadData, NexusState>(
+            dh,
+            VERSION,
+            HeadData {
+                output: output.downgrade(),
+                manager_id: manager.id(),
+            },
+        )
+        .ok()?;
     manager.head(&head);
 
     head.name(output.name());
@@ -135,34 +375,35 @@ fn advertise_output(
     }
 
     let current = output.current_mode();
-    let preferred = output.preferred_mode();
     let mut current_res = None;
+    let mut modes = Vec::new();
     for mode in output.modes() {
-        let Ok(mres) = client.create_resource::<ZwlrOutputModeV1, ModeData, NexusState>(
-            dh,
-            VERSION,
-            ModeData { mode },
-        ) else {
+        let Some(mres) = advertise_mode(client, dh, &head, output, mode) else {
             continue;
         };
-        head.mode(&mres);
-        mres.size(mode.size.w, mode.size.h);
-        mres.refresh(mode.refresh);
-        if Some(mode) == preferred {
-            mres.preferred();
-        }
         if Some(mode) == current {
-            current_res = Some(mres);
+            current_res = Some(mres.clone());
         }
+        modes.push((mode, mres));
     }
     head.enabled(1);
     if let Some(m) = current_res {
         head.current_mode(&m);
     }
-    let loc = output.current_location();
-    head.position(loc.x, loc.y);
+    head.position(position.x, position.y);
     head.transform(output.current_transform().into());
-    head.scale(output.current_scale().fractional_scale());
+    head.scale(crate::outputs::scale(output));
+
+    Some(ManagerHead {
+        head,
+        output: output.downgrade(),
+        modes,
+        enabled: true,
+        current_mode: current,
+        position,
+        transform: output.current_transform(),
+        scale: crate::outputs::scale(output),
+    })
 }
 
 impl GlobalDispatch<ZwlrOutputManagerV1, ()> for NexusState {
@@ -175,33 +416,146 @@ impl GlobalDispatch<ZwlrOutputManagerV1, ()> for NexusState {
         data_init: &mut DataInit<'_, Self>,
     ) {
         let manager = data_init.init(resource, ());
-        let outputs: Vec<Output> = state.space.outputs().cloned().collect();
-        for output in &outputs {
-            advertise_output(client, dh, &manager, output);
+        let client_id = client.id();
+        let (serial, accepted) = {
+            let mut runtime = state
+                .protocols
+                .output_management_state
+                .runtime
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            runtime.prune_dead_managers();
+            if runtime.serial == 0 {
+                runtime.serial = SERIAL_COUNTER.next_serial().into();
+            }
+            (
+                runtime.serial,
+                runtime.has_manager_capacity() && runtime.has_client_capacity(&client_id),
+            )
+        };
+        if !accepted {
+            tracing::warn!(
+                "output-management manager bind refused: global/per-client record limit reached"
+            );
+            // A newly bound resource is not fully registered with the backend
+            // until this bind callback returns.  A destructor event destroys
+            // that resource, so sending it here can leave the bind path with a
+            // dangling resource.  Defer it until the next event-loop idle turn.
+            defer_finish_manager(state, dh, manager);
+            return;
         }
-        let serial: u32 = SERIAL_COUNTER.next_serial().into();
+
+        let outputs: Vec<Output> = state.space.outputs().cloned().collect();
+        let mut heads = Vec::with_capacity(outputs.len());
+        for output in &outputs {
+            let position = output_position(state, output);
+            if let Some(head) = advertise_output(client, dh, &manager, output, position) {
+                heads.push(head);
+            }
+        }
         manager.done(serial);
+        let mut runtime = state
+            .protocols
+            .output_management_state
+            .runtime
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        runtime.live_outputs = outputs.iter().map(Output::downgrade).collect();
+        runtime.managers.push(ManagerRecord {
+            manager,
+            client_id,
+            heads,
+        });
     }
 }
 
 impl Dispatch<ZwlrOutputManagerV1, ()> for NexusState {
     fn request(
-        _state: &mut Self,
+        state: &mut Self,
         _client: &Client,
-        _resource: &ZwlrOutputManagerV1,
+        resource: &ZwlrOutputManagerV1,
         request: zwlr_output_manager_v1::Request,
         _data: &(),
-        _dh: &DisplayHandle,
+        dh: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
         match request {
-            zwlr_output_manager_v1::Request::CreateConfiguration { id, serial: _ } => {
-                let shared = Arc::new(Mutex::new(ConfigState::default()));
+            zwlr_output_manager_v1::Request::CreateConfiguration { id, serial } => {
+                // configurationの対象は、compositorの現在の全出力ではなく、
+                // このmanagerへ実際に広告したhead集合で固定する。managerごとの
+                // head snapshot precludes accidentally configuring a newly-added
+                // output that this client has not seen yet.
+                let (manager_id, outputs) = {
+                    let runtime = state
+                        .protocols
+                        .output_management_state
+                        .runtime
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    let record = runtime
+                        .managers
+                        .iter()
+                        .find(|record| record.manager.id() == resource.id());
+                    let outputs = record
+                        .map(|record| {
+                            record
+                                .heads
+                                .iter()
+                                .filter_map(|head| head.output.upgrade())
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    (record.map(|record| record.manager.id()), outputs)
+                };
+                let shared = Arc::new(Mutex::new(ConfigState::new(serial, manager_id, &outputs)));
                 data_init.init(id, ConfigData { shared });
             }
-            zwlr_output_manager_v1::Request::Stop => {}
+            zwlr_output_manager_v1::Request::Stop => {
+                // stopはmanagerのevent subscriptionだけを終了する。monitorが
+                // 消えたわけではないため、head/modeの `finished` は送らない。
+                // manager resourceのdestroy callbackはruntime mutexを取るので、
+                // record removalとresource destructionは同じlock scopeにしない。
+                {
+                    let mut runtime = state
+                        .protocols
+                        .output_management_state
+                        .runtime
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    if let Some(index) = runtime
+                        .managers
+                        .iter()
+                        .position(|record| record.manager == *resource)
+                    {
+                        let mut record = runtime.managers.remove(index);
+                        runtime.stopped_heads.append(&mut record.heads);
+                    }
+                }
+                finish_manager(dh, resource);
+            }
             _ => {}
         }
+    }
+
+    fn destroyed(
+        state: &mut NexusState,
+        _client: ClientId,
+        resource: &ZwlrOutputManagerV1,
+        _data: &(),
+    ) {
+        // client切断時はmanager resourceも破棄される。active recordの
+        // head/mode resourceを保持したまま残らないよう、切断通知で直ちに回収する。
+        // stopでserver-side destroyした場合はrecordを先にstop済みheadsへ
+        // 移すため、このcallbackではstop済みheadsをdropしない。
+        let mut runtime = state
+            .protocols
+            .output_management_state
+            .runtime
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        runtime
+            .managers
+            .retain(|record| record.manager != *resource);
     }
 }
 
@@ -241,44 +595,208 @@ impl Dispatch<ZwlrOutputConfigurationV1, ConfigData> for NexusState {
         config: &ZwlrOutputConfigurationV1,
         request: zwlr_output_configuration_v1::Request,
         data: &ConfigData,
-        _dh: &DisplayHandle,
+        dh: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
         match request {
             zwlr_output_configuration_v1::Request::EnableHead { id, head } => {
                 let Some(head_data) = head.data::<HeadData>() else {
+                    data_init.init(
+                        id,
+                        ConfigHeadData {
+                            shared: data.shared.clone(),
+                            index: usize::MAX,
+                            head_id: None,
+                            config: config.clone(),
+                        },
+                    );
+                    config.post_error(
+                        zwlr_output_configuration_v1::Error::UnconfiguredHead,
+                        "head does not belong to this compositor",
+                    );
                     return;
                 };
                 let output = head_data.output.clone();
-                let index = match data.shared.lock() {
-                    Ok(mut s) => {
-                        s.enabled.push((output.clone(), HeadSettings::default()));
-                        s.enabled.len() - 1
-                    }
-                    Err(_) => return,
+                let mut s = match data.shared.lock() {
+                    Ok(s) => s,
+                    Err(error) => error.into_inner(),
                 };
-                data_init.init(
+                if s.manager_id.as_ref() != Some(&head_data.manager_id) {
+                    data_init.init(
+                        id,
+                        ConfigHeadData {
+                            shared: data.shared.clone(),
+                            index: usize::MAX,
+                            head_id: None,
+                            config: config.clone(),
+                        },
+                    );
+                    drop(s);
+                    config.post_error(
+                        zwlr_output_configuration_v1::Error::UnconfiguredHead,
+                        "head does not belong to this output manager",
+                    );
+                    return;
+                }
+                if s.used || s.destroyed {
+                    data_init.init(
+                        id,
+                        ConfigHeadData {
+                            shared: data.shared.clone(),
+                            index: usize::MAX,
+                            head_id: None,
+                            config: config.clone(),
+                        },
+                    );
+                    drop(s);
+                    config.post_error(
+                        zwlr_output_configuration_v1::Error::AlreadyUsed,
+                        "configuration was already tested or applied",
+                    );
+                    return;
+                }
+                if s.is_configured(&output) {
+                    data_init.init(
+                        id,
+                        ConfigHeadData {
+                            shared: data.shared.clone(),
+                            index: usize::MAX,
+                            head_id: None,
+                            config: config.clone(),
+                        },
+                    );
+                    drop(s);
+                    config.post_error(
+                        zwlr_output_configuration_v1::Error::AlreadyConfiguredHead,
+                        "head was already configured",
+                    );
+                    return;
+                }
+                if !s.heads.iter().any(|head| head == &output) {
+                    data_init.init(
+                        id,
+                        ConfigHeadData {
+                            shared: data.shared.clone(),
+                            index: usize::MAX,
+                            head_id: None,
+                            config: config.clone(),
+                        },
+                    );
+                    drop(s);
+                    config.post_error(
+                        zwlr_output_configuration_v1::Error::UnconfiguredHead,
+                        "head was not present when the configuration was created",
+                    );
+                    return;
+                }
+                s.enabled.push((output, HeadSettings::default()));
+                let index = s.enabled.len() - 1;
+                drop(s);
+                let config_head = data_init.init(
                     id,
                     ConfigHeadData {
                         shared: data.shared.clone(),
                         index,
+                        head_id: Some(head.id()),
+                        config: config.clone(),
                     },
                 );
+                // configuration destroy時は、clientが作ったchild headも
+                // server-sideでdestroyする。client側へdelete_idを送ることで
+                // proxyもinertになる。
+                let mut s = match data.shared.lock() {
+                    Ok(s) => s,
+                    Err(error) => error.into_inner(),
+                };
+                s.child_heads.push(config_head.id());
             }
             zwlr_output_configuration_v1::Request::DisableHead { head } => {
-                if let Some(head_data) = head.data::<HeadData>() {
-                    if let Ok(mut s) = data.shared.lock() {
-                        s.disabled.push(head_data.output.clone());
+                let Some(head_data) = head.data::<HeadData>() else {
+                    config.post_error(
+                        zwlr_output_configuration_v1::Error::UnconfiguredHead,
+                        "head does not belong to this compositor",
+                    );
+                    return;
+                };
+                let output = head_data.output.clone();
+                let mut s = match data.shared.lock() {
+                    Ok(s) => s,
+                    Err(error) => error.into_inner(),
+                };
+                if s.manager_id.as_ref() != Some(&head_data.manager_id) {
+                    drop(s);
+                    config.post_error(
+                        zwlr_output_configuration_v1::Error::UnconfiguredHead,
+                        "head does not belong to this output manager",
+                    );
+                    return;
+                }
+                if s.used || s.destroyed {
+                    drop(s);
+                    config.post_error(
+                        zwlr_output_configuration_v1::Error::AlreadyUsed,
+                        "configuration was already tested or applied",
+                    );
+                    return;
+                }
+                if s.is_configured(&output) {
+                    drop(s);
+                    config.post_error(
+                        zwlr_output_configuration_v1::Error::AlreadyConfiguredHead,
+                        "head was already configured",
+                    );
+                    return;
+                }
+                if !s.heads.iter().any(|head| head == &output) {
+                    drop(s);
+                    config.post_error(
+                        zwlr_output_configuration_v1::Error::UnconfiguredHead,
+                        "head was not present when the configuration was created",
+                    );
+                    return;
+                }
+                s.disabled.push(output);
+            }
+            zwlr_output_configuration_v1::Request::Apply => {
+                if mark_configuration_used(&data.shared) {
+                    apply_configuration(state, &data.shared, false, config);
+                } else {
+                    config.post_error(
+                        zwlr_output_configuration_v1::Error::AlreadyUsed,
+                        "configuration was already tested or applied",
+                    );
+                }
+            }
+            zwlr_output_configuration_v1::Request::Test => {
+                if mark_configuration_used(&data.shared) {
+                    apply_configuration(state, &data.shared, true, config);
+                } else {
+                    config.post_error(
+                        zwlr_output_configuration_v1::Error::AlreadyUsed,
+                        "configuration was already tested or applied",
+                    );
+                }
+            }
+            zwlr_output_configuration_v1::Request::Destroy => {
+                // Protocol仕様ではconfiguration destroyは、そのconfigurationから
+                // 作ったconfiguration headもdestroyする。Waylandにはchildの
+                // destructor requestがないため、server-sideで明示的にdestroyする。
+                let child_heads = {
+                    let mut s = match data.shared.lock() {
+                        Ok(s) => s,
+                        Err(error) => error.into_inner(),
+                    };
+                    s.used = true;
+                    s.destroyed = true;
+                    std::mem::take(&mut s.child_heads)
+                };
+                let backend = dh.backend_handle();
+                for child in child_heads {
+                    if let Err(error) = backend.destroy_object::<NexusState>(&child) {
+                        tracing::debug!("output-management child destroy failed: {error:?}");
                     }
                 }
             }
-            zwlr_output_configuration_v1::Request::Apply => {
-                apply_configuration(state, &data.shared, false, config);
-            }
-            zwlr_output_configuration_v1::Request::Test => {
-                apply_configuration(state, &data.shared, true, config);
-            }
-            zwlr_output_configuration_v1::Request::Destroy => {}
             _ => {}
         }
     }
@@ -288,17 +806,62 @@ impl Dispatch<ZwlrOutputConfigurationHeadV1, ConfigHeadData> for NexusState {
     fn request(
         _state: &mut Self,
         _client: &Client,
-        _resource: &ZwlrOutputConfigurationHeadV1,
+        resource: &ZwlrOutputConfigurationHeadV1,
         request: zwlr_output_configuration_head_v1::Request,
         data: &ConfigHeadData,
         _dh: &DisplayHandle,
         _data_init: &mut DataInit<'_, Self>,
     ) {
+        let mut s = match data.shared.lock() {
+            Ok(s) => s,
+            Err(error) => error.into_inner(),
+        };
+        if s.used || s.destroyed {
+            drop(s);
+            data.config.post_error(
+                zwlr_output_configuration_v1::Error::AlreadyUsed,
+                "configuration was already tested or applied",
+            );
+            return;
+        }
+        let Some((output, _)) = s.enabled.get(data.index).cloned() else {
+            drop(s);
+            data.config.post_error(
+                zwlr_output_configuration_v1::Error::UnconfiguredHead,
+                "configuration head is not valid",
+            );
+            return;
+        };
+
         match request {
             zwlr_output_configuration_head_v1::Request::SetMode { mode } => {
-                if let Some(md) = mode.data::<ModeData>() {
-                    let mode = md.mode;
-                    update_settings(data, |s| s.mode = Some(mode));
+                let Some(md) = mode.data::<ModeData>() else {
+                    resource.post_error(
+                        zwlr_output_configuration_head_v1::Error::InvalidMode,
+                        "mode does not belong to this compositor",
+                    );
+                    return;
+                };
+                // modeはoutput単位ではなく、set_mode対象と同一のhead objectが
+                // 広告したものだけを受け付ける。
+                let owner_matches = data.head_id.as_ref() == Some(&md.head_id);
+                let mode_still_available = output
+                    .upgrade()
+                    .map(|owner| owner.modes().contains(&md.mode))
+                    .unwrap_or(false);
+                if !owner_matches || !mode_still_available {
+                    resource.post_error(
+                        zwlr_output_configuration_head_v1::Error::InvalidMode,
+                        "mode does not belong to the configured head",
+                    );
+                    return;
+                }
+                let accepted = s.enabled[data.index].1.set_mode(md.mode);
+                if !accepted {
+                    resource.post_error(
+                        zwlr_output_configuration_head_v1::Error::AlreadySet,
+                        "mode was already set",
+                    );
                 }
             }
             zwlr_output_configuration_head_v1::Request::SetCustomMode {
@@ -306,33 +869,122 @@ impl Dispatch<ZwlrOutputConfigurationHeadV1, ConfigHeadData> for NexusState {
                 height,
                 refresh,
             } => {
-                let mode = custom_mode(width, height, refresh);
-                update_settings(data, |s| s.mode = Some(mode));
+                let Some(mode) = custom_mode(width, height, refresh) else {
+                    resource.post_error(
+                        zwlr_output_configuration_head_v1::Error::InvalidCustomMode,
+                        "custom mode dimensions must be positive and refresh non-negative",
+                    );
+                    return;
+                };
+                if s.enabled[data.index].1.mode_set {
+                    if s.enabled[data.index].1.custom_mode_set {
+                        resource.post_error(
+                            zwlr_output_configuration_head_v1::Error::AlreadySet,
+                            "custom mode was already set",
+                        );
+                    } else {
+                        resource.post_error(
+                            zwlr_output_configuration_head_v1::Error::InvalidCustomMode,
+                            "mode and custom mode are mutually exclusive",
+                        );
+                    }
+                    return;
+                }
+                s.enabled[data.index].1.mode = Some(mode);
+                s.enabled[data.index].1.mode_set = true;
+                s.enabled[data.index].1.custom_mode_set = true;
             }
             zwlr_output_configuration_head_v1::Request::SetPosition { x, y } => {
-                update_settings(data, |s| s.position = Some((x, y)));
+                if !s.enabled[data.index].1.set_position((x, y)) {
+                    resource.post_error(
+                        zwlr_output_configuration_head_v1::Error::AlreadySet,
+                        "position was already set",
+                    );
+                }
             }
             zwlr_output_configuration_head_v1::Request::SetTransform { transform } => {
-                let t = transform
-                    .into_result()
-                    .map(wl_to_transform)
-                    .unwrap_or(Transform::Normal);
-                update_settings(data, |s| s.transform = Some(t));
+                let t = match wl_enum_to_transform(transform) {
+                    Ok(t) => t,
+                    Err(()) => {
+                        resource.post_error(
+                            zwlr_output_configuration_head_v1::Error::InvalidTransform,
+                            "invalid output transform",
+                        );
+                        return;
+                    }
+                };
+                if !s.enabled[data.index].1.set_transform(t) {
+                    resource.post_error(
+                        zwlr_output_configuration_head_v1::Error::AlreadySet,
+                        "transform was already set",
+                    );
+                }
             }
-            zwlr_output_configuration_head_v1::Request::SetScale { scale } if scale > 0.0 => {
-                update_settings(data, |s| s.scale = Some(scale));
+            zwlr_output_configuration_head_v1::Request::SetScale { scale } => {
+                if !scale.is_finite() || scale <= 0.0 {
+                    resource.post_error(
+                        zwlr_output_configuration_head_v1::Error::InvalidScale,
+                        "output scale must be finite and greater than zero",
+                    );
+                    return;
+                }
+                if !s.enabled[data.index].1.set_scale(scale) {
+                    resource.post_error(
+                        zwlr_output_configuration_head_v1::Error::AlreadySet,
+                        "scale was already set",
+                    );
+                }
             }
             _ => {}
         }
     }
 }
 
-fn update_settings(data: &ConfigHeadData, f: impl FnOnce(&mut HeadSettings)) {
-    if let Ok(mut s) = data.shared.lock() {
-        if let Some(entry) = s.enabled.get_mut(data.index) {
-            f(&mut entry.1);
+/// configurationをtest/apply済みとして印付けする。
+/// 既に使用済みならfalseを返す。
+fn mark_configuration_used(shared: &Arc<Mutex<ConfigState>>) -> bool {
+    let mut s = match shared.lock() {
+        Ok(s) => s,
+        Err(error) => error.into_inner(),
+    };
+    if s.used || s.destroyed {
+        false
+    } else {
+        s.used = true;
+        true
+    }
+}
+
+/// configuration の検証結果を返す。
+///
+/// mode変更はDRM hardwareへのcommitが未実装なので、現行modeと同じ場合だけ
+/// 受け付ける。Modeをlogical stateへ書いただけ成功的 misrepresentしない。
+fn validate_configuration(s: &ConfigState) -> Result<(), &'static str> {
+    for (weak, settings) in &s.enabled {
+        let Some(output) = weak.upgrade() else {
+            return Err("enabled output disappeared");
+        };
+        if settings
+            .scale
+            .is_some_and(|scale| !crate::outputs::scale_is_supported(scale))
+        {
+            return Err("output scale is outside the supported range");
+        }
+        if let Some(mode) = settings.mode {
+            if output.current_mode() != Some(mode) {
+                return Err("hardware mode change is not supported");
+            }
         }
     }
+    if !s.disabled.is_empty() {
+        if s.disabled.iter().any(|weak| weak.upgrade().is_none()) {
+            return Err("disabled output disappeared");
+        }
+        // Space.unmap_output()だけではDRM CRTCは有効なままである。
+        // physical disable配線までは、誤ったsuccessを返すよりfailedにする。
+        return Err("physical output disable is not supported");
+    }
+    Ok(())
 }
 
 /// configuration を検証 (test) または適用 (apply) する。
@@ -342,21 +994,51 @@ fn apply_configuration(
     test: bool,
     config: &ZwlrOutputConfigurationV1,
 ) {
-    let Ok(s) = shared.lock() else {
-        config.failed();
-        return;
+    let s = match shared.lock() {
+        Ok(s) => s,
+        Err(error) => error.into_inner(),
     };
-    // 出力が消えていたら失敗させる。
-    if s.enabled.iter().any(|(w, _)| w.upgrade().is_none()) {
+    let current_serial = state
+        .protocols
+        .output_management_state
+        .runtime
+        .lock()
+        .map(|runtime| runtime.serial)
+        .unwrap_or(0);
+    if s.manager_id.is_none() || s.base_serial != current_serial {
+        drop(s);
+        config.cancelled();
+        return;
+    }
+
+    let current_outputs: Vec<WeakOutput> = state.space.outputs().map(Output::downgrade).collect();
+    let current_set: HashSet<WeakOutput> = current_outputs.iter().cloned().collect();
+    let snapshot_set: HashSet<WeakOutput> = s.heads.iter().cloned().collect();
+    if current_set != snapshot_set {
+        drop(s);
+        config.cancelled();
+        return;
+    }
+    if s.heads.iter().any(|head| !s.is_configured(head)) {
+        drop(s);
+        config.post_error(
+            zwlr_output_configuration_v1::Error::UnconfiguredHead,
+            "every current head must be enabled or disabled exactly once",
+        );
+        return;
+    }
+    if let Err(reason) = validate_configuration(&s) {
+        tracing::warn!("output-management configuration rejected: {reason}");
+        drop(s);
         config.failed();
         return;
     }
     if test {
+        drop(s);
         config.succeeded();
         return;
     }
     let enabled = s.enabled.clone();
-    let disabled = s.disabled.clone();
     drop(s);
 
     for (weak, settings) in &enabled {
@@ -364,32 +1046,310 @@ fn apply_configuration(
             config.failed();
             return;
         };
-        let scale = settings.scale.filter(|v| *v > 0.0).map(Scale::Fractional);
-        let loc: Option<Point<i32, Logical>> = settings.position.map(Point::from);
-        output.change_current_state(settings.mode, settings.transform, scale, loc);
-        state
-            .space
-            .map_output(&output, loc.unwrap_or_else(|| output.current_location()));
+        let scale = settings.scale.map(Scale::Fractional);
+        // position未指定時はSpaceの現在layoutを維持する。headlessの
+        // `Output::current_location` が旧値のままでも、次のoutputを(0,0)へ
+        // collapseしない。
+        let loc = settings
+            .position
+            .map(Point::from)
+            .unwrap_or_else(|| output_position(state, &output));
+        output.change_current_state(settings.mode, settings.transform, scale, Some(loc));
+        state.space.map_output(&output, loc);
+        // scale/transform/position変更に合わせてlayer-shellを再配置し、排他ゾーンと
+        // configureを新しい出力geometryへ反映する。
+        crate::layer_shell::arrange_output(&output);
     }
-    for weak in &disabled {
-        if let Some(output) = weak.upgrade() {
-            state.space.unmap_output(&output);
-        }
-    }
-    // 無効化した出力のオーバーレイ状態を捨てる。
+    // 無効化は未実装のためvalidateでrejectしている。这里ではheadを消さない。
     let live: Vec<String> = state.space.outputs().map(|o| o.name()).collect();
     state.overlay.prune(&live);
     state.layout_dirty = true;
     state.redraw_dirty = true;
     config.succeeded();
+    publish_manager_updates(state);
+}
+
+/// 広告済みhead集合とlive output集合の差分を求める。
+///
+/// removedはmanagerへ `finished` を送るhead、addedは新たに広告するhead。
+fn head_set_changes(
+    live: &HashSet<WeakOutput>,
+    advertised: &HashSet<WeakOutput>,
+) -> (Vec<WeakOutput>, Vec<WeakOutput>) {
+    let removed = advertised
+        .iter()
+        .filter(|output| !live.contains(*output))
+        .cloned()
+        .collect();
+    let added = live
+        .iter()
+        .filter(|output| !advertised.contains(*output))
+        .cloned()
+        .collect();
+    (removed, added)
+}
+
+/// server-sideのprotocol resourceを破棄する。
+fn destroy_protocol_resource(dh: &DisplayHandle, id: &ObjectId) {
+    let backend = dh.backend_handle();
+    if let Err(error) = backend.destroy_object::<NexusState>(id) {
+        tracing::debug!("output-management resource destroy failed: {error:?}");
+    }
+}
+
+/// managerへdestructor eventを送り、server resourceをinvalidにする。
+///
+/// `zwlr_output_manager_v1.finished` はdestructor eventなので、wayland-server
+/// はevent送信時にresourceを破棄する。backendがevent後もresourceを残した場合
+/// だけ、明示的にdestroyする。callerはruntime mutexを保持しない状態で呼び出す
+/// 必要がある。managerのdestroyed callbackが同じmutexを取得するため、lock内で
+/// 呼ぶとdeadlockする。
+fn finish_manager(dh: &DisplayHandle, manager: &ZwlrOutputManagerV1) {
+    manager.finished();
+    if manager.is_alive() {
+        destroy_protocol_resource(dh, &manager.id());
+    }
+}
+
+/// Bind callbackからmanagerを破棄できるよう、次のevent-loop idle turnまで
+/// 処理を延期する。
+///
+/// `GlobalDispatch::bind` の時点では、新しくbindしたobject dataがbackendへ
+/// 登録される前である。destructor eventの送信はbackendでresourceを破棄する
+/// ため、capacity refusalをbind callback内で処理すると `InvalidId` になり、
+/// compositor crashやuse-after-freeの原因になり得る。Idle callbackはbind
+/// callbackのreturn後、resource registration済みの状態で `finished` を送る。
+fn defer_finish_manager(state: &NexusState, dh: &DisplayHandle, manager: ZwlrOutputManagerV1) {
+    let dh = dh.clone();
+    // calloopのIdle handleをdropしてもcallback自体はcancelされない。
+    let _idle = state.loop_handle.insert_idle(move |_state| {
+        finish_manager(&dh, &manager);
+    });
+}
+
+/// 消えたheadと、その配下modeをinertにする。
+///
+/// modeは先に `finished` を送ってからheadを `finished` にする。version 1には
+/// release requestがないため、server-side resourceも明示的にdestroyする。
+fn retire_manager_head(dh: &DisplayHandle, head: &mut ManagerHead) {
+    for (_, mode) in head.modes.drain(..) {
+        mode.finished();
+        destroy_protocol_resource(dh, &mode.id());
+    }
+    head.head.finished();
+    destroy_protocol_resource(dh, &head.head.id());
+}
+
+/// live output setの変更をbound managerへ反映する。
+///
+/// removed headにはmodeとheadの `finished` を送り、server-side resourceも
+/// destroyする。added headは新たに広告する。Propertiesの更新はatomicなので、
+/// head add/remove後に新しいserialを持つ `manager.done` を送る。変更があれば
+/// serialもadvanceするため、変更前に作成されたconfigurationは `cancelled` になる。
+pub(crate) fn notify_output_hotplug(state: &mut NexusState) {
+    let live_outputs: Vec<Output> = state.space.outputs().cloned().collect();
+    let live_set: HashSet<WeakOutput> = live_outputs.iter().map(Output::downgrade).collect();
+    let live_positions: HashMap<WeakOutput, Point<i32, Logical>> = live_outputs
+        .iter()
+        .map(|output| (output.downgrade(), output_position(state, output)))
+        .collect();
+    let dh = state.display_handle.clone();
+
+    let mut runtime = match state.protocols.output_management_state.runtime.lock() {
+        Ok(runtime) => runtime,
+        Err(error) => error.into_inner(),
+    };
+    runtime.prune_dead_managers();
+    let live_set_changed = runtime.live_outputs != live_set;
+    let mut properties_changed = false;
+
+    // stop済みmanagerのheadはmanager eventの受信を停止しただけで、物理的には
+    // 残っている。実際のhotplug retraction時だけmode/headの `finished` を送る。
+    let stopped_advertised: HashSet<WeakOutput> = runtime
+        .stopped_heads
+        .iter()
+        .map(|head| head.output.clone())
+        .collect();
+    let (removed_stopped, _) = head_set_changes(&live_set, &stopped_advertised);
+    let mut retained_stopped = Vec::with_capacity(runtime.stopped_heads.len());
+    for mut head in runtime.stopped_heads.drain(..) {
+        if removed_stopped.contains(&head.output) {
+            retire_manager_head(&dh, &mut head);
+        } else {
+            retained_stopped.push(head);
+        }
+    }
+    runtime.stopped_heads = retained_stopped;
+
+    for record in &mut runtime.managers {
+        if !record.manager.is_alive() {
+            continue;
+        }
+
+        let mut retained = Vec::with_capacity(record.heads.len());
+        let mut advertised = HashSet::with_capacity(record.heads.len());
+        for head in &record.heads {
+            advertised.insert(head.output.clone());
+        }
+        let (removed, added) = head_set_changes(&live_set, &advertised);
+        for mut head in record.heads.drain(..) {
+            if removed.contains(&head.output) {
+                retire_manager_head(&dh, &mut head);
+            } else {
+                if let Some(position) = live_positions.get(&head.output) {
+                    if head.position != *position {
+                        head.position = *position;
+                        head.head.position(position.x, position.y);
+                        properties_changed = true;
+                    }
+                }
+                retained.push(head);
+            }
+        }
+        record.heads = retained;
+
+        if let Some(client) = record.manager.client() {
+            for output in &live_outputs {
+                let weak = output.downgrade();
+                if !added.contains(&weak) {
+                    continue;
+                }
+                let position = live_positions.get(&weak).copied().unwrap_or_default();
+                if let Some(head) =
+                    advertise_output(&client, &dh, &record.manager, output, position)
+                {
+                    record.heads.push(head);
+                }
+            }
+        }
+    }
+
+    if !live_set_changed && !properties_changed {
+        return;
+    }
+    runtime.live_outputs = live_set;
+    let serial: u32 = SERIAL_COUNTER.next_serial().into();
+    runtime.serial = serial;
+    for record in &mut runtime.managers {
+        if record.manager.is_alive() {
+            record.manager.done(serial);
+        }
+    }
+}
+
+/// apply成功後、またはoutput-management外のstate変更後に、bound managerへ
+/// 変更後のhead propertyとdoneを通知する。
+pub(crate) fn notify_output_state_changed(state: &mut NexusState) {
+    publish_manager_updates(state);
+}
+
+fn publish_manager_updates(state: &mut NexusState) {
+    let mut runtime = match state.protocols.output_management_state.runtime.lock() {
+        Ok(runtime) => runtime,
+        Err(error) => error.into_inner(),
+    };
+    runtime.prune_dead_managers();
+    let serial: u32 = SERIAL_COUNTER.next_serial().into();
+    runtime.serial = serial;
+    let dh = state.display_handle.clone();
+
+    for record in &mut runtime.managers {
+        let client = record.manager.client();
+        for head in &mut record.heads {
+            let Some(output) = head.output.upgrade() else {
+                continue;
+            };
+            let enabled = true;
+            if head.enabled != enabled {
+                head.enabled = enabled;
+                head.head.enabled(if enabled { 1 } else { 0 });
+            }
+
+            // winit resize等、output-management外で追加されたmodeを先に
+            // 広告する。current_mode eventはmode resourceが存在してから送る。
+            if let Some(client) = client.as_ref() {
+                for mode in output.modes() {
+                    if head.modes.iter().any(|(candidate, _)| *candidate == mode) {
+                        continue;
+                    }
+                    if let Some(resource) = advertise_mode(client, &dh, &head.head, &output, mode) {
+                        head.modes.push((mode, resource));
+                    }
+                }
+            }
+
+            let current_mode = output.current_mode();
+            if head.current_mode != current_mode {
+                head.current_mode = current_mode;
+                if let Some(mode) = current_mode {
+                    if let Some((_, resource)) =
+                        head.modes.iter().find(|(candidate, _)| *candidate == mode)
+                    {
+                        head.head.current_mode(resource);
+                    }
+                }
+            }
+
+            let position = output_position(state, &output);
+            if head.position != position {
+                head.position = position;
+                head.head.position(position.x, position.y);
+            }
+
+            let transform = output.current_transform();
+            if head.transform != transform {
+                head.transform = transform;
+                head.head.transform(transform.into());
+            }
+
+            let scale = crate::outputs::scale(&output);
+            if (head.scale - scale).abs() > f64::EPSILON {
+                head.scale = scale;
+                head.head.scale(scale);
+            }
+        }
+        record.manager.done(serial);
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{custom_mode, wl_to_transform};
-    use smithay::{
-        reexports::wayland_server::protocol::wl_output::Transform as WlTransform, utils::Transform,
+    use std::collections::HashSet;
+
+    use super::{
+        custom_mode, head_set_changes, manager_capacity_available,
+        manager_client_capacity_available, validate_configuration, wl_enum_to_transform,
+        wl_to_transform, ConfigState, HeadSettings, MAX_MANAGER_RECORDS,
+        MAX_MANAGER_RECORDS_PER_CLIENT,
     };
+    use smithay::{
+        output::{Output, PhysicalProperties, Subpixel},
+        reexports::wayland_server::{protocol::wl_output::Transform as WlTransform, WEnum},
+        utils::Transform,
+    };
+
+    fn test_output() -> (Output, smithay::output::Mode) {
+        let output = Output::new(
+            "test-output".into(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Nexus".into(),
+                model: "Test".into(),
+            },
+        );
+        let mode = smithay::output::Mode {
+            size: (1920, 1080).into(),
+            refresh: 60_000,
+        };
+        output.change_current_state(
+            Some(mode),
+            Some(Transform::Normal),
+            Some(smithay::output::Scale::Fractional(1.0)),
+            Some((0, 0).into()),
+        );
+        (output, mode)
+    }
 
     #[test]
     fn wayland_transforms_map_to_smithay() {
@@ -413,9 +1373,183 @@ mod tests {
     }
 
     #[test]
-    fn custom_mode_clamps_dimensions_to_one_pixel() {
-        let mode = custom_mode(0, -10, 60_000);
-        assert_eq!((mode.size.w, mode.size.h), (1, 1));
-        assert_eq!(mode.refresh, 60_000);
+    fn unknown_wayland_transform_is_rejected() {
+        assert_eq!(
+            wl_enum_to_transform(WEnum::Value(WlTransform::Normal)),
+            Ok(Transform::Normal)
+        );
+        assert_eq!(wl_enum_to_transform(WEnum::Unknown(999)), Err(()));
+    }
+
+    #[test]
+    fn custom_mode_rejects_invalid_dimensions_and_negative_refresh() {
+        assert!(custom_mode(0, 1920, 60_000).is_none());
+        assert!(custom_mode(1920, -1, 60_000).is_none());
+        assert!(custom_mode(1920, 1080, -1).is_none());
+    }
+
+    #[test]
+    fn custom_mode_accepts_zero_refresh_as_unspecified() {
+        let mode = custom_mode(1920, 1080, 0).expect("valid custom mode");
+        assert_eq!((mode.size.w, mode.size.h), (1920, 1080));
+        assert_eq!(mode.refresh, 0);
+    }
+
+    #[test]
+    fn output_scale_is_set_once_and_validated() {
+        let (output, _) = test_output();
+        let mut settings = HeadSettings::default();
+        assert!(settings.set_scale(1.5));
+        assert!(!settings.set_scale(2.0));
+        assert_eq!(settings.scale, Some(1.5));
+
+        let config = ConfigState {
+            base_serial: 1,
+            manager_id: None,
+            heads: vec![output.downgrade()],
+            enabled: vec![(output.downgrade(), settings)],
+            disabled: Vec::new(),
+            used: false,
+            ..ConfigState::default()
+        };
+        assert_eq!(validate_configuration(&config), Ok(()));
+    }
+
+    #[test]
+    fn hotplug_head_set_reports_added_and_removed_outputs() {
+        let (first, _) = test_output();
+        let (second, _) = test_output();
+        let first_weak = first.downgrade();
+        let second_weak = second.downgrade();
+        let advertised = [first_weak.clone(), second_weak.clone()]
+            .into_iter()
+            .collect();
+        let live = [first_weak.clone()].into_iter().collect();
+        let (removed, added) = head_set_changes(&live, &advertised);
+        assert_eq!(removed, vec![second_weak.clone()]);
+        assert!(added.is_empty());
+
+        let live = [first_weak, second_weak.clone()].into_iter().collect();
+        let (removed, added) = head_set_changes(&live, &advertised);
+        assert!(removed.is_empty());
+        assert!(added.is_empty());
+
+        // 既存headを残す場合、live集合に新しいheadがなければaddedは増えない。
+        let live = [second_weak.clone()].into_iter().collect();
+        let (removed, added) = head_set_changes(&live, &advertised);
+        assert_eq!(removed.len(), 1);
+        assert!(added.is_empty());
+
+        let (third, _) = test_output();
+        let third_weak = third.downgrade();
+        let live = [second_weak, third_weak].into_iter().collect();
+        let (removed, added) = head_set_changes(&live, &advertised);
+        assert_eq!(removed.len(), 1);
+        assert_eq!(added.len(), 1);
+    }
+
+    #[test]
+    fn stopped_manager_head_retires_only_after_real_hotplug() {
+        let (still_present, _) = test_output();
+        let (removed, _) = test_output();
+        let live = HashSet::from([still_present.downgrade()]);
+        let advertised = HashSet::from([still_present.downgrade(), removed.downgrade()]);
+
+        let (retired, added) = head_set_changes(&live, &advertised);
+        assert!(!retired.contains(&still_present.downgrade()));
+        assert!(retired.contains(&removed.downgrade()));
+        assert!(added.is_empty());
+    }
+
+    #[test]
+    fn manager_record_count_is_bounded() {
+        assert!(manager_capacity_available(0));
+        assert!(manager_capacity_available(MAX_MANAGER_RECORDS - 1));
+        assert!(!manager_capacity_available(MAX_MANAGER_RECORDS));
+        assert!(!manager_capacity_available(MAX_MANAGER_RECORDS + 1));
+    }
+
+    #[test]
+    fn one_client_cannot_exhaust_the_global_manager_capacity() {
+        assert!(manager_client_capacity_available(
+            0,
+            MAX_MANAGER_RECORDS_PER_CLIENT - 1
+        ));
+        assert!(!manager_client_capacity_available(
+            MAX_MANAGER_RECORDS_PER_CLIENT,
+            MAX_MANAGER_RECORDS_PER_CLIENT
+        ));
+        assert!(!manager_client_capacity_available(MAX_MANAGER_RECORDS, 0));
+    }
+
+    #[test]
+    fn output_scale_outside_supported_range_is_rejected() {
+        let (output, _) = test_output();
+        for invalid in [0.25, 4.5, 0.0, f64::NAN, f64::INFINITY] {
+            let config = ConfigState {
+                base_serial: 1,
+                manager_id: None,
+                heads: vec![output.downgrade()],
+                enabled: vec![(
+                    output.downgrade(),
+                    HeadSettings {
+                        scale: Some(invalid),
+                        ..HeadSettings::default()
+                    },
+                )],
+                disabled: Vec::new(),
+                used: false,
+                ..ConfigState::default()
+            };
+            assert_eq!(
+                validate_configuration(&config),
+                Err("output scale is outside the supported range")
+            );
+        }
+    }
+
+    #[test]
+    fn configuration_rejects_unapplied_hardware_mode_change() {
+        let (output, current_mode) = test_output();
+        let changed_mode = smithay::output::Mode {
+            size: (1280, 720).into(),
+            refresh: 60_000,
+        };
+        let config = ConfigState {
+            base_serial: 1,
+            manager_id: None,
+            heads: vec![output.downgrade()],
+            enabled: vec![(
+                output.downgrade(),
+                HeadSettings {
+                    mode: Some(changed_mode),
+                    ..HeadSettings::default()
+                },
+            )],
+            disabled: Vec::new(),
+            used: false,
+            ..ConfigState::default()
+        };
+        assert_eq!(
+            validate_configuration(&config),
+            Err("hardware mode change is not supported")
+        );
+
+        let config = ConfigState {
+            base_serial: 1,
+            manager_id: None,
+            heads: vec![output.downgrade()],
+            enabled: vec![(
+                output.downgrade(),
+                HeadSettings {
+                    mode: Some(current_mode),
+                    ..HeadSettings::default()
+                },
+            )],
+            disabled: Vec::new(),
+            used: false,
+            ..ConfigState::default()
+        };
+        assert_eq!(validate_configuration(&config), Ok(()));
     }
 }
