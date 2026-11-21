@@ -437,6 +437,21 @@ debug profileで次を確認済みです。実機の画面・vblank/page-flipは
   生成するとV8の遅延GCタスクが`process::abort()`するため、parallel unitの
   非再現SIGABRTを回避する回帰testを追加済みです。
 
+### 実機反映・build確認 (2026-11-21)
+
+- local git bundleを実機 `/home/luke/Compositor` の`deployed` branchへ反映し、
+  tracked差分を更新しました。ユーザー所有の未追跡
+  `docs/atlas/README.md`, `scripts/dpms-test.sh`, `scripts/partial-test.sh` は
+  削除せず、同期前後でSHA-256が一致することを確認済みです。
+- 実機側でdebug DRM build (`cargo build --locked --features drm`) が成功しました。
+- 実機側でdebug protocol client 4本のbuild
+  (`cargo build --locked --examples`) が成功しました。
+- 実機側でheadless smoke **5 passed / 0 failed** を確認しました。
+- `eDP-1`と`HDMI-A-1`はいずれも`connected`でした。
+- 上記は反映・build・smokeの確認であり、実画面の座標、session-lockの
+  vblank/page-flip、pointer motion、output-management実monitor操作は下の
+  ユーザー実施チェックと分離しています。
+
 ## 実測結果 (2026-11-19)
 
 実機: nixos-btw / i915 / eDP-1 (ノートPC) + HDMI-A-1 (外付け) とも
