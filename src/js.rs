@@ -1996,20 +1996,45 @@ fn expand_imports(
     out
 }
 
+/// 構文検証用のV8 isolateをTokio context内で生成・実行する。
+///
+/// deno_core 0.412はisolate生成時のTokio handleを記録する。context外で生成すると、
+/// V8の遅延GCタスクが登録済みhandleを見つけられず`process::abort()`する。
+/// 構文検証専用isolateも、生成からdropまで同じlifetimeのTokio runtimeを維持する。
+fn with_syntax_check_runtime<T>(
+    f: impl FnOnce(&mut deno_core::JsRuntime) -> T,
+) -> Result<T, String> {
+    let tokio_rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("tokio runtime unavailable: {e}"))?;
+    let guard = tokio_rt.enter();
+    let mut runtime = deno_core::JsRuntime::new(deno_core::RuntimeOptions::default());
+    let result = f(&mut runtime);
+    // isolateのdropでplatform registryからentryを消す前に、runtimeとcontextを
+    // 生き。让V8 background threadが孤立したhandleへpostできないようにする。
+    drop(runtime);
+    drop(guard);
+    drop(tokio_rt);
+    Ok(result)
+}
+
 /// 構文検証用に、async function の body としてJSをコンパイルする。
 ///
 /// `AsyncFunction` コンストラクタは body を実行せず構文だけ検証するため、
 /// 副作用は発生しない。トップレベル `await` も有効なので、実行時設定と
 /// `--check-template` の構文条件がずれない。
 fn syntax_check_async(code: &str) -> Result<(), String> {
-    let mut rt = deno_core::JsRuntime::new(deno_core::RuntimeOptions::default());
     let src = serde_json::to_string(code).map_err(|e| e.to_string())?;
-    rt.execute_script(
-        "nexus:check-syntax-async",
-        format!("new (Object.getPrototypeOf(async function() {{}}).constructor)({src});"),
-    )
-    .map(|_| ())
-    .map_err(|e| e.exception_message)
+    with_syntax_check_runtime(|rt| {
+        rt.execute_script(
+            "nexus:check-syntax-async",
+            format!("new (Object.getPrototypeOf(async function() {{}}).constructor)({src});"),
+        )
+        .map(|_| ())
+        .map_err(|e| e.exception_message)
+    })
+    .and_then(|result| result)
 }
 
 /// V8の重複宣言エラーから識別子名を取り出す。
@@ -2464,11 +2489,13 @@ fn scan_nexus_members(code: &str) -> Vec<String> {
 
 /// `new Function` でコンパイルだけ行い構文を検証する (実行はしない)。
 fn syntax_check(code: &str) -> Result<(), String> {
-    let mut rt = deno_core::JsRuntime::new(deno_core::RuntimeOptions::default());
     let src = serde_json::to_string(code).map_err(|e| e.to_string())?;
-    rt.execute_script("nexus:check-syntax", format!("new Function({src});"))
-        .map(|_| ())
-        .map_err(|e| e.exception_message)
+    with_syntax_check_runtime(|rt| {
+        rt.execute_script("nexus:check-syntax", format!("new Function({src});"))
+            .map(|_| ())
+            .map_err(|e| e.exception_message)
+    })
+    .and_then(|result| result)
 }
 
 /// `--check-template` の対象を解決する。
@@ -2927,7 +2954,18 @@ impl NexusJs {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean_exec, parse_desktop, parse_wireless_signal, split_argv, Placement};
+    use super::{
+        clean_exec, parse_desktop, parse_wireless_signal, split_argv, with_syntax_check_runtime,
+        Placement,
+    };
+
+    #[test]
+    fn syntax_check_runtime_is_created_inside_tokio_context() {
+        let handle_available =
+            with_syntax_check_runtime(|_| tokio::runtime::Handle::try_current().is_ok())
+                .expect("syntax-check runtime");
+        assert!(handle_available);
+    }
 
     #[test]
     fn placement_extended_fields() {

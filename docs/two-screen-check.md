@@ -427,12 +427,15 @@ debug profileで次を確認済みです。実機の画面・vblank/page-flipは
 - `cargo fmt --check`: 成功
 - `cargo clippy --all-targets --locked -- -D warnings`: 成功
 - `cargo clippy --all-targets --locked --features drm -- -D warnings`: 成功
-- `cargo test --locked`: **213 passed / 0 failed**
-- `cargo test --locked --features drm`: **224 passed / 0 failed**
+- `cargo test --locked`: **214 passed / 0 failed**
+- `cargo test --locked --features drm`: **225 passed / 0 failed**
 - `cargo build --locked --features drm`: 成功
 - `scripts/headless-smoke.sh`: **5 passed / 0 failed**
 - `tests/e2e.sh`: **275 passed / 0 failed**（subsurface leaf focus、
   session-lock lifecycle、output-management hotplug/resize/stop/capacityを含む）
+- deno_core 0.412の構文検証isolateはTokio context内で生成・実行します。context外で
+  生成するとV8の遅延GCタスクが`process::abort()`するため、parallel unitの
+  非再現SIGABRTを回避する回帰testを追加済みです。
 
 ## 実測結果 (2026-11-19)
 
