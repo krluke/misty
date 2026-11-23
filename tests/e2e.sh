@@ -22,6 +22,8 @@ unset NEXUS_SESSION_RESTORE NEXUS_SESSION_FILE
 export NEXUS_ALLOW_EVAL=1
 PASS=0
 FAIL=0
+INVALID_XDG_ROLE_STATE="/tmp/nexus-invalid-xdg-role-$$-$RANDOM.state"
+INVALID_XDG_ROLE_LOG="/tmp/nexus-invalid-xdg-role-$$-$RANDOM.log"
 
 # /api/* と /events は読み取りも含めてトークン必須。e2eの全curlへトークンを付与し、
 # 認証無しの挙動を検証する箇所だけ `command curl` を直接使う。
@@ -136,6 +138,9 @@ cleanup() {
     if [ -n "${ORDER_CONFIG:-}" ]; then
         rm -f "$ORDER_CONFIG"
     fi
+    if [ -n "${CLOSE_CONFIG:-}" ]; then
+        rm -f "$CLOSE_CONFIG"
+    fi
     if [ -n "${IME_PID:-}" ]; then
         kill "$IME_PID" 2>/dev/null || true
         wait "$IME_PID" 2>/dev/null || true
@@ -143,6 +148,10 @@ cleanup() {
     if [ -n "${ORDER_CLIENT_PID:-}" ]; then
         kill "$ORDER_CLIENT_PID" 2>/dev/null || true
         wait "$ORDER_CLIENT_PID" 2>/dev/null || true
+    fi
+    if [ -n "${CLOSE_CLIENT_PID:-}" ]; then
+        kill "$CLOSE_CLIENT_PID" 2>/dev/null || true
+        wait "$CLOSE_CLIENT_PID" 2>/dev/null || true
     fi
     if [ -n "${NEXUS_BRIDGE_SOCK:-}" ]; then
         rm -f "$NEXUS_BRIDGE_SOCK"
@@ -176,6 +185,8 @@ cleanup() {
         "${P0_SESSION_DENIED_STATE:-}" "${P0_SESSION_DENIED_CLIENT_STATE:-}" \
         "${P0_SESSION_COMMIT_STATE:-}" "${P0_SESSION_VIEWPORT_STATE:-}" \
         "${P0_SESSION_CONSTRUCTED_STATE:-}" \
+        "${P0_XDG_ROLE_STATE:-}" "${P0_XDG_ROLE_LOG:-}" \
+        "${INVALID_XDG_ROLE_STATE:-}" "${INVALID_XDG_ROLE_LOG:-}" \
         "${P0_DEADLINE_STATE:-}" "${P0_OUTPUT_STATE:-}" \
         "${P0_POINTER_LOG:-}" "${P0_POINTER_CONFINED_LOG:-}" \
         "${P0_POINTER_UNMAP_LOG:-}" "${P0_POINTER_LEAF_LOG:-}" \
@@ -186,7 +197,12 @@ cleanup() {
         "${P0_OUTPUT_HOTPLUG_CONTROL:-}" "${P0_OUTPUT_RESIZE_CONTROL:-}" \
         "${P0_BRIDGE_SOCK:-}" "${P0_DEADLINE_BRIDGE_SOCK:-}" "${P0_LOG:-}" \
         "${P0_CONFIG:-}" "${WLOCK_STATE:-}" "${WLOCK_LOG:-}" \
-        "${ORDER_STATE:-}" "${ORDER_LOG:-}" "${ORDER_PPM:-}"; do
+        "${ORDER_STATE:-}" "${ORDER_LOG:-}" "${ORDER_PPM:-}" \
+        "${CLOSE_STATE:-}" "${CLOSE_LOG:-}" \
+        "${CLOSE_PPM_BASELINE:-}" "${CLOSE_PPM_EARLY:-}" \
+        "${CLOSE_PPM_LATE:-}" "${CLOSE_PPM_FINAL:-}" \
+        "${CLOSE_PPM_CANDIDATE:-}" "${CLOSE_PPM_ACTIVE:-}" \
+        "${CLOSE_WINDOWS_JSON:-}" "${CLOSE_STATE_JSON:-}"; do
         [ -n "$f" ] && rm -f "$f"
     done
     if [ -n "${P0_SOCK:-}" ]; then
@@ -250,7 +266,9 @@ cargo build --example fake-output-mgmt --quiet || exit 2
 # pointer-constraints / session-lock のprotocol lifecycle検証用クライアント。
 cargo build --example fake-pointer-constraints --quiet || exit 2
 cargo build --example fake-pointer-leaf --quiet || exit 2
+cargo build --example fake-close-stack --quiet || exit 2
 cargo build --example fake-session-lock --quiet || exit 2
+cargo build --example fake-invalid-xdg-role --quiet || exit 2
 
 # privileged globalの許可対象を、build済みの絶対パスで固定する。
 WAYLAND_INFO_BIN="$(command -v wayland-info 2>/dev/null || true)"
@@ -258,6 +276,8 @@ FAKE_IME_BIN="$ROOT/target/debug/examples/fake-ime"
 FAKE_OUTPUT_MGMT_BIN="$ROOT/target/debug/examples/fake-output-mgmt"
 FAKE_POINTER_CONSTRAINTS_BIN="$ROOT/target/debug/examples/fake-pointer-constraints"
 FAKE_POINTER_LEAF_BIN="$ROOT/target/debug/examples/fake-pointer-leaf"
+FAKE_CLOSE_STACK_BIN="$ROOT/target/debug/examples/fake-close-stack"
+FAKE_INVALID_XDG_ROLE_BIN="$ROOT/target/debug/examples/fake-invalid-xdg-role"
 FAKE_SESSION_LOCK_BIN="$ROOT/target/debug/examples/fake-session-lock"
 WLOCK_STATE="/tmp/nexus-winit-session-lock-$$-$RANDOM.state"
 WLOCK_LOG="/tmp/nexus-winit-session-lock-$$-$RANDOM.log"
@@ -290,6 +310,68 @@ else
         echo "compositor exited early; log follows:"
     fi
     tail -n 60 "$LOG" 2>/dev/null || true
+fi
+
+echo "== invalid XDG role protocol =="
+# roleを持つwl_surfaceへの2つ目のxdg_surfaceと、live roleへの2つ目の
+# xdg_toplevelは各protocol errorでconnectionを終了させる。旧role objectを
+# 破棄した後の同一role再生成だけは合法である。
+rm -f "$INVALID_XDG_ROLE_STATE" "$INVALID_XDG_ROLE_LOG"
+if [ "$booted" -eq 1 ] && [ -x "$FAKE_INVALID_XDG_ROLE_BIN" ]; then
+    WAYLAND_DISPLAY="$SOCK" FAKE_INVALID_XDG_ROLE_STATE="$INVALID_XDG_ROLE_STATE" \
+        timeout 20 "$FAKE_INVALID_XDG_ROLE_BIN" >"$INVALID_XDG_ROLE_LOG" 2>&1
+    invalid_role_rc=$?
+    if [ "$invalid_role_rc" -eq 0 ] && python3 - "$INVALID_XDG_ROLE_STATE" <<'PYEOF' >/dev/null 2>&1
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    report = json.load(handle)
+for name, interface, code in (
+    ("duplicate_xdg_surface", "xdg_wm_base", 0),
+    ("duplicate_toplevel", "xdg_surface", 2),
+):
+    scenario = report.get(name, {})
+    if not (
+        scenario.get("observed") is True
+        and scenario.get("disconnected") is True
+        and scenario.get("expected_error") is True
+        and scenario.get("error_interface") == interface
+        and scenario.get("error_code") == code
+        and scenario.get("failure") is None
+    ):
+        raise SystemExit(1)
+PYEOF
+    then
+        pass "invalid XDG role requests rejected with exact protocol errors"
+    else
+        fail "invalid XDG role requests rejected with exact protocol errors (rc=$invalid_role_rc)"
+        cat "$INVALID_XDG_ROLE_STATE" 2>/dev/null || true
+        cat "$INVALID_XDG_ROLE_LOG" 2>/dev/null || true
+    fi
+    if [ "$invalid_role_rc" -eq 0 ] && python3 - "$INVALID_XDG_ROLE_STATE" <<'PYEOF' >/dev/null 2>&1
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    report = json.load(handle)
+scenario = report.get("legal_role_recreation", {})
+if not (
+    scenario.get("observed") is True
+    and scenario.get("recreated") is True
+    and scenario.get("failure") is None
+):
+    raise SystemExit(1)
+PYEOF
+    then
+        pass "destroyed XDG role can be recreated legally"
+    else
+        fail "destroyed XDG role can be recreated legally (rc=$invalid_role_rc)"
+        cat "$INVALID_XDG_ROLE_STATE" 2>/dev/null || true
+        cat "$INVALID_XDG_ROLE_LOG" 2>/dev/null || true
+    fi
+else
+    fail "invalid XDG role protocol client (compositor/client unavailable)"
 fi
 
 echo "== bridge auth =="
@@ -2308,6 +2390,585 @@ PYEOF
     ORDER_CLIENT_PID=""
 else
     fail "surface tree pixel order (compositor/client unavailable)"
+fi
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+NEXUS_PID=""
+sleep 1
+
+echo "== closing window stack slot =="
+# A(背面) → B(中央) → C(前面) の3窓を。Bのxdg roleだけを破棄して
+# wl_surface/bufferは残し、closing中も元のstack slotを保つことを実ピクセルで
+# 検証する。BがAより前、Cより後であることと、Cで隠れないことを見る。
+# 出現アニメーション(2秒)が完了してからcloseし、closingが現在位置を継承する
+# 仕様と干渉させない。
+CLOSE_CONFIG="$(mktemp /tmp/nexus-close-stack.XXXXXX.js)"
+CLOSE_STATE="/tmp/nexus-close-stack-$$-$RANDOM.state"
+CLOSE_LOG="/tmp/nexus-close-stack-$$-$RANDOM.log"
+CLOSE_PPM_BASELINE="/tmp/nexus-close-stack-$$-$RANDOM.baseline.ppm"
+CLOSE_PPM_EARLY="/tmp/nexus-close-stack-$$-$RANDOM.early.ppm"
+CLOSE_PPM_LATE="/tmp/nexus-close-stack-$$-$RANDOM.late.ppm"
+CLOSE_PPM_FINAL="/tmp/nexus-close-stack-$$-$RANDOM.final.ppm"
+CLOSE_PPM_CANDIDATE="/tmp/nexus-close-stack-$$-$RANDOM.candidate.ppm"
+CLOSE_PPM_ACTIVE="/tmp/nexus-close-stack-$$-$RANDOM.active.ppm"
+CLOSE_WINDOWS_JSON="/tmp/nexus-close-stack-$$-$RANDOM.windows.json"
+CLOSE_STATE_JSON="/tmp/nexus-close-stack-$$-$RANDOM.state.json"
+CLOSE_CLIENT_PID=""
+cat >"$CLOSE_CONFIG" <<'CLOSE_JS'
+Nexus.configure({overlay:false,cursor:false,effects:{enabled:false},animations:{duration:2000}});
+globalThis.__nexus_on_layout = (windows) => {
+  const specs = {
+    "nexus.fake.close.a": {x:0,y:0,w:800,h:600},
+    "nexus.fake.close.b": {x:100,y:100,w:600,h:400},
+    "nexus.fake.close.c": {x:300,y:200,w:200,h:200},
+  };
+  const order = ["nexus.fake.close.a","nexus.fake.close.b","nexus.fake.close.c"];
+  const ordered = windows.filter((w) => specs[w.appId]).sort(
+    (a,b) => order.indexOf(a.appId) - order.indexOf(b.appId));
+  const hasMiddle = ordered.some((w) => w.appId === "nexus.fake.close.b");
+  return {placements: ordered.map((w) => {
+    const spec = specs[w.appId];
+    const placement = {id:w.id,x:spec.x,y:spec.y,w:spec.w,h:spec.h};
+    // Bがclosingへ移った後は再raiseしない。A/B/Cの元のslotを保つ。
+    if (hasMiddle) placement.z = order.indexOf(w.appId);
+    return placement;
+  }), remove:[]};
+};
+CLOSE_JS
+rm -f "$CLOSE_STATE" "$CLOSE_STATE".*.tmp "$CLOSE_LOG" \
+    "$CLOSE_PPM_BASELINE" "$CLOSE_PPM_EARLY" "$CLOSE_PPM_LATE" \
+    "$CLOSE_PPM_FINAL" "$CLOSE_PPM_CANDIDATE" "$CLOSE_PPM_ACTIVE" \
+    "$CLOSE_WINDOWS_JSON" "$CLOSE_STATE_JSON"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+NEXUS_CONFIG="$CLOSE_CONFIG" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
+close_booted=0
+for _ in $(seq 1 125); do
+    if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then
+        close_booted=1
+        break
+    fi
+    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then
+        break
+    fi
+    sleep 0.2
+done
+if [ "$close_booted" -eq 1 ] && [ -x "$FAKE_CLOSE_STACK_BIN" ]; then
+    WAYLAND_DISPLAY="$SOCK" FAKE_CLOSE_STACK_STATE="$CLOSE_STATE" \
+    FAKE_CLOSE_STACK_TIMEOUT_SECONDS=25 FAKE_CLOSE_STACK_HOLD_SECONDS=10 \
+    FAKE_CLOSE_STACK_DESTROY_DELAY_MS=5000 \
+        "$FAKE_CLOSE_STACK_BIN" >"$CLOSE_LOG" 2>&1 &
+    CLOSE_CLIENT_PID=$!
+
+    # close前の基準フレームを取得する。出現アニメーション完了を待ち、
+    # A/B/Cがliveの段階でBがAより前、Cより後であることを先に固定する。
+    close_client_ready=0
+    for _ in $(seq 1 240); do
+        if [ -f "$CLOSE_STATE" ] && grep -q '"ready": true' "$CLOSE_STATE"; then
+            close_client_ready=1
+            break
+        fi
+        if ! kill -0 "$CLOSE_CLIENT_PID" 2>/dev/null; then
+            break
+        fi
+        sleep 0.05
+    done
+    close_baseline=0
+    close_frame_before=0
+    if [ "$close_client_ready" -eq 1 ]; then
+        sleep 2.2
+        if timeout 10s env WAYLAND_DISPLAY="$SOCK" grim \
+            -g "0,0 800x600" -t ppm "$CLOSE_PPM_BASELINE" >/dev/null 2>&1 \
+            && [ -s "$CLOSE_PPM_BASELINE" ]; then
+            close_baseline=1
+        fi
+        close_frame_before=$(curl -sf --max-time 2 "$BASE/api/stats/frame" 2>/dev/null | \
+            python3 -c 'import json,sys; print(json.load(sys.stdin).get("frames_total",0))' 2>/dev/null || echo 0)
+    fi
+
+    # clientのdestroy requestだけではcompositor処理の完了を保証できない。
+    # B固有のclosing開始ログを待ってから、fade中にcaptureする。
+    close_destroyed=0
+    for _ in $(seq 1 200); do
+        if [ -f "$CLOSE_STATE" ] && grep -q '"destroyed": true' "$CLOSE_STATE"; then
+            close_destroyed=1
+            break
+        fi
+        if ! kill -0 "$CLOSE_CLIENT_PID" 2>/dev/null; then
+            break
+        fi
+        sleep 0.05
+    done
+    close_fade_started=0
+    if [ "$close_destroyed" -eq 1 ]; then
+        for _ in $(seq 1 160); do
+            if grep -q 'closing fade started (app_id=nexus.fake.close.b)' "$LOG"; then
+                close_fade_started=1
+                break
+            fi
+            if ! kill -0 "$NEXUS_PID" 2>/dev/null; then
+                break
+            fi
+            sleep 0.025
+        done
+    fi
+
+    close_capture=0
+    if [ "$close_baseline" -eq 1 ] && [ "$close_fade_started" -eq 1 ]; then
+        # closing開始後の新しいframeが提示されるまで待つ。API確認は
+        # capture後へ移し、closing開始から遅れないfade evidenceを失わない。
+        for _ in $(seq 1 80); do
+            close_frame_now=$(curl -sf --max-time 2 "$BASE/api/stats/frame" 2>/dev/null | \
+                python3 -c 'import json,sys; print(json.load(sys.stdin).get("frames_total",0))' 2>/dev/null || echo 0)
+            if [ "$close_frame_now" -gt "$close_frame_before" ] 2>/dev/null; then
+                break
+            fi
+            sleep 0.025
+        done
+        if timeout 10s env WAYLAND_DISPLAY="$SOCK" grim \
+            -g "0,0 800x600" -t ppm "$CLOSE_PPM_EARLY" >/dev/null 2>&1 \
+            && [ -s "$CLOSE_PPM_EARLY" ]; then
+            # 同じ提示frameが2回返る環境でも、greenが減るpresented frameを
+            # 見つけるまで短い間隔で再captureする。
+            for _ in $(seq 1 10); do
+                sleep 0.1
+                rm -f "$CLOSE_PPM_CANDIDATE"
+                if ! timeout 10s env WAYLAND_DISPLAY="$SOCK" grim \
+                    -g "0,0 800x600" -t ppm "$CLOSE_PPM_CANDIDATE" >/dev/null 2>&1 \
+                    || [ ! -s "$CLOSE_PPM_CANDIDATE" ]; then
+                    continue
+                fi
+                if python3 - "$CLOSE_PPM_EARLY" "$CLOSE_PPM_CANDIDATE" <<'PYEOF' >/dev/null 2>&1
+import sys
+
+def green(path):
+    data = open(path, 'rb').read()
+    if not data.startswith(b'P6'):
+        raise ValueError('not p6')
+    pos = 2
+    values = []
+    while len(values) < 3:
+        while pos < len(data) and data[pos:pos+1].isspace():
+            pos += 1
+        if data[pos:pos+1] == b'#':
+            while data[pos:pos+1] != b'\n':
+                pos += 1
+            continue
+        start = pos
+        while pos < len(data) and not data[pos:pos+1].isspace():
+            pos += 1
+        values.append(int(data[start:pos]))
+    pos += 1
+    width, height, _ = values
+    x = min(width - 1, (150 * width) // 800)
+    y = min(height - 1, (150 * height) // 600)
+    offset = (y * width + x) * 3
+    return data[pos + offset + 1]
+
+early = green(sys.argv[1])
+late = green(sys.argv[2])
+raise SystemExit(0 if 20 < late < early else 1)
+PYEOF
+                then
+                    mv "$CLOSE_PPM_CANDIDATE" "$CLOSE_PPM_LATE"
+                    close_capture=1
+                    break
+                fi
+            done
+        fi
+    fi
+
+    # dead roleはcallback内で即時unmapされる。pixel capture後に台帳とSpaceの
+    # 実数を確認し、activationがlive Cへ戻らないことも検証する。
+    close_window_ready=0
+    if [ "$close_destroyed" -eq 1 ]; then
+        for _ in $(seq 1 80); do
+            close_count=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | \
+                python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null || true)
+            close_space_count=$(curl -sf --max-time 2 "$BASE/api/state" 2>/dev/null | \
+                python3 -c 'import json,sys; print(json.load(sys.stdin).get("windows",-1))' 2>/dev/null || true)
+            if [ "$close_count" = "2" ] && [ "$close_space_count" = "2" ]; then
+                close_window_ready=1
+                break
+            fi
+            sleep 0.025
+        done
+    fi
+    # Bのxdg role破棄とxdg_activationを同一flushで送っている。dead Bが
+    # active/focusへ戻されず、live Cがactiveのままであることを確認する。
+    dead_activation_ok=0
+    if [ "$close_client_ready" -eq 1 ] && [ "$close_window_ready" -eq 1 ]; then
+        for _ in $(seq 1 40); do
+            curl -sf --max-time 2 "$BASE/api/windows" >"$CLOSE_WINDOWS_JSON" 2>/dev/null || true
+            curl -sf --max-time 2 "$BASE/api/state" >"$CLOSE_STATE_JSON" 2>/dev/null || true
+            if python3 - "$CLOSE_WINDOWS_JSON" "$CLOSE_STATE_JSON" <<'PYEOF' >/dev/null 2>&1
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    windows = json.load(handle)
+with open(sys.argv[2], encoding="utf-8") as handle:
+    state = json.load(handle)
+by_app = {window.get("appId"): window.get("id") for window in windows}
+if set(by_app) != {"nexus.fake.close.a", "nexus.fake.close.c"}:
+    raise SystemExit(1)
+if state.get("windows") != 2:
+    raise SystemExit(1)
+if state.get("activeWindow") != by_app.get("nexus.fake.close.c"):
+    raise SystemExit(1)
+PYEOF
+            then
+                dead_activation_ok=1
+                break
+            fi
+            sleep 0.025
+        done
+    fi
+    if [ "$dead_activation_ok" -eq 1 ]; then
+        pass "dead role activation ignored (focus remains live C)"
+    else
+        fail "dead role activation ignored (focus remains live C)"
+        cat "$CLOSE_WINDOWS_JSON" 2>/dev/null || true
+        cat "$CLOSE_STATE_JSON" 2>/dev/null || true
+    fi
+
+    # fade duration (2秒) を越えた最終frameを取得し、Bのcontentが完全に
+    # 消えたことを確認する。expiry frameが提示されるまでbarrierで待つ。
+    close_final=0
+    if [ "$close_capture" -eq 1 ]; then
+        close_frame_before_final=$(curl -sf --max-time 2 "$BASE/api/stats/frame" 2>/dev/null | \
+            python3 -c 'import json,sys; print(json.load(sys.stdin).get("frames_total",0))' 2>/dev/null || echo 0)
+        sleep 2.3
+        for _ in $(seq 1 80); do
+            close_frame_now=$(curl -sf --max-time 2 "$BASE/api/stats/frame" 2>/dev/null | \
+                python3 -c 'import json,sys; print(json.load(sys.stdin).get("frames_total",0))' 2>/dev/null || echo 0)
+            if [ "$close_frame_now" -gt "$close_frame_before_final" ] 2>/dev/null; then
+                break
+            fi
+            sleep 0.025
+        done
+        if timeout 10s env WAYLAND_DISPLAY="$SOCK" grim \
+            -g "0,0 800x600" -t ppm "$CLOSE_PPM_FINAL" >/dev/null 2>&1 \
+            && [ -s "$CLOSE_PPM_FINAL" ]; then
+            close_final=1
+        fi
+    fi
+    if [ "$close_capture" -eq 1 ] && [ "$close_final" -eq 1 ]; then
+        close_result=$(CLOSE_PPM_BASELINE="$CLOSE_PPM_BASELINE" \
+            CLOSE_PPM_EARLY="$CLOSE_PPM_EARLY" CLOSE_PPM_LATE="$CLOSE_PPM_LATE" \
+            CLOSE_PPM_FINAL="$CLOSE_PPM_FINAL" \
+            python3 - <<'PYEOF' 2>/dev/null
+import os
+import sys
+
+def read_ppm(path):
+    data = open(path, 'rb').read()
+    if not data.startswith(b'P6'):
+        raise ValueError('not p6')
+    pos = 2
+    values = []
+    while len(values) < 3:
+        while pos < len(data) and data[pos:pos+1].isspace():
+            pos += 1
+        if data[pos:pos+1] == b'#':
+            while data[pos:pos+1] != b'\n':
+                pos += 1
+            continue
+        start = pos
+        while pos < len(data) and not data[pos:pos+1].isspace():
+            pos += 1
+        values.append(int(data[start:pos]))
+    pos += 1
+    width, height, max_value = values
+    if max_value != 255:
+        raise ValueError('max value')
+    pixels = data[pos:pos + width * height * 3]
+    if len(pixels) != width * height * 3:
+        raise ValueError('short pixels')
+    return width, height, pixels
+
+def frame(path):
+    width, height, pixels = read_ppm(path)
+    # grimのgeometriesはlogical座標指定だが、captureはoutput scaleの
+    # physical pxになる。800x600のlogical領域をscale値でsampleする。
+    if width * 600 != height * 800:
+        raise ValueError(f'non-uniform or wrong aspect: {width}x{height}')
+    def pixel(x, y):
+        px = min(width - 1, (x * width) // 800)
+        py = min(height - 1, (y * height) // 600)
+        offset = (py * width + px) * 3
+        return tuple(pixels[offset:offset+3])
+    return pixel
+
+try:
+    baseline_pixel = frame(os.environ['CLOSE_PPM_BASELINE'])
+    early_pixel = frame(os.environ['CLOSE_PPM_EARLY'])
+    late_pixel = frame(os.environ['CLOSE_PPM_LATE'])
+    final_pixel = frame(os.environ['CLOSE_PPM_FINAL'])
+
+    # 基準frameでA < B < Cの初期順序を固定する。
+    baseline_a = baseline_pixel(50, 50)
+    baseline_b = baseline_pixel(150, 150)
+    baseline_c = baseline_pixel(350, 250)
+    if baseline_a[2] <= 200 or baseline_a[0] > 20 or baseline_a[1] > 20:
+        raise ValueError(f'baseline A is not blue: {baseline_a}')
+    if baseline_b[1] <= 200 or baseline_b[0] > 20 or baseline_b[2] > 20:
+        raise ValueError(f'baseline B is not above A: {baseline_b}')
+    if baseline_c[0] <= 200 or baseline_c[1] > 20 or baseline_c[2] > 20:
+        raise ValueError(f'baseline C is not above B: {baseline_c}')
+
+    # B(green) must remain above A(blue), while live C(red) stays above B.
+    early_b_over_a = early_pixel(150, 150)
+    late_b_over_a = late_pixel(150, 150)
+    early_c_over_b = early_pixel(350, 250)
+    late_c_over_b = late_pixel(350, 250)
+    for name, b_over_a, c_over_b in (
+        ('early', early_b_over_a, early_c_over_b),
+        ('late', late_b_over_a, late_c_over_b),
+    ):
+        # fade中はgreen over blueのalpha合成になるためblueも0以上になる。
+        if b_over_a[1] <= 20 or b_over_a[0] > 20:
+            raise ValueError(f'{name} B is not above A: {b_over_a}')
+        if c_over_b[0] <= 200 or c_over_b[1] > 20:
+            raise ValueError(f'{name} C is not above closing B: {c_over_b}')
+    # The second capture must be darker green, proving this is the closing
+    # animation rather than an ordinary live B frame.
+    if late_b_over_a[1] >= early_b_over_a[1]:
+        raise ValueError(
+            f'closing B did not fade: early={early_b_over_a} late={late_b_over_a}'
+        )
+
+    # expiry後はBのcontentが完全に消え、AとCだけがlive slotに残る。
+    final_a = final_pixel(50, 50)
+    final_b_over_a = final_pixel(150, 150)
+    final_c_over_b = final_pixel(350, 250)
+    if final_a[2] <= 200 or final_a[0] > 20 or final_a[1] > 20:
+        raise ValueError(f'final A is not blue: {final_a}')
+    if final_b_over_a[2] <= 200 or final_b_over_a[0] > 20 or final_b_over_a[1] > 20:
+        raise ValueError(f'final B did not expire: {final_b_over_a}')
+    if final_c_over_b[0] <= 200 or final_c_over_b[1] > 20:
+        raise ValueError(f'final C is not above A/B: {final_c_over_b}')
+except Exception as error:
+    print(f'error:{error}')
+    sys.exit(0)
+print(
+    f'ok:A<B<C(slot preserved), fade green {early_b_over_a[1]}->{late_b_over_a[1]}, '
+    f'final={final_b_over_a}'
+)
+PYEOF
+)
+        case "$close_result" in
+            ok:*) pass "closing window stack slot ($close_result)" ;;
+            *) fail "closing window stack slot (${close_result:-no-result})" ;;
+        esac
+    else
+        fail "closing window stack slot (closing acknowledgement/capture failed)"
+        cat "$CLOSE_STATE" 2>/dev/null || true
+        cat "$CLOSE_LOG" 2>/dev/null || true
+        tail -n 40 "$LOG" 2>/dev/null || true
+    fi
+    kill "$CLOSE_CLIENT_PID" 2>/dev/null || true
+    wait "$CLOSE_CLIENT_PID" 2>/dev/null || true
+    CLOSE_CLIENT_PID=""
+else
+    fail "closing window stack slot (compositor/client unavailable)"
+fi
+kill "$NEXUS_PID" 2>/dev/null || true
+wait "$NEXUS_PID" 2>/dev/null || true
+NEXUS_PID=""
+sleep 1
+
+echo "== activation configure + closing active/topmost =="
+# 同じclientでAをactivation対象にして、configureでActivated stateが届き、
+# Aが最前面へraisedされることを実ピクセルでも確認する。その後Aをcloseすると、
+# dead role activationでAへ戻らず、remaining topmost Cがactiveのままになる。
+rm -f "$CLOSE_STATE" "$CLOSE_STATE".*.tmp "$CLOSE_LOG" "$CLOSE_PPM_ACTIVE"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+NEXUS_CONFIG="$CLOSE_CONFIG" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
+active_booted=0
+for _ in $(seq 1 125); do
+    if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then
+        active_booted=1
+        break
+    fi
+    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then
+        break
+    fi
+    sleep 0.2
+done
+if [ "$active_booted" -eq 1 ] && [ -x "$FAKE_CLOSE_STACK_BIN" ]; then
+    WAYLAND_DISPLAY="$SOCK" FAKE_CLOSE_STACK_STATE="$CLOSE_STATE" \
+    FAKE_CLOSE_STACK_TARGET=A FAKE_CLOSE_STACK_ACTIVATE_TARGET=A \
+    FAKE_CLOSE_STACK_TIMEOUT_SECONDS=30 FAKE_CLOSE_STACK_HOLD_SECONDS=10 \
+    FAKE_CLOSE_STACK_DESTROY_DELAY_MS=5000 \
+        "$FAKE_CLOSE_STACK_BIN" >"$CLOSE_LOG" 2>&1 &
+    CLOSE_CLIENT_PID=$!
+
+    activation_configured=0
+    for _ in $(seq 1 200); do
+        if [ -f "$CLOSE_STATE" ] && python3 - "$CLOSE_STATE" <<'PYEOF' >/dev/null 2>&1
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    state = json.load(handle)
+window = next((w for w in state.get("windows", []) if w.get("key") == "A"), None)
+if not (
+    state.get("live_activation_sent") is True
+    and window is not None
+    and window.get("last_activated") is True
+    and window.get("configure_count", 0) >= 1
+):
+    raise SystemExit(1)
+PYEOF
+        then
+            activation_configured=1
+            break
+        fi
+        if ! kill -0 "$CLOSE_CLIENT_PID" 2>/dev/null; then
+            break
+        fi
+        sleep 0.025
+    done
+
+    activation_active=0
+    for _ in $(seq 1 80); do
+        if curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c '
+import json,sys
+windows=json.load(sys.stdin)
+active=[w for w in windows if w.get("appId")=="nexus.fake.close.a" and w.get("active") is True]
+raise SystemExit(0 if len(active)==1 else 1)
+' >/dev/null 2>&1; then
+            activation_active=1
+            break
+        fi
+        sleep 0.025
+    done
+
+    activation_topmost=0
+    # APIのactivation反映と次のpresent frameは非同期なので、imagemagick等
+    # への依存を増やさず grim の実captureを短時間だけretryする。
+    for _ in $(seq 1 40); do
+        if timeout 10s env WAYLAND_DISPLAY="$SOCK" grim \
+            -g "0,0 800x600" -t ppm "$CLOSE_PPM_ACTIVE" >/dev/null 2>&1 \
+            && [ -s "$CLOSE_PPM_ACTIVE" ]; then
+            if python3 - "$CLOSE_PPM_ACTIVE" <<'PYEOF' >/dev/null 2>&1
+import sys
+
+def read_ppm(path):
+    data=open(path,"rb").read()
+    if not data.startswith(b"P6"):
+        raise ValueError("not p6")
+    pos=2
+    values=[]
+    while len(values)<3:
+        while pos<len(data) and data[pos:pos+1].isspace():
+            pos+=1
+        if data[pos:pos+1]==b"#":
+            while data[pos:pos+1]!=b"\n":
+                pos+=1
+            continue
+        start=pos
+        while pos<len(data) and not data[pos:pos+1].isspace():
+            pos+=1
+        values.append(int(data[start:pos]))
+    pos+=1
+    width,height,_=values
+    pixels=data[pos:pos+width*height*3]
+    if len(pixels)!=width*height*3:
+        raise ValueError("short pixels")
+    return width,height,pixels
+
+width,height,pixels=read_ppm(sys.argv[1])
+x=min(width-1,(350*width)//800)
+y=min(height-1,(250*height)//600)
+offset=(y*width+x)*3
+red,green,blue=pixels[offset:offset+3]
+# A is an opaque blue full-screen surface. It can cover C only when the
+# activation raised A to the topmost stack slot.
+if not (blue>200 and red<=20 and green<=20):
+    raise ValueError(f"expected topmost blue A, got {(red,green,blue)}")
+PYEOF
+            then
+                activation_topmost=1
+                break
+            fi
+        fi
+        sleep 0.05
+    done
+    if [ "$activation_configured" -eq 1 ] && [ "$activation_active" -eq 1 ] \
+        && [ "$activation_topmost" -eq 1 ]; then
+        pass "activation sends Activated configure and raises target to topmost"
+    else
+        fail "activation configure/topmost (configured=$activation_configured active=$activation_active topmost=$activation_topmost)"
+        cat "$CLOSE_STATE" 2>/dev/null || true
+        cat "$CLOSE_LOG" 2>/dev/null || true
+    fi
+
+    active_destroyed=0
+    for _ in $(seq 1 240); do
+        if [ -f "$CLOSE_STATE" ] && grep -q '"destroyed": true' "$CLOSE_STATE"; then
+            active_destroyed=1
+            break
+        fi
+        if ! kill -0 "$CLOSE_CLIENT_PID" 2>/dev/null; then
+            break
+        fi
+        sleep 0.05
+    done
+    active_fade_started=0
+    if [ "$active_destroyed" -eq 1 ]; then
+        for _ in $(seq 1 120); do
+            if grep -q 'closing fade started (app_id=nexus.fake.close.a)' "$LOG"; then
+                active_fade_started=1
+                break
+            fi
+            sleep 0.025
+        done
+    fi
+    active_fallback_ok=0
+    if [ "$active_destroyed" -eq 1 ]; then
+        for _ in $(seq 1 120); do
+            curl -sf --max-time 2 "$BASE/api/windows" >"$CLOSE_WINDOWS_JSON" 2>/dev/null || true
+            curl -sf --max-time 2 "$BASE/api/state" >"$CLOSE_STATE_JSON" 2>/dev/null || true
+            if python3 - "$CLOSE_WINDOWS_JSON" "$CLOSE_STATE_JSON" <<'PYEOF' >/dev/null 2>&1
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    windows=json.load(handle)
+with open(sys.argv[2], encoding="utf-8") as handle:
+    state=json.load(handle)
+if {w.get("appId") for w in windows} != {"nexus.fake.close.b", "nexus.fake.close.c"}:
+    raise SystemExit(1)
+active=[w for w in windows if w.get("active") is True]
+if len(active)!=1 or active[0].get("appId")!="nexus.fake.close.c":
+    raise SystemExit(1)
+if state.get("windows")!=2:
+    raise SystemExit(1)
+if state.get("activeWindow")!=active[0].get("id"):
+    raise SystemExit(1)
+PYEOF
+            then
+                active_fallback_ok=1
+                break
+            fi
+            sleep 0.025
+        done
+    fi
+    if [ "$active_fade_started" -eq 1 ] && [ "$active_fallback_ok" -eq 1 ]; then
+        pass "closing active/topmost window keeps remaining live window active"
+    else
+        fail "closing active/topmost fallback (destroyed=$active_destroyed fade=$active_fade_started fallback=$active_fallback_ok)"
+        cat "$CLOSE_WINDOWS_JSON" 2>/dev/null || true
+        cat "$CLOSE_STATE_JSON" 2>/dev/null || true
+    fi
+    kill "$CLOSE_CLIENT_PID" 2>/dev/null || true
+    wait "$CLOSE_CLIENT_PID" 2>/dev/null || true
+    CLOSE_CLIENT_PID=""
+else
+    fail "activation configure + closing active/topmost (compositor/client unavailable)"
 fi
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true

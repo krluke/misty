@@ -214,20 +214,84 @@ pub(crate) fn init(state: &mut NexusState) {
     }
 }
 
-/// X11 surface を Space に載せる。既に載っていれば登録だけ再試行する。
-impl NexusState {
-    pub(crate) fn x11_map(&mut self, x11: &X11Surface) {
-        if let Some((win, _)) = self.x11_find_window(x11.window_id()) {
-            self.register_x11_window(&win, x11);
-            return;
+/// managed X11 window のmapを、Spaceへのmap・X11へのacknowledge・台帳登録の
+/// 順に実行する。acknowledgeに失敗した場合はrollbackし、途中までreflectした
+/// Space/台帳の状態を残さない。
+fn x11_map_transaction<S, E>(
+    state: &mut S,
+    map: impl FnOnce(&mut S) -> bool,
+    acknowledge: impl FnOnce(&mut S) -> Result<(), E>,
+    register: impl FnOnce(&mut S),
+    rollback: impl FnOnce(&mut S),
+) -> Result<bool, E> {
+    if !map(state) {
+        return Ok(false);
+    }
+    match acknowledge(state) {
+        Ok(()) => {
+            register(state);
+            Ok(true)
         }
-        let win = Window::new_x11_window(x11.clone());
+        Err(error) => {
+            rollback(state);
+            Err(error)
+        }
+    }
+}
+
+/// X11 surface を Space に載せてからmapをacknowledgeする。
+/// 既にSpaceにある場合は再mapせず、同じtransactionでacknowledgeする。
+impl NexusState {
+    pub(crate) fn x11_map(&mut self, x11: &X11Surface) -> bool {
+        let xid = x11.window_id();
+        let existing = self
+            .space
+            .elements()
+            .find(|w| {
+                w.x11_surface()
+                    .map(|x| x.window_id() == xid)
+                    .unwrap_or(false)
+            })
+            .cloned();
+        let was_mapped = existing.is_some();
+        let win = existing.unwrap_or_else(|| Window::new_x11_window(x11.clone()));
         let loc = x11.geometry().loc;
-        self.space.map_element(win.clone(), loc, false);
-        self.register_x11_window(&win, x11);
-        self.layout_dirty = true;
-        self.redraw_dirty = true;
-        info!("xwayland: mapped xid={}", x11.window_id());
+        let win_to_map = win.clone();
+
+        let result = x11_map_transaction(
+            self,
+            |state| was_mapped || state.map_window(win_to_map.clone(), loc, false),
+            |_| x11.set_mapped(true),
+            |state| {
+                state.register_x11_window(&win, x11);
+            },
+            |state| {
+                // registrationはacknowledge成功後なので、rollbackでは新規
+                // Space elementとstack serialだけを戻す。既存windowは壊さない。
+                if !was_mapped {
+                    state.unmap_window(&win);
+                }
+            },
+        );
+
+        match result {
+            Ok(true) => {}
+            Ok(false) => {
+                warn!("xwayland: map refused for xid={xid}");
+                return false;
+            }
+            Err(e) => {
+                warn!("xwayland: set_mapped failed; rolled back xid={xid}: {e:?}");
+                return false;
+            }
+        }
+
+        if !was_mapped {
+            self.layout_dirty = true;
+            self.redraw_dirty = true;
+            info!("xwayland: mapped xid={xid}");
+        }
+        true
     }
 
     /// wl_surface が関連付いた X11 窓を台帳へ登録する。
@@ -257,7 +321,13 @@ impl NexusState {
         }
         let win = Window::new_x11_window(x11.clone());
         let loc = x11.geometry().loc;
-        self.space.map_element(win, loc, false);
+        if !self.map_window(win, loc, false) {
+            warn!(
+                "xwayland: unmanaged map refused for xid={}",
+                x11.window_id()
+            );
+            return;
+        }
         self.redraw_dirty = true;
     }
 
@@ -301,11 +371,7 @@ impl XwmHandler for NexusState {
             self.x11_map_unmanaged(&window);
             return;
         }
-        if let Err(e) = window.set_mapped(true) {
-            warn!("xwayland: set_mapped failed: {e:?}");
-            return;
-        }
-        self.x11_map(&window);
+        let _ = self.x11_map(&window);
     }
 
     fn mapped_override_redirect_window(&mut self, _xwm: XwmId, window: X11Surface) {
@@ -362,7 +428,13 @@ impl XwmHandler for NexusState {
                 })
                 .cloned();
             if let Some(w) = found {
-                self.space.map_element(w, geometry.loc, false);
+                if !self.map_window(w, geometry.loc, false) {
+                    warn!(
+                        "xwayland: configure map refused for xid={}",
+                        window.window_id()
+                    );
+                    return;
+                }
                 self.redraw_dirty = true;
             }
         }
@@ -551,6 +623,74 @@ delegate_xwayland_shell!(NexusState);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct TransactionState {
+        events: Vec<&'static str>,
+    }
+
+    #[test]
+    fn x11_map_transaction_commits_in_order() {
+        let mut state = TransactionState::default();
+        let result = x11_map_transaction(
+            &mut state,
+            |state| {
+                state.events.push("map");
+                true
+            },
+            |state| {
+                state.events.push("acknowledge");
+                Ok::<(), ()>(())
+            },
+            |state| state.events.push("register"),
+            |state| state.events.push("rollback"),
+        );
+
+        assert_eq!(result, Ok(true));
+        assert_eq!(state.events, ["map", "acknowledge", "register"]);
+    }
+
+    #[test]
+    fn x11_map_transaction_rolls_back_failed_acknowledgement() {
+        let mut state = TransactionState::default();
+        let result = x11_map_transaction(
+            &mut state,
+            |state| {
+                state.events.push("map");
+                true
+            },
+            |state| {
+                state.events.push("acknowledge");
+                Err::<(), _>(())
+            },
+            |state| state.events.push("register"),
+            |state| state.events.push("rollback"),
+        );
+
+        assert_eq!(result, Err(()));
+        assert_eq!(state.events, ["map", "acknowledge", "rollback"]);
+    }
+
+    #[test]
+    fn x11_map_transaction_does_not_acknowledge_refused_map() {
+        let mut state = TransactionState::default();
+        let result = x11_map_transaction(
+            &mut state,
+            |state| {
+                state.events.push("map");
+                false
+            },
+            |state| {
+                state.events.push("acknowledge");
+                Ok::<(), ()>(())
+            },
+            |state| state.events.push("register"),
+            |state| state.events.push("rollback"),
+        );
+
+        assert_eq!(result, Ok(false));
+        assert_eq!(state.events, ["map"]);
+    }
 
     #[test]
     fn lock_pid_parses_and_filters() {

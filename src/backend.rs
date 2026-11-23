@@ -143,9 +143,22 @@ pub(crate) fn run_loop<B: Backend>(
             state.refresh_overlay_ime_cursor();
         }
         state.space.refresh();
+        // `Space::refresh`はdead roleを暗黙に除去するため、live stack serialも
+        // 同じ境界でreconcileする。closing窓は破棄時にserialをsnapshot済み。
+        let live_windows = state.space.elements().cloned().collect::<Vec<_>>();
+        if state.windows.reconcile_stack_keys(live_windows.iter()) {
+            state.redraw_dirty = true;
+        }
         session_lock::check_client_alive(state);
         session_lock::refresh_outputs(state);
         state.protocols.popups.cleanup();
+        if state
+            .protocols
+            .input_popups
+            .retain(|_, popup| popup.alive())
+        {
+            state.redraw_dirty = true;
+        }
         state.reap_children();
 
         // バックエンド固有入力の取り込み (libinput/session等)。

@@ -16,10 +16,14 @@ use smithay::{
     utils::{Physical, Point, Scale},
 };
 
-/// top-firstのsurface tree要素をbottom-to-topのgroupへ変換する。
-fn bottom_to_top<T>(mut top_first: Vec<T>) -> Vec<T> {
-    top_first.reverse();
-    top_first
+/// front-to-backの要素列をbottom-to-topのgroupへ変換する。
+///
+/// Smithayのsurface tree、およびwindow/layer popupを含む完全なgroupは
+/// front-to-back/top-firstで返す。Nexusは要素列を先に描いて後続要素を前面に
+/// 置くため、group境界で一度だけ反転する。
+pub(crate) fn bottom_to_top<T>(mut front_to_back: Vec<T>) -> Vec<T> {
+    front_to_back.reverse();
+    front_to_back
 }
 
 /// surface treeをNexusのbottom-to-top描画順で返す。
@@ -51,6 +55,41 @@ where
 #[cfg(test)]
 mod tests {
     use super::bottom_to_top;
+
+    #[test]
+    fn reverses_a_complete_window_group_once() {
+        // SmithayのWindow group: child popup, parent popup, rootの順に
+        // front-to-back。各tree内部も同じfront-to-back順。
+        let smithay_group = vec![
+            "child-popup-top",
+            "child-popup-bottom",
+            "parent-popup-top",
+            "parent-popup-bottom",
+            "root-top",
+            "root-bottom",
+        ];
+        assert_eq!(
+            bottom_to_top(smithay_group),
+            [
+                "root-bottom",
+                "root-top",
+                "parent-popup-bottom",
+                "parent-popup-top",
+                "child-popup-bottom",
+                "child-popup-top",
+            ]
+        );
+    }
+
+    #[test]
+    fn reverses_x11_surface_tree_group() {
+        // X11 fallbackもroot/subsurfaceを同じsurface tree groupとして返す。
+        let x11_group = vec!["x11-child-top", "x11-root-bottom"];
+        assert_eq!(
+            bottom_to_top(x11_group),
+            ["x11-root-bottom", "x11-child-top"]
+        );
+    }
 
     #[test]
     fn reverses_only_within_a_surface_tree_group() {

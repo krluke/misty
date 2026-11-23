@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::ui::UiEngine as _;
+use crate::windows::StackEntry;
 use smithay::desktop::WindowSurface;
 
 /// render()の失敗理由。ContextLostはバックエンド再作成で回復する可能性がある。
@@ -219,6 +220,28 @@ fn draw_physical_texture(
         .map_err(|e| RenderError::Other(anyhow::anyhow!("texture draw: {e:?}")))
 }
 
+/// カーソルをscene textureへ焼き込むか、HW cursorとして別群人へ渡すか。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(feature = "drm"), allow(dead_code))]
+enum CursorCompositing {
+    /// winitの直接描画・screencopy처럼、同じtargetへ合成する。
+    Scene,
+    /// DRMのretained scene textureとHW cursor planeへ分離する。
+    Separate,
+}
+
+impl CursorCompositing {
+    fn draws_in_scene(self) -> bool {
+        matches!(self, Self::Scene)
+    }
+}
+
+/// DRM cursorはHW cursor planeへだけ渡し、retained sceneへは焼かない。
+#[cfg_attr(not(feature = "drm"), allow(dead_code))]
+fn drm_cursor_compositing() -> CursorCompositing {
+    CursorCompositing::Separate
+}
+
 /// 通常フレームの描画内容を `frame` へ書き込む。
 ///
 /// ウィンドウへの直接描画と screencopy 用オフスクリーン描画の両方から
@@ -234,6 +257,7 @@ fn draw_main_scene(
     mark_draws: &[(GlesTexture, i32, i32)],
     cursor_elements: &[NexusRenderElement],
     cursor: &[NexusRenderElement],
+    cursor_compositing: CursorCompositing,
 ) -> Result<(), RenderError> {
     use smithay::backend::renderer::Frame;
 
@@ -279,9 +303,12 @@ fn draw_main_scene(
     }
 
     // カーソル (全レイヤーの最前面。何にも隠れない)
-    for elem in cursor.iter() {
-        elem.draw(frame, damage, scale)
-            .map_err(|e| RenderError::Other(anyhow::anyhow!("cursor draw: {e:?}")))?;
+    // DRMではHW cursor planeへ別途渡すため、retained sceneには焼かない。
+    if cursor_compositing.draws_in_scene() {
+        for elem in cursor.iter() {
+            elem.draw(frame, damage, scale)
+                .map_err(|e| RenderError::Other(anyhow::anyhow!("cursor draw: {e:?}")))?;
+        }
     }
 
     Ok(())
@@ -331,8 +358,9 @@ fn mark_physical_geometry(
 
 /// windowのsurface tree群をNexusのbottom-to-top描画順で返す。
 ///
-/// XDG root surfaceを先に描き、そのsurfaceに属するpopup treeを前面へ置く。
-/// 各surface tree内部だけを反転し、window間の既存z-orderは維持する。
+/// Smithayの`Window::render_elements`はXDG/X11のroot、popup、subsurfaceを
+/// 一つのfront-to-back groupとして返す。group境界で一度だけ反転することで、
+/// X11 fallbackとpopup階層を含め、window間の既存z-orderは維持する。
 fn render_window_tree(
     renderer: &mut GlesRenderer,
     window: &Window,
@@ -340,7 +368,24 @@ fn render_window_tree(
     scale: Scale<f64>,
     alpha: f32,
 ) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
-    match window.underlying_surface() {
+    let group: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+        window.render_elements(renderer, location, scale, alpha);
+    crate::surface_tree::bottom_to_top(group)
+}
+
+/// closing windowのsurface treeを描画する。
+///
+/// XDG role破棄後、`Window::geometry()`はresetされるため、破棄時にsnapshotした
+/// geometry originをpopup offset計算へ使う。root/popupそれぞれのtreeを
+/// bottom-to-topへ正規化しつつ、popup間z-orderは維持する。
+fn render_closing_window_tree(
+    renderer: &mut GlesRenderer,
+    closing: &ClosingWindow,
+    location: Point<i32, Physical>,
+    scale: Scale<f64>,
+    alpha: f32,
+) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
+    match closing.window.underlying_surface() {
         WindowSurface::Wayland(surface) => {
             let mut out = Vec::new();
             out.extend(crate::surface_tree::render_elements_bottom_to_top::<
@@ -349,13 +394,11 @@ fn render_window_tree(
             >(
                 renderer, surface.wl_surface(), location, scale, alpha
             ));
-            // PopupManagerはtop-firstの順序で返す。bottom-to-topのgroupへ
-            // するため、popup間の既存z-orderを保ったまま順序を反転する。
             let mut popups =
                 PopupManager::popups_for_surface(surface.wl_surface()).collect::<Vec<_>>();
             popups.reverse();
             for (popup, popup_offset) in popups {
-                let offset = (window.geometry().loc + popup_offset - popup.geometry().loc)
+                let offset = (closing.geometry_loc + popup_offset - popup.geometry().loc)
                     .to_physical_precise_round(scale);
                 out.extend(crate::surface_tree::render_elements_bottom_to_top::<
                     _,
@@ -370,8 +413,29 @@ fn render_window_tree(
             }
             out
         }
-        _ => window.render_elements(renderer, location, scale, alpha),
+        _ => {
+            let group: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = closing
+                .window
+                .render_elements(renderer, location, scale, alpha);
+            crate::surface_tree::bottom_to_top(group)
+        }
     }
+}
+
+/// closing windowが表示対象のoutputへ重なっているか判定する。
+fn closing_overlaps_output(state: &NexusState, closing: &ClosingWindow, output: &Output) -> bool {
+    if closing.outputs.iter().any(|candidate| candidate == output) {
+        return true;
+    }
+    let display_rect = Rectangle::new(
+        closing.display_origin,
+        Size::from((closing.display_size.0, closing.display_size.1)),
+    );
+    state
+        .space
+        .output_geometry(output)
+        .map(|geometry| geometry.to_f64().intersection(display_rect).is_some())
+        .unwrap_or(false)
 }
 
 fn prepare_scene(
@@ -429,20 +493,6 @@ fn prepare_scene(
         }
     }
 
-    // 破棄フェードアウトの期限切れをunmapする (renderer借用前に済ませる)
-    {
-        let now = std::time::Instant::now();
-        let mut kept = Vec::new();
-        for c in state.windows.closing.drain(..) {
-            if now.duration_since(c.start).as_millis() as u64 >= c.duration_ms.max(1) {
-                state.space.unmap_elem(&c.window);
-            } else {
-                kept.push(c);
-            }
-        }
-        state.windows.closing = kept;
-    }
-
     // 内蔵HTMLオーバーレイ: 出力ごとに独立した状態で描画する。
     // (出力ごとにHTML/アニメ判定を分離し、2画面構成でも相互に影響しない)
     let ov_scale = outputs::scale(output);
@@ -488,11 +538,7 @@ fn prepare_scene(
     let frame_windows: Vec<Window> = state
         .space
         .elements_for_output(output)
-        .filter(|window| {
-            window_wl_surface(window)
-                .map(|surface| !state.is_closing(&surface))
-                .unwrap_or(true)
-        })
+        .filter(|window| !state.is_closing(window))
         .cloned()
         .collect();
 
@@ -504,6 +550,7 @@ fn prepare_scene(
         h: size.h,
         commits: state.stats.commits,
         windows: frame_windows.len(),
+        stack_revision: state.windows.stack_revision(),
         scale: outputs::scale(output),
         transform,
         origin_x: output_origin.x,
@@ -568,6 +615,46 @@ fn prepare_scene(
             })
             .and_then(crate::windows::window_wl_surface);
         let mut elements: Vec<NexusRenderElement> = Vec::new();
+        // live/closingを同じstack keyで統合する。closingは破棄時のslotを保持し、
+        // その間にmap/raiseされたlive windowだけがclosingより前へ出る。
+        // 欠落keyはinvariant違反として明示し、最前面serialを補って順序を壊さない。
+        let mut live_stack = Vec::new();
+        let mut missing_live = Vec::new();
+        for window in &frame_windows {
+            match state.windows.stack_key(window) {
+                Some(key) => live_stack.push((key, window.clone())),
+                None => {
+                    tracing::error!("live window has no stack key; using Space-order fallback");
+                    missing_live.push(window.clone());
+                }
+            }
+        }
+        let closing_stack: Vec<(crate::windows::StackKey, ClosingWindow)> = state
+            .windows
+            .closing
+            .iter()
+            .filter(|closing| closing_overlaps_output(state, closing, output))
+            .map(|closing| (closing.stack_key, closing.clone()))
+            .collect();
+        // strict mergeは不変条件違反の検出に使う。描画fusionではconflictだけを
+        // 隔離し、live contentと無関係なclosing fadeを落さない。
+        if let Err(error) =
+            crate::windows::merge_stack_order(live_stack.clone(), closing_stack.clone())
+        {
+            tracing::error!("stack order invariant violated: {error:?}");
+        }
+        let (mut ordered_windows, conflicts) =
+            crate::windows::merge_stack_order_preserving_content(live_stack, closing_stack);
+        for conflict in conflicts {
+            tracing::error!("stack key conflict isolated during frame: {conflict:?}");
+        }
+        if !missing_live.is_empty() {
+            crate::windows::insert_missing_stack_entries(
+                &mut ordered_windows,
+                &frame_windows,
+                &missing_live,
+            );
+        }
         // Marks塗りテクスチャを用意 (要素化より前に必要。初回フレーム取りこぼし防止)
         for (i, m) in state.marks.iter().enumerate() {
             if let Some((color, _)) = m.fill {
@@ -627,7 +714,31 @@ fn prepare_scene(
             .into_iter()
             .map(NexusRenderElement::Surface),
         );
-        for window in &frame_windows {
+        for entry in &ordered_windows {
+            let window = match entry {
+                StackEntry::Live(window) => window,
+                StackEntry::Closing(closing) => {
+                    let alpha = closing.fade.alpha(closing.base_alpha, now);
+                    if alpha > 0.0 {
+                        let local =
+                            crate::outputs::local_point(closing.underlying_origin, output_origin);
+                        let phys = local.to_physical_precise_round(scale);
+                        let (fx, fy) = closing.render_scale;
+                        let scaled = (fx - 1.0).abs() > 0.001 || (fy - 1.0).abs() > 0.001;
+                        for element in
+                            render_closing_window_tree(renderer, closing, phys, scale, alpha)
+                        {
+                            if scaled {
+                                elements
+                                    .push(NexusRenderElement::ScaledSurface(element, phys, fx, fy));
+                            } else {
+                                elements.push(NexusRenderElement::Surface(element));
+                            }
+                        }
+                    }
+                    continue;
+                }
+            };
             let Some(loc) = state.space.element_location(window) else {
                 continue;
             };
@@ -825,34 +936,6 @@ fn prepare_scene(
                     ));
                 }
             }
-        }
-
-        // 破棄フェードアウト中: 減衰alphaで描画する (失敗時は黙って消える)
-        for c in state.windows.closing.clone() {
-            if !state
-                .space
-                .outputs_for_element(&c.window)
-                .iter()
-                .any(|candidate| candidate == output)
-            {
-                continue;
-            }
-            let elapsed = now.duration_since(c.start).as_millis() as f32;
-            let total = c.duration_ms.max(1) as f32;
-            let alpha = (1.0 - elapsed / total).clamp(0.0, 1.0);
-            if alpha <= 0.0 {
-                continue;
-            }
-            let Some(loc) = state.space.element_location(&c.window) else {
-                continue;
-            };
-            let phys = crate::outputs::local_point(loc.to_f64(), output_origin)
-                .to_physical_precise_round(scale);
-            elements.extend(
-                render_window_tree(renderer, &c.window, phys, scale, alpha)
-                    .into_iter()
-                    .map(NexusRenderElement::Surface),
-            );
         }
 
         scene_cache.elements = elements;
@@ -1660,6 +1743,7 @@ pub(crate) fn render_drm_frame(
                     marks,
                     cursor_layer,
                     cursor,
+                    drm_cursor_compositing(),
                 )
             },
         )?;
@@ -1743,6 +1827,7 @@ pub(crate) fn render(
                         &prepared.mark_draws,
                         &prepared.cursor_elements,
                         &prepared.cursor,
+                        CursorCompositing::Scene,
                     )?;
                     let _ = frame.finish().map_err(|e| {
                         RenderError::Other(anyhow::anyhow!("offscreen finish: {e:?}"))
@@ -1786,6 +1871,7 @@ pub(crate) fn render(
                 &prepared.mark_draws,
                 &prepared.cursor_elements,
                 &prepared.cursor,
+                CursorCompositing::Scene,
             )?;
             // finish()の返すSyncPointは単一バックエンドでは不要なので破棄する
             // (swapが暗黙同期を提供する)
@@ -2165,6 +2251,15 @@ mod element_tests {
         let (position, inset) = mark_physical_geometry(2000, 10, 2, origin, scale);
         assert_eq!(position, Point::<i32, Physical>::from((120, 15)));
         assert_eq!(inset, 3);
+    }
+
+    #[test]
+    fn drm_cursor_is_not_baked_into_the_retained_scene() {
+        // 半透明cursorをsceneとHW planeの双方へ入れると二重合成され、
+        // 50% alphaが約75%になる。DRM境界では片方だけへ渡す。
+        assert_eq!(drm_cursor_compositing(), CursorCompositing::Separate);
+        assert!(!drm_cursor_compositing().draws_in_scene());
+        assert!(CursorCompositing::Scene.draws_in_scene());
     }
 
     #[test]

@@ -80,3 +80,6 @@ anyrender_vello_cpu = { version = "0.18", features = ["multithreading"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 # テスト用の output-management クライアント (examples/fake-output-mgmt.rs)。
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+
+[patch.crates-io]
+smithay = { path = "third_party/smithay" }

@@ -272,6 +272,8 @@ impl State {
         let overlay = compositor.create_surface(qh, ());
         let overlay_subsurface = subcompositor.get_subsurface(&overlay, &root, qh, ());
         overlay_subsurface.set_position(OVERLAY_X, OVERLAY_Y);
+        // 順序は初期配置へ委ねず、明示的にchildの上へ固定する。
+        overlay_subsurface.place_above(&child);
         let Some((overlay_file, overlay_pool, overlay_buffer)) =
             self.create_buffer(OVERLAY_SIZE, OVERLAY_SIZE, OVERLAY_COLOR, qh)
         else {

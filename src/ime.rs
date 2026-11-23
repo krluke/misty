@@ -13,14 +13,12 @@
 //! 本モジュールは「候補ウィンドウ (popup surface) の追跡・描画」と
 //! 「状態の公開」を担う。
 
-use std::collections::HashMap;
-
 use smithay::{
     backend::renderer::{
-        element::{surface::WaylandSurfaceRenderElement, AsRenderElements, Element},
+        element::{surface::WaylandSurfaceRenderElement, Element},
         gles::GlesRenderer,
     },
-    desktop::{layer_map_for_output, PopupManager},
+    desktop::PopupManager,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Physical, Point, Rectangle, Scale},
     wayland::{
@@ -33,49 +31,198 @@ use smithay::{
 
 use crate::NexusState;
 
-/// 追跡中のIME候補ウィンドウ (surface → handle)。
-pub type InputPopups = HashMap<WlSurface, PopupSurface>;
+/// keyの挿入順を保持する小さなmap。
+struct OrderedEntries<K, V> {
+    entries: Vec<(K, V)>,
+}
 
-/// xdg toplevel rootまたはそのpopupのグローバルoriginを返す。
+impl<K, V> Default for OrderedEntries<K, V> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+}
+
+impl<K: PartialEq, V> OrderedEntries<K, V> {
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn contains_key(&self, key: &K) -> bool {
+        self.entries.iter().any(|(candidate, _)| candidate == key)
+    }
+
+    fn insert(&mut self, key: K, value: V) {
+        if let Some((_, current)) = self
+            .entries
+            .iter_mut()
+            .find(|(candidate, _)| candidate == &key)
+        {
+            *current = value;
+        } else {
+            self.entries.push((key, value));
+        }
+    }
+
+    fn remove(&mut self, key: &K) -> Option<V> {
+        let index = self
+            .entries
+            .iter()
+            .position(|(candidate, _)| candidate == key)?;
+        Some(self.entries.remove(index).1)
+    }
+
+    fn values(&self) -> impl Iterator<Item = &V> {
+        self.entries.iter().map(|(_, value)| value)
+    }
+
+    fn retain<F>(&mut self, mut keep: F) -> bool
+    where
+        F: FnMut(&K, &V) -> bool,
+    {
+        let before = self.entries.len();
+        self.entries.retain(|(key, value)| keep(key, value));
+        before != self.entries.len()
+    }
+}
+
+/// 追跡中のIME候補ウィンドウ。
+///
+/// 複数popupの描画順を挿入順で安定させるため、`HashMap`の任意順序ではなく
+/// 挿入順を保持する。既存popupのrepositionでは位置を維持し、dead popupだけを
+/// 削除する。
+#[derive(Default)]
+pub struct InputPopups {
+    entries: OrderedEntries<WlSurface, PopupSurface>,
+}
+
+impl InputPopups {
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.len() == 0
+    }
+
+    pub(crate) fn contains_key(&self, surface: &WlSurface) -> bool {
+        self.entries.contains_key(surface)
+    }
+
+    pub(crate) fn insert(&mut self, surface: WlSurface, popup: PopupSurface) {
+        self.entries.insert(surface, popup);
+    }
+
+    pub(crate) fn remove(&mut self, surface: &WlSurface) -> Option<PopupSurface> {
+        self.entries.remove(surface)
+    }
+
+    pub(crate) fn values(&self) -> impl Iterator<Item = &PopupSurface> {
+        self.entries.values()
+    }
+
+    pub(crate) fn retain<F>(&mut self, keep: F) -> bool
+    where
+        F: FnMut(&WlSurface, &PopupSurface) -> bool,
+    {
+        self.entries.retain(keep)
+    }
+}
+
+/// xdg toplevel rootのunderlying surface originを返す。
+fn xdg_root_origin(
+    space_location: Point<i32, Logical>,
+    geometry_location: Point<i32, Logical>,
+) -> Point<i32, Logical> {
+    space_location - geometry_location
+}
+
+/// xdg popupのunderlying surface originを返す。
+fn xdg_popup_origin(
+    space_location: Point<i32, Logical>,
+    popup_offset: Point<i32, Logical>,
+    popup_geometry_location: Point<i32, Logical>,
+) -> Point<i32, Logical> {
+    space_location + popup_offset - popup_geometry_location
+}
+
+/// xdg toplevel root、そのpopup、subsurfaceのグローバルoriginを返す。
 fn xdg_surface_origin(state: &NexusState, surface: &WlSurface) -> Option<Point<i32, Logical>> {
     for window in state.space.elements() {
         let Some(root) = window.toplevel().map(|toplevel| toplevel.wl_surface()) else {
             continue;
         };
-        let Some(root_origin) = state.space.element_location(window) else {
+        let Some(space_location) = state.space.element_location(window) else {
             continue;
         };
+        let root_origin = xdg_root_origin(space_location, window.geometry().loc);
         if root == surface {
             return Some(root_origin);
         }
-        for (popup, location) in PopupManager::popups_for_surface(root) {
+        if let Some(relative) = crate::pointer::surface_tree_location(
+            root,
+            surface,
+            Point::<i32, Logical>::from((0, 0)),
+        ) {
+            return Some(root_origin + relative);
+        }
+
+        for (popup, popup_offset) in PopupManager::popups_for_surface(root) {
+            let popup_origin = xdg_popup_origin(space_location, popup_offset, popup.geometry().loc);
             if popup.wl_surface() == surface {
-                return Some(root_origin + location);
+                return Some(popup_origin);
+            }
+            if let Some(relative) = crate::pointer::surface_tree_location(
+                popup.wl_surface(),
+                surface,
+                Point::<i32, Logical>::from((0, 0)),
+            ) {
+                return Some(popup_origin + relative);
             }
         }
     }
     None
 }
 
-/// layer-shell rootまたはそのpopupのグローバルoriginを返す。
+/// layer-shell root、そのpopup、subsurfaceのグローバルoriginを返す。
 fn layer_surface_origin(state: &NexusState, surface: &WlSurface) -> Option<Point<i32, Logical>> {
-    for output in state.space.outputs() {
-        let map = layer_map_for_output(output);
-        let output_origin = crate::outputs::origin(state, output);
-        for layer in map.layers() {
-            let Some(geometry) = map.layer_geometry(layer) else {
-                continue;
-            };
-            let root = layer.wl_surface();
-            let root_origin = output_origin + geometry.loc.to_f64();
-            if root == surface {
-                return Some(root_origin.to_i32_round());
-            }
-            for (popup, location) in PopupManager::popups_for_surface(root) {
-                if popup.wl_surface() == surface {
-                    return Some((root_origin + location.to_f64()).to_i32_round());
-                }
-            }
+    crate::layer_shell::surface_geometry(state, surface).map(|(origin, _)| origin.to_i32_round())
+}
+
+/// X11 windowのSpace位置と関連surface treeの相対位置からglobal originを求める。
+fn x11_associated_origin(
+    space_location: Point<i32, Logical>,
+    relative: Point<i32, Logical>,
+) -> Point<i32, Logical> {
+    space_location + relative
+}
+
+/// X11 windowへ関連付いたwl_surfaceのグローバルoriginを返す。
+fn x11_surface_origin(state: &NexusState, surface: &WlSurface) -> Option<Point<i32, Logical>> {
+    for window in state.space.elements() {
+        let Some(x11) = window.x11_surface() else {
+            continue;
+        };
+        let Some(associated) = x11.wl_surface() else {
+            continue;
+        };
+        let Some(space_location) = state.space.element_location(window) else {
+            continue;
+        };
+        if associated == *surface {
+            return Some(x11_associated_origin(
+                space_location,
+                Point::<i32, Logical>::from((0, 0)),
+            ));
+        }
+        if let Some(relative) = crate::pointer::surface_tree_location(
+            &associated,
+            surface,
+            Point::<i32, Logical>::from((0, 0)),
+        ) {
+            return Some(x11_associated_origin(space_location, relative));
         }
     }
     None
@@ -109,6 +256,9 @@ fn parent_surface_origin(state: &NexusState, surface: &WlSurface) -> Option<Poin
         return Some(origin);
     }
     if let Some(origin) = layer_surface_origin(state, surface) {
+        return Some(origin);
+    }
+    if let Some(origin) = x11_surface_origin(state, surface) {
         return Some(origin);
     }
     let (root, offset) = subsurface_root_and_offset(surface)?;
@@ -207,8 +357,10 @@ pub fn render_popups(
             )
         });
         let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-            smithay::desktop::space::SurfaceTree::from_surface(popup.wl_surface())
-                .render_elements(renderer, phys, scale, 1.0);
+            crate::surface_tree::render_elements_bottom_to_top::<
+                _,
+                WaylandSurfaceRenderElement<GlesRenderer>,
+            >(renderer, popup.wl_surface(), phys, scale, 1.0);
         for element in elements {
             let intersects = output_rect.is_none_or(|output| {
                 physical_rectangles_intersect(output, element.geometry(scale))
@@ -251,7 +403,10 @@ pub fn status_json(state: &NexusState) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{offset_popup_location, physical_rectangles_intersect};
+    use super::{
+        offset_popup_location, physical_rectangles_intersect, x11_associated_origin,
+        xdg_popup_origin, xdg_root_origin, OrderedEntries,
+    };
     use smithay::utils::{Logical, Physical, Point, Rectangle, Size};
 
     #[test]
@@ -273,11 +428,81 @@ mod tests {
     }
 
     #[test]
+    fn popup_collection_keeps_insertion_order_across_reposition() {
+        let mut entries = OrderedEntries::default();
+        entries.insert("first", 1);
+        entries.insert("second", 2);
+        entries.insert("third", 3);
+        entries.insert("second", 20);
+
+        assert_eq!(entries.values().copied().collect::<Vec<_>>(), [1, 20, 3]);
+        assert_eq!(entries.remove(&"first"), Some(1));
+        assert_eq!(entries.values().copied().collect::<Vec<_>>(), [20, 3]);
+    }
+
+    #[test]
+    fn recreated_popup_moves_to_front_without_reordering_other_popups() {
+        let mut entries = OrderedEntries::default();
+        entries.insert("first", 1);
+        entries.insert("second", 2);
+        entries.insert("third", 3);
+        assert_eq!(entries.remove(&"first"), Some(1));
+
+        entries.insert("first", 10);
+        assert_eq!(entries.values().copied().collect::<Vec<_>>(), [2, 3, 10]);
+
+        entries.retain(|key, _| *key != "second");
+        assert_eq!(entries.values().copied().collect::<Vec<_>>(), [3, 10]);
+    }
+
+    #[test]
     fn popup_location_is_added_to_parent_origin() {
         let base = Point::<i32, Logical>::from((100, 200));
         let offset = Point::<i32, Logical>::from((-10, 5));
         let result = offset_popup_location(base, offset);
         assert_eq!(result.x, 90);
         assert_eq!(result.y, 205);
+    }
+
+    #[test]
+    fn xdg_root_origin_uses_underlying_surface_geometry() {
+        let space_location = Point::<i32, Logical>::from((100, 200));
+        let geometry_location = Point::<i32, Logical>::from((10, 20));
+        assert_eq!(
+            xdg_root_origin(space_location, geometry_location),
+            Point::from((90, 180))
+        );
+    }
+
+    #[test]
+    fn xdg_popup_origin_uses_cumulative_offset_and_popup_geometry() {
+        let space_location = Point::<i32, Logical>::from((100, 200));
+        let popup_offset = Point::<i32, Logical>::from((30, 40));
+        let popup_geometry_location = Point::<i32, Logical>::from((5, 7));
+        assert_eq!(
+            xdg_popup_origin(space_location, popup_offset, popup_geometry_location),
+            Point::from((125, 233))
+        );
+    }
+
+    #[test]
+    fn x11_associated_surface_origin_uses_space_location_and_tree_offset() {
+        assert_eq!(
+            x11_associated_origin(
+                Point::<i32, Logical>::from((1920, 100)),
+                Point::<i32, Logical>::from((-15, 25)),
+            ),
+            Point::from((1905, 125))
+        );
+    }
+
+    #[test]
+    fn retaining_dead_entries_reports_that_cleanup_happened() {
+        let mut entries = OrderedEntries::default();
+        entries.insert("alive", 1);
+        entries.insert("dead", 2);
+        assert!(entries.retain(|key, _| *key == "alive"));
+        assert_eq!(entries.values().copied().collect::<Vec<_>>(), [1]);
+        assert!(!entries.retain(|_, _| true));
     }
 }

@@ -1268,7 +1268,10 @@ fn pointer_motion_at(
         let wid = d.wid;
         let win = d.window.clone();
         state.anim.remove(wid);
-        state.space.map_element(win, Point::from((nx, ny)), false);
+        if !state.map_window(win, Point::from((nx, ny)), false) {
+            tracing::warn!("drag: stack update refused");
+            return;
+        }
         state.redraw_dirty = true;
         let pointer = state.pointer.clone();
         pointer.frame(state);
@@ -1686,19 +1689,35 @@ mod absolute_motion_tests {
         let mut history = HashMap::new();
         let physical = AbsoluteDeviceKey::Physical("event-a".into());
         let synthetic = AbsoluteDeviceKey::Synthetic;
-        let physical_point = Point::<f64, Logical>::from((100.0, 100.0));
-        let synthetic_point = Point::<f64, Logical>::from((500.0, 500.0));
+        let physical_1 = Point::<f64, Logical>::from((100.0, 100.0));
+        let physical_2 = Point::<f64, Logical>::from((140.0, 180.0));
+        let synthetic_1 = Point::<f64, Logical>::from((500.0, 500.0));
+        let synthetic_2 = Point::<f64, Logical>::from((520.0, 540.0));
 
         assert_eq!(
-            next_absolute_delta(&mut history, &physical, physical_point),
+            next_absolute_delta(&mut history, &physical, physical_1),
             Point::from((0.0, 0.0))
         );
         assert_eq!(
-            next_absolute_delta(&mut history, &synthetic, synthetic_point),
+            next_absolute_delta(&mut history, &synthetic, synthetic_1),
             Point::from((0.0, 0.0))
         );
+        // Synthetic movement is non-zero, but it must not replace the physical
+        // device's previous sample.
         assert_eq!(
-            next_absolute_delta(&mut history, &synthetic, synthetic_point),
+            next_absolute_delta(&mut history, &synthetic, synthetic_2),
+            Point::from((20.0, 40.0))
+        );
+        assert_eq!(
+            next_absolute_delta(&mut history, &physical, physical_2),
+            Point::from((40.0, 80.0))
+        );
+
+        // DeviceRemoved drops the physical history. A re-added device starts
+        // from zero instead of reusing the removed sample.
+        history.remove(&physical);
+        assert_eq!(
+            next_absolute_delta(&mut history, &physical, physical_2),
             Point::from((0.0, 0.0))
         );
     }
@@ -1717,6 +1736,15 @@ mod absolute_motion_tests {
         assert_eq!(
             rotated.map_normalized(0.25, 0.5),
             Point::from((540.0, 480.0))
+        );
+
+        // Fractional scale uses the already-ceiled logical dimensions from the
+        // output transform, while preserving a non-zero global origin.
+        let fractional =
+            OutputAbsoluteMapping::new((1281, 721), Point::from((1281.0, 0.0)), Transform::Normal);
+        assert_eq!(
+            fractional.map_normalized(0.5, 0.25),
+            Point::from((1921.5, 180.25))
         );
     }
 

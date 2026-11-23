@@ -392,7 +392,7 @@ fn window_target(state: &NexusState, pos: Point<f64, Logical>) -> Option<Pointer
         let Some(root_surface) = window_wl_surface(win) else {
             continue;
         };
-        if state.is_closing(&root_surface) {
+        if state.is_closing(win) {
             continue;
         }
         let Some(root_geometry) = window_geometry_for_current_display(state, win, &root_surface)
@@ -996,12 +996,16 @@ pub(crate) fn pointer_click_focus(state: &mut NexusState, pos: Point<f64, Logica
     let policy = state.input_policy;
     if let Some(window) = target.as_ref().and_then(|t| t.window().cloned()) {
         if policy.click_to_focus {
-            activate_window(state, &window);
-            let surface = window_wl_surface(&window);
-            set_keyboard_focus(state, surface);
+            if activate_window(state, &window) {
+                let surface = window_wl_surface(&window);
+                set_keyboard_focus(state, surface);
+            }
         } else if policy.raise_on_click {
             // フォーカスは移さず最前面化だけ行う
-            state.space.raise_element(&window, true);
+            if !state.raise_window(&window) {
+                tracing::warn!("pointer click: stack update refused");
+                return;
+            }
             raise_always_on_top(state);
             state.redraw_dirty = true;
         }
@@ -1030,33 +1034,47 @@ pub(crate) fn pointer_click_focus(state: &mut NexusState, pos: Point<f64, Logica
 pub(crate) fn focus_window_by_id(state: &mut NexusState, id: u32) {
     // 最小化中なら復帰させる。別WSの窓ならそのWSへ切り替える。
     let ws_before = state.wm.active_workspace;
+    if let Some((win, hx, hy)) = state.windows.hidden_windows.get(&id).cloned() {
+        let Some(surface) = window_wl_surface(&win) else {
+            tracing::warn!("focus: hidden window id={id} lost toplevel");
+            return;
+        };
+        // mapが拒否された場合はhidden recordとworkspace/focus状態を消費しない。
+        if !state.map_window(win.clone(), Point::<i32, Logical>::from((hx, hy)), false) {
+            tracing::warn!("focus: hidden window id={id} could not be restored");
+            return;
+        }
+        // mapは既にwindowをstack topへ移すため、activationだけを更新する。
+        // 新しいserialを採番せず、closing windowの既存slotを壊さない。
+        state.windows.hidden_windows.remove(&id);
+        state.windows.hidden_by_wm.remove(&id);
+        state.wm.focus_workspace(id);
+        state.wm.clear_minimized(id);
+        if state.wm.active_workspace != ws_before {
+            state.layout_dirty = true;
+        }
+        state.layout_dirty = true;
+        tracing::info!("focus: window id={id} unhidden");
+        activate_window_without_raise(state, &win);
+        set_keyboard_focus(state, Some(surface));
+        return;
+    }
+    let Some((win, surface)) = window_by_id(state, id) else {
+        state.windows.hidden_by_wm.remove(&id);
+        tracing::warn!("focus: unknown window id={id}");
+        return;
+    };
+    // raise/activationが拒否された場合はworkspaceやminimized状態を消費しない。
+    if !activate_window(state, &win) {
+        tracing::warn!("focus: window id={id} stack update refused");
+        return;
+    }
+    state.windows.hidden_by_wm.remove(&id);
     state.wm.focus_workspace(id);
     state.wm.clear_minimized(id);
     if state.wm.active_workspace != ws_before {
         state.layout_dirty = true;
     }
-    state.windows.hidden_by_wm.remove(&id);
-    if let Some((win, hx, hy)) = state.windows.hidden_windows.remove(&id) {
-        let surface = window_wl_surface(&win);
-        match surface {
-            Some(surface) => {
-                state
-                    .space
-                    .map_element(win.clone(), Point::<i32, Logical>::from((hx, hy)), false);
-                state.layout_dirty = true;
-                tracing::info!("focus: window id={id} unhidden");
-                activate_window(state, &win);
-                set_keyboard_focus(state, Some(surface));
-            }
-            None => tracing::warn!("focus: hidden window id={id} lost toplevel"),
-        }
-        return;
-    }
-    let Some((win, surface)) = window_by_id(state, id) else {
-        tracing::warn!("focus: unknown window id={id}");
-        return;
-    };
-    activate_window(state, &win);
     set_keyboard_focus(state, Some(surface));
 }
 

@@ -88,8 +88,8 @@ use keybinds::{
     shortcuts_inhibited, HeldHotkey, KeyMods, Keybind, HOTKEY_REPEAT_DELAY, HOTKEY_REPEAT_INTERVAL,
 };
 use layout::{
-    activate_window, active_output, deactivate_all, layout_step, raise_always_on_top,
-    restore_wm_visible, style_step, toplevel_states, window_by_id,
+    activate_window, activate_window_without_raise, active_output, deactivate_all, layout_step,
+    raise_always_on_top, restore_wm_visible, style_step, toplevel_states, window_by_id,
 };
 use output_management::OutputManagementState;
 use overlay::OverlayState;
@@ -99,7 +99,10 @@ pub(crate) use render::NexusRenderElement;
 use render::RenderError;
 use stats::{advance_frame_deadline, FrameStats};
 use ui::UiEngine as _;
-use windows::{window_send_close, window_title_appid, window_wl_surface, WindowRegistry};
+use windows::{
+    window_send_close, window_title_appid, window_wl_surface, ClosingFade, StackKey, StackSerial,
+    WindowRegistry,
+};
 
 use smithay::xwayland::X11Surface;
 use smithay::{
@@ -594,12 +597,32 @@ struct StyleSpecJson {
 }
 
 /// 破棄フェードアウト中の窓 (unmapを遅延する)。
+///
+/// XDG role破棄後、`Space::refresh`がlive windowから除去する前へ、描画に必要な
+/// geometry・output・stack位置をsnapshotする。surface treeのcontent自体は
+/// wl_surfaceが生きている間だけrendererから取得できる。
 #[derive(Clone)]
 struct ClosingWindow {
     window: Window,
     surface: WlSurface,
-    start: std::time::Instant,
-    duration_ms: u64,
+    /// closing fadeの開始時刻と所要時間。
+    fade: ClosingFade,
+    /// closing開始時のz-index/stack serial。
+    stack_key: StackKey,
+    /// Space上のwindow geometry origin (global logical)。
+    display_origin: Point<f64, Logical>,
+    /// 表示矩形サイズ (logical)。
+    display_size: (f64, f64),
+    /// close開始時の既存アニメーションalpha。
+    base_alpha: f32,
+    /// rendererがunderlying surfaceを描画するglobal origin。
+    underlying_origin: Point<f64, Logical>,
+    /// XDG window geometryのlocal origin。popup offset計算用。
+    geometry_loc: Point<i32, Logical>,
+    /// underlying surface→display logical座標の係数。
+    render_scale: (f64, f64),
+    /// closing開始時、Windowsが重なっていたoutput。
+    outputs: Vec<Output>,
 }
 
 /// 画面注釈/ホットスポット1件 (`Nexus.setMarks`)。
@@ -1883,6 +1906,12 @@ impl CoreLoop {
     /// ホットキーrepeat・設定監視・JS駆動・擬似入力・レイアウト/スタイル解決・
     /// スナップショット公開・セッション保存を1周分処理する。
     pub(crate) fn step(&mut self, state: &mut NexusState, js: &mut js::NexusJs) -> CoreStep {
+        // closing fadeの期限切れは描画バックエンドから独立して回収する。
+        // headlessでも必ず実行し、複数出力で片方だけ先に消さない。
+        if state.windows.expire_closing(std::time::Instant::now()) {
+            state.redraw_dirty = true;
+        }
+
         // ホットキーの自前repeat: 長押し中なら間隔ごとに再実行する。
         let repeat_due = state.held_hotkey.as_ref().and_then(|h| {
             if h.repeat && std::time::Instant::now() >= h.next {

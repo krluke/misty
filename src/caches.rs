@@ -23,6 +23,8 @@ pub(crate) struct SceneKey {
     pub(crate) h: i32,
     pub(crate) commits: u64,
     pub(crate) windows: usize,
+    /// windowのmap/raise/unmapによるstack順序の世代。
+    pub(crate) stack_revision: u64,
     pub(crate) scale: f64,
     pub(crate) transform: Transform,
     /// 出力のグローバル論理原点。出力移動後の古い要素再利用を防ぐ。
@@ -54,6 +56,7 @@ mod tests {
             h: 1080,
             commits: 7,
             windows: 2,
+            stack_revision: 4,
             scale: 1.5,
             transform: Transform::Normal,
             origin_x: 0.0,
@@ -66,6 +69,9 @@ mod tests {
         assert_eq!(key(), key());
         let mut changed = key();
         changed.commits += 1;
+        assert_ne!(key(), changed);
+        changed = key();
+        changed.stack_revision += 1;
         assert_ne!(key(), changed);
         changed = key();
         changed.scale = 2.0;

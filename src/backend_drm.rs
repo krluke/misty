@@ -257,6 +257,29 @@ struct DrmBackend {
     next_scan: Instant,
 }
 
+/// Nexusのbottom-to-top要素列をDRM compositorのfront-to-back境界へ変換する。
+///
+/// `DrmCompositor::render_frame`は先頭側を前面として扱う。scene textureは
+/// 背面なので、cursor groupを反転してからtextureを末尾へ追加する。
+fn drm_frame_elements<T>(mut cursor_bottom_to_top: Vec<T>, scene: T) -> Vec<T> {
+    cursor_bottom_to_top.reverse();
+    cursor_bottom_to_top.push(scene);
+    cursor_bottom_to_top
+}
+
+/// libinput deviceの削除時にconnector関連付けとabsolute履歴を 함께捨てる。
+///
+/// 再接続後のdeviceは最初のsampleからdelta 0として扱い、削除前sampleを
+/// 持ち越さない。複数deviceの履歴は他deviceへ影響させない。
+fn remove_input_device_state(
+    associations: &mut InputOutputAssociations,
+    history: &mut HashMap<AbsoluteDeviceKey, Point<f64, Logical>>,
+    sysname: &str,
+) {
+    associations.remove(sysname);
+    history.remove(&AbsoluteDeviceKey::Physical(sysname.to_string()));
+}
+
 impl DrmBackend {
     /// libinput deviceをkernel connector出力へ関連付ける。
     ///
@@ -491,10 +514,11 @@ impl crate::backend::Backend for DrmBackend {
                 }
                 smithay::backend::input::InputEvent::DeviceRemoved { device } => {
                     let sysname = device.sysname().to_string();
-                    self.input_output_associations.remove(&sysname);
-                    state
-                        .absolute_history
-                        .remove(&AbsoluteDeviceKey::Physical(sysname));
+                    remove_input_device_state(
+                        &mut self.input_output_associations,
+                        &mut state.absolute_history,
+                        &sysname,
+                    );
                     state.input_devices.retain(|d| d != &device);
                 }
                 event => {
@@ -659,11 +683,12 @@ impl crate::backend::Backend for DrmBackend {
                 .sum();
             let full = damage.len() == 1 && damage[0] == Rectangle::from_size(o.size);
 
-            // 前面がカーソル、背面がシーンを焼いたテクスチャ。
-            let mut elems: Vec<NexusRenderElement> = cursor;
-            elems.push(NexusRenderElement::Texture(
-                o.scene.element(outputs::scale(&o.output)),
-            ));
+            // DrmCompositorはfront-to-backexpects。Nexusのbottom-to-top
+            // cursor groupだけを境界で反転し、scene textureは背面へ置く。
+            let elems = drm_frame_elements(
+                cursor,
+                NexusRenderElement::Texture(o.scene.element(outputs::scale(&o.output))),
+            );
 
             let clear = [0.05, 0.06, 0.12, 1.0];
             let result =
@@ -1371,6 +1396,47 @@ mod tests {
 
         associations.remove("event-touchpad");
         assert_eq!(associations.connector_for("event-touchpad"), None);
+    }
+
+    #[test]
+    fn removing_an_input_device_clears_only_its_association_and_history() {
+        let mut associations = InputOutputAssociations::default();
+        let connectors = vec![
+            "eDP-1".to_string(),
+            "HDMI-A-1".to_string(),
+            "DP-1".to_string(),
+        ];
+        associations.associate("event-a", Some("eDP-1"), &connectors);
+        associations.associate("event-b", Some("HDMI-A-1"), &connectors);
+
+        let mut history = HashMap::new();
+        history.insert(
+            AbsoluteDeviceKey::Physical("event-a".into()),
+            Point::<f64, Logical>::from((10.0, 20.0)),
+        );
+        history.insert(
+            AbsoluteDeviceKey::Physical("event-b".into()),
+            Point::<f64, Logical>::from((30.0, 40.0)),
+        );
+
+        remove_input_device_state(&mut associations, &mut history, "event-a");
+        assert_eq!(associations.connector_for("event-a"), None);
+        assert!(!history.contains_key(&AbsoluteDeviceKey::Physical("event-a".into())));
+        assert_eq!(associations.connector_for("event-b"), Some("HDMI-A-1"));
+        assert!(history.contains_key(&AbsoluteDeviceKey::Physical("event-b".into())));
+
+        // A re-added device may select a new connector and starts with a
+        // fresh absolute history.
+        associations.associate("event-a", Some("DP-1"), &connectors);
+        assert_eq!(associations.connector_for("event-a"), Some("DP-1"));
+    }
+
+    #[test]
+    fn drm_frame_elements_are_front_to_back_with_scene_at_the_back() {
+        assert_eq!(
+            drm_frame_elements(vec!["cursor-bottom", "cursor-top"], "scene"),
+            vec!["cursor-top", "cursor-bottom", "scene"]
+        );
     }
 
     #[test]

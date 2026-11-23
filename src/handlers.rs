@@ -12,6 +12,41 @@ fn dmabuf_format_supported(
     formats.contains(&format)
 }
 
+/// closing開始時の表示状態を作る。
+///
+/// 進行中アニメーションがあれば現在位置・サイズ・alphaをそのまま採る。
+/// 無ければSpace上の最終位置と不透明度1.0を使う。
+fn closing_visual_snapshot(
+    animation: Option<(f64, f64, f64, f64, f32)>,
+    fallback_origin: Point<f64, Logical>,
+    fallback_size: (f64, f64),
+) -> (Point<f64, Logical>, (f64, f64), f32) {
+    match animation {
+        Some((x, y, width, height, alpha)) => {
+            (Point::<f64, Logical>::from((x, y)), (width, height), alpha)
+        }
+        None => (fallback_origin, fallback_size, 1.0),
+    }
+}
+
+/// 破棄したrole世代が現在のmetadataを所有するか。
+///
+/// 同一surfaceへ新しいrole世代がある場合、古いroleのdestroyでは新世代の
+/// window ID・foreign handle・style・animationを削除しない。
+fn role_owns_metadata<T: PartialEq>(
+    registered_generation: Option<&T>,
+    destroyed_generation: &T,
+    has_live_window: bool,
+) -> bool {
+    registered_generation == Some(destroyed_generation)
+        || (registered_generation.is_none() && has_live_window)
+}
+
+/// 同一surfaceへ旧roleが残る状態で新しいtoplevel role向西る場合を拒否する。
+fn has_concurrent_toplevel_role(registered_generation: bool, same_surface_live: bool) -> bool {
+    registered_generation || same_surface_live
+}
+
 impl ForeignToplevelListHandler for NexusState {
     fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {
         &mut self.protocols.foreign_toplevel_state
@@ -91,13 +126,21 @@ impl XdgActivationHandler for NexusState {
         let win = self
             .space
             .elements()
-            .find(|w| window_wl_surface(w).as_ref() == Some(&surface))
+            .rev()
+            .find(|window| {
+                window.alive()
+                    && !self.is_closing(window)
+                    && window_wl_surface(window).as_ref() == Some(&surface)
+            })
             .cloned();
         match win {
             Some(win) => {
                 tracing::info!("activation requested, focusing window");
-                activate_window(self, &win);
-                set_keyboard_focus(self, Some(surface));
+                if activate_window(self, &win) {
+                    set_keyboard_focus(self, Some(surface));
+                } else {
+                    tracing::warn!("activation requested, but stack update was refused");
+                }
             }
             None => tracing::warn!("activation requested for unknown surface"),
         }
@@ -319,8 +362,8 @@ impl CompositorHandler for NexusState {
         if self.protocols.input_popups.contains_key(surface) {
             self.redraw_dirty = true;
         }
-        if !self.protocols.input_popups.is_empty() {
-            self.protocols.input_popups.retain(|_, p| p.alive());
+        if self.protocols.input_popups.retain(|_, popup| popup.alive()) {
+            self.redraw_dirty = true;
         }
         // レイヤー面: クライアントのanchor/size/exclusive_zone反映後に再配置する。
         layer_shell::on_commit(self, surface);
@@ -342,20 +385,57 @@ impl XdgShellHandler for NexusState {
         &mut self.protocols.xdg_shell_state
     }
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        // 同一wl_surfaceに旧roleが残ったまま新しいtoplevel role向西る場合、
+        // どちらのWindow世代もmapすると旧role破棄時に新世代まで巻き込む。
+        // 同一surfaceのrole再利用は旧role破棄後に許可する。
+        if has_concurrent_toplevel_role(
+            self.windows
+                .window_generations
+                .contains_key(surface.wl_surface()),
+            self.space.elements().any(|window| {
+                window
+                    .toplevel()
+                    .is_some_and(|candidate| candidate.wl_surface() == surface.wl_surface())
+            }),
+        ) {
+            tracing::error!("rejecting concurrent toplevel role on an already mapped surface");
+            return;
+        }
         let window = Window::new_wayland_window(surface.clone());
         let focus_new = self.input_policy.focus_new_windows;
-        surface.with_pending_state(|state| {
-            if focus_new {
-                state.states.set(xdg_toplevel::State::Activated);
-            }
-        });
-        surface.send_configure();
         // 仮配置 (次回layout_stepで正規位置・サイズに直す)
-        self.space.map_element(
+        if !self.map_window(
             window.clone(),
             Point::<i32, Logical>::from((100, 100)),
             false,
-        );
+        ) {
+            // mapを拒否したwindowをclientへ成功Hintせず、古いclosing fadeも
+            // 消さない。serial枯渇時は次回mapを同じ状態から再試行できる。
+            return;
+        }
+        // 同じwl_surfaceへ新しいroleのmapが成功した後だけ、古いclosing fadeを
+        // 取り消す。map失敗時にlive/closing双方を消さない。
+        if self
+            .windows
+            .cancel_closing_for_surface(surface.wl_surface())
+        {
+            self.redraw_dirty = true;
+        }
+        // mapは既にwindowをstack topへ移す。activation状態を先に変更すると
+        // configureが送信できないため、状態更新とconfigureを明示的に行う。
+        if focus_new {
+            let activation_configured = activate_window_without_raise(self, &window);
+            if !activation_configured {
+                surface.send_configure();
+            }
+            set_keyboard_focus(self, Some(surface.wl_surface().clone()));
+            raise_always_on_top(self);
+        } else {
+            surface.send_configure();
+        }
+        self.windows
+            .window_generations
+            .insert(surface.wl_surface().clone(), surface.xdg_toplevel().id());
         tracing::info!("new toplevel mapped");
         self.layout_dirty = true;
         self.overlay.mark_dirty();
@@ -384,11 +464,6 @@ impl XdgShellHandler for NexusState {
             .new_toplevel::<NexusState>("", "");
         self.protocols.foreign_handles.insert(wid, handle);
         self.style_dirty = true;
-        // 新規ウィンドウにフォーカスを移す (入力ポリシーで無効化できる)
-        if focus_new {
-            activate_window(self, &window);
-            set_keyboard_focus(self, Some(surface.wl_surface().clone()));
-        }
     }
     fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
         surface.with_pending_state(|state| {
@@ -438,92 +513,188 @@ impl XdgShellHandler for NexusState {
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let dead = surface.wl_surface().clone();
-        pointer::on_target_unavailable(self, &dead);
-        let wid = self.windows.window_ids.remove(&dead);
-        if let Some(wid) = wid {
-            js::emit_window_closed(wid);
-            self.anim.remove(wid);
-            self.windows.hidden_windows.remove(&wid);
-            self.windows.hidden_by_wm.remove(&wid);
-            self.windows.window_styles.remove(&wid);
-            self.wm.forget(wid);
-            if let Some(handle) = self.protocols.foreign_handles.remove(&wid) {
-                self.protocols
-                    .foreign_toplevel_state
-                    .remove_toplevel(&handle);
-            }
-        }
-        self.windows.window_sizes.remove(&dead);
-        self.windows.window_display.remove(&dead);
-        self.windows.window_procs.remove(&dead);
-        self.windows.window_argv.remove(&dead);
-        self.windows.window_states.remove(&dead);
-        self.session_dirty = true;
-        // ドラッグ/リサイズ中の窓が消えたら中断する
-        if self
-            .drag
-            .as_ref()
-            .map(|d| d.surface == dead)
-            .unwrap_or(false)
-        {
-            self.drag = None;
-        }
-        if self
-            .resize
-            .as_ref()
-            .map(|r| r.surface == dead)
-            .unwrap_or(false)
-        {
-            self.resize = None;
-        }
+        let destroyed_generation = surface.xdg_toplevel().id();
+        let registered_generation = self.windows.window_generations.get(&dead).cloned();
+
+        // 破棄fadeは、XDG toplevel resourceの世代でlive Windowを特定する。
+        // `ToplevelSurface`のPartialEqはwl_surfaceだけを見るため、surface比較
+        // だけで旧role破棄を新roleへ適用すると新世代まで巻き込む。
         let gone: Vec<Window> = self
             .space
             .elements()
-            .filter(|w| window_wl_surface(w).as_ref() == Some(&dead))
+            .filter(|window| {
+                window
+                    .toplevel()
+                    .is_some_and(|candidate| candidate.xdg_toplevel().id() == destroyed_generation)
+            })
             .cloned()
             .collect();
-        // 破棄フェードアウト: アニメ有効時はunmapを遅延し、render側で減衰描画する
+        // metadata cleanupも、このroleが所有する世代だけを対象にする。
+        let owns_metadata = role_owns_metadata(
+            registered_generation.as_ref(),
+            &destroyed_generation,
+            !gone.is_empty(),
+        );
+        let cached_display_size = owns_metadata
+            .then(|| self.windows.window_display.get(&dead).copied())
+            .flatten();
+        let cached_canvas_size = owns_metadata
+            .then(|| self.windows.window_sizes.get(&dead).copied())
+            .flatten();
+        let closing_app_id = if owns_metadata {
+            Self::surface_title_appid(&dead).1
+        } else {
+            String::new()
+        };
+        if owns_metadata {
+            pointer::on_target_unavailable(self, &dead);
+        }
+
+        // 破棄フェードアウト: アニメ有効時はclosing snapshotを作り、dead roleは
+        // Spaceから直ちに外す。Space::refreshまで残すと、同じdispatch内の
+        // xdg_activationでdead windowを再focusできてしまう。
         let fade_ms = if self.anim_config.enabled {
             self.anim_config.duration_ms
         } else {
             0
         };
+        let now = std::time::Instant::now();
         let mut lost_active = false;
-        for w in gone {
-            let was_active = self.active_window.as_ref() == Some(&w);
+        for window in &gone {
+            let was_active = self.active_window.as_ref() == Some(window);
+            let wid = owns_metadata
+                .then(|| self.windows.window_ids.get(&dead).copied())
+                .flatten();
+            // 既存アニメーションの現在位置・サイズ・alphaを先にsampleする。
+            // close開始時にtargetへ戻すと、位置/サイズ/不透明度がjumpする。
+            let animation = wid.and_then(|id| self.anim.sample(id, now));
+            let geometry = window.geometry();
+            let space_origin = self
+                .space
+                .element_location(window)
+                .map(|point| point.to_f64())
+                .unwrap_or_else(|| geometry.loc.to_f64());
+            let cached_size = cached_display_size
+                .or(cached_canvas_size)
+                .unwrap_or((geometry.size.w, geometry.size.h));
+            let (display_origin, display_size, base_alpha) = closing_visual_snapshot(
+                animation,
+                space_origin,
+                (cached_size.0 as f64, cached_size.1 as f64),
+            );
+
             if fade_ms > 0 {
-                self.windows.closing.push(ClosingWindow {
-                    window: w.clone(),
-                    surface: dead.clone(),
-                    start: std::time::Instant::now(),
-                    duration_ms: fade_ms,
-                });
-                tracing::info!("toplevel destroyed, closing fade started");
-            } else {
-                self.space.unmap_elem(&w);
-                tracing::info!("toplevel destroyed, unmapped");
+                // stack keyはmapped windowの必須不変条件。欠落時は新しい
+                // serialを採番せず、closingを最前面へ移動させない。
+                if let Some(stack_key) = self.windows.stack_key(window) {
+                    // live windowと同じConstraintGeometryで、closing用のunderlying
+                    // originと光学ズーム係数をsnapshotする。role破棄後は
+                    // `Window::geometry()`がresetされるため、ここでのみ計算する。
+                    let render_geometry = pointer::window_geometry_for_display(
+                        self,
+                        window,
+                        &dead,
+                        display_origin,
+                        display_size,
+                    );
+                    let (underlying_origin, render_scale) = render_geometry
+                        .map(|snapshot| (snapshot.render_origin(), snapshot.render_scale()))
+                        .unwrap_or_else(|| (display_origin - geometry.loc.to_f64(), (1.0, 1.0)));
+                    let outputs = self.space.outputs_for_element(window);
+                    self.windows.push_closing(ClosingWindow {
+                        window: (*window).clone(),
+                        surface: dead.clone(),
+                        fade: ClosingFade::new(now, fade_ms),
+                        stack_key,
+                        display_origin,
+                        display_size,
+                        base_alpha,
+                        underlying_origin,
+                        geometry_loc: geometry.loc,
+                        render_scale,
+                        outputs,
+                    });
+                    tracing::info!(
+                        "toplevel destroyed, closing fade started (app_id={closing_app_id})"
+                    );
+                } else {
+                    tracing::error!("toplevel destroyed without a stack key; closing fade skipped");
+                }
+            }
+
+            // closing snapshotは独立して残すため、dead roleは即時unmapする。
+            self.unmap_window(window);
+            if let Some(wid) = wid {
+                self.anim.remove(wid);
             }
             if was_active {
                 self.active_window = None;
                 lost_active = true;
             }
         }
+
+        if owns_metadata {
+            let wid = self.windows.window_ids.remove(&dead);
+            if let Some(wid) = wid {
+                js::emit_window_closed(wid);
+                self.anim.remove(wid);
+                self.windows.hidden_windows.remove(&wid);
+                self.windows.hidden_by_wm.remove(&wid);
+                self.windows.window_styles.remove(&wid);
+                self.wm.forget(wid);
+                if let Some(handle) = self.protocols.foreign_handles.remove(&wid) {
+                    self.protocols
+                        .foreign_toplevel_state
+                        .remove_toplevel(&handle);
+                }
+            }
+            if self
+                .windows
+                .window_generations
+                .get(&dead)
+                .is_some_and(|generation| generation == &destroyed_generation)
+            {
+                self.windows.window_generations.remove(&dead);
+            }
+            self.windows.window_sizes.remove(&dead);
+            self.windows.window_display.remove(&dead);
+            self.windows.window_procs.remove(&dead);
+            self.windows.window_argv.remove(&dead);
+            self.windows.window_states.remove(&dead);
+            self.session_dirty = true;
+        }
+        // ドラッグ/リサイズ中のWindowが破棄されたなら中断する。surfaceだけで
+        // 判定すると同一surfaceの新role世代まで巻き込む。
+        if self
+            .drag
+            .as_ref()
+            .is_some_and(|drag| gone.iter().any(|window| &drag.window == window))
+        {
+            self.drag = None;
+        }
+        if self
+            .resize
+            .as_ref()
+            .is_some_and(|resize| gone.iter().any(|window| &resize.window == window))
+        {
+            self.resize = None;
+        }
+
         // 閉じた窓がアクティブだった場合、最前面の残存窓へフォーカスを移す
         if lost_active {
             let next = self
                 .space
                 .elements()
                 .rev()
-                .find(|&cand| {
-                    window_wl_surface(cand)
-                        .map(|s| !self.is_closing(&s))
-                        .unwrap_or(false)
-                })
+                .find(|candidate| candidate.alive() && !self.is_closing(candidate))
                 .cloned();
             match next {
                 Some(next) => {
                     let surf = window_wl_surface(&next);
-                    activate_window(self, &next);
+                    // fallback windowは既に残存live windowのstack top。
+                    // closing windowの旧slotより上へ移動させないため、
+                    // activation/focusだけ更新してraiseしない。
+                    activate_window_without_raise(self, &next);
                     set_keyboard_focus(self, surf);
                 }
                 None => set_keyboard_focus(self, None),
@@ -534,11 +705,27 @@ impl XdgShellHandler for NexusState {
     }
 
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
-        self.sync_foreign_info(&surface);
+        let generation = surface.xdg_toplevel().id();
+        if self
+            .windows
+            .window_generations
+            .get(surface.wl_surface())
+            .is_some_and(|current| current == &generation)
+        {
+            self.sync_foreign_info(&surface);
+        }
     }
 
     fn title_changed(&mut self, surface: ToplevelSurface) {
-        self.sync_foreign_info(&surface);
+        let generation = surface.xdg_toplevel().id();
+        if self
+            .windows
+            .window_generations
+            .get(surface.wl_surface())
+            .is_some_and(|current| current == &generation)
+        {
+            self.sync_foreign_info(&surface);
+        }
     }
 
     /// クライアントの最大化要求: 状態を立てて出力大にconfigureし直す。
@@ -656,8 +843,14 @@ impl XWaylandKeyboardGrabHandler for NexusState {
 
 #[cfg(test)]
 mod tests {
-    use super::dmabuf_format_supported;
-    use smithay::backend::allocator::{format::FormatSet, Format, Fourcc, Modifier};
+    use super::{
+        closing_visual_snapshot, dmabuf_format_supported, has_concurrent_toplevel_role,
+        role_owns_metadata,
+    };
+    use smithay::{
+        backend::allocator::{format::FormatSet, Format, Fourcc, Modifier},
+        utils::{Logical, Point},
+    };
 
     fn format(fourcc: Fourcc) -> Format {
         Format {
@@ -673,5 +866,33 @@ mod tests {
         let formats: FormatSet = [xrgb].into_iter().collect();
         assert!(dmabuf_format_supported(&formats, xrgb));
         assert!(!dmabuf_format_supported(&formats, argb));
+    }
+
+    #[test]
+    fn concurrent_toplevel_role_on_the_same_surface_is_rejected() {
+        assert!(has_concurrent_toplevel_role(true, false));
+        assert!(has_concurrent_toplevel_role(false, true));
+        assert!(!has_concurrent_toplevel_role(false, false));
+    }
+
+    #[test]
+    fn old_role_generation_does_not_own_new_role_metadata() {
+        assert!(role_owns_metadata(Some(&7), &7, true));
+        assert!(!role_owns_metadata(Some(&8), &7, true));
+        assert!(role_owns_metadata(None, &7, true));
+        assert!(!role_owns_metadata(None, &7, false));
+    }
+
+    #[test]
+    fn closing_snapshot_preserves_the_current_animation_state() {
+        let fallback = Point::<f64, Logical>::from((900.0, 900.0));
+        let (origin, size, alpha) = closing_visual_snapshot(
+            Some((25.0, 50.0, 300.0, 200.0, 0.4)),
+            fallback,
+            (800.0, 600.0),
+        );
+        assert_eq!(origin, Point::from((25.0, 50.0)));
+        assert_eq!(size, (300.0, 200.0));
+        assert_eq!(alpha, 0.4);
     }
 }

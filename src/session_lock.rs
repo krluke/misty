@@ -13,12 +13,7 @@ use std::{
 
 use smithay::{
     backend::renderer::{
-        buffer_dimensions,
-        element::{
-            surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
-            Kind,
-        },
-        gles::GlesRenderer,
+        buffer_dimensions, element::surface::WaylandSurfaceRenderElement, gles::GlesRenderer,
         utils::RendererSurfaceStateUserData,
     },
     input::pointer::CursorImageStatus,
@@ -1583,13 +1578,12 @@ pub fn render_surfaces(
     let Some(surface) = surface_for_output(state, output) else {
         return Vec::new();
     };
-    render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
+    crate::surface_tree::render_elements_bottom_to_top::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
         renderer,
         surface.wl_surface(),
         (0, 0),
         scale,
         1.0,
-        Kind::Unspecified,
     )
 }
 

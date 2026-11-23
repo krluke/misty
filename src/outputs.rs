@@ -213,6 +213,33 @@ mod tests {
     }
 
     #[test]
+    fn logical_size_applies_transform_before_fractional_scale_and_ceil() {
+        let output = Output::new(
+            "fractional".into(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Nexus".into(),
+                model: "Test".into(),
+            },
+        );
+        let mode = Mode {
+            size: (1366, 768).into(),
+            refresh: 60000,
+        };
+        output.change_current_state(
+            Some(mode),
+            Some(Transform::Normal),
+            Some(OutputScale::Fractional(1.25)),
+            Some((0, 0).into()),
+        );
+        assert_eq!(logical_size(&output), (1093, 615));
+
+        output.change_current_state(None, Some(Transform::_90), None, None);
+        assert_eq!(logical_size(&output), (615, 1093));
+    }
+
+    #[test]
     fn logical_size_divides_by_scale() {
         let output = Output::new(
             "test".into(),

@@ -4,19 +4,40 @@
 use super::*;
 use crate::windows::{window_title_appid, window_toplevel_states, window_wl_surface};
 
-/// 指定ウィンドウだけをActivatedにし、他をDeactivatedにして最前面化する。
+/// 指定ウィンドウだけをActivatedにし、他をDeactivatedにする。
 /// 変化があったウィンドウにはconfigureを送り直す。
-pub(crate) fn activate_window(state: &mut NexusState, window: &Window) {
+///
+/// stack slotは変更しない。map直後のwindow、closing窓のfocus fallback、
+/// hidden windowの復帰처럼、既存の順序を保ってactivationだけを更新したい
+/// 経路で使う。戻り値は対象windowのactivation stateが変化したか。
+pub(crate) fn activate_window_without_raise(state: &mut NexusState, window: &Window) -> bool {
+    let mut target_changed = false;
     for other in state.space.elements().cloned().collect::<Vec<_>>() {
         if other.set_activated(&other == window) {
+            target_changed |= &other == window;
             if let Some(tl) = other.toplevel() {
                 tl.send_configure();
             }
         }
     }
-    state.space.raise_element(window, true);
     state.active_window = Some(window.clone());
+    // `/api/windows` の active snapshot をactivation直後へ反映する。
+    // layout再実行はJSのz指定でraiseをやり直してactivation順序を壊すため、
+    // 配置を変えないsnapshot更新だけを行う。
+    refresh_snapshot(state);
+    target_changed
+}
+
+/// 指定ウィンドウをstack topへ上げ、Activated状態を更新する。
+/// stack serialの採番に失敗した場合はactivation stateも変更しない。
+pub(crate) fn activate_window(state: &mut NexusState, window: &Window) -> bool {
+    // raiseとactivationを分離し、状態変更後にconfigureを送れるようにする。
+    if !state.raise_window(window) {
+        return false;
+    }
+    activate_window_without_raise(state, window);
     raise_always_on_top(state);
+    true
 }
 
 /// 常に前面フラグの窓を現在の最前面へ寄せる (ID昇順で重ねる)。
@@ -34,7 +55,9 @@ pub(crate) fn raise_always_on_top(state: &mut NexusState) {
     if !wins.is_empty() {
         wins.sort_by_key(|(id, _)| *id);
         for (_, w) in wins {
-            state.space.raise_element(&w, false);
+            if !state.raise_window(&w) {
+                tracing::warn!("always-on-top: stack update refused");
+            }
         }
         state.redraw_dirty = true;
     }
@@ -457,16 +480,21 @@ pub(crate) fn restore_wm_visible(state: &mut NexusState) {
         .filter(|id| state.wm.get(*id).visible_in(ws))
         .collect();
     for id in ids {
-        state.windows.hidden_by_wm.remove(&id);
-        let Some((win, x, y)) = state.windows.hidden_windows.remove(&id) else {
+        let Some((win, x, y)) = state.windows.hidden_windows.get(&id).cloned() else {
+            // 保存対象がないstale flagは回収する。
+            state.windows.hidden_by_wm.remove(&id);
             continue;
         };
         if window_wl_surface(&win).is_none() {
             continue;
         }
-        state
-            .space
-            .map_element(win, Point::<i32, Logical>::from((x, y)), false);
+        // mapが拒否された場合はhidden recordを消費せず次回layoutで再試行する。
+        if !state.map_window(win, Point::<i32, Logical>::from((x, y)), false) {
+            tracing::warn!("wm: window id={id} restore refused");
+            continue;
+        }
+        state.windows.hidden_windows.remove(&id);
+        state.windows.hidden_by_wm.remove(&id);
         state.layout_dirty = true;
         tracing::info!("wm: window id={id} restored");
     }
@@ -490,7 +518,7 @@ fn hide_window(state: &mut NexusState, id: u32, by_wm: bool) {
     if let Some(surface) = window_wl_surface(&win) {
         crate::pointer::on_target_unavailable(state, &surface);
     }
-    state.space.unmap_elem(&win);
+    state.unmap_window(&win);
     state.windows.hidden_windows.insert(id, (win, loc.x, loc.y));
     state.anim.remove(id);
     if was_active {
@@ -526,16 +554,23 @@ fn apply_placements(
         // 復帰: 除外ストアにあれば戻す
         let (win, surface) = match window_by_id(state, p.id) {
             Some(found) => found,
-            None => match state.windows.hidden_windows.remove(&p.id) {
+            None => match state.windows.hidden_windows.get(&p.id).cloned() {
                 Some((w, hx, hy)) => {
                     let s = window_wl_surface(&w);
                     match s {
                         Some(s) => {
-                            state.space.map_element(
+                            if !state.map_window(
                                 w.clone(),
                                 Point::<i32, Logical>::from((hx, hy)),
                                 false,
-                            );
+                            ) {
+                                tracing::warn!(
+                                    "layout: hidden window id={} could not be restored",
+                                    p.id
+                                );
+                                continue;
+                            }
+                            state.windows.hidden_windows.remove(&p.id);
                             tracing::info!("layout: window id={} unhidden", p.id);
                             (w, s)
                         }
@@ -623,8 +658,11 @@ fn apply_placements(
                 .map(|l| (l.x, l.y, pw, ph))
                 .unwrap_or((x, y, dw, dh))
         };
-        if state.space.element_location(&win) != Some(loc) {
-            state.space.map_element(win.clone(), loc, false);
+        if state.space.element_location(&win) != Some(loc)
+            && !state.map_window(win.clone(), loc, false)
+        {
+            tracing::warn!("layout: window id={} could not be moved", p.id);
+            continue;
         }
         // 個別トランジション指定 (__nexus_on_transition)。無ければ全体設定。
         // サイズが変わったレイアウト (ズーム・リサイズ) は "zoom" として扱い、
@@ -718,7 +756,9 @@ fn apply_placements(
                 .then(a.1.cmp(&b.1))
         });
         for (_, _, win) in zorder {
-            state.space.raise_element(&win, false);
+            if !state.raise_window(&win) {
+                tracing::warn!("layout: stack update refused");
+            }
         }
     }
     // JSのz指定より常に前面を優先する

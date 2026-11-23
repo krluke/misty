@@ -307,11 +307,7 @@ pub(crate) fn cycle_focus(state: &mut NexusState, dir: i32) {
     let wins: Vec<Window> = state
         .space
         .elements()
-        .filter(|&w| {
-            crate::windows::window_wl_surface(w)
-                .map(|s| !state.is_closing(&s))
-                .unwrap_or(false)
-        })
+        .filter(|&w| !state.is_closing(w))
         .cloned()
         .collect();
     if wins.is_empty() {
@@ -324,7 +320,10 @@ pub(crate) fn cycle_focus(state: &mut NexusState, dir: i32) {
         .unwrap_or(0);
     let next = ((cur as i32 + dir).rem_euclid(wins.len() as i32)) as usize;
     let win = wins[next].clone();
-    activate_window(state, &win);
+    if !activate_window(state, &win) {
+        tracing::warn!("focus cycle: stack update refused");
+        return;
+    }
     let surf = crate::windows::window_wl_surface(&win);
     set_keyboard_focus(state, surf);
 }

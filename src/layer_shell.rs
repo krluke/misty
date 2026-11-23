@@ -162,6 +162,15 @@ fn layer_surface_relative_location(
     None
 }
 
+/// 出力origin・arranged root位置・tree内相対位置からglobal originを求める。
+fn layer_surface_global_origin(
+    output_origin: Point<f64, Logical>,
+    root_location: Point<i32, Logical>,
+    relative: Point<i32, Logical>,
+) -> Point<f64, Logical> {
+    output_origin + root_location.to_f64() + relative.to_f64()
+}
+
 /// レイヤー面surface treeのglobal originとlogical sizeを返す。
 ///
 /// root layerだけでなくsubsurface/popupも、root-relative位置と各surfaceの
@@ -184,8 +193,11 @@ pub(crate) fn surface_geometry(
         let Some(size) = crate::pointer::committed_surface_size(surface) else {
             continue;
         };
-        let origin =
-            crate::outputs::origin(state, output) + root_location.to_f64() + relative.to_f64();
+        let origin = layer_surface_global_origin(
+            crate::outputs::origin(state, output),
+            root_location,
+            relative,
+        );
         return Some((origin, size));
     }
     None
@@ -372,7 +384,9 @@ pub fn status_json(state: &NexusState) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{anchor_json, arranged_root_location, hit_test_position};
+    use super::{
+        anchor_json, arranged_root_location, hit_test_position, layer_surface_global_origin,
+    };
     use smithay::{
         utils::{Logical, Point, Rectangle},
         wayland::shell::wlr_layer::Anchor,
@@ -395,6 +409,16 @@ mod tests {
     fn layer_hit_test_converts_global_to_output_local() {
         let hit = hit_test_position(p(2000.0, 300.0), p(1920.0, 0.0), p(10.0, 20.0));
         assert_eq!(hit, p(70.0, 280.0));
+    }
+
+    #[test]
+    fn layer_surface_origin_includes_output_root_and_negative_child_offset() {
+        let origin = layer_surface_global_origin(
+            p(1920.0, 100.0),
+            Point::<i32, Logical>::from((30, 40)),
+            Point::<i32, Logical>::from((-10, -5)),
+        );
+        assert_eq!(origin, p(1940.0, 135.0));
     }
 
     #[test]

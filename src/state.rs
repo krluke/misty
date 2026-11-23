@@ -6,6 +6,54 @@
 use super::*;
 
 impl NexusState {
+    /// windowをSpaceへmapし、stack serialを更新する。
+    ///
+    /// `Space::map_element`は既存windowの再mapでもstack topへ移動するため、
+    /// serialも必ず新しい値へ更新する。
+    pub(crate) fn map_window<P>(&mut self, window: Window, location: P, activate: bool) -> bool
+    where
+        P: Into<Point<i32, Logical>>,
+    {
+        // serialが枯渇した时不変条件を守るため、Spaceをmutateする前に採番する。
+        let Some(_key) = self.windows.note_stack_change(&window) else {
+            tracing::error!("stack serial exhausted; refusing to map window");
+            return false;
+        };
+        self.space.map_element(window.clone(), location, activate);
+        self.redraw_dirty = true;
+        true
+    }
+
+    /// mapped windowをstack topへraiseし、serialを更新する。
+    /// unmapped windowへのraiseはSmithay側ticketもserialも消費しない。
+    ///
+    /// activation stateはraiseと分離する。`Space::raise_element(.., true)`は
+    /// XDGのActivated stateを先に変更し、opaque configureが送信できないため、
+    /// この経路では常に`false`を渡す。
+    pub(crate) fn raise_window(&mut self, window: &Window) -> bool {
+        let mapped = self.space.elements().any(|element| element == window);
+        if !mapped {
+            return false;
+        }
+        let Some(_key) = self.windows.note_stack_change(window) else {
+            tracing::error!("stack serial exhausted; refusing to raise window");
+            return false;
+        };
+        self.space.raise_element(window, false);
+        self.redraw_dirty = true;
+        true
+    }
+
+    /// windowをSpaceからunmapし、live stack serialを削除する。
+    pub(crate) fn unmap_window(&mut self, window: &Window) {
+        let was_mapped = self.space.elements().any(|element| element == window);
+        self.space.unmap_elem(window);
+        self.windows.remove_stack_serial(window);
+        if was_mapped {
+            self.redraw_dirty = true;
+        }
+    }
+
     /// surfaceのtitle/app_idを読む (xdg-shellコミット済み状態)。
     pub(crate) fn surface_title_appid(surface: &WlSurface) -> (String, String) {
         with_states(surface, |states| {
@@ -134,7 +182,7 @@ impl NexusState {
                 })
                 .cloned();
             if let Some(w) = orphan {
-                self.space.unmap_elem(&w);
+                self.unmap_window(&w);
                 self.redraw_dirty = true;
             }
             return;
@@ -163,7 +211,7 @@ impl NexusState {
             set_keyboard_focus(self, None);
         }
         crate::pointer::on_target_unavailable(self, &surface);
-        self.space.unmap_elem(&win);
+        self.unmap_window(&win);
         self.layout_dirty = true;
         self.redraw_dirty = true;
         tracing::info!("xwayland: window xid={x11_id} removed");
@@ -309,8 +357,11 @@ impl NexusState {
     }
 
     /// closing中 (破棄フェードアウト中) かを判定する。
-    pub(crate) fn is_closing(&self, surface: &WlSurface) -> bool {
-        self.windows.closing.iter().any(|c| &c.surface == surface)
+    ///
+    /// role再利用時に同じwl_surfaceへ新しいWindow roleを生成できる
+    /// ため、surfaceではなくWindow identityで判定する。
+    pub(crate) fn is_closing(&self, window: &Window) -> bool {
+        self.windows.is_closing(window)
     }
 
     /// 観測用にMarks表をJSON化する。
@@ -420,7 +471,7 @@ impl NexusState {
                 &display_handle,
                 ime_global_filter(display_handle.clone(), ime_allowed.clone()),
             ),
-            input_popups: HashMap::new(),
+            input_popups: Default::default(),
             ime_client_id,
             ime_surface: None,
             layer_shell_state: WlrLayerShellState::new::<Self>(&display_handle),
@@ -482,18 +533,11 @@ impl NexusState {
             xwayland_keyboard_grab_state: XWaylandKeyboardGrabState::new::<Self>(&display_handle),
             xwm: None,
         };
-        let windows = WindowRegistry {
-            next_window_id: 1,
-            window_ids: HashMap::new(),
-            window_sizes: HashMap::new(),
-            window_display: HashMap::new(),
-            window_procs: HashMap::new(),
-            window_argv: HashMap::new(),
-            hidden_windows: HashMap::new(),
-            hidden_by_wm: std::collections::HashSet::new(),
-            window_styles: HashMap::new(),
-            closing: Vec::new(),
-            window_states: HashMap::new(),
+        let mut windows = WindowRegistry::default();
+        windows.next_window_id = 1;
+        windows.next_stack_serial = StackSerial {
+            epoch: 0,
+            sequence: 1,
         };
         Self {
             display_handle: display_handle.clone(),
