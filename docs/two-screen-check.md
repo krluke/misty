@@ -500,13 +500,27 @@ debug profileで次を確認済みです。実機の画面・vblank/page-flipは
   生成するとV8の遅延GCタスクが`process::abort()`するため、parallel unitの
   非再現SIGABRTを回避する回帰testを追加済みです。
 
-### 実機反映・build確認 (2026-11-22)
+### 実機反映・build確認 (2026-11-23, expanded F2)
+
+- local git bundleでexpanded F2 implementationを含む確定commit `25f8f97`を
+  実機 `/home/luke/Compositor` の`deployed` branchへ反映し、tracked差分を
+  更新しました。同期後のHEADは`25f8f97`です。
+- ユーザー所有の未追跡 `docs/atlas/README.md`, `scripts/dpms-test.sh`,
+  `scripts/partial-test.sh` は削除せず、同期前後でSHA-256が一致することを
+  確認済みです。
+- 実機側でdefault debug build (`cargo build --locked`) とDRM debug build
+  (`cargo build --locked --features drm`) が成功しました。
+- 実機側でheadless smoke **5 passed / 0 failed** を確認しました。
+- 上記は反映・build・smokeの確認であり、実画面の座標、session-lockの
+  vblank/page-flip、pointer motion、output-management実monitor操作は下の
+  ユーザー実施チェックと分離しています。
+
+### 実機反映・build確認 (2026-11-22, F1〜initial F2/F4)
 
 - local git bundleで確定commit `1e23d7f`を実機 `/home/luke/Compositor` の
   `deployed` branchへ反映し、tracked差分を更新しました。同期後のHEADは
-  `1e23d7f`です。この記録はF1/F3、initial F2、F4までの反映であり、今回の
-  expanded F2 implementation `280e071`は含みません。現在のimplementationの
-  origin push・実機同期・再buildは別の最終確認として扱います。
+  `1e23d7f`です。この記録はF1/F3、initial F2、F4までの反映であり、上の
+  expanded F2 implementationは含みません。
 - ユーザー所有の未追跡 `docs/atlas/README.md`, `scripts/dpms-test.sh`,
   `scripts/partial-test.sh` は削除せず、同期前後でSHA-256が一致することを
   確認済みです。
