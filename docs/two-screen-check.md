@@ -481,11 +481,14 @@ debug profileで次を確認済みです。実機の画面・vblank/page-flipは
 ユーザー実施チェックと分離し、release buildは使用していません。
 
 - `cargo fmt --check`: 成功
+- `cargo check --locked --all-targets`: 成功
+- `cargo check --locked --all-targets --features drm`: 成功
 - `cargo clippy --all-targets --locked -- -D warnings`: 成功
 - `cargo clippy --all-targets --locked --features drm -- -D warnings`: 成功
 - `cargo test --locked`: **252 passed / 0 failed**（構造的unit coverage）
 - `cargo test --locked --features drm`: **268 passed / 0 failed**（DRM feature込みの
   構造的unit coverage）
+- `cargo build --locked`: 成功
 - `cargo build --locked --features drm`: 成功
 - `scripts/headless-smoke.sh`: **5 passed / 0 failed**
 - `tests/e2e.sh`: **282 passed / 0 failed**（実compositorを起動する
