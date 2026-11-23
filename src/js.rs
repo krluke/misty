@@ -174,6 +174,9 @@ pub struct OutputInfo {
     pub usable_w: i32,
     #[serde(rename = "usableH", default)]
     pub usable_h: i32,
+    /// 出力 scene の世代 ID。unplug/replug で変化する。
+    #[serde(rename = "sceneId", default)]
+    pub scene_id: Option<u64>,
 }
 
 #[allow(dead_code)]

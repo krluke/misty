@@ -160,6 +160,7 @@ pub(crate) fn infos(state: &NexusState) -> Vec<js::OutputInfo> {
                 usable_y: usable.loc.y,
                 usable_w: usable.size.w,
                 usable_h: usable.size.h,
+                scene_id: state.ui_scenes.scene_id(o).map(|id| id.value()),
             }
         })
         .collect()

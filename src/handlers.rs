@@ -438,7 +438,7 @@ impl XdgShellHandler for NexusState {
             .insert(surface.wl_surface().clone(), surface.xdg_toplevel().id());
         tracing::info!("new toplevel mapped");
         self.layout_dirty = true;
-        self.overlay.mark_dirty();
+        self.ui_scenes.mark_dirty();
         // JSブリッジに通知するためIDを採番
         let wid = self.windows.allocate_id();
         self.windows
@@ -701,7 +701,7 @@ impl XdgShellHandler for NexusState {
             }
         }
         self.layout_dirty = true;
-        self.overlay.mark_dirty();
+        self.ui_scenes.mark_dirty();
     }
 
     fn app_id_changed(&mut self, surface: ToplevelSurface) {

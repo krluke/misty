@@ -8,7 +8,7 @@ use super::*;
 use smithay::input::keyboard::{keysyms, KeysymHandle, ModifiersState};
 use smithay::wayland::input_method::InputMethodSeat;
 
-use crate::ui::{UiEngine as _, UiKey, UiMods, UiNamedKey};
+use crate::ui::{UiKey, UiMods, UiNamedKey};
 
 #[cfg(feature = "drm")]
 use smithay::backend::session::Session;
@@ -174,7 +174,6 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
     context: InputEventContext,
 ) {
     state.redraw_dirty = true;
-    let logical_scale = context.logical_scale;
     use smithay::backend::input::{
         Axis, ButtonState, Event, InputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent,
         PointerButtonEvent, PointerMotionEvent, TouchEvent,
@@ -515,7 +514,9 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
                     |state, mods, keysym| {
                         // オーバーレイのテキスト入力がフォーカス中なら、
                         // キーをクライアントへ流さず文書へ渡す。
-                        if !overlay_active(state) || !state.ui_engine.wants_keyboard() {
+                        if !state.render_flags.draw_overlay
+                            || !state.ui_scenes.focused_wants_keyboard()
+                        {
                             return FilterResult::Forward;
                         }
                         // IME がキーボードを握っている間は IME に配送する
@@ -525,7 +526,7 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
                         }
                         if is_press {
                             let key = ui_key_from_keysym(&keysym, mods);
-                            state.ui_engine.handle_key(&key);
+                            state.ui_scenes.handle_focused_key(&key);
                             // カーソルが動いたのでIME候補位置を追従させる。
                             state.refresh_overlay_ime_cursor();
                         }
@@ -561,7 +562,6 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
                 delta_unaccel,
                 serial,
                 time,
-                logical_scale,
                 false,
             );
         }
@@ -576,17 +576,7 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
                 Some(key) => next_absolute_delta(&mut state.absolute_history, key, location),
                 None => Point::from((0.0, 0.0)),
             };
-            pointer_motion_at(
-                state,
-                js,
-                location,
-                delta,
-                delta,
-                serial,
-                time,
-                logical_scale,
-                true,
-            );
+            pointer_motion_at(state, js, location, delta, delta, serial, time, true);
         }
         InputEvent::PointerButton { event, .. } => {
             let serial = SERIAL_COUNTER.next_serial();
@@ -643,8 +633,8 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
             // `{handled:true}` なら入力を消費する (テンプレートが明示した要素のみ)。
             if pressed {
                 let pos = state.pointer_pos;
-                overlay_focus(state, js, pos, logical_scale);
-                if overlay_click(state, js, pos, logical_scale) {
+                overlay_focus(state, js, pos);
+                if overlay_click(state, js, pos) {
                     return;
                 }
             }
@@ -840,7 +830,7 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
             }
             // オーバーレイ上の操作要素をスクロール (変化時のみ消費)。
             // Wayland の axis は下方向が正、Blitz は逆符号なので反転して渡す。
-            if overlay_scroll(state, state.pointer_pos, logical_scale, -h, -v) {
+            if overlay_scroll(state, state.pointer_pos, -h, -v) {
                 return;
             }
             let mut frame = AxisFrame::new(time)
@@ -949,7 +939,7 @@ pub(crate) fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, 
             }
             // 出力サイズが変わったので次回レイアウトし直す
             state.layout_dirty = true;
-            state.overlay.mark_dirty();
+            state.ui_scenes.mark_dirty();
         }
         WinitEvent::Input(event) => {
             let logical_scale = winit_logical_scale(state);
@@ -1010,9 +1000,27 @@ fn ui_key_from_keysym(keysym: &KeysymHandle<'_>, mods: &ModifiersState) -> UiKey
     }
 }
 
-/// オーバーレイ操作が有効か (描画されていてオーバーレイが有効)。
-fn overlay_active(state: &NexusState) -> bool {
-    state.render_flags.draw_overlay && state.overlay.has_texture()
+/// 出力sceneへ渡すphysical-local座標とscaleを返す。
+fn overlay_target(
+    state: &NexusState,
+    global: Point<f64, Logical>,
+) -> Option<(Output, Point<f64, Logical>, f64)> {
+    let output = crate::outputs::at(state, global)?;
+    let origin = crate::outputs::origin(state, &output);
+    let local = crate::outputs::local_point(global, origin);
+    let scale = crate::outputs::scale(&output);
+    Some((output, local, scale))
+}
+
+/// 指定出力のsceneでoverlay操作が有効か。
+fn overlay_active(state: &NexusState, output: &Output) -> bool {
+    state.render_flags.draw_overlay
+        && (state
+            .ui_scenes
+            .scene(output)
+            .map(|scene| scene.render.tex.is_some())
+            .unwrap_or(false)
+            || state.ui_scenes.has_document(output))
 }
 
 /// 論理座標をオーバーレイ用の物理pxへ変換する。
@@ -1021,9 +1029,13 @@ fn overlay_physical(logical: Point<f64, Logical>, scale: f64) -> (f32, f32) {
     (p.x as f32, p.y as f32)
 }
 
-/// `__nexus_on_element` へ要素イベントを配送する。
-fn dispatch_element_events(js: &mut js::NexusJs, events: Vec<crate::ui::UiElementEvent>) {
-    for ev in events {
+/// `__nexus_on_element` へscene context付き要素イベントを配送する。
+pub(crate) fn dispatch_scene_events(
+    js: &mut js::NexusJs,
+    events: Vec<crate::ui::scene::UiSceneEvent>,
+) {
+    for event in events {
+        let ev = event.event;
         let json = serde_json::json!({
             "type": "element",
             "kind": ev.kind,
@@ -1031,91 +1043,81 @@ fn dispatch_element_events(js: &mut js::NexusJs, events: Vec<crate::ui::UiElemen
             "id": ev.id,
             "x": ev.x,
             "y": ev.y,
+            "output": event.output,
+            "sceneId": event.scene_id.value(),
         })
         .to_string();
         let _ = js.request_element(&json);
     }
 }
 
-/// オーバーレイのホバーを更新する (`:hover` 反映 + enter/leave 配送)。
-fn overlay_hover(
-    state: &mut NexusState,
-    js: &mut js::NexusJs,
-    logical: Point<f64, Logical>,
-    scale: f64,
-) {
-    if !overlay_active(state) {
-        return;
-    }
-    let (px, py) = overlay_physical(logical, scale);
-    let hovered = state.ui_engine.hover_to(px, py);
+/// sceneのホバーを更新する (`:hover` 反映 + enter/leave 配送)。
+fn overlay_hover(state: &mut NexusState, js: &mut js::NexusJs, global: Point<f64, Logical>) {
+    let target = overlay_target(state, global);
+    let hovered = match target {
+        Some((output, local, scale)) if overlay_active(state, &output) => {
+            let (px, py) = overlay_physical(local, scale);
+            state.ui_scenes.hover_to(Some(&output), px, py)
+        }
+        _ => state.ui_scenes.hover_to(None, 0.0, 0.0),
+    };
     if hovered.changed {
         state.redraw_dirty = true;
     }
-    if !hovered.events.is_empty() {
-        dispatch_element_events(js, hovered.events);
-    }
+    dispatch_scene_events(js, hovered.events);
 }
 
-/// オーバーレイの `data-nexus` 要素へフォーカスを移す。
-fn overlay_focus(
-    state: &mut NexusState,
-    js: &mut js::NexusJs,
-    logical: Point<f64, Logical>,
-    scale: f64,
-) {
-    if !overlay_active(state) {
-        return;
-    }
-    let (px, py) = overlay_physical(logical, scale);
-    let interactive = state
-        .ui_engine
-        .hit(px, py)
-        .map(|h| h.interactive)
-        .unwrap_or(false);
-    if !interactive {
-        if let Some(ev) = state.ui_engine.clear_focus_ui() {
-            state.redraw_dirty = true;
-            dispatch_element_events(js, vec![ev]);
-            state.set_overlay_ime_active(false);
+/// sceneの `data-nexus` 要素へフォーカスを移す。
+fn overlay_focus(state: &mut NexusState, js: &mut js::NexusJs, global: Point<f64, Logical>) {
+    let target = overlay_target(state, global);
+    let result = match target {
+        Some((output, local, scale)) if overlay_active(state, &output) => {
+            let (px, py) = overlay_physical(local, scale);
+            state.ui_scenes.focus_at(&output, px, py)
         }
-        return;
+        _ => {
+            let events = state.ui_scenes.clear_focus();
+            crate::ui::scene::UiSceneFocus {
+                events,
+                ..Default::default()
+            }
+        }
+    };
+    if !result.events.is_empty() {
+        state.redraw_dirty = true;
+        dispatch_scene_events(js, result.events);
     }
-    let events = state.ui_engine.focus_at(px, py);
-    if events.is_empty() {
-        return;
-    }
-    state.redraw_dirty = true;
-    dispatch_element_events(js, events);
-    // 入力欄へフォーカスしたなら外部IMEを有効化する。
-    let want = state.ui_engine.wants_keyboard();
-    state.set_overlay_ime_active(want);
+    state.sync_overlay_ime();
 }
 
-/// オーバーレイ要素のクリックを JS へ渡す。`{handled:true}` なら true。
+/// scene要素のクリックを JS へ渡す。`{handled:true}` なら true。
 fn overlay_click(
     state: &mut NexusState,
     js: &mut js::NexusJs,
-    logical: Point<f64, Logical>,
-    scale: f64,
+    global: Point<f64, Logical>,
 ) -> bool {
-    if !overlay_active(state) {
-        return false;
-    }
-    let (px, py) = overlay_physical(logical, scale);
-    let Some(hit) = state.ui_engine.hit(px, py) else {
+    let Some((output, local, scale)) = overlay_target(state, global) else {
         return false;
     };
-    if !hit.interactive {
+    if !overlay_active(state, &output) {
+        return false;
+    }
+    let (px, py) = overlay_physical(local, scale);
+    let Some(hit) = state.ui_scenes.hit_context(&output, px, py) else {
+        return false;
+    };
+    if !hit.hit.interactive {
         return false;
     }
     let ev = serde_json::json!({
         "type": "element",
         "kind": "click",
-        "tag": hit.tag,
-        "id": hit.id,
-        "x": hit.x,
-        "y": hit.y,
+        "tag": hit.hit.tag,
+        "id": hit.hit.id,
+        "x": hit.hit.x,
+        "y": hit.hit.y,
+        "output": hit.output,
+        "sceneId": hit.scene_id.value(),
     })
     .to_string();
     let handled = js
@@ -1129,27 +1131,24 @@ fn overlay_click(
     handled
 }
 
-/// オーバーレイ上の要素をスクロールする。変化があれば true (消費する)。
-fn overlay_scroll(
-    state: &mut NexusState,
-    logical: Point<f64, Logical>,
-    scale: f64,
-    dx: f64,
-    dy: f64,
-) -> bool {
-    if !overlay_active(state) {
+/// scene上の要素をスクロールする。変化があれば true (消費する)。
+fn overlay_scroll(state: &mut NexusState, global: Point<f64, Logical>, dx: f64, dy: f64) -> bool {
+    let Some((output, local, scale)) = overlay_target(state, global) else {
+        return false;
+    };
+    if !overlay_active(state, &output) {
         return false;
     }
-    let (px, py) = overlay_physical(logical, scale);
+    let (px, py) = overlay_physical(local, scale);
     let interactive = state
-        .ui_engine
-        .hit(px, py)
-        .map(|h| h.interactive)
+        .ui_scenes
+        .hit(&output, px, py)
+        .map(|hit| hit.interactive)
         .unwrap_or(false);
     if !interactive {
         return false;
     }
-    let changed = state.ui_engine.scroll_at(px, py, dx, dy);
+    let changed = state.ui_scenes.scroll_at(&output, px, py, dx, dy);
     if changed {
         state.redraw_dirty = true;
     }
@@ -1167,7 +1166,6 @@ fn pointer_motion_at(
     delta_unaccel: Point<f64, Logical>,
     serial: Serial,
     time: u32,
-    scale: f64,
     absolute: bool,
 ) {
     let prev_pos = state.pointer_pos;
@@ -1278,7 +1276,7 @@ fn pointer_motion_at(
         return;
     }
     // オーバーレイの :hover / data-nexus の enter/leave を更新する。
-    overlay_hover(state, js, location, scale);
+    overlay_hover(state, js, location);
     // カーソル下のsurfaceにpointer enter/leaveを流す
     // (closing中・光学ズーム時の逆スケールはpointer_targetが処理)
     let target = pointer_target(state, location);
@@ -1381,7 +1379,6 @@ pub(crate) fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJ
             };
         let serial = SERIAL_COUNTER.next_serial();
         let time = state.clock.now().as_millis();
-        let scale = winit_logical_scale(state);
         pointer_motion_at(
             state,
             js,
@@ -1390,7 +1387,6 @@ pub(crate) fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJ
             delta_unaccel,
             serial,
             time,
-            scale,
             absolute,
         );
         return;
@@ -1526,14 +1522,13 @@ pub(crate) fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJ
         return;
     }
     // 実入力と同じオーバーレイ操作を合成入力でも行う (e2e/自動化用)。
-    let scale = winit_logical_scale(state);
     let pos = state.pointer_pos;
     match ty.as_str() {
-        "pointer-motion" => overlay_hover(state, js, pos, scale),
+        "pointer-motion" => overlay_hover(state, js, pos),
         "pointer-button" => {
             if ev["pressed"].as_bool().unwrap_or(false) {
-                overlay_focus(state, js, pos, scale);
-                if overlay_click(state, js, pos, scale) {
+                overlay_focus(state, js, pos);
+                if overlay_click(state, js, pos) {
                     return;
                 }
                 // 最小限のWM挙動 (フォーカス/最前面/背景blur)
@@ -1544,7 +1539,7 @@ pub(crate) fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJ
         "pointer-axis" => {
             let dx = ev["dx"].as_f64().unwrap_or(0.0);
             let dy = ev["dy"].as_f64().unwrap_or(0.0);
-            overlay_scroll(state, pos, scale, -dx, -dy);
+            overlay_scroll(state, pos, -dx, -dy);
         }
         // `forward: true` の合成キーは実キーボードと同じ経路へ流す。
         // 外部IME (fcitx5) やオーバーレイ入力の自動検証用。
@@ -1625,7 +1620,7 @@ fn synthetic_key(state: &mut NexusState, ev: &serde_json::Value) {
             serial,
             time,
             |state, mods, keysym| {
-                if !overlay_active(state) || !state.ui_engine.wants_keyboard() {
+                if !state.render_flags.draw_overlay || !state.ui_scenes.focused_wants_keyboard() {
                     return FilterResult::Forward;
                 }
                 if state.seat.input_method().keyboard_grabbed() {
@@ -1633,7 +1628,7 @@ fn synthetic_key(state: &mut NexusState, ev: &serde_json::Value) {
                 }
                 if pressed {
                     let key = ui_key_from_keysym(&keysym, mods);
-                    state.ui_engine.handle_key(&key);
+                    state.ui_scenes.handle_focused_key(&key);
                     state.refresh_overlay_ime_cursor();
                 }
                 state.redraw_dirty = true;

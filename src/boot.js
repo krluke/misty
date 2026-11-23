@@ -210,49 +210,48 @@
     // 戻り値は Promise<boolean>: true=適用, false=セレクタ不一致/変化なし。
     // (適用はメインループで行うため、結果は次のフレームで確定する)
     dom: {
-      setStyle(selector, prop, value) {
-        return ops.op_nexus_dom(
-          JSON.stringify({ op: "setStyle", selector: String(selector), prop: String(prop), value: String(value) }),
+      request(payload, output) {
+        if (output !== undefined && output !== null) payload.output = String(output);
+        return ops.op_nexus_dom(JSON.stringify(payload));
+      },
+      setStyle(selector, prop, value, output) {
+        return this.request(
+          { op: "setStyle", selector: String(selector), prop: String(prop), value: String(value) },
+          output,
         );
       },
-      setText(selector, text) {
+      setText(selector, text, output) {
         const esc = String(text).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
-        return ops.op_nexus_dom(JSON.stringify({ op: "setText", selector: String(selector), html: esc }));
+        return this.request({ op: "setText", selector: String(selector), html: esc }, output);
       },
-      setHtml(selector, html) {
-        return ops.op_nexus_dom(JSON.stringify({ op: "setHtml", selector: String(selector), html: String(html) }));
+      setHtml(selector, html, output) {
+        return this.request({ op: "setHtml", selector: String(selector), html: String(html) }, output);
       },
-      setAttribute(selector, name, value) {
-        return ops.op_nexus_dom(
-          JSON.stringify({ op: "setAttribute", selector: String(selector), name: String(name), value: String(value) }),
+      setAttribute(selector, name, value, output) {
+        return this.request(
+          { op: "setAttribute", selector: String(selector), name: String(name), value: String(value) },
+          output,
         );
       },
-      removeAttribute(selector, name) {
-        return ops.op_nexus_dom(
-          JSON.stringify({ op: "removeAttribute", selector: String(selector), name: String(name) }),
-        );
+      removeAttribute(selector, name, output) {
+        return this.request({ op: "removeAttribute", selector: String(selector), name: String(name) }, output);
       },
-      addClass(selector, className) {
-        return ops.op_nexus_dom(
-          JSON.stringify({ op: "addClass", selector: String(selector), class: String(className) }),
-        );
+      addClass(selector, className, output) {
+        return this.request({ op: "addClass", selector: String(selector), class: String(className) }, output);
       },
-      removeClass(selector, className) {
-        return ops.op_nexus_dom(
-          JSON.stringify({ op: "removeClass", selector: String(selector), class: String(className) }),
-        );
+      removeClass(selector, className, output) {
+        return this.request({ op: "removeClass", selector: String(selector), class: String(className) }, output);
       },
-      toggleClass(selector, className) {
-        return ops.op_nexus_dom(
-          JSON.stringify({ op: "toggleClass", selector: String(selector), class: String(className) }),
-        );
+      toggleClass(selector, className, output) {
+        return this.request({ op: "toggleClass", selector: String(selector), class: String(className) }, output);
       },
-      focus(selector) {
-        return ops.op_nexus_dom(JSON.stringify({ op: "focus", selector: String(selector) }));
+      focus(selector, output) {
+        return this.request({ op: "focus", selector: String(selector) }, output);
       },
-      scrollBy(selector, dx, dy) {
-        return ops.op_nexus_dom(
-          JSON.stringify({ op: "scrollBy", selector: String(selector), dx: Number(dx) || 0, dy: Number(dy) || 0 }),
+      scrollBy(selector, dx, dy, output) {
+        return this.request(
+          { op: "scrollBy", selector: String(selector), dx: Number(dx) || 0, dy: Number(dy) || 0 },
+          output,
         );
       },
     },

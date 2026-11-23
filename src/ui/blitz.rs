@@ -7,7 +7,8 @@
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_dom::{
-    ns, BaseDocument, Document as _, DocumentConfig, LocalName, NodeId, QualName, ScrollBehavior,
+    ns, BaseDocument, Document as _, DocumentConfig, LocalName, NodeData, NodeId, QualName,
+    ScrollBehavior,
 };
 use blitz_html::HtmlDocument;
 use blitz_traits::events::{BlitzImeEvent, BlitzKeyEvent, KeyState, UiEvent};
@@ -64,8 +65,67 @@ impl BlitzEngine {
     }
 
     /// 相対資産を解決する base URI を設定する (テンプレート読み込み時に使う)。
+    ///
+    /// base URI が変わった場合、既存 document の相対URL解決結果も古くなるため、
+    /// 次回 `ensure_html` で document を作り直させる。
     pub fn set_base_url(&mut self, base: Option<String>) {
-        self.base_url = base;
+        if self.base_url != base {
+            self.base_url = base;
+            self.last_html = None;
+        }
+    }
+
+    /// HTML と viewport が同じなら document を再利用して `false`、
+    /// 変更された場合だけ新しい document を作って `true` を返す。
+    pub fn ensure_html(
+        &mut self,
+        html: &str,
+        width: u32,
+        height: u32,
+        scale: f64,
+    ) -> anyhow::Result<bool> {
+        let unchanged = self.doc.is_some()
+            && self.last_html.as_deref() == Some(html)
+            && self.width == width.max(1)
+            && self.height == height.max(1)
+            && self.scale == scale;
+        if unchanged {
+            return Ok(false);
+        }
+        self.set_html(html, width, height, scale)?;
+        Ok(true)
+    }
+
+    /// 現在の document を保持しているか。
+    pub fn has_document(&self) -> bool {
+        self.doc.is_some()
+    }
+
+    /// DOM 上で focus されている要素があるか。
+    pub fn has_focus(&self) -> bool {
+        self.doc
+            .as_ref()
+            .and_then(|doc| doc.get_focussed_node_id())
+            .is_some()
+    }
+
+    /// フォーカス中のテキスト入力の現在の文字列を返す。
+    pub fn focused_text(&self) -> Option<String> {
+        let doc = self.doc.as_ref()?;
+        let id = doc.get_focussed_node_id()?;
+        let node = doc.get_node(id)?;
+        let data = node.element_data()?.text_input_data()?;
+        Some(data.editor.raw_text().to_string())
+    }
+
+    /// セレクタに一致する要素のスクロール量 `(x, y)` を CSS px で返す。
+    #[cfg(test)]
+    pub fn element_scroll_offset(&self, selector: &str) -> Option<(f64, f64)> {
+        let doc = self.doc.as_ref()?;
+        let id = doc.query_selector(selector).ok()??;
+        let node = doc.get_node(id)?;
+        let offset = node.scroll_offset();
+        Some((offset.x, offset.y))
     }
 
     /// HTML を描画して premultiplied RGBA8 の Pixmap を返す (失敗時 None)。
@@ -233,6 +293,25 @@ impl BlitzEngine {
         out
     }
 
+    /// 現在の hover を解除する (leave イベントを返す)。
+    pub fn clear_hover_ui(&mut self) -> UiHover {
+        let old = self.hover.take();
+        let changed = self
+            .doc
+            .as_mut()
+            .map(|doc| doc.clear_hover())
+            .unwrap_or(false);
+        let mut out = UiHover {
+            changed,
+            ..Default::default()
+        };
+        if let Some(old) = old {
+            out.events
+                .extend(self.element_event("leave", old, 0.0, 0.0));
+        }
+        out
+    }
+
     /// フォーカスを解除する (blur イベントを返す)。
     pub fn clear_focus_ui(&mut self) -> Option<UiElementEvent> {
         let old = self.focus.take()?;
@@ -374,6 +453,51 @@ impl BlitzEngine {
             return false;
         };
         doc.mutate().set_style_property(id, prop, value);
+        true
+    }
+
+    /// セレクタに一致する要素の現在のtext contentを返す (test用)。
+    #[cfg(test)]
+    pub fn dom_text(&self, selector: &str) -> Option<String> {
+        let doc = self.doc.as_ref()?;
+        let id = doc.query_selector(selector).ok()??;
+        Some(doc.get_node(id)?.text_content())
+    }
+
+    /// セレクタに一致する要素のtext contentを安全に差し替える。
+    ///
+    /// 値が同じ場合はdocumentを更新しない。document全体を再生成しないため、
+    /// 別要素のDOM focusやtext input stateを維持できる。
+    pub fn dom_set_text(&mut self, selector: &str, text: &str) -> bool {
+        let Some(doc) = self.doc.as_mut() else {
+            return false;
+        };
+        let Ok(Some(id)) = doc.query_selector(selector) else {
+            return false;
+        };
+        let current = doc
+            .get_node(id)
+            .map(|node| node.text_content())
+            .unwrap_or_default();
+        if current == text {
+            return false;
+        }
+        let text_id = doc.get_node(id).and_then(|node| {
+            node.children.iter().copied().find(|child| {
+                doc.get_node(*child)
+                    .is_some_and(|child| matches!(&child.data, NodeData::Text(_)))
+            })
+        });
+        if let Some(text_id) = text_id {
+            // text nodeを直接更新すればelementのfocus stateを保てる。
+            doc.mutate().set_node_text(text_id, text);
+        } else {
+            let escaped = text
+                .replace('&', "&#38;")
+                .replace('<', "&#60;")
+                .replace('>', "&#62;");
+            doc.mutate().set_inner_html(id, &escaped);
+        }
         true
     }
 
@@ -731,6 +855,31 @@ mod tests {
         assert!(eng.dom_remove_attribute("#b", "data-on"));
         let c = eng.render_html(html, 64, 64, 1.0).expect("c");
         assert_eq!(pixel(&c, 32, 32), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn dom_text_update_is_idempotent_and_preserves_input_focus() {
+        let mut eng = BlitzEngine::new();
+        let html = r#"<style>body{margin:0}input{font-size:16px;width:60px;height:24px}</style>
+            <input id="i" data-nexus="field"><span id="clock">--:--</span>"#;
+        eng.render_html(html, 128, 32, 1.0).expect("base");
+        let events = eng.focus_at(8.0, 8.0);
+        assert!(events.iter().any(|e| e.kind == "focus"), "{events:?}");
+        let key = UiKey {
+            text: Some("a".to_string()),
+            named: None,
+            mods: UiMods::default(),
+        };
+        assert!(eng.handle_key(&key));
+        eng.render_html(html, 128, 32, 1.0).expect("typed");
+
+        assert!(eng.dom_set_text("#clock", "12:34"));
+        assert_eq!(eng.dom_text("#clock").as_deref(), Some("12:34"));
+        assert!(!eng.dom_set_text("#clock", "12:34"));
+        eng.render_html(html, 128, 32, 1.0).expect("status update");
+        assert!(eng.has_focus());
+        assert!(eng.wants_keyboard());
+        assert_eq!(focused_text(&eng), "a");
     }
 
     #[test]

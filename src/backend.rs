@@ -7,8 +7,6 @@
 
 use super::*;
 
-use crate::ui::UiEngine as _;
-
 use std::time::Instant;
 
 /// 1フレーム描画した結果。`queued` が true のとき実際にpresentされた。
@@ -108,6 +106,9 @@ pub(crate) fn run_loop<B: Backend>(
     crate::load_template_ui(state);
 
     while state.running.load(Ordering::SeqCst) && !signals::interrupted() {
+        // 初周の入力からoverlay routingへ入できるよう、documentをinput dispatchより
+        // 先に準備する。headlessも同じ共有経路でDOM/input stateを準備する。
+        state.prepare_ui_scenes();
         backend.pre_dispatch(state, js);
         if !state.running.load(Ordering::SeqCst) {
             break;
@@ -136,7 +137,9 @@ pub(crate) fn run_loop<B: Backend>(
         if !ime_events.is_empty() {
             for ev in ime_events {
                 tracing::debug!("overlay IME apply: {ev:?}");
-                state.ui_engine.handle_ime(ev);
+                if let Some(target) = state.overlay_ime_scene {
+                    state.ui_scenes.handle_ime(target, ev);
+                }
                 state.redraw_dirty = true;
             }
             // 変換の進行でカーソルが動くため候補位置を追従させる。

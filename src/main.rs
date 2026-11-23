@@ -98,7 +98,6 @@ use protocols::Protocols;
 pub(crate) use render::NexusRenderElement;
 use render::RenderError;
 use stats::{advance_frame_deadline, FrameStats};
-use ui::UiEngine as _;
 use windows::{
     window_send_close, window_title_appid, window_wl_surface, ClosingFade, StackKey, StackSerial,
     WindowRegistry,
@@ -873,13 +872,19 @@ struct NexusState {
     tex: TexCaches,
     /// 出力ごとのシーン要素キャッシュ (出力名 → cache)。
     scenes: HashMap<String, SceneCache>,
-    /// 内蔵HTMLオーバーレイのレンダラ (Blitz)
-    ui_engine: ui::blitz::BlitzEngine,
+    /// 出力別 UI scene registry (DOM/hover/focus/scroll/texture)。
+    ui_scenes: ui::scene::UiSceneRegistry,
+    /// 開発用インスペクタ HUD 専用エンジン (interactive DOM と分離)。
+    hud_engine: ui::blitz::BlitzEngine,
+    /// ウィンドウタイトルバー専用エンジン (interactive DOM と分離)。
+    titlebar_engine: ui::blitz::BlitzEngine,
     /// オーバーレイ用のプロセス内 text-input-v3 クライアント (外部IME連携)
     ime_overlay: Option<ime_overlay::ImeOverlay>,
     /// オーバーレイIMEを有効化済みか (text-input フォーカスを奪っているか)
     overlay_ime_active: bool,
-    /// オーバーレイHTMLの状態・テクスチャ
+    /// overlay IME の配送先 scene ID。
+    overlay_ime_scene: Option<ui::scene::SceneId>,
+    /// オーバーレイHTMLの source policy。
     overlay: OverlayState,
     /// 何らかの視覚変化があり次フレームの描画が必要 (P2: 無変化時は描画スキップ)
     redraw_dirty: bool,
@@ -1090,7 +1095,10 @@ delegate_input_method_manager!(NexusState);
 /// ポインタのフォーカス先。通常窓または wlr-layer-shell のレイヤー面。
 /// 内蔵HTMLオーバーレイのHTMLを組み立てる (v1: タスクバー風バー)。
 /// ルートは出力サイズのpx指定が必須 (%は親不定のため潰れる)。
-fn overlay_html(window_count: usize, viewport_w: i32, viewport_h: i32) -> String {
+///
+/// 窓数と時計は動的なstatusとしてdocument内でin-place更新する。ここでは
+/// source HTMLを固定し、毎分の時刻変化でinteractive documentを再生成しない。
+fn overlay_html(viewport_w: i32, viewport_h: i32) -> String {
     // 設定JSが失敗した場合、無言フォールバックにならないようエラーを可視化する。
     let errors = js::error_messages();
     let err_html = if errors.is_empty() {
@@ -1107,8 +1115,7 @@ fn overlay_html(window_count: usize, viewport_w: i32, viewport_h: i32) -> String
         s
     };
     format!(
-        r#"<div style="display:flex;flex-direction:column;justify-content:flex-end;width:{viewport_w}px;height:{viewport_h}px">{err_html}<div style="display:flex;flex-direction:row;align-items:center;gap:10px;margin:12px;padding:8px 14px;background:#0d1122dd;border-radius:14px;color:#e8ecf8;font-size:14px"><span>⬢ Nexus</span><span>{window_count} window(s)</span><span>{}</span></div></div>"#,
-        current_jst_hhmm()
+        r#"<div style="display:flex;flex-direction:column;justify-content:flex-end;width:{viewport_w}px;height:{viewport_h}px">{err_html}<div style="display:flex;flex-direction:row;align-items:center;gap:10px;margin:12px;padding:8px 14px;background:#0d1122dd;border-radius:14px;color:#e8ecf8;font-size:14px"><span>⬢ Nexus</span><span id="nexus-window-count">0 window(s)</span><span id="nexus-clock">--:--</span></div></div>"#
     )
 }
 
@@ -1285,6 +1292,22 @@ fn state_status_json(
     config_watch: bool,
     config_path: Option<String>,
 ) -> String {
+    let ui_scenes: Vec<serde_json::Value> = state
+        .ui_scenes
+        .debug_scenes()
+        .into_iter()
+        .map(|scene| {
+            serde_json::json!({
+                "output": scene.output,
+                "sceneId": scene.scene_id,
+                "focused": scene.focused,
+                "hovered": scene.hovered,
+                "wantsKeyboard": scene.wants_keyboard,
+                "hasDocument": scene.has_document,
+                "focusedTextLen": scene.focused_text_len,
+            })
+        })
+        .collect();
     serde_json::json!({
         "appliedSeq": state.applied_seq,
         "js": js::js_runtime_ok(),
@@ -1304,6 +1327,7 @@ fn state_status_json(
         "activeWindow": state.windows.window_ids.iter().find_map(|(s, id)| {
             (state.active_window.as_ref().and_then(window_wl_surface).as_ref() == Some(s)).then_some(*id)
         }),
+        "uiScenes": ui_scenes,
     })
     .to_string()
 }
@@ -1754,8 +1778,16 @@ fn main() -> anyhow::Result<()> {
     if std::env::var_os("NEXUS_UI_TEST").is_some() {
         let size = backend.window_size();
         let mut eng = ui::blitz::BlitzEngine::new();
-        let html = overlay_html(2, size.w, size.h);
-        match eng.render_html(&html, size.w as u32, size.h as u32, 1.0) {
+        let html = overlay_html(size.w, size.h);
+        let rendered = eng
+            .ensure_html(&html, size.w as u32, size.h as u32, 1.0)
+            .ok()
+            .and_then(|_| {
+                eng.dom_set_text("#nexus-window-count", "2 window(s)");
+                eng.dom_set_text("#nexus-clock", &current_jst_hhmm());
+                eng.render_html(&html, size.w as u32, size.h as u32, 1.0)
+            });
+        match rendered {
             Some(pixmap) => match pixmap.encode_png() {
                 Ok(png) => match std::fs::write("/tmp/nexus-ui-test.png", &png) {
                     Ok(()) => tracing::info!(
@@ -1990,7 +2022,7 @@ impl CoreLoop {
         let windows_now = state.space.elements().count();
         state.mark_anim.tick(std::time::Instant::now());
         let time_busy = frame_busy
-            || state.overlay.any_animating()
+            || state.ui_scenes.any_animating()
             || state.anim.has_active()
             || state.mark_anim.has_active()
             || !state.windows.closing.is_empty()
@@ -2024,68 +2056,102 @@ pub(crate) fn load_template_ui(state: &mut NexusState) {
     if let Ok(html) = std::fs::read_to_string(&index) {
         if !html.is_empty() {
             state
-                .ui_engine
+                .ui_scenes
                 .set_base_url(Some(format!("file://{}", index.display())));
             state.overlay.set_custom(Some(html));
+            state.ui_scenes.mark_dirty();
             tracing::info!("template ui loaded: {}", index.display());
         }
     }
 }
 
-/// `Nexus.dom.*` の変更要求を UI エンジンへ適用する。適用できたら true。
+/// `Nexus.dom.*` の対象sceneを選ぶ。
+///
+/// 明示outputがあればそのscene、未指定なら focused scene → active output の順。
+fn dom_target_output(state: &NexusState, request: &serde_json::Value) -> Option<Output> {
+    if let Some(name) = request.get("output").and_then(|value| value.as_str()) {
+        return state.ui_scenes.output_by_name(name);
+    }
+    state
+        .ui_scenes
+        .focused_output()
+        .or_else(|| crate::outputs::focused(state))
+}
+
+/// `Nexus.dom.*` の変更要求を対象sceneのUIエンジンへ適用する。
 fn apply_dom(state: &mut NexusState, json: &str) -> bool {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
         return false;
     };
     let op = v.get("op").and_then(|s| s.as_str()).unwrap_or("");
     let sel = v.get("selector").and_then(|s| s.as_str()).unwrap_or("");
-    match op {
+    let Some(output) = dom_target_output(state, &v) else {
+        return false;
+    };
+    // source変更直後のDOM requestでも対象sceneの現行documentへ適用する。
+    let had_focus = state.ui_scenes.focused_id();
+    state.ensure_ui_scene_document(&output);
+    if had_focus.is_some() && state.ui_scenes.focused_id().is_none() {
+        state.sync_overlay_ime();
+    }
+
+    if op == "focus" {
+        let result = state.ui_scenes.dom_focus(&output, sel);
+        if result.changed {
+            if let Some(scene) = state.ui_scenes.scene_mut(&output) {
+                scene.render.dirty = true;
+            }
+            state.sync_overlay_ime();
+            state.redraw_dirty = true;
+        }
+        return result.changed;
+    }
+
+    let Some(scene) = state.ui_scenes.scene_mut(&output) else {
+        return false;
+    };
+    let changed = match op {
         "setStyle" => {
             let prop = v.get("prop").and_then(|s| s.as_str()).unwrap_or("");
             let value = v.get("value").and_then(|s| s.as_str()).unwrap_or("");
-            state.ui_engine.dom_set_style(sel, prop, value)
+            scene.engine.dom_set_style(sel, prop, value)
         }
         "setText" | "setHtml" => {
             let html = v.get("html").and_then(|s| s.as_str()).unwrap_or("");
-            state.ui_engine.dom_set_inner_html(sel, html)
+            scene.engine.dom_set_inner_html(sel, html)
         }
         "setAttribute" => {
             let name = v.get("name").and_then(|s| s.as_str()).unwrap_or("");
             let value = v.get("value").and_then(|s| s.as_str()).unwrap_or("");
-            state.ui_engine.dom_set_attribute(sel, name, value)
+            scene.engine.dom_set_attribute(sel, name, value)
         }
         "removeAttribute" => {
             let name = v.get("name").and_then(|s| s.as_str()).unwrap_or("");
-            state.ui_engine.dom_remove_attribute(sel, name)
+            scene.engine.dom_remove_attribute(sel, name)
         }
         "addClass" => {
             let class = v.get("class").and_then(|s| s.as_str()).unwrap_or("");
-            state.ui_engine.dom_add_class(sel, class)
+            scene.engine.dom_add_class(sel, class)
         }
         "removeClass" => {
             let class = v.get("class").and_then(|s| s.as_str()).unwrap_or("");
-            state.ui_engine.dom_remove_class(sel, class)
+            scene.engine.dom_remove_class(sel, class)
         }
         "toggleClass" => {
             let class = v.get("class").and_then(|s| s.as_str()).unwrap_or("");
-            state.ui_engine.dom_toggle_class(sel, class)
-        }
-        "focus" => {
-            let changed = state.ui_engine.dom_focus(sel);
-            if changed {
-                // 物理クリックと同じく、入力欄なら外部IMEも有効化する。
-                state.set_overlay_ime_active(state.ui_engine.wants_keyboard());
-                state.redraw_dirty = true;
-            }
-            changed
+            scene.engine.dom_toggle_class(sel, class)
         }
         "scrollBy" => {
             let dx = v.get("dx").and_then(|n| n.as_f64()).unwrap_or(0.0);
             let dy = v.get("dy").and_then(|n| n.as_f64()).unwrap_or(0.0);
-            state.ui_engine.dom_scroll(sel, dx, dy)
+            scene.engine.dom_scroll(sel, dx, dy)
         }
         _ => false,
+    };
+    if changed {
+        scene.render.dirty = true;
     }
+    changed
 }
 
 /// JS→Rustの要求 (spawn/config/keybinds等) を1回分適用する。
@@ -2145,7 +2211,6 @@ fn pump_js(state: &mut NexusState, js: &mut js::NexusJs) -> bool {
                 js::JsRequest::Dom(json, reply) => {
                     let changed = apply_dom(state, &json);
                     if changed {
-                        state.overlay.mark_dirty();
                         state.redraw_dirty = true;
                     }
                     // JS側のPromiseへ適用結果を返す。
@@ -2159,6 +2224,7 @@ fn pump_js(state: &mut NexusState, js: &mut js::NexusJs) -> bool {
                         tracing::info!("overlay source: custom HTML ({} bytes)", html.len());
                         state.overlay.set_custom(Some(html));
                     }
+                    state.ui_scenes.mark_dirty();
                     state.redraw_dirty = true;
                 }
                 js::JsRequest::OverlayFor(name, html) => {
@@ -2169,12 +2235,16 @@ fn pump_js(state: &mut NexusState, js: &mut js::NexusJs) -> bool {
                         tracing::info!("per-output overlay: {name} ({} bytes)", html.len());
                         state.overlay.set_for_output(&name, Some(html));
                     }
+                    if let Some(output) = state.ui_scenes.output_by_name(&name) {
+                        state.ui_scenes.mark_dirty_output(&output);
+                    } else {
+                        state.ui_scenes.mark_dirty_output_name(&name);
+                    }
                     state.redraw_dirty = true;
                 }
                 js::JsRequest::ReloadConfig => {}
                 js::JsRequest::Inspect(on) => {
                     state.inspect = on;
-                    state.overlay.mark_dirty();
                     state.redraw_dirty = true;
                     tracing::info!("inspector HUD: {}", if on { "on" } else { "off" });
                 }

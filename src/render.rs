@@ -164,21 +164,21 @@ fn update_output_overlay(
     ov: &mut overlay::OutputOverlay,
     ui: &mut ui::blitz::BlitzEngine,
     html: &str,
-    hud: Option<&str>,
     size: smithay::utils::Size<i32, smithay::utils::Physical>,
     scale: f64,
     periodic: bool,
+    hud_present: bool,
 ) -> Option<tiny_skia::Pixmap> {
     let hash = overlay_html_hash(html, size);
     let content_changed = hash != ov.html_hash;
     // HUD はポインタ位置等で毎フレーム変わるため、inspect 中は常に再描画する。
-    let due = ov.dirty || ov.tex.is_none() || content_changed || hud.is_some() || periodic;
+    let due = ov.dirty || ov.tex.is_none() || content_changed || hud_present || periodic;
     if !due {
         return None;
     }
 
     // 1) HTML描画 (Blitz)。
-    let Some(mut pixmap) = ui.render_html(html, size.w as u32, size.h as u32, scale) else {
+    let Some(pixmap) = ui.render_html(html, size.w as u32, size.h as u32, scale) else {
         tracing::warn!("overlay render failed");
         return None;
     };
@@ -191,17 +191,11 @@ fn update_output_overlay(
         pixmap.height(),
         &html[..html.len().min(120)]
     );
-    // 2) 開発用インスペクタ HUD を上に合成する (テンプレUIは消さない)。
-    if let Some(h) = hud {
-        if let Some(hud_pixmap) = ui.render_html(h, size.w as u32, size.h as u32, scale) {
-            blend_premul_over(pixmap.data_mut(), hud_pixmap.data());
-        }
-    }
-
     ov.html_hash = hash;
     // アニメ検出: フレーム間で内容が変わっていればアニメ扱い (連続描画)。
+    // HUDは別engineで描画するため、interactive DOMのdocumentを奪わない。
     let sig = content_sig(pixmap.data());
-    ov.animating = sig != ov.framesig;
+    ov.animating = hud_present || sig != ov.framesig;
     ov.framesig = sig;
     ov.dirty = ov.animating;
     Some(pixmap)
@@ -532,18 +526,16 @@ fn prepare_scene(
         }
     }
 
-    // 内蔵HTMLオーバーレイ: 出力ごとに独立した状態で描画する。
-    // (出力ごとにHTML/アニメ判定を分離し、2画面構成でも相互に影響しない)
+    // 内蔵HTMLオーバーレイ: 出力ごとに独立したsceneで描画する。
+    // (DOM/hover/focus/texture/アニメ判定をscene内で分離する)
     let ov_scale = outputs::scale(output);
 
     // この出力に描くHTML: 出力専用 → 全出力共通 → 内蔵既定 の順。
-    let html: String = match state.overlay.per_output.get(&out_name) {
-        Some(h) if !h.is_empty() => h.clone(),
-        _ => match state.overlay.custom.clone() {
-            Some(c) if !c.is_empty() => c,
-            _ => overlay_html(state.windows.window_ids.len(), size.w, size.h),
-        },
-    };
+    let html: String = state
+        .overlay
+        .source_for_output(&out_name)
+        .map(str::to_owned)
+        .unwrap_or_else(|| overlay_html(size.w, size.h));
     // インスペクタ HUD は出力ごとに出力名・scale を出す。
     let hud: Option<String> = if state.inspect {
         Some(inspect_html(state, &out_name, ov_scale, size.w, size.h))
@@ -551,8 +543,18 @@ fn prepare_scene(
         None
     };
 
-    // 出力状態を取り出して更新する (借用競合を避けるため map から取り出す)。
-    let mut ov = state.overlay.outputs.remove(&out_name).unwrap_or_default();
+    // sceneを取り出して更新する (registryの借用とrendererの可変借用を分離する)。
+    let mut ui_scene = match state.ui_scenes.take_scene(output) {
+        Some(scene) => scene,
+        None => {
+            state.ui_scenes.attach(output);
+            state
+                .ui_scenes
+                .take_scene(output)
+                .expect("newly attached ui scene")
+        }
+    };
+    let mut ov = std::mem::take(&mut ui_scene.render);
     ov.frame += 1;
     let mut new_overlay: Option<tiny_skia::Pixmap> = None;
     if state.render_flags.draw_overlay {
@@ -560,13 +562,26 @@ fn prepare_scene(
         let periodic = ov.frame.is_multiple_of(60);
         new_overlay = update_output_overlay(
             &mut ov,
-            &mut state.ui_engine,
+            &mut ui_scene.engine,
             &html,
-            hud.as_deref(),
             size,
             ov_scale,
             periodic,
+            hud.is_some(),
         );
+        // 開発用インスペクタ HUD を上に合成する (テンプレUIは消さない)。
+        // HUDは独立engineで描画し、interactive DOMのdocumentを奪わない。
+        if let Some(h) = hud.as_deref() {
+            if let Some(pm) = new_overlay.as_mut() {
+                if let Some(hud_pixmap) =
+                    state
+                        .hud_engine
+                        .render_html(h, size.w as u32, size.h as u32, ov_scale)
+                {
+                    blend_premul_over(pm.data_mut(), hud_pixmap.data());
+                }
+            }
+        }
     } else {
         // オーバーレイ無効化中は古いテクスチャを破棄する。
         ov.tex = None;
@@ -920,7 +935,7 @@ fn prepare_scene(
                     if state.tex.title_tex.len() > 32 {
                         state.tex.title_tex.clear();
                     }
-                    if let Some(pm) = state.ui_engine.render_titlebar(gw as u32, &title) {
+                    if let Some(pm) = state.titlebar_engine.render_titlebar(gw as u32, &title) {
                         let (pw, ph) = (pm.width() as i32, pm.height() as i32);
                         if let Ok(tex) = renderer.import_memory(
                             pm.data(),
@@ -1059,7 +1074,7 @@ fn prepare_scene(
             Ok(tex) => {
                 ov.tex = Some(tex);
                 overlay_changed = true;
-                state.stats.overlay_ms = state.ui_engine.last_render_ms();
+                state.stats.overlay_ms = ui_scene.engine.last_render_ms();
                 state.stats.overlay_renders += 1;
             }
             Err(e) => tracing::warn!("overlay texture import failed: {e:?}"),
@@ -1067,7 +1082,8 @@ fn prepare_scene(
     }
     // この出力のオーバーレイテクスチャ (無ければ描かない)。
     let overlay_tex = ov.tex.clone();
-    state.overlay.outputs.insert(out_name.clone(), ov);
+    ui_scene.render = ov;
+    state.ui_scenes.put_scene(ui_scene);
 
     // Marks縁・方眼テクスチャの準備 (frame生成前にimportを済ませる)
     let mut mark_draws: Vec<(GlesTexture, i32, i32)> = Vec::new();
@@ -1172,12 +1188,16 @@ fn prepare_scene(
         state.mark_anim.total().hash(&mut h);
         state.anim_config.marks.as_str().hash(&mut h);
         state.inspect.hash(&mut h);
-        // 出力ごとのオーバーレイ状態 (2画面検証で使う)。
-        for (name, ov) in &state.overlay.outputs {
-            name.hash(&mut h);
-            ov.html_hash.hash(&mut h);
-            ov.animating.hash(&mut h);
-            ov.tex.is_some().hash(&mut h);
+        // 出力ごとのscene/オーバーレイ状態 (2画面検証で使う)。
+        for scene in state.ui_scenes.debug_scenes() {
+            scene.output.hash(&mut h);
+            scene.scene_id.hash(&mut h);
+            scene.html_hash.hash(&mut h);
+            scene.animating.hash(&mut h);
+            scene.has_texture.hash(&mut h);
+            scene.focused.hash(&mut h);
+            scene.hovered.hash(&mut h);
+            scene.wants_keyboard.hash(&mut h);
         }
         for m in &state.marks {
             m.x.hash(&mut h);
@@ -1193,18 +1213,23 @@ fn prepare_scene(
     };
     if state.stats.debug_sig != Some(debug_sig) {
         state.stats.debug_sig = Some(debug_sig);
-        // 出力ごとのオーバーレイ状態 (名前/サイズ/scale/ハッシュ/アニメ中)。
-        let overlays: Vec<serde_json::Value> = state
-            .overlay
-            .outputs
+        // 出力ごとのscene/オーバーレイ状態。
+        let scenes = state.ui_scenes.debug_scenes();
+        let overlays: Vec<serde_json::Value> = scenes
             .iter()
-            .map(|(name, ov)| {
+            .map(|scene| {
                 serde_json::json!({
-                    "output": name,
-                    "hash": ov.html_hash,
-                    "tex": ov.tex.is_some(),
-                    "animating": ov.animating,
-                    "frames": ov.frame,
+                    "output": scene.output,
+                    "sceneId": scene.scene_id,
+                    "hash": scene.html_hash,
+                    "tex": scene.has_texture,
+                    "animating": scene.animating,
+                    "frames": scene.frames,
+                    "focused": scene.focused,
+                    "hovered": scene.hovered,
+                    "wantsKeyboard": scene.wants_keyboard,
+                    "hasDocument": scene.has_document,
+                    "focusedTextLen": scene.focused_text_len,
                 })
             })
             .collect();
@@ -1223,6 +1248,7 @@ fn prepare_scene(
                 "mark_anim_quality": state.anim_config.marks.as_str(),
             },
             "marks": state.marks_debug(),
+            "scenes": overlays.clone(),
             "overlays": overlays,
         });
         js::set_debug_snapshot(dbg.to_string());

@@ -5,6 +5,7 @@
 
 pub mod assets;
 pub mod blitz;
+pub(crate) mod scene;
 
 /// エンジンが1フレーム分に描画した結果。RGBA8 (premultiplied)。
 pub struct UiFrame {

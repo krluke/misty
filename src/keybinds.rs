@@ -9,6 +9,9 @@ pub(crate) fn reset_applied_state(state: &mut NexusState) {
     state.marks.clear();
     state.keybinds.clear();
     state.overlay.reset();
+    state.ui_scenes.clear_all_focus();
+    state.ui_scenes.mark_dirty();
+    state.sync_overlay_ime();
     state.grid_config = GridConfig::default();
     state.tex.grid_tex.clear();
     state.tex.mark_tex.clear();
@@ -287,7 +290,7 @@ pub(crate) fn run_key_action(state: &mut NexusState, action: &KeyAction) {
         KeyAction::Reload => js::request_reload(),
         KeyAction::ToggleInspect => {
             state.inspect = !state.inspect;
-            state.overlay.mark_dirty();
+            state.ui_scenes.mark_dirty();
             state.redraw_dirty = true;
             tracing::info!(
                 "inspector HUD: {}",
