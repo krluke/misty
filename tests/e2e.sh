@@ -407,7 +407,66 @@ if [ "$booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_BIN" ]; then
     rm -f "$WLOCK_STATE"
     WAYLAND_DISPLAY="$SOCK" FAKE_SESSION_LOCK_STATE="$WLOCK_STATE" \
     FAKE_SESSION_LOCK_EXPECT_FINISHED=1 \
-        timeout 20 "$FAKE_SESSION_LOCK_BIN" >"$WLOCK_LOG" 2>&1
+        timeout 20 "$FAKE_SESSION_LOCK_BIN" >"$WLOCK_LOG" 2>&1 &
+    wlock_pid=$!
+
+    # pending中は通常描画を隠したopaque black frameだけを返す。screencopy
+    # requestをlock解除まで保留すると、解除後の通常画面を返してしまうため、
+    # pending中に短時間でblack frameを取得できることを確認する。
+    wlock_pending=0
+    for _ in $(seq 1 50); do
+        wlock_stats=$(curl -sf --max-time 1 "$BASE/api/stats/frame" 2>/dev/null || true)
+        if echo "$wlock_stats" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("session_locked") is True and d.get("session_lock_confirmed") is False else 1)' 2>/dev/null; then
+            wlock_pending=1
+            break
+        fi
+        kill -0 "$wlock_pid" 2>/dev/null || break
+        sleep 0.05
+    done
+    if command -v grim >/dev/null 2>&1; then
+        wlock_shot="/tmp/nexus-winit-session-lock-$$-$RANDOM.ppm"
+        rm -f "$wlock_shot"
+        if [ "$wlock_pending" -eq 1 ] && \
+            WAYLAND_DISPLAY="$SOCK" timeout 1 grim -o nexus-winit-0 -t ppm "$wlock_shot" >/dev/null 2>&1 && \
+            [ -s "$wlock_shot" ] && \
+            GOT="$wlock_shot" python3 - <<'PYEOF' >/dev/null 2>&1
+import os
+
+data = open(os.environ['GOT'], 'rb').read()
+if not data.startswith(b'P6'):
+    raise SystemExit(1)
+pos = 2
+values = []
+while len(values) < 3:
+    while pos < len(data) and data[pos:pos+1].isspace():
+        pos += 1
+    if data[pos:pos+1] == b'#':
+        while pos < len(data) and data[pos:pos+1] != b'\n':
+            pos += 1
+        continue
+    start = pos
+    while pos < len(data) and not data[pos:pos+1].isspace():
+        pos += 1
+    values.append(int(data[start:pos]))
+pos += 1
+width, height, max_value = values
+if max_value != 255:
+    raise SystemExit(1)
+pixels = data[pos:pos + width * height * 3]
+if len(pixels) != width * height * 3 or any(pixels):
+    raise SystemExit(1)
+PYEOF
+        then
+            pass "P0 session-lock (winit): pending screencopy returns an opaque black frame"
+        else
+            fail "P0 session-lock (winit): pending screencopy black frame (pending=$wlock_pending)"
+        fi
+        rm -f "$wlock_shot"
+    else
+        echo "SKIP: grim not installed (winit pending session-lock screencopy)"
+    fi
+
+    wait "$wlock_pid"
     wlock_rc=$?
     if [ "$wlock_rc" -eq 0 ] && \
         grep -q '^status=finished$' "$WLOCK_STATE" && \

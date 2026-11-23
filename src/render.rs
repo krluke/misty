@@ -30,12 +30,13 @@ fn render_locked(
     backend: &mut smithay::backend::winit::WinitGraphicsBackend<GlesRenderer>,
     output: &Output,
 ) -> Result<(), RenderError> {
-    use smithay::backend::renderer::{Frame, Renderer};
-    use smithay::utils::{Physical, Size};
+    use smithay::backend::renderer::{Bind, Frame, Offscreen, Renderer, Texture};
+    use smithay::utils::{Buffer, Physical, Size};
 
     let size: Size<i32, Physical> = backend.window_size();
     let scale = Scale::from(outputs::scale(output));
     let transform = output.current_transform();
+    let full = Rectangle::from_size(size);
 
     {
         let (renderer, mut framebuffer) = backend
@@ -46,22 +47,60 @@ fn render_locked(
                 .into_iter()
                 .map(NexusRenderElement::Surface)
                 .collect();
-        let mut frame = renderer
-            .render(&mut framebuffer, size, transform)
-            .map_err(|e| RenderError::Other(anyhow::anyhow!("render start: {e:?}")))?;
-        let full = Rectangle::from_size(size);
-        frame
-            .clear([0.0, 0.0, 0.0, 1.0].into(), &[full])
-            .map_err(|e| RenderError::Other(anyhow::anyhow!("clear: {e:?}")))?;
-        for elem in elems.iter() {
-            elem.draw(&mut frame, &[full], scale)
-                .map_err(|e| RenderError::Other(anyhow::anyhow!("locked draw: {e:?}")))?;
+
+        // Winitのスワップチェーンは内容を保持せず、そのframebufferを直接
+        // readするとsurfaceを壊す。lock frameもscreencopyで返せるよう、
+        // offscreenへ描いてからそこをcopyし、windowへblitする。
+        let buf_size: Size<i32, Buffer> = (size.w, size.h).into();
+        let mut texture = match state.tex.screencopy_tex.take() {
+            Some(texture) if texture.size() == buf_size => texture,
+            _ => renderer
+                .create_buffer(Fourcc::Xrgb8888, buf_size)
+                .map_err(|e| RenderError::Other(anyhow::anyhow!("offscreen create: {e:?}")))?,
+        };
+        {
+            let mut offscreen = renderer
+                .bind(&mut texture)
+                .map_err(|e| RenderError::Other(anyhow::anyhow!("offscreen bind: {e:?}")))?;
+            {
+                let mut frame = renderer
+                    .render(&mut offscreen, size, transform)
+                    .map_err(|e| RenderError::Other(anyhow::anyhow!("render start: {e:?}")))?;
+                frame
+                    .clear([0.0, 0.0, 0.0, 1.0].into(), &[full])
+                    .map_err(|e| RenderError::Other(anyhow::anyhow!("clear: {e:?}")))?;
+                for elem in elems.iter() {
+                    elem.draw(&mut frame, &[full], scale)
+                        .map_err(|e| RenderError::Other(anyhow::anyhow!("locked draw: {e:?}")))?;
+                }
+                let _syncpoint = frame
+                    .finish()
+                    .map_err(|e| RenderError::Other(anyhow::anyhow!("finish: {e:?}")))?;
+            }
+            let _ = screencopy::capture_pending(state, renderer, &offscreen, &output.name());
         }
+
+        let mut frame = renderer
+            .render(&mut framebuffer, size, Transform::Normal)
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("window render start: {e:?}")))?;
+        frame
+            .render_texture_at(
+                &texture,
+                (0, 0).into(),
+                1,
+                Scale::from(1.0),
+                Transform::Normal,
+                &[full],
+                &[],
+                1.0,
+            )
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("window blit: {e:?}")))?;
         let _syncpoint = frame
             .finish()
-            .map_err(|e| RenderError::Other(anyhow::anyhow!("finish: {e:?}")))?;
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("window finish: {e:?}")))?;
+        state.tex.screencopy_tex = Some(texture);
     }
-    let full_damage = [Rectangle::from_size(size)];
+    let full_damage = [full];
     match backend.submit(Some(&full_damage)) {
         Ok(()) => {}
         Err(smithay::backend::SwapBuffersError::ContextLost(e)) => {
@@ -1688,6 +1727,16 @@ pub(crate) fn render_drm_frame(
                 Ok(())
             },
         )?;
+        // lock中のscreencopyも、このframeのlock surface contentを返す。
+        // ここでcopyしないとrequestがlock解除まで保留され、解除後の通常
+        // overlay/画面を返してしまう。
+        if !state.screencopy_frames.is_empty() {
+            let mut texture = scene.texture();
+            let target = renderer.bind(&mut texture);
+            if let Ok(target) = target {
+                let _ = screencopy::capture_pending(state, renderer, &target, &output.name());
+            }
+        }
         // frame callbackとpresent acknowledgementは、DRM backendのvblank完了後に送る。
         return Ok((damage, Vec::new(), PendingFrameCallbacks::default()));
     }
