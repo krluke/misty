@@ -20,7 +20,11 @@ pointer-constraints・output-management・page-flip timing** を実機 (DRM) で
 cd /home/krluke/Personal/Compositor
 # 実機の `deployed` branchへ、確定済みcommitを反映する。bundle経由なので
 # GitHub認証に依存せず、remoteの未追跡ファイルも削除しない。
-git bundle create /tmp/opencode/nexus-main.bundle main
+# `main`は作業中にmoveし得るため、bundle前に確定commitと照合する。
+# 未コミット変更と未追跡ファイルはgit bundleに含まれない。
+DEPLOY_COMMIT="${DEPLOY_COMMIT:?set DEPLOY_COMMIT to the target commit SHA}"
+test "$(git rev-parse refs/heads/main)" = "$DEPLOY_COMMIT"
+git bundle create /tmp/opencode/nexus-main.bundle refs/heads/main
 scp /tmp/opencode/nexus-main.bundle luke@192.168.3.3:/tmp/nexus-main.bundle
 ssh luke@192.168.3.3 'cd /home/luke/Compositor && \
   git fetch /tmp/nexus-main.bundle main && git reset --hard FETCH_HEAD && \
@@ -206,7 +210,8 @@ NEXUS_SCALE=1.5 NEXUS_DPMS_TIMEOUT=0 NEXUS_CONFIG=examples/multi-output-example.
 - layer-shell bar/wallpaperの端は、Smithay 0.7.0の`LayerMap`の
   scale→round→transform順と`Space`のtransform→scale→ceil順との差で最大1px
   ずれる既知制限があります。`LayerMap`のprivate geometryをapplication側からは
-  補正できないため、現状はlocal dependency patch待ちです。1pxを超えるずれは
+  補正できないため、F5は未修正の既知制限です。同梱したlocal patchはXDG role
+  validationだけを対象としており、この丸め順は変更しません。1pxを超えるずれは
   不具合として記録します。
 - `NEXUS_DPMS_TIMEOUT=0` を付けると無入力での画面消灯を防げる (確認中は推奨)。
 
@@ -241,10 +246,11 @@ od -An -tu4 -j16 -N8 --endian=big /tmp/shotA.png    # → 1920 1080
   使われること。
 - `Nexus.setMarks` / `/api/marks` の矩形は **global座標** であること。境界をまたぐ
   矩形をAPIで設定し、どの出力の HitTest/描画へ反映されるか確認する。
-- F1: DRM absolute device (touch/tablet)が `Device::output_name()` で指定された
+- F1: DRM absolute pointer/touch deviceが `Device::output_name()` で指定された
   kernel connector出力へ対応すること。`eDP-1`のdeviceはeDP-1側、`HDMI-A-1`の
   deviceはHDMI側だけへ座標を写像し、出力境界で飛ばないことを確認する。
   connector対応がないdeviceはfallbackした先頭出力の全域を使う。
+  tablet-tool pen eventsは本項の対象外です。
 - F3: 異なるabsolute deviceを交互に動かしても、一方の移動履歴を他方へ持ち込まない。
   各deviceの最初のsampleで不自然な移動 eventが加算されないことを確認する。
 
@@ -413,6 +419,33 @@ runtime hotplug通知は無効です。
 - XDG popupとlayer-shell popupはそれぞれのparentより前面、popup親子ではchildが
   parentより前面に出ること。複数windowのz-orderと複数layerのz-orderは、
   surface-tree修正前と変わらないことを確認する。
+- X11 fallback、IME候補、session-lock surfaceにもsubsurface/複数候補がある
+  場合は、各surface tree内がbottom-to-top、IME候補間は挿入順で前面になること。
+- F2 closing stack: 3窓をA（背面）→B（中央）→C（前面）の順に重ね、Bだけを
+  closeした間もBがAより前、Cより後であること。close直後に全closing windowを
+  live windowの最後へ置くとBがCを覆うため、実画面でも順序を目視確認する。
+  closing終了後はBが完全に消え、AとCだけがlive slotに残ることも確認する。
+- F2 dead role: toplevel role破棄と同時に、そのsurfaceへのxdg activationを
+  要求してもdead windowをfocus/activeへ戻さないこと。残存live windowの
+  active stateは維持されます。
+- F2 activation: live windowへのxdg activationで、そのwindowがstack topへ上がり、
+  `Activated` stateを含むconfigureがclientへ届くこと。`/api/windows`のactiveも
+  更新されます。active windowをcloseした時の残存windowへのfocus fallbackは
+  stack slotを変えず、closing windowの旧slotより上へ移動しないこと。
+- F2 XDG role validation: 同梱したpatched Smithay 0.7.0で、roleを持つ
+  `wl_surface`への`xdg_wm_base.get_xdg_surface`が
+  `xdg_wm_base.error.role`、同じ`xdg_surface`のlive role二重生成が
+  `xdg_surface.error.already_constructed`でfatal errorになること。旧role objectを
+  destroyした後の同一role再生成は許可されること。
+
+  ```bash
+  export WAYLAND_DISPLAY=wayland-nexus-0
+  FAKE_INVALID_XDG_ROLE_STATE=/tmp/fake-invalid-xdg-role.state \
+    ./target/debug/examples/fake-invalid-xdg-role
+  ```
+
+  このlocal dependency patchはXDG role validationだけを対象とし、F5の`LayerMap`
+  丸め順は変更しません。
 
 ---
 
@@ -435,13 +468,14 @@ runtime hotplug通知は無効です。
 | 13 | output-management | 全headを一度ずつ設定・current modeのtest/apply成功・staleはcancelled・未対応変更/scaleはfailed・切断後manager record回収・manager stop/capacityのdestructor invalidation・hotplug head add/remove通知 |
 | 14 | page-flip timing | vblank完了をpresent境界・tearing/遅延なし |
 | 15 | F1/F3 absolute入力 | deviceが対応connector出力へ写像・device別履歴・初回delta 0 |
-| 16 | F2 surface-tree描画順 | root < child < overlay、popupはparentより前面、window/layer z-order不変 |
+| 16 | F2 surface-tree描画順 | root < child < overlay、X11/IME/session-lockもgroup内bottom-to-top、popupはparentより前面、window/layer z-order不変、closing windowは元のslotを保持してexpiry後に消滅、dead roleはactivation対象外、activationはActivated configureを送ってtopmost化、closing active fallbackはraiseしない |
 | 17 | F4 grab cleanup | 別surface開始grabはtarget cleanupで維持、対象surface開始grabのみ解除 |
+| 18 | F2 XDG role validation | role付きsurfaceの`get_xdg_surface`は`xdg_wm_base.error.role`、live roleの二重生成は`xdg_surface.error.already_constructed`、旧role object破棄後の同一role再生成は許可 |
 
 全部クリアで **P0の2画面実機検証完了**。1つでも落ちた項目は
 `/tmp/nexus-2screen.log` と上記JSONを添えて報告する。
 
-## P0自動回帰結果 (2026-11-22)
+## P0自動回帰結果 (2026-11-23)
 
 debug profileで次を確認済みです。実機の画面・vblank/page-flipは下の「実測結果》及
 ユーザー実施チェックと分離し、release buildは使用していません。
@@ -449,13 +483,16 @@ debug profileで次を確認済みです。実機の画面・vblank/page-flipは
 - `cargo fmt --check`: 成功
 - `cargo clippy --all-targets --locked -- -D warnings`: 成功
 - `cargo clippy --all-targets --locked --features drm -- -D warnings`: 成功
-- `cargo test --locked`: **218 passed / 0 failed**
-- `cargo test --locked --features drm`: **232 passed / 0 failed**
+- `cargo test --locked`: **252 passed / 0 failed**（構造的unit coverage）
+- `cargo test --locked --features drm`: **268 passed / 0 failed**（DRM feature込みの
+  構造的unit coverage）
 - `cargo build --locked --features drm`: 成功
 - `scripts/headless-smoke.sh`: **5 passed / 0 failed**
-- `tests/e2e.sh`: **276 passed / 0 failed**（F2のroot/child/overlay実ピクセル順、
-  subsurface leaf focus、session-lock lifecycle、output-management
-  hotplug/resize/stop/capacityを含む）
+- `tests/e2e.sh`: **282 passed / 0 failed**（実compositorを起動する
+  integration/pixel coverage。F2のroot/child/overlayとclosing window stack
+  slot・fade減衰・expiry後の消滅、dead-role activation、activation configure/topmost、
+  不正XDG roleのexact protocol errorと合法role再生成、subsurface leaf focus、
+  session-lock lifecycle、output-management hotplug/resize/stop/capacityを含む）
 - deno_core 0.412の構文検証isolateはTokio context内で生成・実行します。context外で
   生成するとV8の遅延GCタスクが`process::abort()`するため、parallel unitの
   非再現SIGABRTを回避する回帰testを追加済みです。
@@ -464,7 +501,9 @@ debug profileで次を確認済みです。実機の画面・vblank/page-flipは
 
 - local git bundleで確定commit `1e23d7f`を実機 `/home/luke/Compositor` の
   `deployed` branchへ反映し、tracked差分を更新しました。同期後のHEADは
-  `1e23d7f`です。
+  `1e23d7f`です。この記録はF1/F3、initial F2、F4までの反映であり、今回の
+  expanded F2 implementation `280e071`は含みません。現在のimplementationの
+  origin push・実機同期・再buildは別の最終確認として扱います。
 - ユーザー所有の未追跡 `docs/atlas/README.md`, `scripts/dpms-test.sh`,
   `scripts/partial-test.sh` は削除せず、同期前後でSHA-256が一致することを
   確認済みです。

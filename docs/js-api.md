@@ -131,6 +131,12 @@ await Nexus.spawn("foot");
 (activate+raise+キーボードフォーカス)。いずれも受付のみ返し、対象不在時は無視される。
 適用完了は `/api/state` の `appliedSeq` が増えたことで判定できる。
 
+clientがtoplevel roleを破棄してclosing fadeへ入ると、compositorは破棄時の
+geometry・output・stack slotを保持し、元のz-orderを維持します。dead roleへの
+activationでclosing windowをfocus/activeへ戻すこともありません。ただしfade
+contentはunderlying `wl_surface`から取得するため、clientがsurfaceも破棄した
+場合は描画できなくなります。
+
 ## Nexus.blur() -> Promise<bool>
 
 全ウィンドウを非アクティブ化してキーボードフォーカスを外す。
@@ -887,8 +893,10 @@ focused_window}` を返す。IMEが繋がると `keyboard_grabbed` や `popups` 
 layer-shell クライアントをそのまま起動できる。JS API は不要。
 
 - 描画順: Background → Bottom → 通常窓 → Top → Overlay → IME候補 → カーソル
-- 各surface treeは内部でbottom-to-top（root → subsurface → より上の
-  subsurface）へ正規化します。window間・layer間・popup間のz-orderは維持します
+- XDG/X11 window、layer、IME候補、session-lock、cursor surfaceは、各surface treeと
+  popupを含むgroupを内部でbottom-to-top（root → subsurface → より上の
+  subsurface）へ正規化します。window間・layer間・popup間のz-orderは維持し、
+  closing windowは破棄時のslotを保持します。
 - 入力: Overlay/Top は通常窓より優先。クリックした面が
   `keyboard_interactivity` を要求していればキーボードフォーカスを移す
 - `exclusive_zone` は Smithay の `LayerMap` が処理し、レイヤー面の

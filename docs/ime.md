@@ -154,10 +154,15 @@ parent originのresolverは次のsurface種別を扱います。
 
 - xdg toplevel root、およびそのxdg popup
 - layer-shell root、およびそのpopup
+- X11 windowへ関連付いたwl surface
 - subsurfaceの親鎖 (rootまでの相対offsetを合成)
 
-global logical座標を求めた後、候補windowを含む各出力のoriginへ変換して描画するため、
-2画面境界をまたぐ候補windowやlayer-shell popupもmonitor左上へ飛ばされません。
+X11関連surfaceはwindowのSpace locationを基準にし、関連surface tree内の相対
+offsetだけを加算します。global logical座標を求めた後、候補windowを含む各出力の
+originへ変換して描画するため、2画面境界をまたぐ候補windowやlayer-shell popupも
+monitor左上へ飛ばされません。
+候補windowは挿入順を保持し、repositionでは順序を動かさず、dismiss後の再作成は
+新しい前面要素として扱います。各候補のsurface tree内もbottom-to-topへ正規化します。
 parent種別を判別できない場合は、protocol callbackが保持した親locationをfallbackへ
 使います。
 
