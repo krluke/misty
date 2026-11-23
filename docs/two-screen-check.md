@@ -165,6 +165,10 @@ curl -s -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: text/plain' \
 
 > 出力1の画面だけが `ONLY DISPLAY 1` に変わり、モニター2は `DISPLAY 2` のまま。
 > 解除は `--data "{\"output\":\"$OUT1\",\"html\":\"\"}"` (html を空文字にする)。
+> 空HTMLは出力専用overrideを削除する操作であり、直前の専用HTMLを自動復元する
+> ものではありません。解除後は全出力共通overlayがあればそれを、なければ内蔵
+> 既定overlayへfallbackします。元の専用表示へ戻すには元のHTMLを再設定するか、
+> configをreloadしてください。
 
 ## 6. 毎フレーム再描画バグがないこと
 
@@ -178,7 +182,9 @@ curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/stats/frame | pytho
 
 - `overlay_renders` が 5秒で **増えない** (増殖しているなら毎フレーム再描画バグ)
 - `overlay_animating` が `false`
-- `frames_total` が増え、`fps` が妥当 (60前後)
+- compositorのevent loopは継続している。静止sceneでは`frames_total`が増えず、
+  `frames_skipped`の増加やloop回数の増加が正常な場合があるため、描画進行の
+  判定は`overlay_renders`安定と併せて確認する
 
 > Atlas (既定) だとメニューに時計があるため **1秒に1回** `overlay_renders` が増える
 > のが正常。相手が数倍に増えていたら異常。
@@ -515,6 +521,34 @@ debug profileで次を確認済みです。実機の画面・vblank/page-flipは
   vblank/page-flip、pointer motion、output-management実monitor操作は下の
   ユーザー実施チェックと分離しています。
 
+### 実DRM protocol/capture確認 (2026-11-23, final)
+
+- 確認時の`deployed` HEADは`9c904a6`。`eDP-1`と`HDMI-A-1`はいずれも
+  `connected`で、`/api/outputs`は両出力1920x1080 (eDP-1: x=0,
+  HDMI-A-1: x=1920) でした。
+- `/api/debug`の出力別overlayは2件で、hashは
+  `18105982296212455441` (eDP-1) と `12653008015231263838`
+  (HDMI-A-1) が相違し、どちらも`tex=true`でした。静止sceneの2秒観測では
+  `overlay_renders`は変化せず、loop進行を示す`frames_skipped`だけ増加しました。
+- 実DRM compositorへのprotocol clientで、roleを持つsurfaceへの
+  `get_xdg_surface`が`xdg_wm_base.error.role` (code 0)、同一
+  `xdg_surface`のlive role二重生成が
+  `xdg_surface.error.already_constructed` (code 2) になり、旧role object
+  破棄後の同一role再生成も成功しました。
+- eDP-1のoverlayだけを差し替えると変更側hashだけが変わり、HDMI-A-1の
+  captureは変更前のPNGとbyte-for-byte一致しました。
+- eDP-1の専用overlayを空HTMLで解除すると、内蔵既定fallbackのhash
+  `9853336201781426511`へ切り替わりました。元の専用HTMLを再設定すると
+  `18105982296212455441`へ戻り、captureも変更前baselineと完全一致しました。
+- 最終`grim -o` captureは両出力とも1920x1080で、eDP-1は
+  `ac3c9af0278b1ba15ad7625da8bfc7e33f1c4e617391074d19f9ba880779442a`、
+  HDMI-A-1は
+  `8d997ae92bcf4f89f731af37af87c17104e833a529e05f9c0a99d2ab99c1c64a`。
+  両画像は相違し、各connectorに`DISPLAY 1` / `DISPLAY 2`が表示されました。
+- 上記は出力別overlay、exact XDG role error、実captureの遠隔確認です。
+  pointer motion、session-lockのpresent境界、page-flip/vblank、output-management、
+  F1/F3の実入力とF2/F4の実操作は引き続きユーザー実施チェックです。
+
 ### 実機反映・build確認 (2026-11-22, F1〜initial F2/F4)
 
 - local git bundleで確定commit `1e23d7f`を実機 `/home/luke/Compositor` の
@@ -542,7 +576,7 @@ debug profileで次を確認済みです。実機の画面・vblank/page-flipは
 |---|---|---|
 | `/api/outputs` | 2件 (0,0) / (1920,0)、各 1920x1080 | 2件 (0,0) / (1280,0)、各 1280x720 (論理) |
 | `/api/debug` overlays | 2件・hash 相違・tex=true | 2件・hash 相違・tex=true |
-| `/api/overlay-for` 差し替え | 片方のみ hash 変化・解除で復帰 | 同左 |
+| `/api/overlay-for` 差し替え | 片方のみ hash 変化・解除は共通/内蔵既定へfallback | 同左 |
 | `grim -o` PNG 寸法 | 1920x1080 | 1920x1080 (物理px) |
 | 実画面 | DISPLAY 1 / DISPLAY 2 が中央 | 同左 (1.5倍サイズ) |
 | `overlay_renders` | 静止HTMLで増殖なし | 静止HTMLで増殖なし |
