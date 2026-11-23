@@ -489,10 +489,10 @@ runtime hotplug通知は無効です。
 
 | ID | 判定 | 根拠commit | 確認済み | 残課題 |
 |---|---|---|---|---|
-| F1 | 修正済み | `2ed5350` | output別origin/transform/logical寸法とDRM device関連付けのunit test | 実absolute pointer/touchのconnector跨ぎ移動はユーザー実操作待ち |
-| F2 | 修正済み | `e4685d9`, `280e071` | surface group bottom-to-top、closing stack、activation configure/topmost、dead role、XDG role validationのunit/E2E | XDG popup親子menuと実画面の重なりはユーザー実操作待ち |
+| F1 | 修正済み | `2ed5350` | output別origin/transform/logical寸法とDRM device関連付けのunit test | 実機には対象外のtablet-tool pen以外にabsolute pointer/touch deviceがなく、実absolute入力は未検証。relative mouse/touchpadの境界移動はPASS |
+| F2 | 修正済み | `e4685d9`, `280e071` | surface group bottom-to-top、closing stack、activation configure/topmost、dead role、XDG role validationのunit/E2E | closing stackの実画面slot保持はPASS。XDG popup親子menuの実操作は残課題 |
 | F3 | 修正済み | `2ed5350` | device別absolute履歴、初回delta 0、synthetic分離のunit test | 複数absolute device同時使用は未検証。tablet-tool penは対象外 |
-| F4 | 修正済み | `c37a08d` | grab開始surface別cleanup decision matrixのunit test | 実mouse click grabとclient DnD併用はユーザー実操作待ち |
+| F4 | 修正済み | `c37a08d` | grab開始surface別cleanup decision matrixのunit test | pointer-constraintsの実mouse motion停止/解除はPASS。click grabとclient DnD併用は別途未検証 |
 | F5 | 既知制限 | fix commit未作成 | fractional-scaleの1px差を許容する実機checkへ反映 | Smithay 0.7.0の`LayerMap` scale→round→transformと`Space` transform→scale→ceilの差で最大1px。application側からはprivate geometryを補正できない |
 
 F5の1px既知制限を除くF1〜F4は自動回帰まで実装済みです。構造的なunit coverage
@@ -563,8 +563,38 @@ debug profileで次を確認済みです。実機の画面・vblank/page-flipは
   `8d997ae92bcf4f89f731af37af87c17104e833a529e05f9c0a99d2ab99c1c64a`となり、
   変更前baselineとbyte-for-byte一致しました。
 - 上記はprotocol・present evidence・実captureの遠隔確認です。実画面でのlock
-  content視認、pointer motion、page-flip/vblankとF1〜F4の実操作は引き続き
-  ユーザー実施項目です。
+  content視認、pointer motion、page-flip/vblankは下記のユーザー実操作でPASSを
+  確認しました。F1〜F4の残項目は引き続きユーザー実施項目です。
+
+### ユーザー実操作確認 (2026-11-23)
+
+ユーザーが実機で提示した5項目の実施結果は **すべてPASS** です。
+
+| 実操作 | 判定 | 確認内容 |
+|---|---|---|
+| multi-output境界 | PASS | 通常窓とcursorを左右出力境界で移動しても飛ばない |
+| session-lock | PASS | 両画面が同時に通常contentを隠した黒lock画面へ切り替わり、unlock後に復帰 |
+| closing stack | PASS | A(青)→B(緑)→C(赤)でB close中もBのslotがAより前・Cより後を保持し、終了後にBが消滅 |
+| pointer-constraints | PASS | constraint中のmouse motion停止と解除後の通常motion復帰 |
+| page-flip/tearing | PASS | 動画/高速スクロール相当の実画面でtearingなし |
+
+現実機には対象外の`ydotoold`以外にabsolute pointer/touch deviceがなく、F1/F3の
+実absolute入力と複数device切替は未検証です。F4のclick grabとclient DnD併用、
+XDG popup親子menu、layer-shell/IME popupの実操作も残課題として維持します。
+
+ユーザー操作終了後の`/api/stats/frame`は`session_locked=false`,
+`session_lock_confirmed=false`, `session_lock_fallback_outputs=0`で、compositor
+logにpanic、`BAD_ALLOC`、`BAD_SURFACE`、overlay render/import failureは
+ありません。
+
+### Build warning出所 (2026-11-23)
+
+実機debug buildログのRust warning summaryはdefaultで5件、DRMで7件で、**すべて
+同梱`third_party/smithay` 0.7.0由来**です。内訳はunused importとfunction itemの
+integer castです。DRM buildにはこれに加え、SmithayのGBM testで
+`_FORTIFY_SOURCE`のC warningも出ます。Nexus自身の`src/`由来warningではなく、
+default/DRM双方の`cargo clippy --all-targets --locked -- -D warnings`は成功して
+います。warningはtest failureではなくvendored dependencyの既知警告として記録します。
 
 ### 実機反映・build確認 (2026-11-23, expanded F2)
 
@@ -608,7 +638,8 @@ debug profileで次を確認済みです。実機の画面・vblank/page-flipは
 - 上記は出力別overlay、exact XDG role error、実captureの遠隔確認です。
   output-management lifecycleとsession-lockのprotocol/present/screencopyは下記の
   専用確認へ記録済みです。実画面のlock content視認、pointer motion、
-  page-flip/vblank、F1/F3の実入力とF2/F4の実操作は引き続きユーザー実施チェックです。
+  page-flip/vblankはユーザー実操作でPASSを確認済みです。F1/F3の実absolute入力、
+  F2のpopup親子menuとF4のclick grab + client DnD併用は残課題です。
 
 ### 実機反映・build確認 (2026-11-22, F1〜initial F2/F4)
 
