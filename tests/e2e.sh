@@ -222,6 +222,21 @@ cleanup() {
     if [ -n "${MO_SOCK:-}" ]; then
         rm -f "$RUNTIME_DIR/$MO_SOCK" "$RUNTIME_DIR/$MO_SOCK.lock"
     fi
+    if [ -n "${SCENE_IME_PID:-}" ]; then
+        kill "$SCENE_IME_PID" 2>/dev/null || true
+        wait "$SCENE_IME_PID" 2>/dev/null || true
+    fi
+    if [ -n "${SCENE_PID:-}" ]; then
+        kill "$SCENE_PID" 2>/dev/null || true
+        wait "$SCENE_PID" 2>/dev/null || true
+    fi
+    if [ -n "${SCENE_SOCK:-}" ]; then
+        rm -f "$RUNTIME_DIR/$SCENE_SOCK" "$RUNTIME_DIR/$SCENE_SOCK.lock"
+    fi
+    for f in "${SCENE_CONFIG:-}" "${SCENE_PROBE:-}" "${SCENE_CONTROL:-}" \
+        "${SCENE_BRIDGE_SOCK:-}"; do
+        [ -n "$f" ] && rm -f "$f"
+    done
     # 失敗時はコンポジタのログを残す (CIの原因究明用)
     if [ "${FAIL:-0}" -gt 0 ] && [ -f "$LOG" ]; then
         cp -f "$LOG" /tmp/nexus-e2e-last.log 2>/dev/null || true
@@ -229,7 +244,18 @@ cleanup() {
         tail -n 60 "$LOG" 2>/dev/null || true
         echo "===== end compositor log ====="
     fi
-    rm -f "$LOG"
+    if [ "${FAIL:-0}" -gt 0 ] && [ -f "${SCENE_LOG:-}" ]; then
+        cp -f "$SCENE_LOG" /tmp/nexus-e2e-scene-last.log 2>/dev/null || true
+        echo "===== UiScene compositor log (tail) ====="
+        tail -n 60 "$SCENE_LOG" 2>/dev/null || true
+        echo "===== end UiScene compositor log ====="
+    fi
+    if [ "${FAIL:-0}" -gt 0 ] && [ -f "${SCENE_IME_LOG:-}" ]; then
+        echo "===== UiScene IME log (tail) ====="
+        tail -n 30 "$SCENE_IME_LOG" 2>/dev/null || true
+        echo "===== end UiScene IME log ====="
+    fi
+    rm -f "$LOG" "${SCENE_LOG:-}" "${SCENE_IME_LOG:-}"
 }
 trap cleanup EXIT
 
@@ -3399,6 +3425,349 @@ fi
 kill "$MO_PID" 2>/dev/null || true
 wait "$MO_PID" 2>/dev/null || true
 rm -f "$RUNTIME_DIR/$MO_SOCK" "$RUNTIME_DIR/$MO_SOCK.lock"
+
+# 出力別UiSceneはheadlessでもdocument/input routingを用意する。ここでは
+# 2出力でDOM isolation、global focus、IME target、source差し替え、
+# hotplug destroy/recreateを一つのscene lifecycleとして検証する。
+echo "== UiScene (headless, 2 outputs) =="
+SCENE_SOCK="wayland-nexus-scene-$$-$RANDOM"
+SCENE_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+SCENE_BASE="http://127.0.0.1:$SCENE_PORT"
+SCENE_CONTROL=$(mktemp /tmp/nexus-scene-hotplug-XXXXXX.control)
+SCENE_CONFIG=$(mktemp /tmp/nexus-scene-config-XXXXXX.js)
+SCENE_PROBE=$(mktemp /tmp/nexus-scene-probe-XXXXXX.js)
+SCENE_LOG=$(mktemp /tmp/nexus-scene-XXXXXX.log)
+SCENE_IME_LOG=$(mktemp /tmp/nexus-scene-ime-XXXXXX.log)
+SCENE_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-scene-$$-$RANDOM.sock"
+printf '2\n' >"$SCENE_CONTROL"
+cat >"$SCENE_CONFIG" <<'JS'
+globalThis.__sceneEvents = [];
+globalThis.__nexus_on_element = (ev) => {
+  globalThis.__sceneEvents.push(ev);
+  return { handled: false };
+};
+const sceneStyle = '<style>html,body{margin:0;width:100%;height:100%}#only-a,#only-b{position:absolute;left:10px;top:10px;width:180px;height:30px}#q{position:absolute;left:10px;top:60px;width:180px;height:30px}</style>';
+Nexus.setOverlayFor("nexus-headless-0", sceneStyle + '<div id="only-a" data-nexus="a">A</div><input id="q" data-nexus="q">');
+Nexus.setOverlayFor("nexus-headless-1", sceneStyle + '<div id="only-b" data-nexus="b">B</div><input id="q" data-nexus="q">');
+JS
+scene_get() {
+    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+}
+scene_post() {
+    command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+}
+NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=2 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
+    NEXUS_HEADLESS_HOTPLUG_CONTROL="$SCENE_CONTROL" NEXUS_CONFIG="$SCENE_CONFIG" \
+    NEXUS_SOCKET="$SCENE_SOCK" NEXUS_BRIDGE_PORT="$SCENE_PORT" \
+    NEXUS_BRIDGE_SOCK="$SCENE_BRIDGE_SOCK" \
+    "$BIN" >"$SCENE_LOG" 2>&1 &
+SCENE_PID=$!
+scene_booted=0
+for _ in $(seq 1 100); do
+    if scene_get "$SCENE_BASE/api/outputs" >/dev/null 2>&1; then
+        scene_booted=1
+        break
+    fi
+    if ! kill -0 "$SCENE_PID" 2>/dev/null; then break; fi
+    sleep 0.1
+done
+if [ "$scene_booted" = 1 ]; then pass "UiScene: headless boot"; else fail "UiScene: headless boot"; fi
+
+scene_outputs=$(scene_get "$SCENE_BASE/api/outputs")
+if echo "$scene_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); ids=[x.get("sceneId") for x in o]; sys.exit(0 if len(o)==2 and all(isinstance(i,int) and i>0 for i in ids) and len(set(ids))==2 else 1)' 2>/dev/null; then
+    pass "UiScene: outputs expose distinct scene IDs"
+else
+    fail "UiScene: outputs expose distinct scene IDs ($scene_outputs)"
+fi
+SCENE_ID0=$(echo "$scene_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); print(next((x.get("sceneId",0) for x in o if x.get("name")=="nexus-headless-0"),0))' 2>/dev/null)
+SCENE_ID1=$(echo "$scene_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); print(next((x.get("sceneId",0) for x in o if x.get("name")=="nexus-headless-1"),0))' 2>/dev/null)
+
+scene_state=""
+for _ in $(seq 1 60); do
+    scene_state=$(scene_get "$SCENE_BASE/api/state")
+    if echo "$scene_state" | python3 -c 'import json,sys; s=(json.load(sys.stdin).get("uiScenes") or []); sys.exit(0 if len(s)==2 and all(x.get("hasDocument") for x in s) else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$scene_state" | python3 -c 'import json,sys; s=(json.load(sys.stdin).get("uiScenes") or []); sys.exit(0 if len(s)==2 and all(x.get("hasDocument") for x in s) else 1)' 2>/dev/null; then
+    pass "UiScene: headless prepares one document per output"
+else
+    fail "UiScene: headless prepares one document per output ($scene_state)"
+fi
+
+# 同じセレクタを持つdocumentもsceneごとに独立している。
+cat >"$SCENE_PROBE" <<'JS'
+(async () => {
+  globalThis.__sceneDom = {
+    a: await Nexus.dom.setText("#only-a", "A2", "nexus-headless-0"),
+    aWrong: await Nexus.dom.setText("#only-a", "wrong", "nexus-headless-1"),
+    b: await Nexus.dom.setText("#only-b", "B2", "nexus-headless-1"),
+  };
+})()
+JS
+scene_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.read()}))' <"$SCENE_PROBE")
+scene_post -d "$scene_payload" "$SCENE_BASE/api/eval" >/dev/null
+scene_probe=""
+for _ in $(seq 1 60); do
+    scene_probe=$(scene_post -d '{"code":"globalThis.__sceneDom ?? null"}' "$SCENE_BASE/api/eval")
+    case "$scene_probe" in *'"aWrong"'*) break ;; esac
+    sleep 0.1
+done
+if echo "$scene_probe" | python3 -c 'import json,sys; r=(json.load(sys.stdin).get("result") or {}); sys.exit(0 if r.get("a") is True and r.get("aWrong") is False and r.get("b") is True else 1)' 2>/dev/null; then
+    pass "UiScene: Nexus.dom output context is isolated"
+else
+    fail "UiScene: Nexus.dom output context is isolated ($scene_probe)"
+fi
+
+# 外部IMEはregistry全体で一つだけfocused sceneへ配送する。
+WAYLAND_DISPLAY="$SCENE_SOCK" "$FAKE_IME_BIN" >"$SCENE_IME_LOG" 2>&1 &
+SCENE_IME_PID=$!
+for _ in $(seq 1 40); do
+    grep -aq 'fake-ime: ready' "$SCENE_IME_LOG" 2>/dev/null && break
+    sleep 0.1
+done
+
+# pointer motionはglobal座標からoutput-local座標へ変換し、hover sceneだけを更新する。
+scene_post -d '{"type":"pointer-motion","x":30,"y":70}' "$SCENE_BASE/api/input" >/dev/null
+sleep 0.2
+scene_state=$(scene_get "$SCENE_BASE/api/state")
+if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if s.get("nexus-headless-0",{}).get("hovered") is True and s.get("nexus-headless-1",{}).get("hovered") is False else 1)' 2>/dev/null; then
+    pass "UiScene: pointer hover routes to output 0"
+else
+    fail "UiScene: pointer hover routes to output 0 ($scene_state)"
+fi
+scene_post -d '{"type":"pointer-motion","x":830,"y":70}' "$SCENE_BASE/api/input" >/dev/null
+sleep 0.2
+scene_state=$(scene_get "$SCENE_BASE/api/state")
+if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if s.get("nexus-headless-0",{}).get("hovered") is False and s.get("nexus-headless-1",{}).get("hovered") is True else 1)' 2>/dev/null; then
+    pass "UiScene: pointer hover crosses output boundary"
+else
+    fail "UiScene: pointer hover crosses output boundary ($scene_state)"
+fi
+scene_post -d '{"type":"pointer-button","button":272,"pressed":true,"x":830,"y":70}' "$SCENE_BASE/api/input" >/dev/null
+for _ in $(seq 1 60); do
+    scene_state=$(scene_get "$SCENE_BASE/api/state")
+    if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if s.get("nexus-headless-1",{}).get("focused") is True and s.get("nexus-headless-1",{}).get("wantsKeyboard") is True else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if s.get("nexus-headless-1",{}).get("focused") is True and s.get("nexus-headless-1",{}).get("wantsKeyboard") is True else 1)' 2>/dev/null; then
+    pass "UiScene: pointer focus selects exactly one scene"
+else
+    fail "UiScene: pointer focus selects exactly one scene ($scene_state)"
+fi
+
+# 要素eventは出力名とscene IDを常に持ち、focused sceneのDOM contextと一致する。
+scene_events=""
+for _ in $(seq 1 40); do
+    scene_events=$(scene_post -d '{"code":"globalThis.__sceneEvents ?? []"}' "$SCENE_BASE/api/eval")
+    if echo "$scene_events" | python3 -c 'import json,sys; e=json.load(sys.stdin).get("result") or []; sys.exit(0 if any(x.get("kind")=="click" and x.get("output")=="nexus-headless-1" for x in e) else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$scene_events" | SCENE_ID1="$SCENE_ID1" python3 -c 'import json,os,sys; e=json.load(sys.stdin).get("result") or []; wanted=int(os.environ["SCENE_ID1"]); ok=any(x.get("kind")=="click" and x.get("output")=="nexus-headless-1" and x.get("sceneId")==wanted for x in e) and any(x.get("kind")=="focus" and x.get("output")=="nexus-headless-1" and x.get("sceneId")==wanted for x in e); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "UiScene: element events carry output and scene ID"
+else
+    fail "UiScene: element events carry output and scene ID ($scene_events)"
+fi
+
+# IME commitと直接キー入力は、global focused scene以外へ漏らさない。
+for _ in $(seq 1 60); do
+    scene_state=$(scene_get "$SCENE_BASE/api/state")
+    if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if (s.get("nexus-headless-1",{}).get("focusedTextLen") or 0)>0 else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+scene_len1_before=$(echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; print(s.get("nexus-headless-1",{}).get("focusedTextLen") or 0)' 2>/dev/null)
+if [ "${scene_len1_before:-0}" -gt 0 ] 2>/dev/null; then
+    pass "UiScene: IME commit reaches focused scene"
+else
+    fail "UiScene: IME commit reaches focused scene ($scene_state)"
+fi
+scene_post -d '{"type":"key","code":30,"pressed":true,"forward":true}' "$SCENE_BASE/api/input" >/dev/null
+scene_post -d '{"type":"key","code":30,"pressed":false,"forward":true}' "$SCENE_BASE/api/input" >/dev/null
+for _ in $(seq 1 40); do
+    scene_state=$(scene_get "$SCENE_BASE/api/state")
+    scene_len1_after=$(echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; print(s.get("nexus-headless-1",{}).get("focusedTextLen") or 0)' 2>/dev/null)
+    [ "${scene_len1_after:-0}" -gt "${scene_len1_before:-0}" ] 2>/dev/null && break
+    sleep 0.1
+done
+if [ "${scene_len1_after:-0}" -gt "${scene_len1_before:-0}" ] 2>/dev/null; then
+    pass "UiScene: keyboard input reaches focused scene"
+else
+    fail "UiScene: keyboard input reaches focused scene ($scene_len1_before -> $scene_len1_after)"
+fi
+
+# focusをoutput 0へ移すとIME targetも切り替わり、output 1の値は変化しない。
+scene_post -d '{"type":"pointer-motion","x":30,"y":70}' "$SCENE_BASE/api/input" >/dev/null
+scene_post -d '{"type":"pointer-button","button":272,"pressed":true,"x":30,"y":70}' "$SCENE_BASE/api/input" >/dev/null
+for _ in $(seq 1 60); do
+    scene_state=$(scene_get "$SCENE_BASE/api/state")
+    if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if s.get("nexus-headless-0",{}).get("focused") is True and (s.get("nexus-headless-0",{}).get("focusedTextLen") or 0)>0 else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+scene_len0=$(echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; print(s.get("nexus-headless-0",{}).get("focusedTextLen") or 0)' 2>/dev/null)
+scene_len1=$(echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; print(s.get("nexus-headless-1",{}).get("focusedTextLen") or 0)' 2>/dev/null)
+if [ "${scene_len0:-0}" -gt 0 ] 2>/dev/null && [ "${scene_len1:-0}" -eq 0 ] 2>/dev/null; then
+    pass "UiScene: IME target switches with global focus"
+else
+    fail "UiScene: IME target switches with global focus (out0=$scene_len0 out1=$scene_len1/$scene_len1_after)"
+fi
+scene_post -d '{"type":"key","code":48,"pressed":true,"forward":true}' "$SCENE_BASE/api/input" >/dev/null
+scene_post -d '{"type":"key","code":48,"pressed":false,"forward":true}' "$SCENE_BASE/api/input" >/dev/null
+for _ in $(seq 1 40); do
+    scene_state=$(scene_get "$SCENE_BASE/api/state")
+    scene_len0_after=$(echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; print(s.get("nexus-headless-0",{}).get("focusedTextLen") or 0)' 2>/dev/null)
+    scene_len1_final=$(echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; print(s.get("nexus-headless-1",{}).get("focusedTextLen") or 0)' 2>/dev/null)
+    [ "${scene_len0_after:-0}" -gt "${scene_len0:-0}" ] 2>/dev/null && break
+    sleep 0.1
+done
+if [ "${scene_len0_after:-0}" -gt "${scene_len0:-0}" ] 2>/dev/null && [ "${scene_len1_final:-0}" -eq 0 ] 2>/dev/null; then
+    pass "UiScene: keyboard delivery stays on focused scene"
+else
+    fail "UiScene: keyboard delivery stays on focused scene (out0=$scene_len0->$scene_len0_after out1=$scene_len1_after->$scene_len1_final)"
+fi
+
+# Nexus.dom.focusも出力contextで切り替えられる。未指定時はfocused sceneが対象。
+cat >"$SCENE_PROBE" <<'JS'
+(async () => {
+  globalThis.__sceneFocus = {
+    bFirst: await Nexus.dom.focus("#q", "nexus-headless-1"),
+    a: await Nexus.dom.focus("#q", "nexus-headless-0"),
+    b: await Nexus.dom.focus("#q", "nexus-headless-1"),
+    bDefault: await Nexus.dom.setText("#only-b", "B3"),
+  };
+})()
+JS
+scene_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.read()}))' <"$SCENE_PROBE")
+scene_post -d "$scene_payload" "$SCENE_BASE/api/eval" >/dev/null
+scene_probe=""
+for _ in $(seq 1 60); do
+    scene_probe=$(scene_post -d '{"code":"globalThis.__sceneFocus ?? null"}' "$SCENE_BASE/api/eval")
+    case "$scene_probe" in *'"bDefault"'*) break ;; esac
+    sleep 0.1
+done
+if echo "$scene_probe" | python3 -c 'import json,sys; r=(json.load(sys.stdin).get("result") or {}); sys.exit(0 if r.get("bFirst") is True and r.get("a") is True and r.get("b") is True and r.get("bDefault") is True else 1)' 2>/dev/null; then
+    pass "UiScene: Nexus.dom focus/output context and default target"
+else
+    fail "UiScene: Nexus.dom focus/output context and default target ($scene_probe)"
+fi
+
+# blurしてもscene-local text inputは保持され、再focus時に復元される。
+for _ in $(seq 1 60); do
+    scene_state=$(scene_get "$SCENE_BASE/api/state")
+    scene_len1_restored=$(echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; print(s.get("nexus-headless-1",{}).get("focusedTextLen") or 0)' 2>/dev/null)
+    if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if s.get("nexus-headless-1",{}).get("focused") is True else 1)' 2>/dev/null && [ "${scene_len1_restored:-0}" -ge "${scene_len1_after:-0}" ] 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if [ "${scene_len1_restored:-0}" -ge "${scene_len1_after:-0}" ] 2>/dev/null; then
+    pass "UiScene: text input state survives focus switch"
+else
+    fail "UiScene: text input state survives focus switch ($scene_len1_after -> $scene_len1_restored)"
+fi
+
+# source差し替えでfocused documentを失うsceneは、global focusとIMEも解除する。
+cat >"$SCENE_PROBE" <<'JS'
+(async () => {
+  await Nexus.dom.focus("#q", "nexus-headless-0");
+  globalThis.__sceneSourceFocus = true;
+})()
+JS
+scene_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.read()}))' <"$SCENE_PROBE")
+scene_post -d "$scene_payload" "$SCENE_BASE/api/eval" >/dev/null
+sleep 0.3
+scene_replacement=$(python3 -c 'import json; h="<style>html,body{margin:0;width:100%;height:100%}#only-a{position:absolute;left:10px;top:10px;width:180px;height:30px}#q{position:absolute;left:10px;top:60px;width:180px;height:30px}</style><div id=\"only-a\" data-nexus=\"a\" data-version=\"2\">A2</div><input id=\"q\" data-nexus=\"q\">"; print(json.dumps({"output":"nexus-headless-0","html":h}))')
+scene_post -d "$scene_replacement" "$SCENE_BASE/api/overlay-for" >/dev/null
+for _ in $(seq 1 60); do
+    scene_state=$(scene_get "$SCENE_BASE/api/state")
+    if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if s.get("nexus-headless-0",{}).get("focused") is False and s.get("nexus-headless-0",{}).get("wantsKeyboard") is False else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if s.get("nexus-headless-0",{}).get("focused") is False and s.get("nexus-headless-0",{}).get("wantsKeyboard") is False and s.get("nexus-headless-0",{}).get("hasDocument") is True else 1)' 2>/dev/null; then
+    pass "UiScene: source replacement clears focused scene and IME"
+else
+    fail "UiScene: source replacement clears focused scene and IME ($scene_state)"
+fi
+
+# focused outputをunplugするとscene/documentを破棄し、replugは新しいscene IDを持つ。
+scene_post -d '{"type":"pointer-motion","x":830,"y":70}' "$SCENE_BASE/api/input" >/dev/null
+scene_post -d '{"type":"pointer-button","button":272,"pressed":true,"x":830,"y":70}' "$SCENE_BASE/api/input" >/dev/null
+sleep 0.3
+printf '1\n' >"$SCENE_CONTROL"
+for _ in $(seq 1 80); do
+    scene_outputs=$(scene_get "$SCENE_BASE/api/outputs")
+    scene_state=$(scene_get "$SCENE_BASE/api/state")
+    if echo "$scene_outputs" | python3 -c 'import json,sys; sys.exit(0 if len(json.load(sys.stdin))==1 else 1)' 2>/dev/null && \
+       echo "$scene_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; sys.exit(0 if len(s)==1 and not any(x.get("output")=="nexus-headless-1" for x in s) else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$scene_outputs" | python3 -c 'import json,sys; sys.exit(0 if len(json.load(sys.stdin))==1 else 1)' 2>/dev/null && \
+   echo "$scene_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; sys.exit(0 if len(s)==1 and not any(x.get("output")=="nexus-headless-1" for x in s) else 1)' 2>/dev/null; then
+    pass "UiScene: unplug destroys output scene"
+else
+    fail "UiScene: unplug destroys output scene ($scene_outputs / $scene_state)"
+fi
+printf '2\n' >"$SCENE_CONTROL"
+for _ in $(seq 1 80); do
+    scene_outputs=$(scene_get "$SCENE_BASE/api/outputs")
+    scene_state=$(scene_get "$SCENE_BASE/api/state")
+    if echo "$scene_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); sys.exit(0 if len(o)==2 and any(x.get("name")=="nexus-headless-2" and x.get("sceneId") for x in o) else 1)' 2>/dev/null && \
+       echo "$scene_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; sys.exit(0 if len(s)==2 and all(x.get("hasDocument") for x in s) else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+SCENE_NEW_ID=$(echo "$scene_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); print(next((x.get("sceneId",0) for x in o if x.get("name")=="nexus-headless-2"),0))' 2>/dev/null)
+if [ "${SCENE_NEW_ID:-0}" -gt 0 ] 2>/dev/null && [ "${SCENE_NEW_ID:-0}" != "${SCENE_ID1:-0}" ] 2>/dev/null; then
+    pass "UiScene: replug creates a new scene ID"
+else
+    fail "UiScene: replug creates a new scene ID (old=$SCENE_ID1 new=$SCENE_NEW_ID)"
+fi
+
+# focused sceneがない場合のNexus.dom既定先はactive output。
+scene_post -d '{"type":"pointer-motion","x":30,"y":300}' "$SCENE_BASE/api/input" >/dev/null
+sleep 0.2
+cat >"$SCENE_PROBE" <<'JS'
+(async () => {
+  globalThis.__sceneDefault = {
+    active: await Nexus.dom.setText("#only-a", "active-output"),
+  };
+})()
+JS
+scene_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.read()}))' <"$SCENE_PROBE")
+scene_post -d "$scene_payload" "$SCENE_BASE/api/eval" >/dev/null
+scene_probe=""
+for _ in $(seq 1 60); do
+    scene_probe=$(scene_post -d '{"code":"globalThis.__sceneDefault ?? null"}' "$SCENE_BASE/api/eval")
+    case "$scene_probe" in *'"active"'*) break ;; esac
+    sleep 0.1
+done
+if echo "$scene_probe" | python3 -c 'import json,sys; r=(json.load(sys.stdin).get("result") or {}); sys.exit(0 if r.get("active") is True else 1)' 2>/dev/null; then
+    pass "UiScene: Nexus.dom default falls back to active output"
+else
+    fail "UiScene: Nexus.dom default falls back to active output ($scene_probe)"
+fi
+
+kill "$SCENE_IME_PID" 2>/dev/null || true
+wait "$SCENE_IME_PID" 2>/dev/null || true
+SCENE_IME_PID=""
+kill "$SCENE_PID" 2>/dev/null || true
+wait "$SCENE_PID" 2>/dev/null || true
+SCENE_PID=""
+rm -f "$RUNTIME_DIR/$SCENE_SOCK" "$RUNTIME_DIR/$SCENE_SOCK.lock" "$SCENE_BRIDGE_SOCK"
 
 echo "== fractional scale =="
 # 親コンポジタの出力サイズを取得し、fullscreen後の物理サイズから期待する
