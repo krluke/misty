@@ -28,6 +28,7 @@ STATE="/tmp/nexus-drm-session-lock-screencopy-$$-$RANDOM.state"
 CLIENT_LOG="/tmp/nexus-drm-session-lock-screencopy-$$-$RANDOM.log"
 HOLD_SECONDS="${NEXUS_SESSION_LOCK_HOLD_SECONDS:-12}"
 CAPTURE_TIMEOUT_SECONDS="${NEXUS_SESSION_LOCK_CAPTURE_TIMEOUT_SECONDS:-3}"
+UNLOCK_TIMEOUT_SECONDS="${NEXUS_SESSION_LOCK_UNLOCK_TIMEOUT_SECONDS:-5}"
 
 fail() {
     echo "FAIL: $1" >&2
@@ -137,6 +138,36 @@ if ! grep -q '^status=locked$' "$STATE" || ! grep -q '^locked=false$' "$STATE"; 
     cat "$STATE" >&2 || true
     fail "session-lock client did not unlock cleanly"
 fi
+
+# The client can exit immediately after sending unlock_and_destroy, before the
+# compositor has processed that request. Poll the compositor state instead of
+# treating the client-side marker as proof that the server-side lock ended.
+unlock_timeout_ticks=$((UNLOCK_TIMEOUT_SECONDS * 20))
+unlocked=0
+for _ in $(seq 1 "$unlock_timeout_ticks"); do
+    frame_stats="$(curl -sf --max-time 2 \
+        -H "X-Nexus-Token: $TOKEN" \
+        "http://127.0.0.1:$BRIDGE_PORT/api/stats/frame" 2>/dev/null || true)"
+    if printf '%s' "$frame_stats" | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+ok = (
+    data.get("session_locked") is False
+    and data.get("session_lock_confirmed") is False
+    and data.get("session_lock_fallback_outputs") == 0
+)
+sys.exit(0 if ok else 1)
+' 2>/dev/null; then
+        unlocked=1
+        break
+    fi
+    sleep 0.05
+done
+[ "$unlocked" -eq 1 ] || {
+    cat "$CLIENT_LOG" >&2 || true
+    cat "$STATE" >&2 || true
+    fail "compositor did not leave session lock after client unlock"
+}
 [ "$capture_failed" -eq 0 ] || fail "one or more lock screencopy captures failed"
 
-echo "PASS: DRM session-lock screencopy returns lock content before unlock (outputs=${#OUTPUTS[@]})"
+echo "PASS: DRM session-lock screencopy returns lock content before unlock and the compositor unlocks (outputs=${#OUTPUTS[@]})"
