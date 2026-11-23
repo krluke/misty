@@ -112,7 +112,7 @@ Wayland core・描画・運用を5観点で監査し、優先度付きのP0修�
 
 | 優先度 | 項目 | 実装内容 | 回帰確認 | 残課題 |
 |---|---|---|---|---|
-| P0 | session-lock | `Idle → Pending → Locked` 状態機械。通常描画・通常入力はpending中から停止し、pending中はlock surfaceではなくopaque blackだけを表示。全出力のlock-only frameがpresent境界を越えた後だけ`locked` eventを送り、その次frameからlock surfaceを表示。DRMはvblankだけをphysical present境界として使う。Winitはscan-out通知がないため期限で`finished`、headlessは明示opt-inのprotocol simulatorでありphysical evidenceではない。全出力のblack frameが2秒以内にpresentできなければrequestは`finished`で終了。lock surface未作成やunderlying `wl_surface`破棄、`ext_session_lock_surface_v1` resource単独破棄はopaque black fallback。subsurface descendantの所属とcontent epochを保持し、古いcontentのframe callbackを進めない。source-only viewport寸法とsurface resource単位のconfigure/ackを検証し、denied lock objectのsurface/destroy/disconnectをactive sessionから隔離。pending中のlock destroy/切断はrequestを破棄して再試行可能。locked中の切断はprotocol仕様どおりunlockせずblack fallbackでlocked維持 | 状態/scale/90度回転/descendant/content epoch/source viewport/configure-ackの単体テスト、2出力protocol client e2e、pending再試行/denied object/resource destroy/frame callback/unlock/切断e2e | 実機2画面・hotplug・page-flip timingと認証済みsecure recovery UIはユーザー実機検証/将来課題 |
+| P0 | session-lock | `Idle → Pending → Locked` 状態機械。通常描画・通常入力はpending中から停止し、pending中はlock surfaceではなくopaque blackだけを表示。全出力のlock-only frameがpresent境界を越えた後だけ`locked` eventを送り、その次frameからlock surfaceを表示。DRMはvblankだけをphysical present境界として使う。Winitはscan-out通知がないため期限で`finished`、headlessは明示opt-inのprotocol simulatorでありphysical evidenceではない。全出力のblack frameが2秒以内にpresentできなければrequestは`finished`で終了。lock surface未作成やunderlying `wl_surface`破棄、`ext_session_lock_surface_v1` resource単独破棄はopaque black fallback。subsurface descendantの所属とcontent epochを保持し、古いcontentのframe callbackを進めない。source-only viewport寸法とsurface resource単位のconfigure/ackを検証し、denied lock objectのsurface/destroy/disconnectをactive sessionから隔離。pending中のlock destroy/切断はrequestを破棄して再試行可能。locked中の切断はprotocol仕様どおりunlockせずblack fallbackでlocked維持。lock中のscreencopy requestはunlockまで保留せず現在のlock frameを即時返す。DRMはlock scene textureから直接copyし、Winitはlock frameをoffscreen textureへ描画してcopy後、同じtextureをwindowへblitする | 状態/scale/90度回転/descendant/content epoch/source viewport/configure-ackの単体テスト、2出力protocol client e2e、pending再試行/denied object/resource destroy/frame callback/unlock/切断e2e、pending中black frameのWinit E2E、実DRM全出力lock capture | 実画面・hotplug・page-flip timingと認証済みsecure recovery UIはユーザー実機検証/将来課題 |
 | P0 | output-management | 全headをちょうど一度ずつenable/disableするconfiguration state machineを実装。duplicate/omitted head、test/apply後のrequest、property重複、foreign-head modeをprotocol error化。古いserialは`cancelled`、未接続/未対応hardware modeとphysical disableは`failed`にして誤ったsuccessを返さない。apply成功後はhead変更・layer-shell再配置と新しい`manager.done`を通知。live output set変更時はremoved headへ`finished`、added headを再広告してserialを進め、古いconfigurationを`cancelled`にする。custom modeは寸法positive/refresh非負、`refresh=0` (unspecified)を許容。共通scale範囲は0.5〜4.0、0/負数は`invalid_scale`、未対応の正のscaleはconfiguration `failed`。切断callbackでmanager recordを回収し、1clientあたり8件・全体64件へ制限。manager上限超過や`manager.stop`ではmanagerへ`finished`を送ってserver resourceを無効化するが、`manager.stop`はmonitorのunplugを意味せず、残存head/modeへ`finished`は送らない | custom mode/transform/scale/`refresh=0`/manager上限の単体テスト、terminal event・protocol error・切断再bind・hotplug・manager stop/capacityのE2E | physical output disableとDRM hardware mode切替は未実装。実機monitorの物理mode/transform変更は未検証 |
 | P0 | pointer-constraints | 要求直後の即時activeを廃止。現在のpointer focusとcommitted underlying `wl_surface` bounds/input region/constraint regionの交差条件成立後にactive化。XDG window geometryのsurface-local offsetは光学ズーム倍率でscaleせず、global→surface-local変換へ正しく戻す。focus/hit-testはXDG subsurface/popupの実際のleaf surfaceを対象とし、constraintもleaf-localのcommitted bounds/input region/constraint regionで判定する。lockedはabsolute motionを抑止し、absolute入力から算出したdeltaもrelative-pointer eventとして維持する。confinedも領域外ではabsolute位置を保持してmotionを抑止するが、clipping前のrelative motionはdropせず、別surfaceのhit targetでbypassしない。target破棄/unmap時に解除 | activation/motion policy/座標変換の単体テスト、XDG geometry offset＋非1倍光学ズームの回帰テスト、subsurface leaf focus/leaf-local motion、locked/confinedのabsolute→relative保持を含むprotocol client e2e | 実機mouse/absolute pointer deviceのrelative motion、click grab併用は未検証。tablet-tool pen eventsは対象外 |
 | P0 | privileged allowlist | basename照合を廃止。許可項目をcanonical path + device/inode + size/mode/owner/ctimeへ固定し、global bind clientの`/proc/<pid>/exe`と全項目を照合。root/current user所有とgroup/other非書込を要求し、PATH検索名（PATH directoryは絶対directoryのみ）または絶対pathのみ許可。allowlist未設定はfail-closed | identity/metadata更新検知/owner/書込権限/相対path/basename衝突の単体テスト、許可済みsession-lock clientと未設定fail-closedのE2E | pathname/device/inode方式は`LD_PRELOAD`や起動前のsame-user改変を認証できない。security境界にはcompositor-launched helperのinherited fd/token等が必要 |
@@ -136,6 +136,20 @@ coverage** を分けて記録します。X11のgroup反転はX11-shaped fixture�
 | F3 | 修正済み | `2ed5350` | absolute motion履歴をphysical deviceの`Device::sysname()`単位へ分離し、synthetic入力は別namespaceで保持。各deviceの初回sampleはdelta 0とし、device間の前回位置を混用しない | device別履歴・初回delta・synthetic分離のunit test | 複数physical absolute pointer/touch deviceを同時使用する構成は未検証。tablet-tool pen eventsは対象外 |
 | F4 | 修正済み | `c37a08d` | focus対象surfaceのunmap/destroy cleanupで、active pointer grabの開始surface (`GrabStartData.focus`) が対象surfaceと一致する場合だけgrabを解除。別surface開始・開始focusなしのgrabは維持。session-lockのglobal grab isolationは意図を維持し変更しない | matching/other/noneのdecision-matrix unit test | 実機mouseのclick grabとclient DnD併用はユーザー実機確認待ち |
 | F5 | 既知制限 | なし（fix commit未作成） | Smithay 0.7.0の`LayerMap`はscale→round→transform、Wayland `Space`はtransform→scale→ceilで丸めます。`LayerMap`のzone/output rectangleはprivateで、application側だけで両者の順序を一致させるAPIがありません | fractional-scaleの1px差を許容する実機checkへ反映 | 最大1pxのずれが残るため、修正には同梱Smithayへの追加local patch (順序統一またはpublic geometry API)が必要。既存のrole validation patchとは独立 |
+
+### session-lock中のscreencopy修正 (2026-11-23)
+
+`0a6fae6`で、session-lock中のscreencopy requestがunlockまで保留され、解除後の
+通常画面を返していた不具合を修正しました。DRMはlock-only scene textureから
+直接copyし、Winitはlock frameをoffscreen textureへ描画してcopyし、同じtextureを
+windowへblitします。Winit E2Eではpending中のopaque black frameを取得できることを確認
+し、実DRM専用回帰 `tests/drm-session-lock-screencopy.sh`は **1 passed / 0 failed**
+（全2出力成功）で、lock中の`grim`が即時完了し、black lock frameを返すことを
+確認しました。`31ac899`のtest変更は、client終了後は
+compositor APIが `session_locked=false`, `session_lock_confirmed=false`,
+`session_lock_fallback_outputs=0` になるまでポーリングし、両出力の通常captureが
+baselineと完全一致することまで検証しています。実画面の視認確認は引き続き
+ユーザー実施項目です。
 
 ### Smithay 0.7.0 local patch
 
@@ -845,7 +859,8 @@ session-lock)・フレーム統計・生入力/ヒットテスト・UI PNG・Atl
 カメラアニメ・ウィンドウルール・レイアウト契約v2・セッション復元 (argv含む)・
 XWayland (X11窓のマップ/close)・ログ衛生・golden画像一致 (CPU描画と実フレーム)
 を検証します。自動回帰は構造的な **unit 252件**、DRM feature込みの **unit 268件**、
-実compositor/pixelを含む **integration E2E 282項目**を分けて記録します。CIは
+実compositor/pixelを含む **integration E2E 283項目**と、実DRM session-lock
+screencopyの **1項目**を分けて記録します。CIは
 `.github/workflows/ci.yml` (fmt/clippy/test/e2e、`--features drm` のテスト含む)。
 Cargo registryと `target/` は依存lock/rustc/nixpkgsをキーにした `actions/cache` で
 再利用できる。
@@ -923,7 +938,7 @@ explicit-sync・P0 2画面protocol/vblank実機検証・Phase 6 のDRM自動テ�
 | 入力 | ○ | 生入力フック・IME・拘束/抑止/ロック・touch・疑似ジェスチャAPI対応。**XKBレイアウト/リピートを実行時設定可 (`Nexus.configure({keyboard})`)、libinputデバイス設定 (タップ/自然スクロール/加速/左右入替) 対応**。実ジェスチャ未配線・tablet protocol/eventは未実装・未広告 |
 | 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。xwayland の潜在panicも修正済み |
 | セキュリティ | ○ | ブリッジは unix socket＋トークン+Origin検査で堅牢。`/api/eval` は既定無効 (`NEXUS_ALLOW_EVAL=1`)、設定JSの読込は所有権検査 (本人/root所有かつgroup/other書込不可)、CWD設定は `NEXUS_TRUST_CWD=1` 限定、privileged globalは canonical path + device/inode + metadata許可リスト、未設定なら **広告しない** (fail-closed)、screencopy保留は64件上限、接続処理は固定ワーカープool。残: `spawn`とLD_PRELOAD耐性を持つhelper token方式 |
-| テスト | ○ | 構造的unit 252 (golden/Blitz描画含む)/DRM feature込みunit 268＋実compositor/pixel integration E2E 282項目＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
+| テスト | ○ | 構造的unit 252 (golden/Blitz描画含む)/DRM feature込みunit 268＋実compositor/pixel integration E2E 283項目＋実DRM session-lock screencopy 1項目＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
 | 構造 | ○− | `main.rs` 2.4k行。共通コアループ (`backend::run_loop`)・描画要素 (`render`)・CLI (`cli`)・ポインタ/ヒットテスト (`pointer`)・全ハンドラ群 (`handlers`)・`NexusState` メソッド (`state`)・キーバインド型 (`keybinds`) は抽出済み。残るは `NexusState` struct 定義とプロトコル global 初期化 |
 
 詳細な課題・セキュリティ所見・改善計画は「[総合レビューと改善計画](#総合レビューと改善計画-2026-10)」を参照。
@@ -1047,7 +1062,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | **3. 描画性能** | 大部分完了 (DPMS・部分再描画・HWカーソル・dmabuf feedback) | 体感品質 | 部分再描画、HWカーソル(DRM)、direct scanout、explicit-sync、GPUテキスト | アイドル低負荷・スクロール滑らか |
 | **4. マルチ出力/ホットプラグ** | 一部 | daily driverの必須要件 | 複数connector/CRTC同時駆動、udevイベント＋2秒ポーリングで挿抜追従、`NEXUS_OUTPUT`、`wlr-output-management-v1` (読み出し＋apply/test＋apply後/hotplug時のmanager通知)。出力別オーバーレイ (`Nexus.setOverlayFor`) も実装。残: DRM実モード切替・physical disable、P0 2画面protocol/vblank検証 | 抜き差し・2画面が安定 |
 | **5. セッション/運用** | 概ね完了 | 実運用 | NixOS module (`programs.nexus`)・flake app/package・自動再起動・CLI。残: DRM lease、`wp-security-context` | display-manager から起動可 |
-| **6. 自動テスト/リリース** | 一部 (構造的unit 252 / DRM feature込みunit 268 / 実compositor・実ピクセルE2E 282項目、flake app/package あり) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
+| **6. 自動テスト/リリース** | 一部 (構造的unit 252 / DRM feature込みunit 268 / 実compositor・実ピクセルE2E 283項目 / 実DRM session-lock screencopy 1項目、flake app/package あり) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
 
 > 現況 (2026-11-21): Phase 1・2 完了。Phase 3 は DPMS・部分再描画・
 > HWカーソル・linux-dmabuf v4 feedback を実機 (i915) 確認済み。Phase 4 は

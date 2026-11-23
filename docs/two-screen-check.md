@@ -297,6 +297,10 @@ FAKE_SESSION_LOCK_STATE=/tmp/fake-session-lock.state \
   `finished`になること。headlessのprotocol simulatorは明示opt-inに限り、
   physical presentの証拠にはしないこと。
 - `locked` eventの **次frameから** lock surface contentが表示されること。
+- lock中の `grim`/screencopy requestはunlockまで保留せず、現在のlock frameを
+  **即時** 返すこと。pending中も通常描画を隠したopaque black frameを返す。
+  DRMはlock-only scene、Winitはlock frameをoffscreenへ描画したtextureを
+  screencopy元として使うこと。
 - 全出力のopaque black frameが2秒以内にpresentできないrequestは `finished`
   で終了すること。lock surface未作成の出力、underlying `wl_surface` の破棄、
   `ext_session_lock_surface_v1` resource単独の破棄はopaque black fallbackとなること。
@@ -469,7 +473,7 @@ runtime hotplug通知は無効です。
 | 8 | `NEXUS_SCALE=1.5` | オーバーレイ/方眼が scale 倍で拡大されない・画面中央にある |
 | 9 | `grim -o <出力>` | PNG が物理pxサイズ (1920x1080)・2枚が別内容 |
 | 10 | multi-output座標 | window/layer/cursor/IME/Marksがglobal座標で一致 |
-| 11 | session-lock | pendingはblack-only・全出力present後`locked`・次frameからlock content・surface resource破棄はfallback・pending切断/破棄はabort/再試行・locked切断はblack fallback維持 |
+| 11 | session-lock | pendingはblack-only・全出力present後`locked`・次frameからlock content・lock中のscreencopyは即時lock frame・surface resource破棄はfallback・pending切断/破棄はabort/再試行・locked切断はblack fallback維持 |
 | 12 | pointer-constraints | focus/region後activation・locked/confinedともabsolute停止/relative維持 (activation時の領域内motionは正当)・XDG subsurfaceはleaf focus/leaf-local motion |
 | 13 | output-management | 全headを一度ずつ設定・current modeのtest/apply成功・staleはcancelled・未対応変更/scaleはfailed・切断後manager record回収・manager stop/capacityのdestructor invalidation・hotplug head add/remove通知 |
 | 14 | page-flip timing | vblank完了をpresent境界・tearing/遅延なし |
@@ -480,6 +484,20 @@ runtime hotplug通知は無効です。
 
 全部クリアで **P0の2画面実機検証完了**。1つでも落ちた項目は
 `/tmp/nexus-2screen.log` と上記JSONを添えて報告する。
+
+### 残存P0監査 F1〜F5
+
+| ID | 判定 | 根拠commit | 確認済み | 残課題 |
+|---|---|---|---|---|
+| F1 | 修正済み | `2ed5350` | output別origin/transform/logical寸法とDRM device関連付けのunit test | 実absolute pointer/touchのconnector跨ぎ移動はユーザー実操作待ち |
+| F2 | 修正済み | `e4685d9`, `280e071` | surface group bottom-to-top、closing stack、activation configure/topmost、dead role、XDG role validationのunit/E2E | XDG popup親子menuと実画面の重なりはユーザー実操作待ち |
+| F3 | 修正済み | `2ed5350` | device別absolute履歴、初回delta 0、synthetic分離のunit test | 複数absolute device同時使用は未検証。tablet-tool penは対象外 |
+| F4 | 修正済み | `c37a08d` | grab開始surface別cleanup decision matrixのunit test | 実mouse click grabとclient DnD併用はユーザー実操作待ち |
+| F5 | 既知制限 | fix commit未作成 | fractional-scaleの1px差を許容する実機checkへ反映 | Smithay 0.7.0の`LayerMap` scale→round→transformと`Space` transform→scale→ceilの差で最大1px。application側からはprivate geometryを補正できない |
+
+F5の1px既知制限を除くF1〜F4は自動回帰まで実装済みです。構造的なunit coverage
+と、実compositor/pixel/実DRM integration coverageは下列の件数どおり分離して
+記録します。
 
 ## P0自動回帰結果 (2026-11-23)
 
@@ -497,14 +515,56 @@ debug profileで次を確認済みです。実機の画面・vblank/page-flipは
 - `cargo build --locked`: 成功
 - `cargo build --locked --features drm`: 成功
 - `scripts/headless-smoke.sh`: **5 passed / 0 failed**
-- `tests/e2e.sh`: **282 passed / 0 failed**（実compositorを起動する
+- `tests/e2e.sh`: **283 passed / 0 failed**（実compositorを起動する
   integration/pixel coverage。F2のroot/child/overlayとclosing window stack
   slot・fade減衰・expiry後の消滅、dead-role activation、activation configure/topmost、
   不正XDG roleのexact protocol errorと合法role再生成、subsurface leaf focus、
-  session-lock lifecycle、output-management hotplug/resize/stop/capacityを含む）
+  session-lock lifecycleとpending中のblack screencopy、output-management
+  hotplug/resize/stop/capacityを含む）
+- `tests/drm-session-lock-screencopy.sh`: **1 passed / 0 failed**（実DRM専用。
+  2出力それぞれでlock中の`grim`が即時完了し、black lock frameを返す）
 - deno_core 0.412の構文検証isolateはTokio context内で生成・実行します。context外で
   生成するとV8の遅延GCタスクが`process::abort()`するため、parallel unitの
   非再現SIGABRTを回避する回帰testを追加済みです。
+
+### 実DRM output-management lifecycle (2026-11-23)
+
+- `FAKE_OUTPUT_MGMT_SCENARIO=lifecycle`は
+  `succeeded,succeeded,failed,cancelled,failed`で成功しました。current modeの
+  Test/Applyは成功し、physical disable、未対応hardware mode、古いserialは
+  それぞれ `failed`, `failed`, `cancelled` でした。
+- Apply中の副作用としてeDP-1のlayoutが一度だけy=1へ移動しましたが、compositor
+  再起動後にeDP-1 `(0,0)`、HDMI-A-1 `(1920,0)`へ復帰し、両captureもbaselineと
+  完全一致しました。
+
+### 実DRM session-lock screencopy確認 (2026-11-23, `0a6fae6`)
+
+- 修正前、lock描画のearly returnがscreencopy処理より手前にあり、lock中の
+  `grim` requestがunlockまで保留されていました。解除後に通常overlayを含む
+  通常frameが返る状態でした。
+- `0a6fae6`で、DRMはlock-only scene textureから直接copyし、Winitはlock frameを
+  offscreen textureへ描画してcopy後、同じtextureをwindowへblitするよう修正しました。
+- Winit E2Eにはpending中にopaque black frameを取得する回帰を追加し、実DRM専用
+  `tests/drm-session-lock-screencopy.sh`を追加しました。`31ac899`ではclient終了と
+  server-side unlock処理の順序差を吸収するため、compositor APIのunlock状態を
+  pollingします。
+- 実機`deployed`のimplementation HEAD `0a6fae6`でdefault/DRM/debug examples build
+  が成功しました。実DRM回帰は **1 passed / 0 failed** で、eDP-1とHDMI-A-1の
+  両出力とも、12秒のlock保持中に`grim`がtimeout内に即時完了し、全pixelがblackの
+  lock frameを返しました。
+- lock中は`session_locked=true`, `session_lock_confirmed=true`,
+  `session_lock_fallback_outputs=0`、両出力の`lock=Some` present evidenceと
+  frame callback 2件を確認しました。unlock後は
+  `session_locked=false`, `session_lock_confirmed=false`,
+  `session_lock_fallback_outputs=0`へ復帰しました。
+- unlock後の`grim -o` captureは両出力とも1920x1080で、eDP-1は
+  `ac3c9af0278b1ba15ad7625da8bfc7e33f1c4e617391074d19f9ba880779442a`、
+  HDMI-A-1は
+  `8d997ae92bcf4f89f731af37af87c17104e833a529e05f9c0a99d2ab99c1c64a`となり、
+  変更前baselineとbyte-for-byte一致しました。
+- 上記はprotocol・present evidence・実captureの遠隔確認です。実画面でのlock
+  content視認、pointer motion、page-flip/vblankとF1〜F4の実操作は引き続き
+  ユーザー実施項目です。
 
 ### 実機反映・build確認 (2026-11-23, expanded F2)
 
@@ -521,7 +581,7 @@ debug profileで次を確認済みです。実機の画面・vblank/page-flipは
   vblank/page-flip、pointer motion、output-management実monitor操作は下の
   ユーザー実施チェックと分離しています。
 
-### 実DRM protocol/capture確認 (2026-11-23, final)
+### 実DRM overlay/protocol/capture確認 (2026-11-23)
 
 - 確認時の`deployed` HEADは`9c904a6`。`eDP-1`と`HDMI-A-1`はいずれも
   `connected`で、`/api/outputs`は両出力1920x1080 (eDP-1: x=0,
@@ -546,8 +606,9 @@ debug profileで次を確認済みです。実機の画面・vblank/page-flipは
   `8d997ae92bcf4f89f731af37af87c17104e833a529e05f9c0a99d2ab99c1c64a`。
   両画像は相違し、各connectorに`DISPLAY 1` / `DISPLAY 2`が表示されました。
 - 上記は出力別overlay、exact XDG role error、実captureの遠隔確認です。
-  pointer motion、session-lockのpresent境界、page-flip/vblank、output-management、
-  F1/F3の実入力とF2/F4の実操作は引き続きユーザー実施チェックです。
+  output-management lifecycleとsession-lockのprotocol/present/screencopyは下記の
+  専用確認へ記録済みです。実画面のlock content視認、pointer motion、
+  page-flip/vblank、F1/F3の実入力とF2/F4の実操作は引き続きユーザー実施チェックです。
 
 ### 実機反映・build確認 (2026-11-22, F1〜initial F2/F4)
 
