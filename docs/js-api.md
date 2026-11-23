@@ -31,7 +31,7 @@ level が `error`/`warn`/`info`/`debug` のいずれでもない場合は
 ```js
 Nexus.windows();             // [{id,x,y,w,h,active,title,appId,pid,cmd,maximized,fullscreen,hidden,hiddenBy?,output,minimized,alwaysOnTop,workspace,floating}] (同期)
 Nexus.output();              // {w,h,usable:{x,y,w,h}} (主出力。同期)
-Nexus.outputs();             // [{name,x,y,w,h,active,scale,usableX,usableY,usableW,usableH}] (同期)
+Nexus.outputs();             // [{name,x,y,w,h,active,scale,usableX,usableY,usableW,usableH,sceneId}] (同期)
 Nexus.modifiers();           // {ctrl,alt,shift,logo,caps,num,altgr} (同期)
 await Nexus.focus(id);       // 除外中(hidden)の窓は復帰させて当てる
 await Nexus.closeActive();
@@ -111,12 +111,18 @@ await Nexus.spawn("foot");
 `{x,y,w,h}`。JSレイアウトは通常こちらを基準にする。
 バーが無ければ `usable` は `{0,0,w,h}` と一致する。
 
-## Nexus.outputs() -> [{name,x,y,w,h,active,scale,usableX,usableY,usableW,usableH}]
+## Nexus.outputs() -> [{name,x,y,w,h,active,scale,usableX,usableY,usableW,usableH,sceneId}]
 
 出力一覧。`active` は現在フォーカスされている出力 (ポインタ直下 >
 アクティブ窓 > 先頭)。`scale` は fractional scale (通常1.0)。
 `usableX/Y/W/H` は各出力の利用可能領域。内蔵グリッド (`compute_rust_grid`) は
 出力ごとに独立してこの領域を基準に配置する。
+
+`sceneId` は内蔵HTML UIのscene世代ID。各live出力は独立したDOM document、
+hover、DOM focus、scroll、text input、texture/render stateを持ちます。
+出力名ではなく接続した`Output`の同一性でsceneを区別するため、同名出力が複数
+存在してもIDは異なります。unplugでsceneを破棄し、replugすると同じ出力名でも
+新しい`sceneId`になります。
 
 ## Nexus.modifiers() -> {ctrl,alt,shift,logo,caps,num,altgr}
 
@@ -441,7 +447,7 @@ Nexus.configure({ grid: { show: true, step: 240, color: "#ffffff", alpha: 0.08 }
 その出力の専用オーバーレイを解除します。
 
 ```js
-const outs = await Nexus.outputs();          // [{name,x,y,w,h,active,scale,...}]
+const outs = await Nexus.outputs();          // [{name,x,y,w,h,active,scale,sceneId,...}]
 Nexus.setOverlayFor(outs[0].name, "<span>LEFT</span>");
 Nexus.setOverlayFor(outs[1].name, "<span>RIGHT</span>");
 ```
@@ -450,7 +456,8 @@ Nexus.setOverlayFor(outs[1].name, "<span>RIGHT</span>");
   `output` は対象出力、返す placement に `"output":"<name>"` を付けるとその出力へ
   配置されます (省略時はアクティブ出力)。詳細は下の `__nexus_on_layout` 節。
 - 出力専用オーバーレイでも CSS の `transition`/`@keyframes` は有効です (Blitz側で再生)。
-- **描画状態は出力ごとに独立**です (テクスチャ/内容ハッシュ/アニメ判定を別管理)。
+- **DOM/描画状態は出力ごとに独立**です (document/hover/focus/scroll/text input、
+  テクスチャ/内容ハッシュ/アニメ判定をscene内で管理)。
   解像度やscaleが異なる出力が同時に動いていても、片方の更新で他方のHTMLが
   再描画されたり、アニメ判定が混ざったりしません。出力1つだけ差し替えた
   場合は、その出力だけが再描画されます。
@@ -475,11 +482,15 @@ Nexus.setOverlayFor(outs[1].name, "<span>RIGHT</span>");
 
 ## Nexus.dom.* (文書の直接操作)
 
-内蔵エンジン (Blitz) の文書を直接編集する。選択子は `#id` / `.class` / `tag` /
-`[attr]` など CSS セレクタ。変更は次フレームで反映される (自動再描画)。
-戻り値は **`Promise<boolean>`**: `true`=適用, `false`=セレクタ不一致/変化なし。
-適用はメインループで行うため、判定結果は次のフレームで確定する
-(`await` して結果を受け取る)。
+内蔵エンジン (Blitz) のscene-local documentを直接編集する。選択子は
+`#id` / `.class` / `tag` / `[attr]` など CSS セレクタ。変更は次フレームで
+反映される (自動再描画)。戻り値は **`Promise<boolean>`**:
+`true`=適用, `false`=セレクタ不一致/変化なし。適用はメインループで行うため、
+判定結果は次のフレームで確定する (`await` して結果を受け取る)。
+
+各メソッドの最後の引数にはoptionalな出力名を渡せます。省略時は
+**focused scene → active output**の順で対象sceneを選びます。出力名が指定
+されている場合は、その出力のdocumentだけを変更します。
 
 ```js
 await Nexus.dom.setStyle("#clock", "color", "#9fe6a0");
@@ -492,7 +503,19 @@ await Nexus.dom.removeClass("#panel", "active");
 await Nexus.dom.toggleClass("#panel", "active");
 await Nexus.dom.focus("#search");         // :focus を当てる
 await Nexus.dom.scrollBy("#list", 0, 64); // CSS px。正の dy で下方向
+
+// 出力名を指定 (どのメソッドでも最後のoptional引数)。
+await Nexus.dom.setText("#clock", "12:34", "eDP-1");
+await Nexus.dom.focus("#search", "HDMI-A-1");
 ```
+
+出力ごとにdocumentは独立するため、同じセレクタでも別出力のDOMへ서는
+変更できません。`Nexus.dom.focus()`でfocusしたsceneはregistry全体で一つだけ
+keyboard/IME delivery targetになります。overlayのsourceや出力sizeを変更して
+documentが差し替えられると、そのsceneのDOM state (focus、text input、scroll)
+は破棄され、global focusとIMEも解除されます。一方、既定オーバーレイの
+窓数と時計はdocument内のtextをin-place更新するため、時刻変化だけでDOM stateを
+破棄しません。
 
 ## __nexus_on_element(ev) -> {handled?} | null
 
@@ -510,8 +533,10 @@ globalThis.__nexus_on_element = (ev) => {
   return null; // 消費しない
 };
 ```
-`ev = { type:"element", kind, tag, id, x, y }`。
+`ev = { type:"element", kind, tag, id, x, y, output, sceneId }`。
 
+- `output`: eventが起きたsceneの出力名。
+- `sceneId`: eventが起きたsceneの世代ID (`Nexus.outputs()`の値と一致)。
 - `enter`/`leave`: ポインタが `data-nexus` 要素へ出入りしたとき。
 - `focus`/`blur`: クリックで `data-nexus` 要素へフォーカスが移ったとき
   (非操作領域のクリックで解除)。

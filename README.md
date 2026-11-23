@@ -228,8 +228,9 @@ archiveのSHA-256、commit、ライセンス、同梱範囲、local差分は
   application側からは順序を統一できないため、修正には同梱Smithayへの追加local
   patch (丸め順の統一またはpublic geometry API)が必要です。既存のrole validation
   patchはF5を修正しません。
-- 内蔵Blitzのtexture/hash/描画状態は出力別ですが、DOM engine自体は
-  `NexusState`内で共有です。出力別`UiScene`分離はP1 roadmapの残項目です。
+- 内蔵Blitzのoverlay UIは出力別`UiScene`で分離済みです。DOM/hover/focus/
+  scroll/text input/texture/render stateはscene-localで、keyboard/IMEのglobal
+  focusだけがregistry全体で一つです。出力別layer/window sceneは未実装です。
 - DRM present判定はqueue受理ではなく`DrmCompositor::frame_submitted()`のvblank完了を
   境界にします。window/layerのframe callbackとpresentation feedbackもvblank完了
   まで保留し、queue失敗時はcallback復元・feedback discardとします。実機2画面の
@@ -417,9 +418,11 @@ Nexus.tween(0, 1, 300, { easing: "cubicOut", onUpdate: v => Nexus.setOverlay(car
   グラデ/影/`@keyframes` 等)。
 - 資産は `/ui/` とテンプレートの `ui/` 配下のみ (`<img>`/`<link>`。外部URLは拒否)。
 - `<script>` は実行しない。挙動は `config.js` (deno) の `Nexus.*` で。
-  DOM操作は `Nexus.dom.setStyle/setText/setHtml`、要素クリックは
-  `data-nexus` + `__nexus_on_element`。ホバー/フォーカス/スクロール/テキスト入力
-  (Tier 1) と外部IME (Tier 2) に対応。動画/WebGL は外部ブラウザ or 将来のWPE。
+  DOM操作は `Nexus.dom.setStyle/setText/setHtml`ほか (最後のoptional引数で出力名)。
+  要素クリックは `data-nexus` + `__nexus_on_element` (eventに`output`/`sceneId`あり)。
+  ホバー/フォーカス/スクロール/テキスト入力 (Tier 1) と外部IME (Tier 2)に対応。
+  複数出力ではoverlay DOM/input/texture sceneを分離し、keyboard/IMEはglobal
+  focused sceneへ配送する。動画/WebGL は外部ブラウザ or 将来のWPE。
 - 旧 `src/webui.rs` (独自サブセット) は削除。失敗時はオーバーレイをスキップし
   Compositorは継続 (Blitzはbetaのためpanic隔離あり)。
 
@@ -465,8 +468,9 @@ nexus-compositor --new-template my-theme   # templates/my-theme/ を生成
 1. **内蔵UI: Blitz/Stylo/Taffy/Parley → anyrender/vello_cpu**
    - 本物のHTML/CSS、レイアウト、transition/animation、画像を扱う。
    - CPU full-rasterを基本とする。Blitzはbetaのためpanic隔離とtexture cacheを持つ。
-   - 現在のDOM engineは`NexusState`内で共有だが、texture/hash/描画状態は出力別。
-     DOM engine自体の出力別`UiScene`分離は未着手。
+   - overlay DOM engineは出力別`UiScene`で分離済み。DOM/hover/focus/scroll/
+     text input/texture/render stateはscene-localで、keyboard/IMEはglobalな
+     focused scene 1つだけへ配送する。HUD/titlebarはinteractive DOMから分離。
 2. **Canvas/WebGL/Three.js: 外部process**
    - 外部browser (Chromium/Firefox) またはWPEをlayer-shell/xdg-shell clientとして
      起動し、Blitz内にCanvas命令を実装しない。
@@ -492,9 +496,9 @@ nexus-compositor --new-template my-theme   # templates/my-theme/ を生成
 | 動画 | 無し (外部ブラウザ or 将来のWPE) |
 | opacity/border/transform | 対応 |
 | アニメーション | CSS `animation`/`transition`/`@keyframes` を自動で連続描画 |
-| 入力 | `data-nexus` 要素のクリック/ホバー/フォーカス/スクロールを `__nexus_on_element` へ。`<input data-nexus>` は直接入力 (Tier 1) と外部IME (Tier 2) に対応 |
-| 配置 | 全画面overlayのみ (出力別layer/窓別tileは未) |
-| プログラムからのDOM操作 | `Nexus.dom.setStyle/setText/setHtml` |
+| 入力 | `data-nexus` 要素のクリック/ホバー/フォーカス/スクロールを `__nexus_on_element` へ (eventに`output`/`sceneId`あり)。`<input data-nexus>` は直接入力 (Tier 1) と外部IME (Tier 2) に対応。keyboard/IMEはglobal focused sceneへ配送 |
+| 配置 | 全画面overlayのみ (出力別layer/窓別tileは未)。overlay DOM/render stateは出力別`UiScene` |
+| プログラムからのDOM操作 | `Nexus.dom.setStyle/setText/setHtml`ほか。最後のoptional引数で出力名を指定でき、省略時はfocused scene→active output |
 
 ### アーキテクチャ
 
@@ -524,7 +528,7 @@ render.rs: background → window → layer → overlay → IME/cursor
 |---|---|
 | `src/ui/blitz.rs` | Blitz(本物CSS) UIエンジン、`/ui/`資産ローダ |
 | `src/image_cache.rs` (候補) | PNG/JPEG/WebP/SVGのdecode/cache。Blitz対応範囲を確認する |
-| `src/ui_scene.rs` (候補) | 出力別DOM engine、overlay/layer/windowのz順・入力 |
+| `src/ui/scene.rs` | 出力別overlay DOM/input/texture scene、global focus/IME routing、hotplug lifecycle |
 | `src/web_surface.rs` (候補) | 外部browser/WPEのprocess起動とWayland surface管理 |
 | `src/render.rs` | レイヤ合成、damage、テクスチャ再利用 |
 | `src/boot.js` | 新APIと`frame`イベント。Canvas命令は内蔵しない |
@@ -572,7 +576,8 @@ WAYLAND_DISPLAY=wayland-nexus-0 chromium \
 | フェーズ | 内容 | 主なAPI/方式 | 優先度 |
 |---|---|---|---|
 | A | CSS表現力 + damage/再描画 | 既存 `setOverlay`、`on("frame")` | 実装済み |
-| B | 出力別UiScene | overlay/layer/window scene、DOM engine分離 | P1 |
+| B | 出力別overlay UiScene | DOM/input/texture scene分離、global focus/IME、hotplug lifecycle | 実装済み |
+| B2 | 出力別layer/window scene | layer/windowのscene化とz順・入力 | P1 |
 | C | 外部browser content | browser/WPEをWayland clientとして起動 | P1 |
 | D | GPU renderer migration | wgpu + Vello/rasterizerへの一括移行 | P2 |
 | E | 任意WPE/WebKitGTK連携 | 任意feature、外部process境界 | P3 |
@@ -883,8 +888,8 @@ e2e は compositor を起動し、HTTPブリッジ経由で起動・spawn・装�
 session-lock)・フレーム統計・生入力/ヒットテスト・UI PNG・Atlasタイル/航行/
 カメラアニメ・ウィンドウルール・レイアウト契約v2・セッション復元 (argv含む)・
 XWayland (X11窓のマップ/close)・ログ衛生・golden画像一致 (CPU描画と実フレーム)
-を検証します。自動回帰は構造的な **unit 252件**、DRM feature込みの **unit 268件**、
-実compositor/pixelを含む **integration E2E 283項目**と、実DRM session-lock
+を検証します。自動回帰は構造的な **unit 262件**、DRM feature込みの **unit 278件**、
+実compositor/pixelを含む **integration E2E 301項目**と、実DRM session-lock
 screencopyの **1項目**を分けて記録します。CIは
 `.github/workflows/ci.yml` (fmt/clippy/test/e2e、`--features drm` のテスト含む)。
 Cargo registryと `target/` は依存lock/rustc/nixpkgsをキーにした `actions/cache` で
@@ -963,7 +968,7 @@ Phase 6 のDRM自動テスト、および `main.rs` モノリス分割。**
 | 入力 | ○ | 生入力フック・IME・拘束/抑止/ロック・touch・疑似ジェスチャAPI対応。**XKBレイアウト/リピートを実行時設定可 (`Nexus.configure({keyboard})`)、libinputデバイス設定 (タップ/自然スクロール/加速/左右入替) 対応**。実ジェスチャ未配線・tablet protocol/eventは未実装・未広告 |
 | 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。xwayland の潜在panicも修正済み |
 | セキュリティ | ○ | ブリッジは unix socket＋トークン+Origin検査で堅牢。`/api/eval` は既定無効 (`NEXUS_ALLOW_EVAL=1`)、設定JSの読込は所有権検査 (本人/root所有かつgroup/other書込不可)、CWD設定は `NEXUS_TRUST_CWD=1` 限定、privileged globalは canonical path + device/inode + metadata許可リスト、未設定なら **広告しない** (fail-closed)、screencopy保留は64件上限、接続処理は固定ワーカープool。残: `spawn`とLD_PRELOAD耐性を持つhelper token方式 |
-| テスト | ○ | 構造的unit 252 (golden/Blitz描画含む)/DRM feature込みunit 268＋実compositor/pixel integration E2E 283項目＋実DRM session-lock screencopy 1項目＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
+| テスト | ○ | 構造的unit 262 (golden/Blitz描画含む)/DRM feature込みunit 278＋実compositor/pixel integration E2E 301項目＋実DRM session-lock screencopy 1項目＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
 | 構造 | ○− | `main.rs` 2.4k行。共通コアループ (`backend::run_loop`)・描画要素 (`render`)・CLI (`cli`)・ポインタ/ヒットテスト (`pointer`)・全ハンドラ群 (`handlers`)・`NexusState` メソッド (`state`)・キーバインド型 (`keybinds`) は抽出済み。残るは `NexusState` struct 定義とプロトコル global 初期化 |
 
 詳細な課題・セキュリティ所見・改善計画は「[総合レビューと改善計画](#総合レビューと改善計画-2026-10)」を参照。
@@ -1087,7 +1092,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | **3. 描画性能** | 大部分完了 (DPMS・部分再描画・HWカーソル・dmabuf feedback) | 体感品質 | 部分再描画、HWカーソル(DRM)、direct scanout、explicit-sync、GPUテキスト | アイドル低負荷・スクロール滑らか |
 | **4. マルチ出力/ホットプラグ** | 一部 | daily driverの必須要件 | 複数connector/CRTC同時駆動、udevイベント＋2秒ポーリングで挿抜追従、`NEXUS_OUTPUT`、`wlr-output-management-v1` (読み出し＋apply/test＋apply後/hotplug時のmanager通知)。出力別オーバーレイ (`Nexus.setOverlayFor`) も実装。P0 2画面protocol/vblank/実画面検証は完了。残: DRM実モード切替・physical disable、hotplug実操作 | 抜き差し・2画面が安定 |
 | **5. セッション/運用** | 概ね完了 | 実運用 | NixOS module (`programs.nexus`)・flake app/package・自動再起動・CLI。残: DRM lease、`wp-security-context` | display-manager から起動可 |
-| **6. 自動テスト/リリース** | 一部 (構造的unit 252 / DRM feature込みunit 268 / 実compositor・実ピクセルE2E 283項目 / 実DRM session-lock screencopy 1項目、flake app/package あり) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
+| **6. 自動テスト/リリース** | 一部 (構造的unit 262 / DRM feature込みunit 278 / 実compositor・実ピクセルE2E 301項目 / 実DRM session-lock screencopy 1項目、flake app/package あり) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
 
 > 現況 (2026-11-23): Phase 1・2 完了。Phase 3 は DPMS・部分再描画・
 > HWカーソル・linux-dmabuf v4 feedback を実機 (i915) 確認済み。Phase 4 は

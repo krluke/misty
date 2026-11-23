@@ -34,7 +34,9 @@ Compositor が **Blitz** で解釈し、**CPUでオフスクリーン描画**し
   対するクリック/enter/leave/focus/blur は `__nexus_on_element(ev)` へ届きます
   (詳細は [`js-api.md`](js-api.md))。`Nexus.dom.{setStyle,setText,setHtml,
   setAttribute,removeAttribute,addClass,removeClass,toggleClass,focus,scrollBy}`
-  で文書を直接書き換えられます。
+  で文書を直接書き換えられます。複数出力ではdocument/hover/focus/scroll/
+  text inputをscene-localに分離し、keyboard/IMEはglobal focused sceneへ
+  配送します。`Nexus.dom.*`の最後のoptional引数で出力名を指定できます。
 - **テキスト入力**: `<input data-nexus="...">` はクリックでフォーカスし、
   ラテン文字と編集キーを直接受け付けます (Tier 1)。さらに外部IME
   (fcitx5等) による変換入力にも対応しています (Tier 2、実機検証済み)。
@@ -112,7 +114,8 @@ firefox templates/_shared/ui/demo.html   # mock-nexus.js でAPI模倣
   クリック/ホバー/スクロール/テキスト入力は **実装済み** (上記「使える範囲」参照)。
   残るのは、`Nexus.dom.*` の適用の反映タイミングを即時化すること
   (現在はメインループ経由なので次フレームで確定する)。
-- **M6**: 出力別のDOM/`UiScene`分離と、Blitz sceneのdamage管理。
+- **M6**: 出力別のDOM/`UiScene`分離は **実装済み**。残るのはBlitz sceneの
+  damage管理 (部分再描画) です。
 - **M7**: Canvas/WebGL/Three.jsはBlitzへ移植せず、browser/WPEをWayland
   clientとして起動する。`webview-wpe` / `webview-webkitgtk`連携は任意feature
   または外部processとして検討する。
