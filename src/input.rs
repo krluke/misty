@@ -946,6 +946,9 @@ pub(crate) fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, 
             // 出力サイズが変わったので次回レイアウトし直す
             state.layout_dirty = true;
             state.ui_scenes.mark_dirty();
+            // 同じWinit event batchの後続pointer/keyへ古いviewportやdocumentを
+            // 使わないよう、size変更をscene registryへ即時反映する。
+            state.prepare_ui_scenes();
         }
         WinitEvent::Input(event) => {
             let logical_scale = winit_logical_scale(state);

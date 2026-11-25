@@ -2069,7 +2069,15 @@ impl CoreLoop {
 
     /// ホットキーrepeat・設定監視・JS駆動・擬似入力・レイアウト/スタイル解決・
     /// スナップショット公開・セッション保存を1周分処理する。
-    pub(crate) fn step(&mut self, state: &mut NexusState, js: &mut js::NexusJs) -> CoreStep {
+    pub(crate) fn step<F>(
+        &mut self,
+        state: &mut NexusState,
+        js: &mut js::NexusJs,
+        mut reconcile_outputs: F,
+    ) -> CoreStep
+    where
+        F: FnMut(&mut NexusState),
+    {
         // closing fadeの期限切れは描画バックエンドから独立して回収する。
         // headlessでも必ず実行し、複数出力で片方だけ先に消さない。
         if state.windows.expire_closing(std::time::Instant::now()) {
@@ -2118,6 +2126,16 @@ impl CoreLoop {
 
         // JSブリッジの駆動 (JS→Rust要求の適用 + Rust→JSイベント配送)。
         let applied_this_iter = pump_js(state, js);
+
+        // 疑似input requestを取得した後にbackend outputをもう一度同期する。
+        // producerが「control file/udev stateを更新 → /api/inputをenqueue」した
+        // 順では、この線形化点より前へ古いoutput/documentへinputをrouteしない。
+        reconcile_outputs(state);
+
+        // JSがoverlay sourceを変更した直後にもregistryへdocument更新を反映する。
+        // physical renderは準備済みdocumentだけを描くため、source/size lifecycleを
+        // render pathが迂回しない。
+        state.prepare_ui_scenes();
 
         // /api/input の疑似入力をJSフックへ流す (テスト・自動化用)。
         let mut synthetic_input = false;

@@ -330,12 +330,12 @@ impl DrmBackend {
 
     /// 接続済みコネクタを走査し、切断された出力を外し、新規接続を追加する。
     /// udevを待たず2秒間隔で呼ぶことで、挿抜に追従する。
-    fn scan_outputs(&mut self, state: &mut NexusState) {
+    fn scan_outputs(&mut self, state: &mut NexusState) -> bool {
         let connected = match connected_connectors(&self.drm_device) {
             Ok(c) => c,
             Err(e) => {
                 tracing::debug!("DRM: connector scan failed: {e}");
-                return;
+                return false;
             }
         };
         let connected_set: std::collections::HashSet<_> =
@@ -371,7 +371,7 @@ impl DrmBackend {
                 if output_set_changed {
                     crate::output_management::notify_output_hotplug(state);
                 }
-                return;
+                return output_set_changed;
             }
         };
         let mut used: std::collections::HashSet<_> = self.outputs.iter().map(|o| o.crtc).collect();
@@ -453,12 +453,33 @@ impl DrmBackend {
             self.refresh_hz = self.outputs[0].refresh_hz;
             state.refresh_hz = self.refresh_hz;
         }
+        output_set_changed
     }
 }
 
 impl crate::backend::Backend for DrmBackend {
     fn refresh_hz(&self) -> i32 {
         self.refresh_hz
+    }
+
+    fn reconcile_outputs(&mut self, state: &mut NexusState) -> bool {
+        // udev通知または定期scanを出力入力より先に反映する。scan_outputs()は
+        // Spaceから消えたoutputをunmapするため、この後のregistry syncとinput
+        // routingはlive outputだけを参照できる。
+        let mut hotplug = false;
+        while self.hotplug_rx.try_recv().is_ok() {
+            hotplug = true;
+        }
+        let mut changed = false;
+        if self.drm_device.is_active() && (hotplug || self.next_scan <= Instant::now()) {
+            self.next_scan = Instant::now() + Duration::from_secs(2);
+            changed = self.scan_outputs(state);
+            if hotplug {
+                state.layout_dirty = true;
+                state.redraw_dirty = true;
+            }
+        }
+        changed
     }
 
     fn post_dispatch(&mut self, state: &mut NexusState, js: &mut js::NexusJs) -> bool {
@@ -621,20 +642,6 @@ impl crate::backend::Backend for DrmBackend {
             if cleared {
                 self.dpms_off = true;
                 tracing::info!("DRM: display off (idle {:?})", self.last_input.elapsed());
-            }
-        }
-
-        // udevの挿抜イベント、または2秒間隔のポーリングで出力を再走査する。
-        let mut hotplug = false;
-        while self.hotplug_rx.try_recv().is_ok() {
-            hotplug = true;
-        }
-        if self.drm_device.is_active() && (hotplug || self.next_scan <= Instant::now()) {
-            self.next_scan = Instant::now() + Duration::from_secs(2);
-            self.scan_outputs(state);
-            if hotplug {
-                state.layout_dirty = true;
-                state.redraw_dirty = true;
             }
         }
 
@@ -1293,9 +1300,11 @@ pub(crate) fn run() -> Result<()> {
     );
     tracing::info!("==============================================");
 
-    // JSの `Nexus.outputs()` が起動直後から出力一覧を返すようにする。
+    // JSの `Nexus.outputs()` が起動直後から出力一覧とscene IDを返すようにする。
+    // registryを先に同期し、scene未生成の`sceneId: null`を起動時に公開しない。
     // (JS設定の読み込みは NexusJs::new() 内で行われるため、その前に
     //  出力スナップショットを投入する)
+    state.prepare_ui_scenes();
     js::set_outputs(state.output_infos());
 
     let mut js = js::NexusJs::new();

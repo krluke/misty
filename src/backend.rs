@@ -39,7 +39,20 @@ pub(crate) trait Backend {
         true
     }
 
+    /// scene document準備前に、backend固有の出力集合を同期する。
+    ///
+    /// DRM/headlessのhotplug・resizeをここで確定し、共通loopがscene registryを
+    /// 更新してから入力を取り込むようにする。出力集合かmodeが変化した場合に
+    /// `true` を返し、共通loopがscene registryの再同期を必要とする。
+    fn reconcile_outputs(&mut self, _state: &mut NexusState) -> bool {
+        false
+    }
+
     /// calloopのdispatch前に、別ループ系のイベントを処理する (winit)。
+    ///
+    /// この時点ではscene documentが準備済み。Winitのresizeはイベント処理中にも
+    /// sceneを再準備し、後続の同一event batchにあるinputへ古いdocumentを
+    /// 渡さない。
     fn pre_dispatch(&mut self, _state: &mut NexusState, _js: &mut js::NexusJs) {}
 
     /// calloopのdispatch後にバックエンド固有イベントを処理する (libinput/session)。
@@ -106,13 +119,19 @@ pub(crate) fn run_loop<B: Backend>(
     crate::load_template_ui(state);
 
     while state.running.load(Ordering::SeqCst) && !signals::interrupted() {
-        // 初周の入力からoverlay routingへ入できるよう、documentをinput dispatchより
-        // 先に準備する。headlessも同じ共有経路でDOM/input stateを準備する。
-        state.prepare_ui_scenes();
-        backend.pre_dispatch(state, js);
+        // backend固有のhotplug/resizeを先に反映し、その後にscene registryを
+        // 同期する。こうすると出力detachがWayland/libinput inputより先に確定し、
+        // 消えたoutputへ同じ周でkey/pointerをrouteしない。
+        backend.reconcile_outputs(state);
         if !state.running.load(Ordering::SeqCst) {
             break;
         }
+        // 初周の入力からoverlay routingへ入できるよう、documentをinput dispatchより
+        // 先に準備する。headlessも同じ共有経路でDOM/input stateを準備する。
+        state.prepare_ui_scenes();
+        // Winitの入力はprepare後に取り込む。resize eventはpre_dispatch内でも
+        // 再prepareされるため、後続inputは更新済みdocumentを見る。
+        backend.pre_dispatch(state, js);
 
         // 待機はsleepではなくdispatchのタイムアウトで行う。
         // アイドル時は長め、通常時は出力refresh間隔に合わせる。
@@ -179,11 +198,31 @@ pub(crate) fn run_loop<B: Backend>(
         // DRMのpending vblank evidenceもここでdrainする。lock deadline判定より
         // 先に最終black frameのpresent evidenceを取り込み、境界直前のvblankを
         //誤ってfinished扱いしない。
+        // dispatch後のudev/headless control変更を、libinput/疑似inputの
+        // ちょうど手前で再度反映する。出力detachやresizeイベントが
+        // client dispatch後に到着しても、inputは古いoutput/viewportを
+        // 参照しない。
+        // Wayland client dispatchでoutput-managementのscale/transform_positionが
+        // 変更された可能性があるため、backend inputの直前にもscene documentを
+        // 再確認する。`reconcile_outputs`がfalseでも、document側のviewport
+        // signature比較で変更を検知して更新できる。
+        backend.reconcile_outputs(state);
+        state.prepare_ui_scenes();
         let had_input = backend.post_dispatch(state, js);
         session_lock::maybe_confirm_lock(state);
 
+        // JS bridgeから積まれた疑似inputを処理する前にも出力境界を再確認する。
+        // headless controlと/api/inputが同じ周に届いても、scene registryの
+        // 世代を先に確定する。
+        // backend input処理中や直後にhotplug/resizeが到着した場合も、疑似input
+        // をrouteする前にscene registryとviewportを確定する。
+        backend.reconcile_outputs(state);
+        state.prepare_ui_scenes();
+
         // バックエンド非依存の毎周処理を一括実行する。
-        let core = core_loop.step(state, js);
+        let core = core_loop.step(state, js, |state| {
+            backend.reconcile_outputs(state);
+        });
         let had_input = had_input || core.synthetic_input;
 
         let commits_changed = state.stats.commits != last_commits_seen;

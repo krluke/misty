@@ -222,9 +222,11 @@ pub(crate) fn run() -> Result<()> {
     );
     tracing::info!("==============================================");
 
-    // JSの `Nexus.outputs()` が起動直後から出力一覧を返すようにする。
+    // JSの `Nexus.outputs()` が起動直後から出力一覧とscene IDを返すようにする。
+    // registryを先に同期し、scene未生成の`sceneId: null`を起動時に公開しない。
     // (JS設定の読み込みは NexusJs::new() 内で行われるため、その前に
     //  出力スナップショットを投入する)
+    state.prepare_ui_scenes();
     js::set_outputs(state.output_infos());
 
     let mut js = js::NexusJs::new();
@@ -386,7 +388,8 @@ impl HeadlessBackend {
         repack_headless_outputs(state, &self.outputs);
 
         crate::output_management::notify_output_hotplug(state);
-        js::set_outputs(state.output_infos());
+        // scene registryの同期後に共通prepare pathが出力一覧とscene IDを
+        // まとめて公開する。ここでは旧scene IDのスナップショットを送らない。
         state.layout_dirty = true;
         state.redraw_dirty = true;
         true
@@ -398,10 +401,15 @@ impl crate::backend::Backend for HeadlessBackend {
         self.refresh_hz
     }
 
-    fn update(&mut self, state: &mut NexusState, _had_input: bool, _needs_redraw: bool) -> bool {
-        self.reconcile_resize(state);
-        self.reconcile_hotplug(state);
+    fn reconcile_outputs(&mut self, state: &mut NexusState) -> bool {
+        // 仮想出力のresize/hotplugを入力処理より先に反映し、その後に共通loopが
+        // scene registryを同期する。
+        let resized = self.reconcile_resize(state);
+        let hotplugged = self.reconcile_hotplug(state);
+        resized || hotplugged
+    }
 
+    fn update(&mut self, state: &mut NexusState, _had_input: bool, _needs_redraw: bool) -> bool {
         // headlessにはphysical displayがないため、既定ではpresentをsimulation
         // しない。protocol lifecycleの回帰clientだけが明示的なsimulationを
         // opt-inする。physical presentを保証するbackendはDRMのvblankだけであり、
