@@ -114,6 +114,94 @@ pub(crate) fn scale(output: &Output) -> f64 {
     scale
 }
 
+/// interactive overlay documentのcanonical物理サイズ。
+///
+/// DRM compositorは出力transformをscene全体に後で適用するため、overlayを
+/// transform前のmodeサイズで焼く。document準備・physical render・hit testは
+/// このサイズを共通利用する。
+pub(crate) fn overlay_physical_size(output: &Output) -> Size<i32, Physical> {
+    output
+        .current_mode()
+        .map(|mode| mode.size)
+        .unwrap_or_else(|| {
+            let (w, h) = logical_size(output);
+            let scale = scale(output);
+            Size::from((
+                (w as f64 * scale).round() as i32,
+                (h as f64 * scale).round() as i32,
+            ))
+        })
+}
+
+/// transform前のsource logical領域の正確なサイズ。
+fn source_logical_size_f64(output: &Output) -> Size<f64, Logical> {
+    let scale = scale(output).max(0.1);
+    output
+        .current_mode()
+        .map(|mode| mode.size.to_f64().to_logical(scale))
+        .unwrap_or_else(|| {
+            let (w, h) = logical_size(output);
+            Size::from((w as f64, h as f64))
+        })
+}
+
+/// transform後・表示上(output-local)のlogical座標を、transform前の
+/// source-local logical座標へ逆変換する。
+pub(crate) fn inverse_transform_local_point(
+    output: &Output,
+    local: Point<f64, Logical>,
+) -> Point<f64, Logical> {
+    let transformed = output
+        .current_transform()
+        .transform_size(source_logical_size_f64(output));
+    output
+        .current_transform()
+        .invert()
+        .transform_point_in(local, &transformed)
+}
+
+/// transform前のsource-local logical座標を表示上(output-local)へ変換する。
+#[cfg(test)]
+fn transform_local_point(output: &Output, local: Point<f64, Logical>) -> Point<f64, Logical> {
+    output
+        .current_transform()
+        .transform_point_in(local, &source_logical_size_f64(output))
+}
+
+/// source-localの矩形を表示上(output-local)のlogical矩形へ変換する。
+///
+/// 回転だけでなく反転も矩形全体を反転させるため、top-leftだけを
+/// `transform_point_in` へ通すと候補windowの位置がずれる。矩形用の
+/// `transform_rect_in` を使い、originと寸法も同時に変換する。
+fn transform_overlay_rect(output: &Output, rect: (f32, f32, f32, f32)) -> Rectangle<f64, Logical> {
+    let source = Rectangle::new(
+        Point::<f64, Logical>::from((rect.0 as f64, rect.1 as f64)),
+        Size::<f64, Logical>::from((rect.2 as f64, rect.3 as f64)),
+    );
+    output
+        .current_transform()
+        .transform_rect_in(source, &source_logical_size_f64(output))
+}
+
+/// source-localのIME cursor矩形を、dummy surfaceのglobal logical座標へ変換する。
+///
+/// dummy text-input surfaceはglobal origin (0,0)にあるため、出力originを加える。
+/// 90/270度回転時は矩形寸法も入れ替える。
+pub(crate) fn overlay_rect_to_global(
+    state: &NexusState,
+    output: &Output,
+    rect: (f32, f32, f32, f32),
+) -> (f32, f32, f32, f32) {
+    let display = transform_overlay_rect(output, rect);
+    let global = display.loc + origin(state, output);
+    (
+        global.x as f32,
+        global.y as f32,
+        display.size.w as f32,
+        display.size.h as f32,
+    )
+}
+
 /// 出力の論理サイズ (transform後の物理modeをscaleで割った値)。
 ///
 /// `Space::output_geometry()` と同じ「transform → scale → ceil」の順で
@@ -268,6 +356,74 @@ mod tests {
 
         output.change_current_state(None, Some(Transform::_90), None, None);
         assert_eq!(logical_size(&output), (615, 1093));
+    }
+
+    #[test]
+    fn rotated_overlay_uses_source_viewport_and_inverse_pointer_transform() {
+        let output = Output::new(
+            "rotated".into(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Nexus".into(),
+                model: "Test".into(),
+            },
+        );
+        output.change_current_state(
+            Some(Mode {
+                size: (1920, 1080).into(),
+                refresh: 60000,
+            }),
+            Some(Transform::_90),
+            Some(OutputScale::Fractional(1.0)),
+            Some((0, 0).into()),
+        );
+
+        // document/render viewportはtransform前のmodeサイズ。
+        assert_eq!(overlay_physical_size(&output), (1920, 1080).into());
+        // 表示上(90度回転後)の座標をsource-localへ戻せる。
+        let display = Point::<f64, Logical>::from((100.0, 200.0));
+        let source = inverse_transform_local_point(&output, display);
+        assert_eq!(source, Point::<f64, Logical>::from((200.0, 980.0)));
+        assert_eq!(transform_local_point(&output, source), display);
+    }
+
+    #[test]
+    fn transformed_overlay_rect_keeps_origin_and_size_consistent() {
+        let output = Output::new(
+            "transformed-rect".into(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Nexus".into(),
+                model: "Test".into(),
+            },
+        );
+        output.change_current_state(
+            Some(Mode {
+                size: (1920, 1080).into(),
+                refresh: 60000,
+            }),
+            Some(Transform::Normal),
+            Some(OutputScale::Fractional(1.0)),
+            Some((0, 0).into()),
+        );
+
+        let rect = (100.0, 200.0, 30.0, 40.0);
+        output.change_current_state(None, Some(Transform::_90), None, None);
+        let rotated = transform_overlay_rect(&output, rect);
+        assert_eq!(rotated.loc, Point::<f64, Logical>::from((840.0, 100.0)));
+        assert_eq!(rotated.size, Size::<f64, Logical>::from((40.0, 30.0)));
+
+        output.change_current_state(None, Some(Transform::_180), None, None);
+        let rotated = transform_overlay_rect(&output, rect);
+        assert_eq!(rotated.loc, Point::<f64, Logical>::from((1790.0, 840.0)));
+        assert_eq!(rotated.size, Size::<f64, Logical>::from((30.0, 40.0)));
+
+        output.change_current_state(None, Some(Transform::Flipped), None, None);
+        let flipped = transform_overlay_rect(&output, rect);
+        assert_eq!(flipped.loc, Point::<f64, Logical>::from((1790.0, 200.0)));
+        assert_eq!(flipped.size, Size::<f64, Logical>::from((30.0, 40.0)));
     }
 
     #[test]

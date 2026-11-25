@@ -512,10 +512,13 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
                     serial,
                     time,
                     |state, mods, keysym| {
-                        // オーバーレイのテキスト入力がフォーカス中なら、
-                        // キーをクライアントへ流さず文書へ渡す。
+                        let key = ui_key_from_keysym(&keysym, mods);
+                        let is_tab = key.named == Some(UiNamedKey::Tab);
+                        // テキスト入力がfocus中ならキーを文書へ渡す。text input以外の
+                        // controlへfocusが移った後も、Tab navigationだけは文書へ渡す。
                         if !state.render_flags.draw_overlay
-                            || !state.ui_scenes.focused_wants_keyboard()
+                            || !(state.ui_scenes.focused_wants_keyboard()
+                                || (is_tab && state.ui_scenes.focused_wants_tab()))
                         {
                             return FilterResult::Forward;
                         }
@@ -525,9 +528,12 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
                             return FilterResult::Forward;
                         }
                         if is_press {
-                            let key = ui_key_from_keysym(&keysym, mods);
+                            let before = state.ui_scenes.focused_ime_target();
                             state.ui_scenes.handle_focused_key(&key);
-                            // カーソルが動いたのでIME候補位置を追従させる。
+                            if before != state.ui_scenes.focused_ime_target() {
+                                state.sync_overlay_ime();
+                            }
+                            // カーソルが動したのでIME候補位置を追従させる。
                             state.refresh_overlay_ime_cursor();
                         }
                         state.redraw_dirty = true;
@@ -1007,7 +1013,10 @@ fn overlay_target(
 ) -> Option<(Output, Point<f64, Logical>, f64)> {
     let output = crate::outputs::at(state, global)?;
     let origin = crate::outputs::origin(state, &output);
-    let local = crate::outputs::local_point(global, origin);
+    let display_local = crate::outputs::local_point(global, origin);
+    // pointerはtransform適用後のlogical座標で届く。overlay documentは
+    // transform前のsource座標で描くため、inverse transformしてからhit testする。
+    let local = crate::outputs::inverse_transform_local_point(&output, display_local);
     let scale = crate::outputs::scale(&output);
     Some((output, local, scale))
 }
@@ -1620,15 +1629,23 @@ fn synthetic_key(state: &mut NexusState, ev: &serde_json::Value) {
             serial,
             time,
             |state, mods, keysym| {
-                if !state.render_flags.draw_overlay || !state.ui_scenes.focused_wants_keyboard() {
+                let key = ui_key_from_keysym(&keysym, mods);
+                let is_tab = key.named == Some(UiNamedKey::Tab);
+                if !state.render_flags.draw_overlay
+                    || !(state.ui_scenes.focused_wants_keyboard()
+                        || (is_tab && state.ui_scenes.focused_wants_tab()))
+                {
                     return FilterResult::Forward;
                 }
                 if state.seat.input_method().keyboard_grabbed() {
                     return FilterResult::Forward;
                 }
                 if pressed {
-                    let key = ui_key_from_keysym(&keysym, mods);
+                    let before = state.ui_scenes.focused_ime_target();
                     state.ui_scenes.handle_focused_key(&key);
+                    if before != state.ui_scenes.focused_ime_target() {
+                        state.sync_overlay_ime();
+                    }
                     state.refresh_overlay_ime_cursor();
                 }
                 state.redraw_dirty = true;

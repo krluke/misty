@@ -15,7 +15,16 @@ pub(crate) fn apply_render_config(state: &mut NexusState, json: &str) {
             }
             if let Some(draw_overlay) = cfg.overlay {
                 state.render_flags.draw_overlay = draw_overlay;
-                state.ui_scenes.mark_dirty();
+                if draw_overlay {
+                    state.ui_scenes.mark_dirty();
+                } else {
+                    // overlayは非表示でもDOM focusとIME transactionは残るため、
+                    // 無効化境界で明示的に解除する。animation判定も停止して
+                    // 描画されないsceneでcompositorがbusyにならないようにする。
+                    state.ui_scenes.clear_all_focus();
+                    state.ui_scenes.stop_animations();
+                    state.sync_overlay_ime();
+                }
             }
             if let Some(anim) = cfg.animations {
                 state.anim_config.apply_json(&anim);

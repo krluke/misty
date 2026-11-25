@@ -4,13 +4,15 @@
 //! レイアウト → `blitz-paint` で anyrender 描画命令 → `anyrender_vello_cpu`
 //! (純Rust CPU) で RGBA8 にラスタライズする。
 
+use std::num::NonZeroUsize;
+
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_dom::{
     ns, BaseDocument, Document as _, DocumentConfig, LocalName, NodeData, NodeId, QualName,
     ScrollBehavior,
 };
-use blitz_html::HtmlDocument;
+use blitz_html::{HtmlDocument, HtmlProvider};
 use blitz_traits::events::{BlitzImeEvent, BlitzKeyEvent, KeyState, UiEvent};
 use blitz_traits::shell::{ColorScheme, Viewport};
 use keyboard_types::{Code, Key, Location, Modifiers, NamedKey};
@@ -101,18 +103,50 @@ impl BlitzEngine {
         self.doc.is_some()
     }
 
+    /// interactive scene の canonical viewport (physical px, scale)。
+    pub(crate) fn viewport(&self) -> (u32, u32, f64) {
+        (self.width, self.height, self.scale)
+    }
+
     /// DOM 上で focus されている要素があるか。
     pub fn has_focus(&self) -> bool {
-        self.doc
-            .as_ref()
-            .and_then(|doc| doc.get_focussed_node_id())
-            .is_some()
+        self.focused_node_id().is_some()
+    }
+
+    /// 実際にfocusされているNodeId。
+    ///
+    /// Blitzの `get_focussed_node_id()` は未focus時にrootへfallbackするため、
+    /// FOCUS stateを持つnodeだけを採用する。
+    pub(crate) fn focused_node_id(&self) -> Option<NodeId> {
+        let doc = self.doc.as_ref()?;
+        actual_focus_id(doc)
+    }
+
+    /// focused text inputのIME compositionを同期的に解除する。
+    ///
+    /// focus変更は古いIME targetのtransactionをdropするだけでは不十分で、
+    /// 旧editorへ表示されたpreeditも残らないよう、target失效前にclearする。
+    pub(crate) fn clear_ime_composition(&mut self) -> bool {
+        let Some(doc) = self.doc.as_mut() else {
+            return false;
+        };
+        let Some(id) = actual_focus_id(doc) else {
+            return false;
+        };
+        let mut cleared = false;
+        doc.with_text_input(id, |mut driver| {
+            if driver.editor.raw_compose().is_some() {
+                driver.clear_compose();
+                cleared = true;
+            }
+        });
+        cleared
     }
 
     /// フォーカス中のテキスト入力の現在の文字列を返す。
     pub fn focused_text(&self) -> Option<String> {
         let doc = self.doc.as_ref()?;
-        let id = doc.get_focussed_node_id()?;
+        let id = focused_enabled_text_input_id(doc)?;
         let node = doc.get_node(id)?;
         let data = node.element_data()?.text_input_data()?;
         Some(data.editor.raw_text().to_string())
@@ -126,6 +160,15 @@ impl BlitzEngine {
         let node = doc.get_node(id)?;
         let offset = node.scroll_offset();
         Some((offset.x, offset.y))
+    }
+
+    /// 現在の document を描画して premultiplied RGBA8 の Pixmap を返す。
+    ///
+    /// interactive scene の document lifecycle は registry が所有するため、
+    /// このAPIはdocumentの生成・置換を行わない。
+    pub fn render_current(&mut self) -> Option<tiny_skia::Pixmap> {
+        let frame = self.render().ok()?;
+        Self::to_pixmap(frame)
     }
 
     /// HTML を描画して premultiplied RGBA8 の Pixmap を返す (失敗時 None)。
@@ -265,29 +308,45 @@ impl BlitzEngine {
     pub fn focus_at(&mut self, px: f32, py: f32) -> Vec<UiElementEvent> {
         let mut out = Vec::new();
         let (x, y) = self.css_coords(px, py);
-        let target = {
+        let (target, disabled) = {
             let Some(doc) = self.doc.as_ref() else {
                 return out;
             };
             let Some(hr) = doc.hit(x, y) else {
                 return out;
             };
-            doc.closest(hr.node_id, "[data-nexus]").ok().flatten()
+            let target = doc.closest(hr.node_id, "[data-nexus]").ok().flatten();
+            let disabled = target
+                .and_then(|id| doc.get_node(id))
+                .and_then(|node| node.element_data())
+                .map(|element| element.has_attr(LocalName::from("disabled")))
+                .unwrap_or(false);
+            (target, disabled)
         };
         let Some(target) = target else {
             return out;
         };
+        if disabled {
+            return out;
+        }
+        let old = self.focused_node_id();
+        if old != Some(target) {
+            // 旧inputのpreeditを残さないよう、focus移動前に解除する。
+            self.clear_ime_composition();
+        }
         let changed = {
             let Some(doc) = self.doc.as_mut() else {
                 return out;
             };
             doc.set_focus_to(target)
         };
-        if !changed || self.focus == Some(target) {
+        let new = self.focused_node_id();
+        self.focus = new;
+        if !changed || old == new {
             return out;
         }
-        if let Some(o) = self.focus.replace(target) {
-            out.extend(self.element_event("blur", o, x, y));
+        if let Some(old) = old {
+            out.extend(self.element_event("blur", old, x, y));
         }
         out.extend(self.element_event("focus", target, x, y));
         out
@@ -314,11 +373,14 @@ impl BlitzEngine {
 
     /// フォーカスを解除する (blur イベントを返す)。
     pub fn clear_focus_ui(&mut self) -> Option<UiElementEvent> {
-        let old = self.focus.take()?;
+        let old = self.focused_node_id().or(self.focus);
+        // focus無効化前にIME compositionをclearする。
+        self.clear_ime_composition();
         if let Some(doc) = self.doc.as_mut() {
             doc.clear_focus();
         }
-        self.element_event("blur", old, 0.0, 0.0)
+        self.focus = None;
+        self.element_event("blur", old?, 0.0, 0.0)
     }
 
     /// ポインタ位置の要素をスクロールする (ホイール相当、祖先/ビューポートへ連鎖)。
@@ -348,16 +410,78 @@ impl BlitzEngine {
 
     /// セレクタの要素へフォーカスする (`Nexus.dom.focus`)。
     pub fn dom_focus(&mut self, selector: &str) -> bool {
-        let Some(doc) = self.doc.as_mut() else {
-            return false;
+        let (id, disabled) = {
+            let Some(doc) = self.doc.as_ref() else {
+                return false;
+            };
+            let Ok(Some(id)) = doc.query_selector(selector) else {
+                return false;
+            };
+            let disabled = doc
+                .get_node(id)
+                .and_then(|node| node.element_data())
+                .map(|element| element.has_attr(LocalName::from("disabled")))
+                .unwrap_or(false);
+            (id, disabled)
         };
-        let Ok(Some(id)) = doc.query_selector(selector) else {
+        if disabled {
             return false;
-        };
-        let changed = doc.set_focus_to(id);
-        if changed {
-            self.focus = Some(id);
         }
+        let old = self.focused_node_id();
+        if old != Some(id) {
+            self.clear_ime_composition();
+        }
+        let changed = {
+            let Some(doc) = self.doc.as_mut() else {
+                return false;
+            };
+            doc.set_focus_to(id)
+        };
+        self.focus = self.focused_node_id();
+        changed
+    }
+
+    /// 構造DOM mutation後にlayout/paint treeを即時更新する。
+    ///
+    /// Blitz betaの `set_inner_html` は旧childをNode slabからdropする。
+    /// 次の `resolve()` までは親nodeの `paint_children` にdrop済みNodeIdが
+    /// 残り、headlessように直後にhit-testすると `Option::unwrap()` panicする。
+    /// 入力 routingがmutation直後にもdocumentalyseを使うため、ここでresolveする。
+    fn resolve_after_structural_mutation(&mut self) {
+        let now = self.start.elapsed().as_secs_f64();
+        if let Some(doc) = self.doc.as_mut() {
+            doc.resolve(now);
+        }
+    }
+
+    /// DOM mutation後のcanonical focusをmirrorへ同期する。
+    ///
+    /// Blitz betaはfocused nodeの削除でcanonical focusを解除するが、disabled
+    /// 属性追加ではfocusを保持する。disabled text inputはbrowser相当でfocusを
+    /// 解除し、keyboard/IME recipientから外す。
+    fn sync_focus_after_mutation(&mut self) -> bool {
+        let Some(doc) = self.doc.as_ref() else {
+            self.focus = None;
+            return false;
+        };
+        let actual = actual_focus_id(doc);
+        let disabled = actual
+            .and_then(|id| doc.get_node(id))
+            .and_then(|node| node.element_data())
+            .map(|element| element.has_attr(LocalName::from("disabled")))
+            .unwrap_or(false);
+        if disabled {
+            // disabled追加後もBlitzはcanonical focusを保持するため、
+            // compositionを解除してから明示的にblurする。
+            self.clear_ime_composition();
+            if let Some(doc) = self.doc.as_mut() {
+                doc.clear_focus();
+            }
+            self.focus = None;
+            return true;
+        }
+        let changed = self.focus != actual;
+        self.focus = actual;
         changed
     }
 
@@ -371,6 +495,7 @@ impl BlitzEngine {
         };
         let qn = QualName::new(None, ns!(), LocalName::from(name));
         doc.mutate().set_attribute(id, qn, value);
+        self.sync_focus_after_mutation();
         true
     }
 
@@ -394,6 +519,7 @@ impl BlitzEngine {
             })
             .unwrap_or_else(|| QualName::new(None, ns!(), local.clone()));
         doc.mutate().clear_attribute(id, qn);
+        self.sync_focus_after_mutation();
         true
     }
 
@@ -429,6 +555,7 @@ impl BlitzEngine {
         let value = classes.join(" ");
         let qn = QualName::new(None, ns!(), local);
         doc.mutate().set_attribute(id, qn, &value);
+        self.sync_focus_after_mutation();
         true
     }
 
@@ -453,6 +580,7 @@ impl BlitzEngine {
             return false;
         };
         doc.mutate().set_style_property(id, prop, value);
+        self.sync_focus_after_mutation();
         true
     }
 
@@ -469,49 +597,84 @@ impl BlitzEngine {
     /// 値が同じ場合はdocumentを更新しない。document全体を再生成しないため、
     /// 別要素のDOM focusやtext input stateを維持できる。
     pub fn dom_set_text(&mut self, selector: &str, text: &str) -> bool {
-        let Some(doc) = self.doc.as_mut() else {
-            return false;
-        };
-        let Ok(Some(id)) = doc.query_selector(selector) else {
-            return false;
-        };
-        let current = doc
-            .get_node(id)
-            .map(|node| node.text_content())
-            .unwrap_or_default();
-        if current == text {
-            return false;
+        let mut structural = false;
+        {
+            let Some(doc) = self.doc.as_mut() else {
+                return false;
+            };
+            let Ok(Some(id)) = doc.query_selector(selector) else {
+                return false;
+            };
+            let current = doc
+                .get_node(id)
+                .map(|node| node.text_content())
+                .unwrap_or_default();
+            let text_id = doc.get_node(id).and_then(|node| {
+                if node.children.len() != 1 {
+                    return None;
+                }
+                let child = node.children[0];
+                doc.get_node(child)
+                    .filter(|child| matches!(&child.data, NodeData::Text(_)))
+                    .map(|_| child)
+            });
+            let is_plain_text = doc.get_node(id).is_some_and(|node| {
+                node.children.is_empty() || (node.children.len() == 1 && text_id.is_some())
+            });
+            if current == text && is_plain_text {
+                return false;
+            }
+            if let Some(text_id) = text_id {
+                // 単一text nodeだけなら直接更新し、elementのfocus stateを保てる。
+                doc.mutate().set_node_text(text_id, text);
+            } else {
+                // 混在したelement childや複数childは残さず、値をliteral textへ
+                // 置き換える。HTML parserへ渡さずtext nodeを作るため、`<`/`&`を
+                // markupとして解釈しない。markupを受け取るAPIはsetHtmlだけ。
+                let mut mutator = doc.mutate();
+                let text_id = mutator.create_text_node(text);
+                mutator.replace_children(id, &[text_id]);
+                structural = true;
+            }
         }
-        let text_id = doc.get_node(id).and_then(|node| {
-            node.children.iter().copied().find(|child| {
-                doc.get_node(*child)
-                    .is_some_and(|child| matches!(&child.data, NodeData::Text(_)))
-            })
-        });
-        if let Some(text_id) = text_id {
-            // text nodeを直接更新すればelementのfocus stateを保てる。
-            doc.mutate().set_node_text(text_id, text);
-        } else {
-            let escaped = text
-                .replace('&', "&#38;")
-                .replace('<', "&#60;")
-                .replace('>', "&#62;");
-            doc.mutate().set_inner_html(id, &escaped);
+        if structural {
+            self.resolve_after_structural_mutation();
         }
+        self.sync_focus_after_mutation();
         true
     }
 
-    /// セレクタに一致する要素の innerHTML を差し替える (setText はエスケープして渡す)。
+    /// セレクタに一致する要素の innerHTML を差し替える。
     pub fn dom_set_inner_html(&mut self, selector: &str, html: &str) -> bool {
-        let Some(doc) = self.doc.as_mut() else {
-            return false;
-        };
-        let Ok(Some(id)) = doc.query_selector(selector) else {
-            return false;
-        };
-        doc.mutate().set_inner_html(id, html);
+        {
+            let Some(doc) = self.doc.as_mut() else {
+                return false;
+            };
+            let Ok(Some(id)) = doc.query_selector(selector) else {
+                return false;
+            };
+            doc.mutate().set_inner_html(id, html);
+        }
+        self.resolve_after_structural_mutation();
+        self.sync_focus_after_mutation();
         true
     }
+}
+
+/// root fallbackを除いた実際のfocused node。
+fn actual_focus_id(doc: &BaseDocument) -> Option<NodeId> {
+    let id = doc.get_focussed_node_id()?;
+    doc.get_node(id)?.is_focussed().then_some(id)
+}
+
+/// focus中かつenabledなテキスト入力node。
+fn focused_enabled_text_input_id(doc: &BaseDocument) -> Option<NodeId> {
+    let id = actual_focus_id(doc)?;
+    let element = doc.get_node(id)?.element_data()?;
+    if element.has_attr(LocalName::from("disabled")) {
+        return None;
+    }
+    element.text_input_data().is_some().then_some(id)
 }
 
 impl UiEngine for BlitzEngine {
@@ -525,6 +688,9 @@ impl UiEngine for BlitzEngine {
         let config = DocumentConfig {
             base_url: self.base_url.clone(),
             net_provider: Some(LocalNet::new(roots)),
+            // `Nexus.dom.setHtml` / focused element removalはdocument mutatorの
+            // innerHTML parserを使う。dummy providerではmutationが空振りする。
+            html_parser_provider: Some(std::sync::Arc::new(HtmlProvider)),
             ..DocumentConfig::default()
         };
         let doc = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -598,8 +764,16 @@ impl UiEngine for BlitzEngine {
         self.focused_is_text_input()
     }
 
+    fn wants_tab(&self) -> bool {
+        self.focused_node_id().is_some()
+    }
+
     fn handle_key(&mut self, key: &UiKey) -> bool {
-        if !self.focused_is_text_input() {
+        let is_tab = key.named == Some(UiNamedKey::Tab);
+        if !is_tab && !self.focused_is_text_input() {
+            return false;
+        }
+        if is_tab && self.focused_node_id().is_none() {
             return false;
         }
         let kt_key = match key.named {
@@ -622,6 +796,10 @@ impl UiEngine for BlitzEngine {
                 _ => return true,
             },
         };
+        if is_tab {
+            // Tabはfocusを移す。旧inputのcompositionを残さないよう先にclear。
+            self.clear_ime_composition();
+        }
         let event = BlitzKeyEvent {
             key: kt_key,
             code: Code::Unidentified,
@@ -635,12 +813,13 @@ impl UiEngine for BlitzEngine {
         if let Some(doc) = self.doc.as_mut() {
             doc.handle_ui_event(UiEvent::KeyDown(event));
         }
+        self.sync_focus_after_mutation();
         true
     }
 
     fn caret_rect(&self) -> Option<(f32, f32, f32, f32)> {
         let doc = self.doc.as_ref()?;
-        let id = doc.get_focussed_node_id()?;
+        let id = focused_enabled_text_input_id(doc)?;
         let node = doc.get_node(id)?;
         let data = node.element_data()?.text_input_data()?;
         // parley のカーソル矩形 (デバイスpx, テキスト先頭基準)。
@@ -664,7 +843,7 @@ impl UiEngine for BlitzEngine {
 
     fn surrounding_text(&self) -> Option<(String, usize, usize)> {
         let doc = self.doc.as_ref()?;
-        let id = doc.get_focussed_node_id()?;
+        let id = focused_enabled_text_input_id(doc)?;
         let node = doc.get_node(id)?;
         let data = node.element_data()?.text_input_data()?;
         // バイト位置で返す (text-input-v3 の set_surrounding_text 仕様)。
@@ -674,16 +853,35 @@ impl UiEngine for BlitzEngine {
     }
 
     fn handle_ime(&mut self, event: UiImeEvent) {
+        if let UiImeEvent::DeleteSurrounding { before, after } = &event {
+            // delete surroundingはselectionを除いてcursor前後をbyte単位で
+            // 削除する。Blitz betaのBlitzImeEvent実装はTODOのため、Parley
+            // editorを直接操作する。
+            self.clear_ime_composition();
+            let Some(doc) = self.doc.as_mut() else {
+                return;
+            };
+            let Some(id) = focused_enabled_text_input_id(doc) else {
+                return;
+            };
+            doc.with_text_input(id, |mut driver| {
+                if let Some(before) = NonZeroUsize::new(*before) {
+                    driver.delete_bytes_before_selection(before);
+                }
+                if let Some(after) = NonZeroUsize::new(*after) {
+                    driver.delete_bytes_after_selection(after);
+                }
+            });
+            return;
+        }
+
         let Some(doc) = self.doc.as_mut() else {
             return;
         };
         let ime = match event {
             UiImeEvent::Commit(text) => BlitzImeEvent::Commit(text),
             UiImeEvent::Preedit { text, cursor } => BlitzImeEvent::Preedit(text, cursor),
-            UiImeEvent::DeleteSurrounding { before, after } => BlitzImeEvent::DeleteSurrounding {
-                before_bytes: before,
-                after_bytes: after,
-            },
+            UiImeEvent::DeleteSurrounding { .. } => unreachable!(),
             UiImeEvent::Enabled => BlitzImeEvent::Enabled,
             UiImeEvent::Disabled => BlitzImeEvent::Disabled,
         };
@@ -698,7 +896,7 @@ impl BlitzEngine {
         let Some(doc) = self.doc.as_ref() else {
             return false;
         };
-        let Some(id) = doc.get_focussed_node_id() else {
+        let Some(id) = focused_enabled_text_input_id(doc) else {
             return false;
         };
         doc.get_node(id)
@@ -883,6 +1081,111 @@ mod tests {
     }
 
     #[test]
+    fn dom_set_text_treats_value_as_literal_text() {
+        let mut eng = BlitzEngine::new();
+        let html = r#"<span id="text">old <b>child</b></span><span id="html">old</span>"#;
+        eng.render_html(html, 128, 32, 1.0).expect("base");
+
+        assert!(eng.dom_set_text("#text", "<b>A&B</b>"));
+        assert_eq!(eng.dom_text("#text").as_deref(), Some("<b>A&B</b>"));
+        let doc = eng.doc.as_ref().expect("document");
+        let id = doc
+            .query_selector("#text")
+            .ok()
+            .flatten()
+            .expect("text node");
+        let node = doc.get_node(id).expect("text element");
+        assert_eq!(node.children.len(), 1, "old element child must be removed");
+        assert!(matches!(
+            &doc.get_node(node.children[0]).expect("text child").data,
+            NodeData::Text(_)
+        ));
+
+        assert!(eng.dom_set_inner_html("#html", "<b>A&B</b>"));
+        assert_eq!(eng.dom_text("#html").as_deref(), Some("A&B"));
+    }
+
+    #[test]
+    fn dom_set_inner_html_rebuilds_hit_tree() {
+        let mut eng = BlitzEngine::new();
+        let html = r#"<style>body{margin:0}
+            #host{position:absolute;left:10px;top:10px;width:100px;height:30px}
+            #new{display:block;width:100px;height:30px}</style>
+            <div id="host">old</div>"#;
+        eng.render_html(html, 128, 64, 1.0).expect("base");
+
+        assert!(eng.dom_set_inner_html(
+            "#host",
+            "<button id=\"new\" data-nexus=\"new\">new</button>"
+        ));
+
+        // Blitz betaはsetInnerHtmlで旧childをdropする。resolve前にhit-testすると
+        // stale paint childを参照してpanicする。
+        let hit = eng.hit(20.0, 20.0).expect("new child is hit-testable");
+        assert_eq!(hit.id.as_deref(), Some("new"));
+        assert!(hit.interactive);
+    }
+
+    #[test]
+    fn empty_document_has_no_actual_focus() {
+        let mut eng = BlitzEngine::new();
+        eng.render_html("<div>not focused</div>", 64, 32, 1.0)
+            .expect("base");
+        assert!(!eng.has_focus());
+        assert!(!eng.wants_keyboard());
+        assert!(!eng.wants_tab());
+    }
+
+    #[test]
+    fn disabled_focused_input_rejects_keyboard_and_ime() {
+        let mut eng = BlitzEngine::new();
+        let html = r#"<style>body{margin:0}input{font-size:16px;width:60px;height:24px}</style>
+            <input id="i" data-nexus="field">"#;
+        eng.render_html(html, 64, 32, 1.0).expect("base");
+        assert!(eng.focus_at(8.0, 8.0).iter().any(|e| e.kind == "focus"));
+        assert!(eng.wants_keyboard());
+
+        assert!(eng.dom_set_attribute("#i", "disabled", ""));
+
+        assert!(!eng.has_focus());
+        assert!(!eng.wants_keyboard());
+        assert!(!eng.handle_key(&UiKey {
+            text: Some("x".into()),
+            named: None,
+            mods: UiMods::default(),
+        }));
+        assert!(eng.caret_rect().is_none());
+        assert!(eng.surrounding_text().is_none());
+    }
+
+    #[test]
+    fn tab_navigation_continues_after_focus_leaves_text_input() {
+        let mut eng = BlitzEngine::new();
+        let html = r#"<style>body{margin:0}input,button{display:block;font-size:16px;width:60px;height:24px}</style>
+            <input id="i" data-nexus="field"><button id="b" data-nexus="button">B</button>
+            <input id="j" data-nexus="field2">"#;
+        eng.render_html(html, 80, 96, 1.0).expect("base");
+        assert!(eng.focus_at(8.0, 8.0).iter().any(|e| e.kind == "focus"));
+        assert!(eng.wants_keyboard());
+
+        let tab = UiKey {
+            text: None,
+            named: Some(UiNamedKey::Tab),
+            mods: UiMods::default(),
+        };
+        assert!(eng.handle_key(&tab));
+        assert!(eng.has_focus());
+        assert!(
+            !eng.wants_keyboard(),
+            "button focus does not capture text keys"
+        );
+        assert!(eng.wants_tab(), "Tab remains available after leaving input");
+
+        assert!(eng.handle_key(&tab));
+        assert!(eng.wants_keyboard(), "next Tab returns to a text input");
+    }
+
+    #[test]
     fn hover_and_focus() {
         let mut eng = BlitzEngine::new();
         let html = r#"<style>body{margin:0}
@@ -955,6 +1258,104 @@ mod tests {
     }
 
     #[test]
+    fn ime_transaction_clears_preedit_before_commit() {
+        let mut eng = BlitzEngine::new();
+        let html = r#"<input id="i" data-nexus="field">"#;
+        eng.render_html(html, 128, 32, 1.0).expect("base");
+        assert!(eng.focus_at(8.0, 8.0).iter().any(|e| e.kind == "focus"));
+
+        // text-input-v3 transaction order: clear old preedit, then commit.
+        eng.handle_ime(UiImeEvent::Preedit {
+            text: "ほん".into(),
+            cursor: Some((6, 6)),
+        });
+        assert_eq!(focused_text(&eng), "ほん");
+        eng.handle_ime(UiImeEvent::Preedit {
+            text: String::new(),
+            cursor: None,
+        });
+        eng.handle_ime(UiImeEvent::Commit("本".into()));
+        assert_eq!(focused_text(&eng), "本");
+    }
+
+    #[test]
+    fn delete_surrounding_removes_utf8_bytes_around_cursor() {
+        let mut eng = BlitzEngine::new();
+        let html = r#"<input id="i" data-nexus="field">"#;
+        eng.render_html(html, 128, 32, 1.0).expect("base");
+        assert!(eng.focus_at(8.0, 8.0).iter().any(|e| e.kind == "focus"));
+        for text in ["日", "本"] {
+            assert!(eng.handle_key(&UiKey {
+                text: Some(text.into()),
+                named: None,
+                mods: UiMods::default(),
+            }));
+        }
+        eng.render_html(html, 128, 32, 1.0).expect("typed");
+        assert_eq!(focused_text(&eng), "日本");
+
+        // before=3 removes exactly one three-byte UTF-8 character.
+        eng.handle_ime(UiImeEvent::DeleteSurrounding {
+            before: 3,
+            after: 0,
+        });
+        assert_eq!(focused_text(&eng), "日");
+
+        // Move the cursor before the final character, then delete after it.
+        assert!(eng.handle_key(&UiKey {
+            text: None,
+            named: Some(UiNamedKey::ArrowLeft),
+            mods: UiMods::default(),
+        }));
+        eng.handle_ime(UiImeEvent::DeleteSurrounding {
+            before: 0,
+            after: 3,
+        });
+        assert_eq!(focused_text(&eng), "");
+    }
+
+    #[test]
+    fn focus_change_clears_old_composition() {
+        let mut eng = BlitzEngine::new();
+        let html = r#"<style>body{margin:0}input{display:block;font-size:16px;width:80px;height:24px}</style>
+            <input id="a" data-nexus="a"><input id="b" data-nexus="b">"#;
+        eng.render_html(html, 128, 64, 1.0).expect("base");
+        assert!(eng.focus_at(8.0, 8.0).iter().any(|e| e.kind == "focus"));
+        eng.handle_ime(UiImeEvent::Preedit {
+            text: "ほ".into(),
+            cursor: Some((3, 3)),
+        });
+        assert_eq!(focused_text(&eng), "ほ");
+
+        assert!(eng.focus_at(8.0, 40.0).iter().any(|e| e.kind == "focus"));
+        assert_eq!(focused_text(&eng), "");
+        assert!(eng.focus_at(8.0, 8.0).iter().any(|e| e.kind == "focus"));
+        assert_eq!(
+            focused_text(&eng),
+            "",
+            "the old input must not retain its preedit"
+        );
+    }
+
+    #[test]
+    fn disabling_focused_input_clears_composition() {
+        let mut eng = BlitzEngine::new();
+        let html = r#"<input id="i" data-nexus="field">"#;
+        eng.render_html(html, 128, 32, 1.0).expect("base");
+        assert!(eng.focus_at(8.0, 8.0).iter().any(|e| e.kind == "focus"));
+        eng.handle_ime(UiImeEvent::Preedit {
+            text: "ほ".into(),
+            cursor: Some((3, 3)),
+        });
+
+        assert!(eng.dom_set_attribute("#i", "disabled", ""));
+        assert!(!eng.has_focus());
+        assert!(eng.dom_remove_attribute("#i", "disabled"));
+        assert!(eng.focus_at(8.0, 8.0).iter().any(|e| e.kind == "focus"));
+        assert_eq!(focused_text(&eng), "");
+    }
+
+    #[test]
     fn cjk_text_renders() {
         // 複雑スクリプト (日本語) の分節で panic/データ欠落が起きないこと。
         let mut eng = BlitzEngine::new();
@@ -991,7 +1392,7 @@ mod tests {
 
     fn focused_text(eng: &BlitzEngine) -> String {
         let doc = eng.doc.as_ref().expect("doc");
-        let id = doc.get_focussed_node_id().expect("focused node");
+        let id = actual_focus_id(doc).expect("focused node");
         doc.get_node(id)
             .and_then(|n| n.element_data())
             .and_then(|el| el.text_input_data())

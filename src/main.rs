@@ -883,7 +883,7 @@ struct NexusState {
     /// オーバーレイIMEを有効化済みか (text-input フォーカスを奪っているか)
     overlay_ime_active: bool,
     /// overlay IME の配送先 scene ID。
-    overlay_ime_scene: Option<ui::scene::SceneId>,
+    overlay_ime_target: Option<ui::scene::UiImeTarget>,
     /// オーバーレイHTMLの source policy。
     overlay: OverlayState,
     /// 何らかの視覚変化があり次フレームの描画が必要 (P2: 無変化時は描画スキップ)
@@ -1094,6 +1094,7 @@ delegate_input_method_manager!(NexusState);
 
 /// ポインタのフォーカス先。通常窓または wlr-layer-shell のレイヤー面。
 /// 内蔵HTMLオーバーレイのHTMLを組み立てる (v1: タスクバー風バー)。
+/// `viewport_w` / `viewport_h` はBlitz CSS viewportと同じlogical CSS px。
 /// ルートは出力サイズのpx指定が必須 (%は親不定のため潰れる)。
 ///
 /// 窓数と時計は動的なstatusとしてdocument内でin-place更新する。ここでは
@@ -1362,10 +1363,74 @@ fn state_status_json(
                 "hovered": scene.hovered,
                 "wantsKeyboard": scene.wants_keyboard,
                 "hasDocument": scene.has_document,
+                "animating": scene.animating,
+                "viewport": {
+                    "width": scene.viewport_width,
+                    "height": scene.viewport_height,
+                    "scale": scene.viewport_scale,
+                },
                 "focusedTextLen": scene.focused_text_len,
             })
         })
         .collect();
+    let overlay_ime_target = state.overlay_ime_target.map(|target| {
+        serde_json::json!({
+            "sceneId": target.scene_id.value(),
+            "generation": target.generation,
+        })
+    });
+    let overlay_ime_client = state.ime_overlay.as_ref().map(|ime| {
+        let debug = ime.debug();
+        serde_json::json!({
+            "wantActive": debug.want_active,
+            "entered": debug.entered,
+            "enabled": debug.enabled,
+            "composing": debug.composing,
+            "commitSerial": debug.commit_serial,
+            "target": debug.target.map(|target| serde_json::json!({
+                "sceneId": target.scene_id.value(),
+                "generation": target.generation,
+            })),
+            "sessionTarget": debug.session_target.map(|target| serde_json::json!({
+                "sceneId": target.scene_id.value(),
+                "generation": target.generation,
+            })),
+            "pendingTarget": debug.pending_target.map(|target| serde_json::json!({
+                "sceneId": target.scene_id.value(),
+                "generation": target.generation,
+            })),
+        })
+    });
+    let overlay_ime_server = {
+        use smithay::wayland::text_input::TextInputSeat;
+
+        let dummy_id = state
+            .protocols
+            .ime_surface
+            .as_ref()
+            .map(|surface| surface.id());
+        let focus = state.seat.text_input().focus();
+        let focus_kind = match focus.as_ref() {
+            None => "none",
+            Some(surface) if dummy_id.as_ref() == Some(&surface.id()) => "overlay",
+            Some(_) => "other",
+        };
+        let mut active_kind = "none";
+        state
+            .seat
+            .text_input()
+            .with_active_text_input(|_, surface| {
+                active_kind = if dummy_id.as_ref() == Some(&surface.id()) {
+                    "overlay"
+                } else {
+                    "other"
+                };
+            });
+        serde_json::json!({
+            "focus": focus_kind,
+            "activeTextInput": active_kind,
+        })
+    };
     serde_json::json!({
         "appliedSeq": state.applied_seq,
         "js": js::js_runtime_ok(),
@@ -1386,6 +1451,12 @@ fn state_status_json(
             (state.active_window.as_ref().and_then(window_wl_surface).as_ref() == Some(s)).then_some(*id)
         }),
         "uiScenes": ui_scenes,
+        "overlayIme": {
+            "active": state.overlay_ime_active,
+            "target": overlay_ime_target,
+            "client": overlay_ime_client,
+            "server": overlay_ime_server,
+        },
     })
     .to_string()
 }
@@ -1895,9 +1966,11 @@ fn main() -> anyhow::Result<()> {
     tracing::info!(" Super+Esc / Ctrl+Alt+Escで終了");
     tracing::info!("==============================================");
 
-    // JSの `Nexus.outputs()` が起動直後から出力一覧を返すようにする。
+    // JSの `Nexus.outputs()` が起動直後から出力一覧とscene IDを返すようにする。
+    // registryを先に同期し、scene未生成の`sceneId: null`を起動時に公開しない。
     // (JS設定の読み込みは NexusJs::new() 内で行われるため、その前に
     //  出力スナップショットを投入する)
+    state.prepare_ui_scenes();
     js::set_outputs(state.output_infos());
 
     // Phase 2: JSランタイム起動 (失敗してもコンポジタは継続)
@@ -2165,49 +2238,56 @@ fn apply_dom(state: &mut NexusState, json: &str) -> bool {
         return result.changed;
     }
 
-    let Some(scene) = state.ui_scenes.scene_mut(&output) else {
-        return false;
-    };
-    let changed = match op {
-        "setStyle" => {
-            let prop = v.get("prop").and_then(|s| s.as_str()).unwrap_or("");
-            let value = v.get("value").and_then(|s| s.as_str()).unwrap_or("");
-            scene.engine.dom_set_style(sel, prop, value)
-        }
-        "setText" | "setHtml" => {
-            let html = v.get("html").and_then(|s| s.as_str()).unwrap_or("");
-            scene.engine.dom_set_inner_html(sel, html)
-        }
-        "setAttribute" => {
-            let name = v.get("name").and_then(|s| s.as_str()).unwrap_or("");
-            let value = v.get("value").and_then(|s| s.as_str()).unwrap_or("");
-            scene.engine.dom_set_attribute(sel, name, value)
-        }
-        "removeAttribute" => {
-            let name = v.get("name").and_then(|s| s.as_str()).unwrap_or("");
-            scene.engine.dom_remove_attribute(sel, name)
-        }
-        "addClass" => {
-            let class = v.get("class").and_then(|s| s.as_str()).unwrap_or("");
-            scene.engine.dom_add_class(sel, class)
-        }
-        "removeClass" => {
-            let class = v.get("class").and_then(|s| s.as_str()).unwrap_or("");
-            scene.engine.dom_remove_class(sel, class)
-        }
-        "toggleClass" => {
-            let class = v.get("class").and_then(|s| s.as_str()).unwrap_or("");
-            scene.engine.dom_toggle_class(sel, class)
-        }
-        "scrollBy" => {
-            let dx = v.get("dx").and_then(|n| n.as_f64()).unwrap_or(0.0);
-            let dy = v.get("dy").and_then(|n| n.as_f64()).unwrap_or(0.0);
-            scene.engine.dom_scroll(sel, dx, dy)
-        }
-        _ => false,
-    };
+    let changed = state
+        .ui_scenes
+        .apply_dom_mutation(&output, |engine| match op {
+            "setStyle" => {
+                let prop = v.get("prop").and_then(|s| s.as_str()).unwrap_or("");
+                let value = v.get("value").and_then(|s| s.as_str()).unwrap_or("");
+                engine.dom_set_style(sel, prop, value)
+            }
+            "setText" => {
+                let text = v.get("text").and_then(|s| s.as_str()).unwrap_or("");
+                engine.dom_set_text(sel, text)
+            }
+            "setHtml" => {
+                let html = v.get("html").and_then(|s| s.as_str()).unwrap_or("");
+                engine.dom_set_inner_html(sel, html)
+            }
+            "setAttribute" => {
+                let name = v.get("name").and_then(|s| s.as_str()).unwrap_or("");
+                let value = v.get("value").and_then(|s| s.as_str()).unwrap_or("");
+                engine.dom_set_attribute(sel, name, value)
+            }
+            "removeAttribute" => {
+                let name = v.get("name").and_then(|s| s.as_str()).unwrap_or("");
+                engine.dom_remove_attribute(sel, name)
+            }
+            "addClass" => {
+                let class = v.get("class").and_then(|s| s.as_str()).unwrap_or("");
+                engine.dom_add_class(sel, class)
+            }
+            "removeClass" => {
+                let class = v.get("class").and_then(|s| s.as_str()).unwrap_or("");
+                engine.dom_remove_class(sel, class)
+            }
+            "toggleClass" => {
+                let class = v.get("class").and_then(|s| s.as_str()).unwrap_or("");
+                engine.dom_toggle_class(sel, class)
+            }
+            "scrollBy" => {
+                let dx = v.get("dx").and_then(|n| n.as_f64()).unwrap_or(0.0);
+                let dy = v.get("dy").and_then(|n| n.as_f64()).unwrap_or(0.0);
+                engine.dom_scroll(sel, dx, dy)
+            }
+            _ => false,
+        });
+    // mutationでfocused inputが削除・disableされた場合もIME recipientを
+    // 更新する。generationはregistryがmutation前後で同期済み。panicを
+    // isolateしたmutationでもfocus喪失を検知できるよう、常に同期する。
+    state.sync_overlay_ime();
     if changed {
-        scene.render.dirty = true;
+        state.redraw_dirty = true;
     }
     changed
 }

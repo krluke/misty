@@ -274,7 +274,12 @@ impl SeatHandler for NexusState {
     fn seat_state(&mut self) -> &mut SeatState<NexusState> {
         &mut self.protocols.seat_state
     }
-    fn focus_changed(&mut self, _seat: &Seat<Self>, _focused: Option<&Self::KeyboardFocus>) {}
+    fn focus_changed(&mut self, _seat: &Seat<Self>, _focused: Option<&Self::KeyboardFocus>) {
+        // Smithayはkeyboard内部ロックを保持したままこのcallbackを呼ぶ。
+        // ここで `current_focus()` を取得すると同じロックを再入してdeadlockする。
+        // text-input routeはSmithayのkeyboard-focus overrideで独立に保持し、
+        // 意図的なroute変更だけが `sync_overlay_ime()` から明示的に切り替える。
+    }
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
         self.cursor_status = image;
         self.redraw_dirty = true;
@@ -326,6 +331,11 @@ impl CompositorHandler for NexusState {
             if surface.client().map(|c| c.id()).as_ref() == Some(id) {
                 tracing::debug!("overlay IME: captured dummy surface");
                 self.protocols.ime_surface = Some(surface.clone());
+                if self.overlay_ime_active {
+                    // targetが先にactiveで、dummy surface/TextInput objectが
+                    // 後から生成された場合でもserver focusを同期する。
+                    self.reconcile_overlay_ime_server_focus();
+                }
             }
         }
     }

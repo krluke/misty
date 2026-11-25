@@ -221,8 +221,7 @@
         );
       },
       setText(selector, text, output) {
-        const esc = String(text).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
-        return this.request({ op: "setText", selector: String(selector), html: esc }, output);
+        return this.request({ op: "setText", selector: String(selector), text: String(text) }, output);
       },
       setHtml(selector, html, output) {
         return this.request({ op: "setHtml", selector: String(selector), html: String(html) }, output);

@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use blitz_dom::NodeId;
 use smithay::output::{Output, WeakOutput};
 
 use crate::overlay::OutputOverlay;
@@ -27,6 +28,22 @@ impl SceneId {
     pub(crate) fn value(self) -> u64 {
         self.0
     }
+
+    /// unit test用のID生成。
+    #[cfg(test)]
+    pub(crate) fn test(value: u64) -> Self {
+        Self(value)
+    }
+}
+
+/// IME delivery target。
+///
+/// `scene_id` だけでは同一scene内の別inputへ移ったtransactionを区別できない。
+/// `generation` はfocused DOM要素が変わるたびに更新される。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(crate) struct UiImeTarget {
+    pub(crate) scene_id: SceneId,
+    pub(crate) generation: u64,
 }
 
 /// scene 所属の出力 context 付き DOM イベント。
@@ -61,7 +78,7 @@ pub(crate) struct UiSceneDomFocus {
 /// focused scene の IME 関連情報。
 #[derive(Debug)]
 pub(crate) struct FocusedSceneInfo {
-    pub(crate) id: SceneId,
+    pub(crate) target: UiImeTarget,
     pub(crate) caret: Option<(f32, f32, f32, f32)>,
     pub(crate) surrounding: Option<(String, usize, usize)>,
 }
@@ -96,6 +113,10 @@ pub(crate) struct UiSceneDebug {
     pub(crate) hovered: bool,
     pub(crate) wants_keyboard: bool,
     pub(crate) has_document: bool,
+    /// interactive scene の canonical viewport (physical px, scale)。
+    pub(crate) viewport_width: u32,
+    pub(crate) viewport_height: u32,
+    pub(crate) viewport_scale: f64,
     /// focused text の UTF-8 byte length。内容そのものは公開しない。
     pub(crate) focused_text_len: Option<usize>,
 }
@@ -122,6 +143,8 @@ pub(crate) struct UiSceneRegistry {
     /// 新しい scene が使う相対資産の base URI。
     base_url: Option<String>,
     next_id: u64,
+    /// focused DOM要素の世代。IME transactionのstaleness判定に使う。
+    focus_generation: u64,
 }
 
 impl UiSceneRegistry {
@@ -168,6 +191,7 @@ impl UiSceneRegistry {
                 let was_hovered = self.hovered.as_ref() == Some(&weak);
                 if was_focused {
                     self.focused = None;
+                    self.bump_focus_generation();
                 }
                 if was_hovered {
                     self.hovered = None;
@@ -195,6 +219,7 @@ impl UiSceneRegistry {
         let was_hovered = self.hovered.as_ref() == Some(&weak);
         if was_focused {
             self.focused = None;
+            self.bump_focus_generation();
         }
         if was_hovered {
             self.hovered = None;
@@ -238,8 +263,8 @@ impl UiSceneRegistry {
             .scenes
             .values()
             .filter(|scene| scene.output_name == name)
-            .map(|scene| scene.output.upgrade());
-        let first = matches.next()??;
+            .filter_map(|scene| scene.output.upgrade());
+        let first = matches.next()?;
         if matches.next().is_some() {
             return None;
         }
@@ -273,12 +298,38 @@ impl UiSceneRegistry {
             .map(|scene| scene.id)
     }
 
+    /// 現在のfocused DOM要素に対応するIME target。
+    pub(crate) fn focused_ime_target(&self) -> Option<UiImeTarget> {
+        let weak = self.focused.as_ref()?;
+        let scene = self.scenes.get(weak)?;
+        if !scene.engine.wants_keyboard() {
+            return None;
+        }
+        Some(UiImeTarget {
+            scene_id: scene.id,
+            generation: self.focus_generation,
+        })
+    }
+
+    fn bump_focus_generation(&mut self) {
+        self.focus_generation = self.focus_generation.wrapping_add(1);
+    }
+
     /// focused scene が keyboard / IME を受け取るか。
     pub(crate) fn focused_wants_keyboard(&self) -> bool {
         self.focused
             .as_ref()
             .and_then(|weak| self.scenes.get(weak))
             .map(|scene| scene.engine.wants_keyboard())
+            .unwrap_or(false)
+    }
+
+    /// focused scene がTab navigationを受け取るか。
+    pub(crate) fn focused_wants_tab(&self) -> bool {
+        self.focused
+            .as_ref()
+            .and_then(|weak| self.scenes.get(weak))
+            .map(|scene| scene.engine.wants_tab())
             .unwrap_or(false)
     }
 
@@ -289,16 +340,36 @@ impl UiSceneRegistry {
         };
         let Some(scene) = self.scenes.get_mut(&weak) else {
             self.focused = None;
+            self.bump_focus_generation();
             return false;
         };
-        scene.engine.handle_key(key)
+        let before = scene.engine.focused_node_id();
+        let handled = scene.engine.handle_key(key);
+        let after = scene.engine.focused_node_id();
+        if handled {
+            scene.render.dirty = true;
+        }
+        self.reconcile_focus_after_key(before, after);
+        handled
+    }
+
+    /// key処理前後でcanonical focusが変わった場合のglobal focusを同期する。
+    fn reconcile_focus_after_key(&mut self, before: Option<NodeId>, after: Option<NodeId>) {
+        if before == after {
+            return;
+        }
+        // key操作でcanonical focusが失われたsceneをglobal focusへ残さない。
+        if after.is_none() {
+            self.focused = None;
+        }
+        self.bump_focus_generation();
     }
 
     /// target scene だけへ IME event を配送する。
     ///
     /// focus が移動した後の stale event は focused scene と一致しないため捨てられる。
-    pub(crate) fn handle_ime(&mut self, target: SceneId, event: UiImeEvent) -> bool {
-        if self.focused_id() != Some(target) {
+    pub(crate) fn handle_ime(&mut self, target: UiImeTarget, event: UiImeEvent) -> bool {
+        if self.focused_ime_target() != Some(target) {
             return false;
         }
         let Some(weak) = self.focused.clone() else {
@@ -309,6 +380,7 @@ impl UiSceneRegistry {
             return false;
         };
         scene.engine.handle_ime(event);
+        scene.render.dirty = true;
         true
     }
 
@@ -317,7 +389,10 @@ impl UiSceneRegistry {
         let weak = self.focused.as_ref()?;
         let scene = self.scenes.get(weak)?;
         Some(FocusedSceneInfo {
-            id: scene.id,
+            target: UiImeTarget {
+                scene_id: scene.id,
+                generation: self.focus_generation,
+            },
             caret: scene.engine.caret_rect(),
             surrounding: scene.engine.surrounding_text(),
         })
@@ -343,9 +418,12 @@ impl UiSceneRegistry {
         let mut result = UiSceneFocus::default();
 
         if !interactive {
+            let mut focus_changed = false;
             // target自身に古いfocusがあれば解除する。
             if let Some(target) = self.scenes.get_mut(&target_weak) {
                 if let Some(event) = target.engine.clear_focus_ui() {
+                    target.render.dirty = true;
+                    focus_changed = true;
                     result.events.push(UiSceneEvent {
                         output: target_name.clone(),
                         scene_id: target_id,
@@ -355,9 +433,11 @@ impl UiSceneRegistry {
             }
             // global focus が別 scene ならそちらも解除する。
             if let Some(old_weak) = self.focused.take() {
+                focus_changed = true;
                 if old_weak != target_weak {
                     if let Some(old) = self.scenes.get_mut(&old_weak) {
                         if let Some(event) = old.engine.clear_focus_ui() {
+                            old.render.dirty = true;
                             result.events.push(UiSceneEvent {
                                 output: old.output_name.clone(),
                                 scene_id: old.id,
@@ -367,22 +447,33 @@ impl UiSceneRegistry {
                     }
                 }
             }
+            if focus_changed {
+                self.bump_focus_generation();
+            }
             result.wants_keyboard = false;
             return result;
         }
 
-        let (target_events, target_has_focus) = {
+        let (target_events, target_has_focus, target_focus_changed) = {
             let target = self.scenes.get_mut(&target_weak).expect("target scene");
+            let before = target.engine.focused_node_id();
             let events = target.engine.focus_at(px, py);
             let has_focus = target.engine.has_focus();
-            (events, has_focus)
+            let focus_changed = before != target.engine.focused_node_id();
+            if !events.is_empty() || has_focus {
+                target.render.dirty = true;
+            }
+            (events, has_focus, focus_changed)
         };
 
         if target_has_focus {
+            let mut focus_changed = target_focus_changed;
             if let Some(old_weak) = self.focused.clone() {
                 if old_weak != target_weak {
+                    focus_changed = true;
                     if let Some(old) = self.scenes.get_mut(&old_weak) {
                         if let Some(event) = old.engine.clear_focus_ui() {
+                            old.render.dirty = true;
                             result.events.push(UiSceneEvent {
                                 output: old.output_name.clone(),
                                 scene_id: old.id,
@@ -393,6 +484,9 @@ impl UiSceneRegistry {
                 }
             }
             self.focused = Some(target_weak.clone());
+            if focus_changed {
+                self.bump_focus_generation();
+            }
         }
 
         for event in target_events {
@@ -411,7 +505,7 @@ impl UiSceneRegistry {
         let Some(weak) = self.focused.take() else {
             return Vec::new();
         };
-        let Some(mut scene) = self.scenes.remove(&weak) else {
+        let Some(scene) = self.scenes.get_mut(&weak) else {
             return Vec::new();
         };
         let event = scene.engine.clear_focus_ui().map(|event| UiSceneEvent {
@@ -419,16 +513,23 @@ impl UiSceneRegistry {
             scene_id: scene.id,
             event,
         });
-        self.scenes.insert(weak, scene);
+        if event.is_some() {
+            scene.render.dirty = true;
+        }
+        self.bump_focus_generation();
         event.into_iter().collect()
     }
 
     /// 全 scene の DOM focus を解除する (global source 差し替え時)。
     pub(crate) fn clear_all_focus(&mut self) -> Vec<UiSceneEvent> {
-        self.focused = None;
+        let had_focus = self.focused.take().is_some();
+        if had_focus {
+            self.bump_focus_generation();
+        }
         let mut events = Vec::new();
         for scene in self.scenes.values_mut() {
             if let Some(event) = scene.engine.clear_focus_ui() {
+                scene.render.dirty = true;
                 events.push(UiSceneEvent {
                     output: scene.output_name.clone(),
                     scene_id: scene.id,
@@ -442,10 +543,16 @@ impl UiSceneRegistry {
     /// `Nexus.dom.focus()` を scene-local に適用する。
     pub(crate) fn dom_focus(&mut self, output: &Output, selector: &str) -> UiSceneDomFocus {
         let target_weak = output.downgrade();
-        let Some(mut target) = self.scenes.remove(&target_weak) else {
-            return UiSceneDomFocus::default();
+        let changed = {
+            let Some(target) = self.scenes.get_mut(&target_weak) else {
+                return UiSceneDomFocus::default();
+            };
+            let changed = target.engine.dom_focus(selector);
+            if changed {
+                target.render.dirty = true;
+            }
+            changed
         };
-        let changed = target.engine.dom_focus(selector);
         let mut result = UiSceneDomFocus {
             changed,
             ..Default::default()
@@ -453,21 +560,24 @@ impl UiSceneRegistry {
         if changed {
             if let Some(old_weak) = self.focused.clone() {
                 if old_weak != target_weak {
-                    if let Some(mut old) = self.scenes.remove(&old_weak) {
-                        if let Some(event) = old.engine.clear_focus_ui() {
+                    if let Some(old) = self.scenes.get_mut(&old_weak) {
+                        let event = old.engine.clear_focus_ui();
+                        // 旧sceneの`:focus`描画はscene-local textureへcacheされる。
+                        // focus解除をdirty化しない限り古いstyleが残る。
+                        old.render.dirty = true;
+                        if let Some(event) = event {
                             result.events.push(UiSceneEvent {
                                 output: old.output_name.clone(),
                                 scene_id: old.id,
                                 event,
                             });
                         }
-                        self.scenes.insert(old_weak, old);
                     }
                 }
             }
-            self.focused = Some(target_weak.clone());
+            self.focused = Some(target_weak);
+            self.bump_focus_generation();
         }
-        self.scenes.insert(target_weak, target);
         result
     }
 
@@ -498,9 +608,12 @@ impl UiSceneRegistry {
 
         if let Some(old_weak) = self.hovered.clone() {
             if target_weak.as_ref() != Some(&old_weak) {
-                if let Some(mut old) = self.scenes.remove(&old_weak) {
+                if let Some(old) = self.scenes.get_mut(&old_weak) {
                     let cleared = old.engine.clear_hover_ui();
                     result.changed |= cleared.changed;
+                    if cleared.changed {
+                        old.render.dirty = true;
+                    }
                     for event in cleared.events {
                         result.events.push(UiSceneEvent {
                             output: old.output_name.clone(),
@@ -508,7 +621,6 @@ impl UiSceneRegistry {
                             event,
                         });
                     }
-                    self.scenes.insert(old_weak, old);
                 }
                 self.hovered = None;
             }
@@ -517,11 +629,14 @@ impl UiSceneRegistry {
         let Some(target_weak) = target_weak else {
             return result;
         };
-        let Some(mut target) = self.scenes.remove(&target_weak) else {
+        let Some(target) = self.scenes.get_mut(&target_weak) else {
             return result;
         };
         let hovered = target.engine.hover_to(px, py);
         result.changed |= hovered.changed;
+        if hovered.changed {
+            target.render.dirty = true;
+        }
         for event in hovered.events {
             result.events.push(UiSceneEvent {
                 output: target.output_name.clone(),
@@ -529,8 +644,7 @@ impl UiSceneRegistry {
                 event,
             });
         }
-        self.hovered = Some(target_weak.clone());
-        self.scenes.insert(target_weak, target);
+        self.hovered = Some(target_weak);
         result
     }
 
@@ -546,7 +660,70 @@ impl UiSceneRegistry {
         let Some(scene) = self.scenes.get_mut(&output.downgrade()) else {
             return false;
         };
-        scene.engine.scroll_at(px, py, dx, dy)
+        let changed = scene.engine.scroll_at(px, py, dx, dy);
+        if changed {
+            scene.render.dirty = true;
+        }
+        changed
+    }
+
+    /// DOM mutationをsceneへ適用し、focus generationとglobal focusを同期する。
+    ///
+    /// Blitzのmutationは focused nodeを削除した場合にcanonical focusを解除する。
+    /// disabled属性追加ではfocusを保持するため、engine側で明示的に解除する。
+    /// どちらの場合もregistryが実際のfocus前後を比較し、古いIME targetを無効化
+    /// できるようにする。
+    pub(crate) fn apply_dom_mutation(
+        &mut self,
+        output: &Output,
+        mutate: impl FnOnce(&mut BlitzEngine) -> bool,
+    ) -> bool {
+        let weak = output.downgrade();
+        let was_focused = self.focused.as_ref() == Some(&weak);
+        let (before_focus, after_focus, changed, panicked) = {
+            let Some(scene) = self.scenes.get_mut(&weak) else {
+                return false;
+            };
+            let before_focus = was_focused
+                .then(|| scene.engine.focused_node_id())
+                .flatten();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                mutate(&mut scene.engine)
+            }));
+            let (changed, panicked) = match result {
+                Ok(changed) => (changed, false),
+                Err(_) => (false, true),
+            };
+            let after_focus = was_focused
+                .then(|| scene.engine.focused_node_id())
+                .flatten();
+            if changed || panicked {
+                scene.render.dirty = true;
+            }
+            (before_focus, after_focus, changed, panicked)
+        };
+        if panicked {
+            tracing::warn!("ui scene: DOM mutation panicked; scene retained");
+        }
+        if was_focused {
+            match (before_focus, after_focus) {
+                (Some(before), Some(after)) if before != after => {
+                    self.bump_focus_generation();
+                }
+                (Some(_), Some(_)) => {}
+                (None, Some(_)) => {
+                    // registryだけfocusを失っていた場合はcanonical focusを復元する。
+                    self.bump_focus_generation();
+                }
+                (Some(_), None) | (None, None) => {
+                    self.focused = None;
+                    if before_focus.is_some() {
+                        self.bump_focus_generation();
+                    }
+                }
+            }
+        }
+        changed
     }
 
     /// scene の document を必要時だけ生成・更新する。
@@ -562,17 +739,28 @@ impl UiSceneRegistry {
         scale: f64,
     ) -> bool {
         let weak = output.downgrade();
-        let Some(mut scene) = self.scenes.remove(&weak) else {
-            return false;
+        let changed = {
+            let Some(scene) = self.scenes.get_mut(&weak) else {
+                return false;
+            };
+            let changed = scene
+                .engine
+                .ensure_html(html, width, height, scale)
+                .unwrap_or(false);
+            if changed {
+                scene.render.dirty = true;
+            }
+            changed
         };
-        let changed = scene
-            .engine
-            .ensure_html(html, width, height, scale)
-            .unwrap_or(false);
-        if changed && self.focused.as_ref() == Some(&weak) {
-            self.focused = None;
+        if changed {
+            if self.focused.as_ref() == Some(&weak) {
+                self.focused = None;
+                self.bump_focus_generation();
+            }
+            if self.hovered.as_ref() == Some(&weak) {
+                self.hovered = None;
+            }
         }
-        self.scenes.insert(weak, scene);
         changed
     }
 
@@ -586,16 +774,13 @@ impl UiSceneRegistry {
         window_count: usize,
         clock: &str,
     ) -> bool {
-        let Some(scene) = self.scenes.get_mut(&output.downgrade()) else {
-            return false;
-        };
         let window_count = format!("{window_count} window(s)");
-        let mut changed = false;
-        changed |= scene
-            .engine
-            .dom_set_text("#nexus-window-count", &window_count);
-        changed |= scene.engine.dom_set_text("#nexus-clock", clock);
-        changed
+        self.apply_dom_mutation(output, |engine| {
+            let mut changed = false;
+            changed |= engine.dom_set_text("#nexus-window-count", &window_count);
+            changed |= engine.dom_set_text("#nexus-clock", clock);
+            changed
+        })
     }
 
     /// output scene が document を持つか。
@@ -618,8 +803,22 @@ impl UiSceneRegistry {
             .unwrap_or(false);
         if !valid {
             self.focused = None;
+            self.bump_focus_generation();
+            if let Some(scene) = self.scenes.get_mut(&weak) {
+                scene.render.dirty = true;
+            }
         }
         !valid
+    }
+
+    /// scene-local CSS animationの継続判定を止める。
+    ///
+    /// overlay無効化中は描画されないため、animation待ちでcompositorがbusyのまま
+    /// になるのを防ぐ。
+    pub(crate) fn stop_animations(&mut self) {
+        for scene in self.scenes.values_mut() {
+            scene.render.animating = false;
+        }
     }
 
     /// 全 scene を再描画対象にする。
@@ -673,18 +872,24 @@ impl UiSceneRegistry {
         let mut scenes: Vec<_> = self
             .scenes
             .values()
-            .map(|scene| UiSceneDebug {
-                output: scene.output_name.clone(),
-                scene_id: scene.id.value(),
-                html_hash: scene.render.html_hash,
-                has_texture: scene.render.tex.is_some(),
-                animating: scene.render.animating,
-                frames: scene.render.frame,
-                focused: self.focused.as_ref() == Some(&scene.output),
-                hovered: self.hovered.as_ref() == Some(&scene.output),
-                wants_keyboard: scene.engine.wants_keyboard(),
-                has_document: scene.engine.has_document(),
-                focused_text_len: scene.engine.focused_text().map(|text| text.len()),
+            .map(|scene| {
+                let viewport = scene.engine.viewport();
+                UiSceneDebug {
+                    output: scene.output_name.clone(),
+                    scene_id: scene.id.value(),
+                    html_hash: scene.render.html_hash,
+                    has_texture: scene.render.tex.is_some(),
+                    animating: scene.render.animating,
+                    frames: scene.render.frame,
+                    focused: self.focused.as_ref() == Some(&scene.output),
+                    hovered: self.hovered.as_ref() == Some(&scene.output),
+                    wants_keyboard: scene.engine.wants_keyboard(),
+                    has_document: scene.engine.has_document(),
+                    viewport_width: viewport.0,
+                    viewport_height: viewport.1,
+                    viewport_scale: viewport.2,
+                    focused_text_len: scene.engine.focused_text().map(|text| text.len()),
+                }
             })
             .collect();
         scenes.sort_by(|a, b| a.output.cmp(&b.output));
@@ -787,6 +992,29 @@ mod tests {
     }
 
     #[test]
+    fn dom_focus_across_outputs_invalidates_old_scene_texture() {
+        let a = output("A");
+        let b = output("B");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&a);
+        scenes.attach(&b);
+        scenes.ensure_document(&a, &input_html("a"), 100, 40, 1.0);
+        scenes.ensure_document(&b, &input_html("b"), 100, 40, 1.0);
+
+        assert!(scenes.dom_focus(&a, "#a").changed);
+        scenes.scenes.get_mut(&a.downgrade()).unwrap().render.dirty = false;
+        scenes.scenes.get_mut(&b.downgrade()).unwrap().render.dirty = false;
+
+        assert!(scenes.dom_focus(&b, "#b").changed);
+
+        assert!(
+            scenes.scenes[&a.downgrade()].render.dirty,
+            "old scene must redraw without :focus"
+        );
+        assert!(scenes.scenes[&b.downgrade()].render.dirty);
+    }
+
+    #[test]
     fn hover_switch_emits_leave_before_enter_with_output_context() {
         let a = output("A");
         let b = output("B");
@@ -842,7 +1070,7 @@ mod tests {
     }
 
     #[test]
-    fn ime_event_is_applied_only_to_its_target_scene() {
+    fn ime_event_is_applied_only_to_its_exact_focused_target() {
         let a = output("A");
         let b = output("B");
         let mut scenes = UiSceneRegistry::default();
@@ -851,16 +1079,45 @@ mod tests {
         scenes.ensure_document(&a, &input_html("a"), 100, 40, 1.0);
         scenes.ensure_document(&b, &input_html("b"), 100, 40, 1.0);
         scenes.focus_at(&a, 8.0, 8.0);
-        let id_a = scenes.scene_id(&a).unwrap();
-        let id_b = scenes.scene_id(&b).unwrap();
+        let target_a = scenes.focused_ime_target().unwrap();
 
-        assert!(scenes.handle_ime(id_a, UiImeEvent::Commit("あ".into())));
+        assert!(scenes.handle_ime(target_a, UiImeEvent::Commit("あ".into())));
         assert_eq!(
             scenes.scene_for_test(&a).engine.focused_text().as_deref(),
             Some("あ")
         );
-        assert!(!scenes.handle_ime(id_b, UiImeEvent::Commit("x".into())));
-        assert_eq!(scenes.scene_for_test(&b).engine.focused_text(), None);
+
+        scenes.focus_at(&b, 8.0, 8.0);
+        let target_b = scenes.focused_ime_target().unwrap();
+        assert_ne!(target_a, target_b);
+        assert!(!scenes.handle_ime(target_a, UiImeEvent::Commit("x".into())));
+        assert_eq!(
+            scenes.scene_for_test(&b).engine.focused_text().as_deref(),
+            Some("")
+        );
+        assert!(scenes.handle_ime(target_b, UiImeEvent::Commit("b".into())));
+        assert_eq!(
+            scenes.scene_for_test(&b).engine.focused_text().as_deref(),
+            Some("b")
+        );
+    }
+
+    #[test]
+    fn scale_change_rebuilds_document_before_next_input() {
+        let a = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&a);
+        let html = input_html("a");
+        assert!(scenes.ensure_document(&a, &html, 100, 40, 1.0));
+        scenes.focus_at(&a, 8.0, 8.0);
+        assert!(scenes.handle_focused_key(&key("x")));
+
+        // output-management等によるscale変更を次のinput前に検知すると、
+        // 古いCSS座標のdocumentへinputをrouteしない。
+        assert!(scenes.ensure_document(&a, &html, 100, 40, 1.5));
+        assert_eq!(scenes.scene_for_test(&a).engine.viewport(), (100, 40, 1.5));
+        assert_eq!(scenes.focused_id(), None);
+        assert_eq!(scenes.scene_for_test(&a).engine.focused_text(), None);
     }
 
     #[test]
@@ -876,17 +1133,19 @@ mod tests {
         scenes.focus_at(&a, 8.0, 8.0);
         assert!(scenes.handle_focused_key(&key("x")));
         let id = scenes.scene_id(&a).unwrap();
+        let target = scenes.focused_ime_target().unwrap();
 
         // 時計など既定statusはdocumentを破棄せずin-place更新する。
         assert!(scenes.update_default_status(&a, 2, "12:34"));
         assert!(!scenes.update_default_status(&a, 2, "12:34"));
         assert_eq!(scenes.focused_id(), Some(id));
         assert!(scenes.focused_wants_keyboard());
+        assert_eq!(scenes.focused_ime_target(), Some(target));
         assert_eq!(
             scenes.scene_for_test(&a).engine.focused_text().as_deref(),
             Some("x")
         );
-        assert!(scenes.handle_ime(id, UiImeEvent::Commit("あ".into())));
+        assert!(scenes.handle_ime(target, UiImeEvent::Commit("あ".into())));
         assert_eq!(
             scenes.scene_for_test(&a).engine.focused_text().as_deref(),
             Some("xあ")
@@ -909,26 +1168,234 @@ mod tests {
         scenes.ensure_document(&b, &input_html("b"), 100, 40, 1.0);
         scenes.focus_at(&a, 8.0, 8.0);
         let id_a = scenes.scene_id(&a).unwrap();
+        let target_a = scenes.focused_ime_target().unwrap();
 
         // B のdocumentを差し替えてもAのglobal focus/IME targetは残る。
         assert!(scenes.ensure_document(&b, &input_html("b2"), 100, 40, 1.0));
         assert_eq!(scenes.focused_id(), Some(id_a));
         assert!(scenes.focused_wants_keyboard());
+        assert_eq!(scenes.focused_ime_target(), Some(target_a));
 
         // focused A のsource変更はdocumentを破棄し、global focusとIME targetを
-        // 解除する。古いscene IDへ届いても再適用してはいけない。
+        // 解除する。古いexact targetへ届いても再適用してはいけない。
         assert!(scenes.ensure_document(&a, &input_html("a2"), 100, 40, 1.0));
         assert_eq!(scenes.focused_id(), None);
         assert!(!scenes.focused_wants_keyboard());
-        assert!(!scenes.handle_ime(id_a, UiImeEvent::Commit("x".into())));
+        assert!(!scenes.handle_ime(target_a, UiImeEvent::Commit("x".into())));
         assert_eq!(scenes.scene_for_test(&a).engine.focused_text(), None);
 
         // size変更も同じdocument lifecycleとしてfocusを失う。
         scenes.focus_at(&a, 8.0, 8.0);
-        let id_a = scenes.scene_id(&a).unwrap();
+        let target_a = scenes.focused_ime_target().unwrap();
         assert!(scenes.ensure_document(&a, &input_html("a2"), 120, 40, 1.0));
         assert_eq!(scenes.focused_id(), None);
-        assert!(!scenes.handle_ime(id_a, UiImeEvent::Commit("y".into())));
+        assert!(!scenes.handle_ime(target_a, UiImeEvent::Commit("y".into())));
+    }
+
+    #[test]
+    fn scene_local_changes_invalidate_only_the_affected_texture() {
+        let a = output("A");
+        let b = output("B");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&a);
+        scenes.attach(&b);
+        scenes.ensure_document(
+            &a,
+            r#"<style>body{margin:0}input{font-size:16px;width:80px;height:24px}
+                #hover{width:40px;height:40px}
+                #scroll{position:absolute;left:50px;top:0px;width:40px;height:20px;overflow:auto}
+                #inside{width:40px;height:80px}</style>
+                <input id="a" data-nexus="field-a"><div id="hover" data-nexus="hover"></div>
+                <div id="scroll"><div id="inside"></div></div>"#,
+            100,
+            80,
+            1.0,
+        );
+        scenes.ensure_document(&b, &input_html("b"), 100, 40, 1.0);
+        for output in [&a, &b] {
+            scenes
+                .scenes
+                .get_mut(&output.downgrade())
+                .unwrap()
+                .render
+                .dirty = false;
+        }
+
+        let hovered = scenes.hover_to(Some(&a), 10.0, 50.0);
+        assert!(hovered.changed);
+        assert!(scenes.scenes[&a.downgrade()].render.dirty);
+        assert!(!scenes.scenes[&b.downgrade()].render.dirty);
+
+        scenes.scenes.get_mut(&a.downgrade()).unwrap().render.dirty = false;
+        scenes.focus_at(&a, 8.0, 8.0);
+        assert!(scenes.scenes[&a.downgrade()].render.dirty);
+        assert!(!scenes.scenes[&b.downgrade()].render.dirty);
+
+        scenes.scenes.get_mut(&a.downgrade()).unwrap().render.dirty = false;
+        assert!(scenes.handle_focused_key(&key("x")));
+        assert!(scenes.scenes[&a.downgrade()].render.dirty);
+
+        scenes.scenes.get_mut(&a.downgrade()).unwrap().render.dirty = false;
+        let target = scenes.focused_ime_target().unwrap();
+        assert!(scenes.handle_ime(target, UiImeEvent::Commit("あ".into())));
+        assert!(scenes.scenes[&a.downgrade()].render.dirty);
+        assert!(!scenes.scenes[&b.downgrade()].render.dirty);
+
+        scenes.scenes.get_mut(&a.downgrade()).unwrap().render.dirty = false;
+        assert!(scenes.scroll_at(&a, 60.0, 5.0, 0.0, -40.0));
+        assert!(scenes.scenes[&a.downgrade()].render.dirty);
+        assert!(!scenes.scenes[&b.downgrade()].render.dirty);
+    }
+
+    #[test]
+    fn focus_generation_changes_within_scene_and_rejects_old_ime_target() {
+        let a = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&a);
+        scenes.ensure_document(
+            &a,
+            r#"<style>body{margin:0}input{font-size:16px;width:80px;height:24px}</style>
+                <input id="a" data-nexus="field-a"><input id="b" data-nexus="field-b">"#,
+            100,
+            60,
+            1.0,
+        );
+
+        scenes.focus_at(&a, 8.0, 8.0);
+        let target_a = scenes.focused_ime_target().unwrap();
+        scenes.focus_at(&a, 8.0, 40.0);
+        let target_b = scenes.focused_ime_target().unwrap();
+
+        assert_eq!(target_a.scene_id, target_b.scene_id);
+        assert_ne!(target_a.generation, target_b.generation);
+        assert!(!scenes.handle_ime(target_a, UiImeEvent::Commit("stale".into())));
+        assert!(scenes.handle_ime(target_b, UiImeEvent::Commit("new".into())));
+        assert_eq!(
+            scenes.scene_for_test(&a).engine.focused_text().as_deref(),
+            Some("new")
+        );
+    }
+
+    #[test]
+    fn clear_and_refocus_creates_new_ime_generation() {
+        let a = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&a);
+        scenes.ensure_document(&a, &input_html("a"), 100, 40, 1.0);
+
+        scenes.focus_at(&a, 8.0, 8.0);
+        let old_target = scenes.focused_ime_target().unwrap();
+        scenes.clear_focus();
+        assert_eq!(scenes.focused_ime_target(), None);
+
+        scenes.focus_at(&a, 8.0, 8.0);
+        let new_target = scenes.focused_ime_target().unwrap();
+        assert_eq!(old_target.scene_id, new_target.scene_id);
+        assert_ne!(old_target.generation, new_target.generation);
+        assert!(!scenes.handle_ime(old_target, UiImeEvent::Commit("stale".into())));
+        assert!(scenes.handle_ime(new_target, UiImeEvent::Commit("new".into())));
+    }
+
+    #[test]
+    fn dom_mutation_removing_focused_input_clears_global_focus_and_ime() {
+        let a = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&a);
+        scenes.ensure_document(
+            &a,
+            r#"<style>body{margin:0}input{font-size:16px;width:80px;height:24px}</style>
+                <div id="host"><input id="a" data-nexus="field-a"></div>"#,
+            100,
+            40,
+            1.0,
+        );
+        scenes.focus_at(&a, 8.0, 8.0);
+        let old_target = scenes.focused_ime_target().unwrap();
+
+        assert!(scenes.apply_dom_mutation(&a, |engine| { engine.dom_set_inner_html("#host", "") }));
+
+        assert_eq!(scenes.focused_id(), None);
+        assert_eq!(scenes.focused_ime_target(), None);
+        assert!(!scenes.handle_ime(old_target, UiImeEvent::Commit("stale".into())));
+    }
+
+    #[test]
+    fn key_driven_focus_loss_clears_global_focus_and_ime_target() {
+        let a = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&a);
+        scenes.ensure_document(&a, &input_html("a"), 100, 40, 1.0);
+        scenes.focus_at(&a, 8.0, 8.0);
+        let old_target = scenes.focused_ime_target().expect("initial target");
+        let before = scenes
+            .scene_for_test(&a)
+            .engine
+            .focused_node_id()
+            .expect("focused node");
+
+        // key処理内でcanonical focusが失われた場合を再現する。Blitz 0.3 betaの
+        // 現行key群にはfocusを除去するkeyが無いため、engine stateを直接消して
+        // registryの前後同期だけを検証する。
+        scenes
+            .scenes
+            .get_mut(&a.downgrade())
+            .expect("scene")
+            .engine
+            .clear_focus_ui();
+        scenes.reconcile_focus_after_key(Some(before), None);
+        assert_eq!(scenes.focused_id(), None);
+        assert_eq!(scenes.focused_ime_target(), None);
+        assert!(!scenes.handle_ime(old_target, UiImeEvent::Commit("stale".into())));
+    }
+
+    #[test]
+    fn focus_transfer_clears_old_scene_composition() {
+        let a = output("A");
+        let b = output("B");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&a);
+        scenes.attach(&b);
+        scenes.ensure_document(&a, &input_html("a"), 100, 40, 1.0);
+        scenes.ensure_document(&b, &input_html("b"), 100, 40, 1.0);
+        scenes.focus_at(&a, 8.0, 8.0);
+        let target_a = scenes.focused_ime_target().expect("target a");
+        assert!(scenes.handle_ime(
+            target_a,
+            UiImeEvent::Preedit {
+                text: "ほ".into(),
+                cursor: Some((3, 3)),
+            }
+        ));
+
+        scenes.focus_at(&b, 8.0, 8.0);
+        scenes.focus_at(&a, 8.0, 8.0);
+        assert_eq!(
+            scenes.scene_for_test(&a).engine.focused_text().as_deref(),
+            Some(""),
+            "old composition must be cleared before the target changes"
+        );
+    }
+
+    #[test]
+    fn panicking_dom_mutation_retains_scene() {
+        let a = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&a);
+        scenes.ensure_document(&a, r#"<div id="text">old</div>"#, 100, 40, 1.0);
+
+        assert!(!scenes
+            .apply_dom_mutation(&a, |_| -> bool { panic!("intentional DOM mutation panic") }));
+        assert_eq!(scenes.scene_count(), 1);
+        assert!(scenes.has_document(&a));
+        assert!(scenes.apply_dom_mutation(&a, |engine| { engine.dom_set_text("#text", "new") }));
+        assert_eq!(
+            scenes
+                .scene_for_test(&a)
+                .engine
+                .dom_text("#text")
+                .as_deref(),
+            Some("new")
+        );
     }
 
     #[test]
@@ -973,6 +1440,18 @@ mod tests {
         let new_id = scenes.attach(&replacement);
         assert_ne!(old_id, new_id);
         assert_eq!(scenes.scene_id(&replacement), Some(new_id));
+    }
+
+    #[test]
+    fn output_name_lookup_skips_dead_same_name_entries() {
+        let dead = output("same");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&dead);
+        drop(dead);
+
+        let live = output("same");
+        scenes.attach(&live);
+        assert_eq!(scenes.output_by_name("same"), Some(live));
     }
 
     #[test]

@@ -177,8 +177,9 @@ fn update_output_overlay(
         return None;
     }
 
-    // 1) HTML描画 (Blitz)。
-    let Some(pixmap) = ui.render_html(html, size.w as u32, size.h as u32, scale) else {
+    // 1) registry が準備した document を描画する。render中にHTML/viewportを
+    // 置換しないため、source/size変更とfocus/IME解除を必ずregistryが観測する。
+    let Some(pixmap) = ui.render_current() else {
         tracing::warn!("overlay render failed");
         return None;
     };

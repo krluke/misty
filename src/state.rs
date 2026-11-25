@@ -580,7 +580,7 @@ impl NexusState {
             titlebar_engine: ui::blitz::BlitzEngine::new(),
             ime_overlay,
             overlay_ime_active: false,
-            overlay_ime_scene: None,
+            overlay_ime_target: None,
             overlay: OverlayState::default(),
             redraw_dirty: true,
             // 開発用インスペクタ HUD (env で既定ON)。
@@ -619,17 +619,10 @@ impl NexusState {
     /// 戻り値はdocumentが差し替えられたか。差し替え時はscene-local DOM state
     /// が破棄されるため、focused scene のglobal focusも解除される。
     pub(crate) fn ensure_ui_scene_document(&mut self, output: &Output) -> bool {
-        let physical = output
-            .current_mode()
-            .map(|mode| output.current_transform().transform_size(mode.size))
-            .unwrap_or_else(|| {
-                let (w, h) = crate::outputs::logical_size(output);
-                let scale = crate::outputs::scale(output);
-                Size::from((
-                    (w as f64 * scale).round() as i32,
-                    (h as f64 * scale).round() as i32,
-                ))
-            });
+        // overlay sceneは出力transform適用前のmodeサイズをcanonical viewportとする。
+        // DRM compositorがscene全体を後でtransformするため、prepare/render/hit testを
+        // 同じ座標系へ揃える。
+        let physical = crate::outputs::overlay_physical_size(output);
         let source = self
             .overlay
             .source_for_output(&output.name())
@@ -692,6 +685,10 @@ impl NexusState {
         self.ui_scenes.reconcile_focus();
         if had_focus.is_some() && self.ui_scenes.focused_id().is_none() {
             self.sync_overlay_ime();
+        } else {
+            // appのkeyboard focus変更でtext-input focusが奪われた場合も、
+            // overlay activeなら次のinput dispatch前にdummyへ戻す。
+            self.reconcile_overlay_ime_server_focus();
         }
     }
 
@@ -699,58 +696,90 @@ impl NexusState {
     ///
     /// global keyboard/IME focus は常に scene 一つだけで、target scene が
     /// 変わるとIMEをdisable→enableして変換途中状態をリセットする。
+    pub(crate) fn reconcile_overlay_ime_server_focus(&mut self) {
+        let active = self.overlay_ime_active;
+        self.reconcile_overlay_ime_server_focus_for(active);
+    }
+
+    /// overlay desired stateに合わせてserver-side text-input focusを同期する。
+    ///
+    /// keyboard focusそのものはapp surfaceへ残し、text-input focusだけを内部
+    /// dummy clientへrouteする。遷移では旧clientへleaveを送り、active text-input
+    /// objectをclearして、IMEをdeactivateしてから新しいclientへenterする。
+    fn reconcile_overlay_ime_server_focus_for(&mut self, active: bool) {
+        use smithay::wayland::text_input::TextInputSeat;
+
+        let keyboard_focus = self
+            .seat
+            .get_keyboard()
+            .and_then(|keyboard| keyboard.current_focus());
+        let text_input = self.seat.text_input().clone();
+        let desired = if active {
+            let Some(surface) = self.protocols.ime_surface.clone() else {
+                // 内部text-input clientがまだsurfaceを作っていない間は、既存
+                // appのtext-input focusを奪わない。keyboard focus overrideも
+                // 無効のまま通常のapp text-input focusを保持する。
+                self.seat.set_keyboard_focus_override(None);
+                return;
+            };
+            // keyboard focusとtext-input focusのrouteを分離する。override中は
+            // appのkeyboard focus移動がtext-input sessionをleave/enterしない。
+            self.seat.set_keyboard_focus_override(Some(surface.clone()));
+            Some(surface)
+        } else {
+            self.seat.set_keyboard_focus_override(None);
+            keyboard_focus
+        };
+
+        let current = text_input.focus();
+        let unchanged = match (&current, &desired) {
+            (Some(current), Some(desired)) => current.id() == desired.id(),
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+
+        let seat = self.seat.clone();
+        seat.set_text_input_focus_with_enter_leave(self, desired);
+    }
+
     pub(crate) fn sync_overlay_ime(&mut self) {
         let focused = self.ui_scenes.focused_info();
-        let target = if self.ui_scenes.focused_wants_keyboard() {
-            focused.as_ref().map(|info| info.id)
-        } else {
-            None
-        };
-        let old_target = self.overlay_ime_scene;
+        let target = self.ui_scenes.focused_ime_target();
+        let old_target = self.overlay_ime_target;
         let active = target.is_some();
         let active_changed = active != self.overlay_ime_active;
         let target_changed = old_target != target;
 
-        if let Some(target) = target {
-            let info = focused.as_ref().expect("focused scene info");
-            debug_assert_eq!(info.id, target);
-            if target_changed && self.overlay_ime_active {
-                if let Some(ime) = self.ime_overlay.as_mut() {
-                    ime.set_active(false, None, None);
-                }
-            }
-            self.overlay_ime_scene = Some(target);
-            self.overlay_ime_active = true;
-            if let Some(ime) = self.ime_overlay.as_mut() {
-                ime.set_active(true, info.caret, info.surrounding.clone());
-            }
-        } else {
-            self.overlay_ime_scene = None;
-            self.overlay_ime_active = false;
-            if let Some(ime) = self.ime_overlay.as_mut() {
-                ime.set_active(false, None, None);
-            }
-        }
+        let context = focused
+            .as_ref()
+            .filter(|info| Some(info.target) == target)
+            .map(|info| (info.caret, info.surrounding.clone()));
+        let caret = context.as_ref().and_then(|(caret, _)| {
+            let caret = (*caret)?;
+            let output = self.ui_scenes.focused_output()?;
+            Some(crate::outputs::overlay_rect_to_global(self, &output, caret))
+        });
+        let surrounding = context.and_then(|(_, surrounding)| surrounding);
 
-        if !active_changed {
-            return;
+        // server-side focusを先にordered protocol transitionさせる。内部clientは実際の
+        // `enter` 受信後だけenable requestを送り、server focusとenabled stateを
+        // 分離しない。
+        self.reconcile_overlay_ime_server_focus_for(active);
+
+        if let Some(ime) = self.ime_overlay.as_mut() {
+            ime.set_target(target, caret, surrounding);
         }
-        tracing::debug!(
-            "overlay IME: set_active={active} target={target:?} (surface={})",
-            self.protocols.ime_surface.is_some()
-        );
-        use smithay::wayland::text_input::TextInputSeat;
-        let surface = self.protocols.ime_surface.clone();
-        let kb_focus = self.seat.get_keyboard().and_then(|kb| kb.current_focus());
-        let ti = self.seat.text_input();
-        if active {
-            if let Some(surface) = surface {
-                ti.set_focus(Some(surface));
-                ti.enter();
-            }
-        } else {
-            ti.set_focus(kb_focus);
-            ti.enter();
+        self.overlay_ime_target = target;
+        self.overlay_ime_active = active;
+
+        if active_changed || target_changed {
+            tracing::debug!(
+                "overlay IME: set_active={active} target={target:?} (surface={})",
+                self.protocols.ime_surface.is_some()
+            );
         }
     }
 
@@ -763,11 +792,15 @@ impl NexusState {
         let Some(info) = self.ui_scenes.focused_info() else {
             return;
         };
-        if self.overlay_ime_scene != Some(info.id) {
+        if self.overlay_ime_target != Some(info.target) {
             return;
         }
+        let caret = info.caret.and_then(|caret| {
+            let output = self.ui_scenes.focused_output()?;
+            Some(crate::outputs::overlay_rect_to_global(self, &output, caret))
+        });
         if let Some(ime) = self.ime_overlay.as_mut() {
-            ime.update_cursor(info.caret);
+            ime.update_cursor(caret);
             ime.update_surrounding(info.surrounding.clone());
         }
     }

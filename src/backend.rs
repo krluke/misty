@@ -135,15 +135,26 @@ pub(crate) fn run_loop<B: Backend>(
                 .unwrap_or_default()
         };
         if !ime_events.is_empty() {
-            for ev in ime_events {
-                tracing::debug!("overlay IME apply: {ev:?}");
-                if let Some(target) = state.overlay_ime_scene {
-                    state.ui_scenes.handle_ime(target, ev);
+            let mut accepted = false;
+            for tagged in ime_events {
+                tracing::debug!("overlay IME event: {tagged:?}");
+                if state
+                    .ui_scenes
+                    .handle_ime(tagged.target, tagged.event.clone())
+                {
+                    // 既存ログ契約は「適用済みevent」を明示する。stale eventは
+                    // 別messageでdropとして区別する。
+                    tracing::debug!("overlay IME apply: {:?}", tagged.event);
+                    accepted = true;
+                } else {
+                    tracing::debug!("overlay IME drop stale event: {tagged:?}");
                 }
-                state.redraw_dirty = true;
             }
-            // 変換の進行でカーソルが動くため候補位置を追従させる。
-            state.refresh_overlay_ime_cursor();
+            if accepted {
+                state.redraw_dirty = true;
+                // 変換の進行でカーソルが動くため候補位置を追従させる。
+                state.refresh_overlay_ime_cursor();
+            }
         }
         state.space.refresh();
         // `Space::refresh`はdead roleを暗黙に除去するため、live stack serialも

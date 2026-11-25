@@ -34,6 +34,14 @@ pub trait UiEngine {
         false
     }
 
+    /// DOM focusが存活しており、Tab navigationを受け付けるか。
+    ///
+    /// text input以外のcontrolへfocusが移っても、Tab/Shift+Tabだけは文書へ
+    /// 渡して次focusへ進める必要がある。
+    fn wants_tab(&self) -> bool {
+        false
+    }
+
     /// キーを文書へ渡す。消費した (クライアントへ流さない) なら true。
     fn handle_key(&mut self, key: &UiKey) -> bool {
         let _ = key;
