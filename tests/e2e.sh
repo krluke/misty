@@ -237,6 +237,44 @@ cleanup() {
         "${SCENE_BRIDGE_SOCK:-}"; do
         [ -n "$f" ] && rm -f "$f"
     done
+    if [ -n "${GRAB_ACTIVE_PID:-}" ]; then
+        kill "$GRAB_ACTIVE_PID" 2>/dev/null || true
+        wait "$GRAB_ACTIVE_PID" 2>/dev/null || true
+    fi
+    if [ -n "${GRAB_SECOND_PID:-}" ]; then
+        kill "$GRAB_SECOND_PID" 2>/dev/null || true
+        wait "$GRAB_SECOND_PID" 2>/dev/null || true
+    fi
+    if [ -n "${GRAB_PID:-}" ]; then
+        kill "$GRAB_PID" 2>/dev/null || true
+        wait "$GRAB_PID" 2>/dev/null || true
+    fi
+    if [ -n "${GRAB_SOCK:-}" ]; then
+        rm -f "$RUNTIME_DIR/$GRAB_SOCK" "$RUNTIME_DIR/$GRAB_SOCK.lock"
+    fi
+    for f in "${GRAB_ACTIVE_STATE:-}" "${GRAB_SECOND_STATE:-}" \
+        "${GRAB_ACTIVE_LOG:-}" "${GRAB_SECOND_LOG:-}" "${GRAB_LOG:-}"; do
+        [ -n "$f" ] && rm -f "$f"
+    done
+    if [ -n "${LIFECYCLE_CLIENT_PID:-}" ]; then
+        kill "$LIFECYCLE_CLIENT_PID" 2>/dev/null || true
+        wait "$LIFECYCLE_CLIENT_PID" 2>/dev/null || true
+    fi
+    if [ -n "${LIFECYCLE_IME_PID:-}" ]; then
+        kill "$LIFECYCLE_IME_PID" 2>/dev/null || true
+        wait "$LIFECYCLE_IME_PID" 2>/dev/null || true
+    fi
+    if [ -n "${LIFECYCLE_PID:-}" ]; then
+        kill "$LIFECYCLE_PID" 2>/dev/null || true
+        wait "$LIFECYCLE_PID" 2>/dev/null || true
+    fi
+    if [ -n "${LIFECYCLE_SOCK:-}" ]; then
+        rm -f "$RUNTIME_DIR/$LIFECYCLE_SOCK" "$RUNTIME_DIR/$LIFECYCLE_SOCK.lock"
+    fi
+    for f in "${LIFECYCLE_CONFIG:-}" "${LIFECYCLE_TEXT_CONTROL:-}" \
+        "${LIFECYCLE_BRIDGE_SOCK:-}"; do
+        [ -n "$f" ] && rm -f "$f"
+    done
     # 失敗時はコンポジタのログを残す (CIの原因究明用)
     if [ "${FAIL:-0}" -gt 0 ] && [ -f "$LOG" ]; then
         cp -f "$LOG" /tmp/nexus-e2e-last.log 2>/dev/null || true
@@ -255,7 +293,35 @@ cleanup() {
         tail -n 30 "$SCENE_IME_LOG" 2>/dev/null || true
         echo "===== end UiScene IME log ====="
     fi
-    rm -f "$LOG" "${SCENE_LOG:-}" "${SCENE_IME_LOG:-}"
+    if [ "${FAIL:-0}" -gt 0 ] && [ -f "${LIFECYCLE_LOG:-}" ]; then
+        cp -f "$LIFECYCLE_LOG" "/tmp/nexus-e2e-lifecycle-last-$$-$RANDOM.log" 2>/dev/null || true
+        echo "===== text-input lifecycle compositor log (tail) ====="
+        tail -n 60 "$LIFECYCLE_LOG" 2>/dev/null || true
+        echo "===== end text-input lifecycle compositor log ====="
+    fi
+    if [ "${FAIL:-0}" -gt 0 ] && [ -f "${LIFECYCLE_STATE:-}" ]; then
+        echo "===== text-input lifecycle client state ====="
+        cat "$LIFECYCLE_STATE" 2>/dev/null || true
+        echo "===== end text-input lifecycle client state ====="
+    fi
+    if [ "${FAIL:-0}" -gt 0 ] && [ -f "${LIFECYCLE_IME_STATE:-}" ]; then
+        echo "===== text-input lifecycle IME state ====="
+        cat "$LIFECYCLE_IME_STATE" 2>/dev/null || true
+        echo "===== end text-input lifecycle IME state ====="
+    fi
+    if [ "${FAIL:-0}" -gt 0 ] && [ -f "${LIFECYCLE_CLIENT_LOG:-}" ]; then
+        echo "===== text-input lifecycle client log (tail) ====="
+        tail -n 30 "$LIFECYCLE_CLIENT_LOG" 2>/dev/null || true
+        echo "===== end text-input lifecycle client log ====="
+    fi
+    if [ "${FAIL:-0}" -gt 0 ] && [ -f "${LIFECYCLE_IME_LOG:-}" ]; then
+        echo "===== text-input lifecycle IME log (tail) ====="
+        tail -n 30 "$LIFECYCLE_IME_LOG" 2>/dev/null || true
+        echo "===== end text-input lifecycle IME log ====="
+    fi
+    rm -f "$LOG" "${SCENE_LOG:-}" "${SCENE_IME_LOG:-}" "${LIFECYCLE_LOG:-}" \
+        "${LIFECYCLE_CLIENT_LOG:-}" "${LIFECYCLE_IME_LOG:-}" \
+        "${LIFECYCLE_STATE:-}" "${LIFECYCLE_IME_STATE:-}"
 }
 trap cleanup EXIT
 
@@ -287,6 +353,8 @@ echo "== build =="
 cargo build --bin nexus-compositor --quiet || exit 2
 # オーバーレイIME検証用の最小IMEクライアント (zwp_input_method_v2)。
 cargo build --example fake-ime --quiet || exit 2
+# text-input-v3 focus lifecycle検証用クライアント。
+cargo build --example fake-text-input-lifecycle --quiet || exit 2
 # output-management 検証用クライアント (zwlr_output_manager_v1)。
 cargo build --example fake-output-mgmt --quiet || exit 2
 # pointer-constraints / session-lock のprotocol lifecycle検証用クライアント。
@@ -299,6 +367,7 @@ cargo build --example fake-invalid-xdg-role --quiet || exit 2
 # privileged globalの許可対象を、build済みの絶対パスで固定する。
 WAYLAND_INFO_BIN="$(command -v wayland-info 2>/dev/null || true)"
 FAKE_IME_BIN="$ROOT/target/debug/examples/fake-ime"
+FAKE_TEXT_INPUT_LIFECYCLE_BIN="$ROOT/target/debug/examples/fake-text-input-lifecycle"
 FAKE_OUTPUT_MGMT_BIN="$ROOT/target/debug/examples/fake-output-mgmt"
 FAKE_POINTER_CONSTRAINTS_BIN="$ROOT/target/debug/examples/fake-pointer-constraints"
 FAKE_POINTER_LEAF_BIN="$ROOT/target/debug/examples/fake-pointer-leaf"
@@ -601,6 +670,18 @@ echo "== globals =="
 if command -v wayland-info >/dev/null 2>&1; then
     n=$(WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null | grep -cE '^interface:')
     if [ "$n" -ge 20 ]; then pass "globals ($n advertised)"; else fail "globals (only $n)"; fi
+else
+    echo "SKIP: wayland-info not installed"
+fi
+
+echo "== winit output transform =="
+if command -v wayland-info >/dev/null 2>&1; then
+    # Winit/EGLのY反転補正はrenderer-only。wl_outputへ広告する値には混ぜない。
+    if WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null | grep -q 'output_transform: normal'; then
+        pass "winit advertises normal output transform"
+    else
+        fail "winit advertises normal output transform"
+    fi
 else
     echo "SKIP: wayland-info not installed"
 fi
@@ -1580,14 +1661,33 @@ if [ "$n" = "2" ]; then pass "tile-window: 2 windows"; else fail "tile-window: 2
 geom=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null)
 okw=$(echo "$geom" | python3 -c "import json,sys; w=json.load(sys.stdin); print(all(abs((x.get('w',0))-($ow/2-2*$wm))<=12 for x in w))" 2>/dev/null)
 if [ "$okw" = "True" ]; then pass "tile-window: windows sized to their tiles"; else fail "tile-window: window width ($geom)"; fi
-# タイルフォーカス移動でウィンドウフォーカスが追従する
+# タイルフォーカス移動でウィンドウフォーカスが追従する。
+# /api/emit はHTTP応答時点でJS側callbackの実行が完了した保証がないため、
+# 次のemitを投入する前にactive window IDの変化を待つ。固定sleepのまま
+# 2つのemitが同じJS turnへqueuedされると、1枚目の値を観測する前に
+# 2枚目まで実行され、focusが戻って見えることがある。
+base_active=$(active_id)
 post -d '{"name":"tile-right"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
-a1=$(active_id)
-post -d '{"name":"tile-left"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.5
-a2=$(active_id)
-if [ "$a1" != "-1" ] && [ "$a2" != "-1" ] && [ "$a1" != "$a2" ]; then pass "tile-window: focus follows tile ($a1/$a2)"; else fail "tile-window: focus follows tile ($a1/$a2)"; fi
+a1="$base_active"
+for _ in $(seq 1 100); do
+    a1=$(active_id)
+    if [ "$a1" != "-1" ] && [ "$a1" != "$base_active" ]; then break; fi
+    sleep 0.05
+done
+a2="$a1"
+if [ "$a1" != "-1" ] && [ "$a1" != "$base_active" ]; then
+    post -d '{"name":"tile-left"}' "$BASE/api/emit" >/dev/null 2>&1
+    for _ in $(seq 1 100); do
+        a2=$(active_id)
+        if [ "$a2" != "-1" ] && [ "$a2" != "$a1" ]; then break; fi
+        sleep 0.05
+    done
+fi
+if [ "$a1" != "-1" ] && [ "$a2" != "-1" ] && [ "$a1" != "$a2" ]; then
+    pass "tile-window: focus follows tile ($a1/$a2)"
+else
+    fail "tile-window: focus follows tile ($a1/$a2)"
+fi
 # 選択タイルの窓が active (ちょうど1つ)
 na=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c 'import json,sys; print(sum(1 for w in json.load(sys.stdin) if w.get("active")))' 2>/dev/null)
 if [ "$na" = "1" ]; then pass "tile-window: exactly one focused window"; else fail "tile-window: focused window count ($na)"; fi
@@ -2170,6 +2270,301 @@ wait "$IME_PID" 2>/dev/null || true
 unset IME_PID
 rm -f "$IME_CONFIG"
 unset IME_CONFIG
+
+echo "== unavailable IME keyboard grab isolation =="
+# active IMEがkeyboard grabを保持した状態で、2つ目のIMEをunavailableにする。
+# inertな2つ目もgrab resourceを作れるが、そのreleaseはactive IMEのgrabを
+# 解除してはならない。release requestの後のroundtripをstateのbarrierにする。
+GRAB_SOCK="wayland-nexus-grab-$$-$RANDOM"
+GRAB_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+GRAB_ACTIVE_STATE=$(mktemp /tmp/nexus-grab-active-XXXXXX.json)
+GRAB_SECOND_STATE=$(mktemp /tmp/nexus-grab-second-XXXXXX.json)
+GRAB_ACTIVE_LOG=$(mktemp /tmp/nexus-grab-active-XXXXXX.log)
+GRAB_SECOND_LOG=$(mktemp /tmp/nexus-grab-second-XXXXXX.log)
+GRAB_LOG=$(mktemp /tmp/nexus-grab-compositor-XXXXXX.log)
+rm -f "$GRAB_ACTIVE_STATE" "$GRAB_SECOND_STATE"
+NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
+    NEXUS_IME_CLIENTS="$FAKE_IME_BIN" NEXUS_BRIDGE_INSECURE=1 \
+    NEXUS_SOCKET="$GRAB_SOCK" NEXUS_BRIDGE_PORT="$GRAB_PORT" \
+    "$BIN" >"$GRAB_LOG" 2>&1 &
+GRAB_PID=$!
+grab_booted=0
+for _ in $(seq 1 100); do
+    if curl -sf --max-time 1 "http://127.0.0.1:$GRAB_PORT/api/ime" >/dev/null 2>&1; then
+        grab_booted=1
+        break
+    fi
+    if ! kill -0 "$GRAB_PID" 2>/dev/null; then break; fi
+    sleep 0.1
+done
+if [ "$grab_booted" -eq 1 ]; then
+    pass "unavailable IME grab: headless boot"
+else
+    fail "unavailable IME grab: headless boot"
+fi
+
+if [ "$grab_booted" -eq 1 ]; then
+    WAYLAND_DISPLAY="$GRAB_SOCK" FAKE_IME_GRAB_KEYBOARD=1 \
+        FAKE_IME_STATE="$GRAB_ACTIVE_STATE" \
+        "$FAKE_IME_BIN" >"$GRAB_ACTIVE_LOG" 2>&1 &
+    GRAB_ACTIVE_PID=$!
+    grab_active_ready=0
+    for _ in $(seq 1 100); do
+        grab_ime_status=$(curl -sf --max-time 1 "http://127.0.0.1:$GRAB_PORT/api/ime" 2>/dev/null || true)
+        if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); s=json.loads(sys.argv[2]); ok=(d.get("grabRequested") is True and s.get("keyboard_grabbed") is True); sys.exit(0 if ok else 1)' "$GRAB_ACTIVE_STATE" "$grab_ime_status" 2>/dev/null; then
+            grab_active_ready=1
+            break
+        fi
+        sleep 0.05
+    done
+    if [ "$grab_active_ready" -eq 1 ]; then
+        pass "unavailable IME grab: active IME owns keyboard grab"
+    else
+        fail "unavailable IME grab: active IME owns keyboard grab ($GRAB_ACTIVE_STATE / $grab_ime_status)"
+    fi
+
+    WAYLAND_DISPLAY="$GRAB_SOCK" FAKE_IME_GRAB_KEYBOARD=1 \
+        FAKE_IME_RELEASE_GRAB_AFTER_UNAVAILABLE=1 \
+        FAKE_IME_STATE="$GRAB_SECOND_STATE" \
+        "$FAKE_IME_BIN" >"$GRAB_SECOND_LOG" 2>&1 &
+    GRAB_SECOND_PID=$!
+    grab_second_released=0
+    for _ in $(seq 1 100); do
+        if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); ok=(d.get("unavailable") is True and d.get("grabRequested") is True and d.get("grabReleased") is True); sys.exit(0 if ok else 1)' "$GRAB_SECOND_STATE" 2>/dev/null; then
+            grab_second_released=1
+            break
+        fi
+        sleep 0.05
+    done
+    grab_ime_status=$(curl -sf --max-time 1 "http://127.0.0.1:$GRAB_PORT/api/ime" 2>/dev/null || true)
+    if [ "$grab_second_released" -eq 1 ] && \
+        python3 -c 'import json,sys; s=json.loads(sys.argv[1]); ok=(s.get("keyboard_grabbed") is True); sys.exit(0 if ok else 1)' "$grab_ime_status" 2>/dev/null && \
+        kill -0 "$GRAB_ACTIVE_PID" 2>/dev/null; then
+        pass "unavailable IME grab: second IME release keeps active grab"
+    else
+        fail "unavailable IME grab: second IME release keeps active grab ($GRAB_SECOND_STATE / $grab_ime_status)"
+        cat "$GRAB_SECOND_LOG" 2>/dev/null || true
+    fi
+else
+    fail "unavailable IME grab: regression setup"
+fi
+
+kill "${GRAB_ACTIVE_PID:-}" 2>/dev/null || true
+if [ -n "${GRAB_ACTIVE_PID:-}" ]; then wait "$GRAB_ACTIVE_PID" 2>/dev/null || true; fi
+GRAB_ACTIVE_PID=""
+kill "${GRAB_SECOND_PID:-}" 2>/dev/null || true
+if [ -n "${GRAB_SECOND_PID:-}" ]; then wait "$GRAB_SECOND_PID" 2>/dev/null || true; fi
+GRAB_SECOND_PID=""
+kill "${GRAB_PID:-}" 2>/dev/null || true
+if [ -n "${GRAB_PID:-}" ]; then wait "$GRAB_PID" 2>/dev/null || true; fi
+GRAB_PID=""
+rm -f "$RUNTIME_DIR/$GRAB_SOCK" "$RUNTIME_DIR/$GRAB_SOCK.lock"
+
+echo "== text-input focus lifecycle =="
+# 同一connectionの2 text-input objectと2 XDG toplevelを実clientで作り、
+# overlayへのtext-input route、application keyboard focus変更、overlay disable
+# を通した.enter/.leaveの対称性とleave前pending stateの破棄を検証する。
+LIFECYCLE_SOCK="wayland-nexus-lifecycle-$$-$RANDOM"
+LIFECYCLE_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+LIFECYCLE_BASE="http://127.0.0.1:$LIFECYCLE_PORT"
+LIFECYCLE_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-lifecycle-$$-$RANDOM.sock"
+LIFECYCLE_CONFIG=$(mktemp /tmp/nexus-lifecycle-config-XXXXXX.js)
+LIFECYCLE_STATE=$(mktemp /tmp/nexus-lifecycle-state-XXXXXX.json)
+LIFECYCLE_IME_STATE=$(mktemp /tmp/nexus-lifecycle-ime-state-XXXXXX.json)
+LIFECYCLE_TEXT_CONTROL=$(mktemp /tmp/nexus-lifecycle-control-XXXXXX.txt)
+LIFECYCLE_CLIENT_LOG=$(mktemp /tmp/nexus-lifecycle-client-XXXXXX.log)
+LIFECYCLE_IME_LOG=$(mktemp /tmp/nexus-lifecycle-ime-XXXXXX.log)
+LIFECYCLE_LOG=$(mktemp /tmp/nexus-lifecycle-compositor-XXXXXX.log)
+rm -f "$LIFECYCLE_STATE" "$LIFECYCLE_IME_STATE" "$LIFECYCLE_TEXT_CONTROL"
+cat >"$LIFECYCLE_CONFIG" <<'JS'
+Nexus.setOverlay('<style>html,body{margin:0;width:100%;height:100%}#q{position:absolute;left:10px;top:10px;width:180px;height:30px}</style><input id="q" data-nexus="q">');
+JS
+lifecycle_get() {
+    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+}
+lifecycle_post() {
+    command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+}
+NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
+    NEXUS_CONFIG="$LIFECYCLE_CONFIG" NEXUS_SOCKET="$LIFECYCLE_SOCK" \
+    NEXUS_BRIDGE_PORT="$LIFECYCLE_PORT" NEXUS_BRIDGE_SOCK="$LIFECYCLE_BRIDGE_SOCK" \
+    "$BIN" >"$LIFECYCLE_LOG" 2>&1 &
+LIFECYCLE_PID=$!
+lifecycle_booted=0
+for _ in $(seq 1 100); do
+    if lifecycle_get "$LIFECYCLE_BASE/api/outputs" >/dev/null 2>&1; then
+        lifecycle_booted=1
+        break
+    fi
+    if ! kill -0 "$LIFECYCLE_PID" 2>/dev/null; then break; fi
+    sleep 0.1
+done
+if [ "$lifecycle_booted" -eq 1 ]; then
+    pass "text-input lifecycle: headless boot"
+else
+    fail "text-input lifecycle: headless boot"
+fi
+
+if [ "$lifecycle_booted" -eq 1 ] && [ -x "$FAKE_TEXT_INPUT_LIFECYCLE_BIN" ]; then
+    WAYLAND_DISPLAY="$LIFECYCLE_SOCK" FAKE_TEXT_INPUT_LIFECYCLE_STATE="$LIFECYCLE_STATE" \
+        FAKE_TEXT_INPUT_LIFECYCLE_CONTROL="$LIFECYCLE_TEXT_CONTROL" \
+        "$FAKE_TEXT_INPUT_LIFECYCLE_BIN" >"$LIFECYCLE_CLIENT_LOG" 2>&1 &
+    LIFECYCLE_CLIENT_PID=$!
+    lifecycle_ready=0
+    for _ in $(seq 1 150); do
+        if [ -f "$LIFECYCLE_STATE" ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("ready") else 1)' "$LIFECYCLE_STATE" 2>/dev/null; then
+            lifecycle_ready=1
+            break
+        fi
+        sleep 0.05
+    done
+    if [ "$lifecycle_ready" -eq 1 ]; then
+        # IME instance presence後、focused clientの全text-input objectへ
+        # enterを送る必要がある。
+        WAYLAND_DISPLAY="$LIFECYCLE_SOCK" FAKE_IME_STATE="$LIFECYCLE_IME_STATE" \
+            "$FAKE_IME_BIN" >"$LIFECYCLE_IME_LOG" 2>&1 &
+        LIFECYCLE_IME_PID=$!
+        for _ in $(seq 1 150); do
+            if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("enterCounts")==[1,1] else 1)' "$LIFECYCLE_STATE" 2>/dev/null; then
+                break
+            fi
+            sleep 0.05
+        done
+    fi
+    lifecycle_state=$(cat "$LIFECYCLE_STATE" 2>/dev/null || true)
+    if python3 -c 'import json,sys; d=json.loads(sys.argv[1]); ok=(d.get("enterCounts")==[1,1] and d.get("leaveCounts")==[0,0] and d.get("pendingSent") is True and d.get("committedAfterReenter") is False); sys.exit(0 if ok else 1)' "$lifecycle_state" 2>/dev/null; then
+        pass "text-input lifecycle: every text-input object receives enter"
+    else
+        fail "text-input lifecycle: every text-input object receives enter ($lifecycle_state)"
+    fi
+
+    # overlay focusへrouteすると、旧clientの全text-input objectへleaveを送り、
+    # internal clientだけ一个新的sessionを開始する。
+    lifecycle_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' '(async () => { globalThis.__lifecycleFocus = await Nexus.dom.focus("#q"); })()')
+    lifecycle_post -d "$lifecycle_payload" "$LIFECYCLE_BASE/api/eval" >/dev/null
+    for _ in $(seq 1 150); do
+        lifecycle_state=$(cat "$LIFECYCLE_STATE" 2>/dev/null || true)
+        if python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d.get("leaveCounts")==[1,1] else 1)' "$lifecycle_state" 2>/dev/null; then
+            break
+        fi
+        sleep 0.05
+    done
+    # internal overlayのenable/commitがIMEへDoneへ到達したことも確認する。
+    # このbaseline後のDoneを待つことで、re-enter後を確実に観測できる。
+    for _ in $(seq 1 150); do
+        lifecycle_ime_state=$(cat "$LIFECYCLE_IME_STATE" 2>/dev/null || true)
+        if python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d.get("doneCount",0)>=1 else 1)' "$lifecycle_ime_state" 2>/dev/null; then
+            break
+        fi
+        sleep 0.05
+    done
+    if python3 -c 'import json,sys; d=json.loads(sys.argv[1]); i=json.loads(sys.argv[2]); ok=(d.get("enterCounts")==[1,1] and d.get("leaveCounts")==[1,1] and i.get("doneCount",0)>=1); sys.exit(0 if ok else 1)' "$lifecycle_state" "$lifecycle_ime_state" 2>/dev/null; then
+        pass "text-input lifecycle: overlay route leaves every old object"
+    else
+        fail "text-input lifecycle: overlay route leaves every old object ($lifecycle_state / $lifecycle_ime_state)"
+    fi
+    lifecycle_ime_done_baseline=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("doneCount",0))' "$LIFECYCLE_IME_STATE" 2>/dev/null || echo 0)
+
+    # overlay active中はapplication keyboard focusを変更しても、route済み
+    # text-input sessionはenter/leaveが増えない。focus requestが実際に別windowへ
+    # 反映されたこともAPI状態から確認する。
+    lifecycle_windows=$(lifecycle_get "$LIFECYCLE_BASE/api/windows")
+    lifecycle_active_before=$(echo "$lifecycle_windows" | python3 -c 'import json,sys; w=json.load(sys.stdin); c=[x for x in w if str(x.get("appId","")).startswith("nexus.fake.text-input-lifecycle.")]; a=[x.get("id") for x in c if x.get("active")]; print(a[0] if len(a)==1 else -1)' 2>/dev/null)
+    lifecycle_window_id=$(echo "$lifecycle_windows" | python3 -c 'import json,sys; w=json.load(sys.stdin); c=[x for x in w if str(x.get("appId","")).startswith("nexus.fake.text-input-lifecycle.")]; x=next((x for x in c if not x.get("active")), None); print(x.get("id",0) if x else 0)' 2>/dev/null)
+    lifecycle_focus_changed=0
+    if [ "${lifecycle_window_id:-0}" -gt 0 ] 2>/dev/null; then
+        lifecycle_focus_payload=$(python3 -c 'import json,sys; print(json.dumps({"id":int(sys.argv[1])}))' "$lifecycle_window_id")
+        lifecycle_post -d "$lifecycle_focus_payload" "$LIFECYCLE_BASE/api/focus" >/dev/null
+        for _ in $(seq 1 100); do
+            lifecycle_windows_after=$(lifecycle_get "$LIFECYCLE_BASE/api/windows")
+            lifecycle_state_after=$(lifecycle_get "$LIFECYCLE_BASE/api/state")
+            if python3 -c 'import json,sys; w=json.loads(sys.argv[1]); s=json.loads(sys.argv[2]); target=int(sys.argv[3]); ok=(any(int(x.get("id",-1))==target and x.get("active") is True for x in w) and s.get("activeWindow")==target); sys.exit(0 if ok else 1)' "$lifecycle_windows_after" "$lifecycle_state_after" "$lifecycle_window_id" 2>/dev/null; then
+                lifecycle_focus_changed=1
+                break
+            fi
+            sleep 0.05
+        done
+    fi
+    lifecycle_state=$(cat "$LIFECYCLE_STATE" 2>/dev/null || true)
+    if [ "$lifecycle_focus_changed" -eq 1 ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); ok=(d.get("enterCounts")==[1,1] and d.get("leaveCounts")==[1,1]); sys.exit(0 if ok else 1)' "$lifecycle_state" 2>/dev/null; then
+        pass "text-input lifecycle: app keyboard focus change keeps routed session"
+    else
+        fail "text-input lifecycle: app keyboard focus change keeps routed session (activeBefore=$lifecycle_active_before target=$lifecycle_window_id changed=$lifecycle_focus_changed / $lifecycle_state)"
+    fi
+
+    # overlay disableでapplication focusへ戻すと、全objectが再びenterへ
+    # なる。leaveで破棄したpending surrounding textは新sessionへ継承しない。
+    lifecycle_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' 'Nexus.configure({overlay:false})')
+    lifecycle_post -d "$lifecycle_payload" "$LIFECYCLE_BASE/api/eval" >/dev/null
+    for _ in $(seq 1 150); do
+        lifecycle_state=$(cat "$LIFECYCLE_STATE" 2>/dev/null || true)
+        if python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d.get("enterCounts")==[2,2] else 1)' "$lifecycle_state" 2>/dev/null; then
+            break
+        fi
+        sleep 0.05
+    done
+    if python3 -c 'import json,sys; d=json.loads(sys.argv[1]); ok=(d.get("enterCounts")==[2,2] and d.get("leaveCounts")==[1,1] and d.get("committedAfterReenter") is True); sys.exit(0 if ok else 1)' "$lifecycle_state" 2>/dev/null; then
+        pass "text-input lifecycle: overlay disable re-enters every object"
+    else
+        fail "text-input lifecycle: overlay disable re-enters every object ($lifecycle_state)"
+    fi
+    # re-enter後のcommit固有のmarkerがIMEへ届き、その直後のDoneまで処理された
+    # ことを必須にする。pending surroundingがclearされず再送されると、markerの
+    # 前にstale markerが現れるためこのassertionも失敗する。
+    for _ in $(seq 1 150); do
+        lifecycle_ime_state=$(cat "$LIFECYCLE_IME_STATE" 2>/dev/null || true)
+        if python3 -c 'import json,sys; d=json.loads(sys.argv[1]); e=d.get("events") or []; m="surrounding:reenter-pending-surrounding"; ok=(m in e and e.index(m)+1<len(e) and str(e[e.index(m)+1]).startswith("done:") and d.get("doneCount",0)>int(sys.argv[2])); sys.exit(0 if ok else 1)' "$lifecycle_ime_state" "$lifecycle_ime_done_baseline" 2>/dev/null; then
+            break
+        fi
+        sleep 0.05
+    done
+    if python3 -c 'import json,sys; d=json.loads(sys.argv[1]); e=d.get("events") or []; texts=d.get("surroundingTexts") or []; m="surrounding:reenter-pending-surrounding"; ok=(m in e and e.index(m)+1<len(e) and str(e[e.index(m)+1]).startswith("done:") and d.get("doneCount",0)>int(sys.argv[2]) and "stale-pending-surrounding" not in texts); sys.exit(0 if ok else 1)' "$lifecycle_ime_state" "$lifecycle_ime_done_baseline" 2>/dev/null; then
+        pass "text-input lifecycle: leave discards pending surrounding text"
+    else
+        fail "text-input lifecycle: leave discards pending surrounding text ($lifecycle_ime_state)"
+        tail -n 30 "$LIFECYCLE_IME_LOG" 2>/dev/null || true
+    fi
+
+    # active text-input objectを破棄し、同じclientで代替objectを作る。
+    # 破棄されたactive idが残ると、代替objectのenable/commitがdiscardされ、
+    # IMEへDoneが届かなくなる。replacement固有のmarkerと直後のDoneを関連付ける
+    # ことで、無関係な遅延Doneによるfalse positiveも防ぐ。
+    lifecycle_ime_done_after_reenter=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("doneCount",0))' "$LIFECYCLE_IME_STATE" 2>/dev/null || echo 0)
+    printf 'destroy-and-replace\n' >"$LIFECYCLE_TEXT_CONTROL"
+    for _ in $(seq 1 150); do
+        lifecycle_state=$(cat "$LIFECYCLE_STATE" 2>/dev/null || true)
+        lifecycle_ime_state=$(cat "$LIFECYCLE_IME_STATE" 2>/dev/null || true)
+        if python3 -c 'import json,sys; d=json.loads(sys.argv[1]); i=json.loads(sys.argv[2]); e=i.get("events") or []; m="surrounding:replacement-pending-surrounding"; ok=(d.get("replacementCreated") is True and d.get("replacementCommitRequested") is True and d.get("replacementEnterCount",0)>=1 and m in e and e.index(m)+1<len(e) and str(e[e.index(m)+1]).startswith("done:") and i.get("doneCount",0)>int(sys.argv[3])); sys.exit(0 if ok else 1)' "$lifecycle_state" "$lifecycle_ime_state" "$lifecycle_ime_done_after_reenter" 2>/dev/null; then
+            break
+        fi
+        sleep 0.05
+    done
+    if python3 -c 'import json,sys; d=json.loads(sys.argv[1]); i=json.loads(sys.argv[2]); e=i.get("events") or []; m="surrounding:replacement-pending-surrounding"; ok=(d.get("replacementCreated") is True and d.get("replacementCommitRequested") is True and d.get("replacementEnterCount",0)>=1 and m in e and e.index(m)+1<len(e) and str(e[e.index(m)+1]).startswith("done:") and i.get("doneCount",0)>int(sys.argv[3])); sys.exit(0 if ok else 1)' "$lifecycle_state" "$lifecycle_ime_state" "$lifecycle_ime_done_after_reenter" 2>/dev/null; then
+        pass "text-input lifecycle: replacement object can replace destroyed active input"
+    else
+        fail "text-input lifecycle: replacement object can replace destroyed active input ($lifecycle_state / $lifecycle_ime_state)"
+    fi
+else
+    fail "text-input lifecycle: regression client became ready"
+fi
+
+kill "${LIFECYCLE_CLIENT_PID:-}" 2>/dev/null || true
+if [ -n "${LIFECYCLE_CLIENT_PID:-}" ]; then
+    wait "$LIFECYCLE_CLIENT_PID" 2>/dev/null || true
+fi
+LIFECYCLE_CLIENT_PID=""
+kill "${LIFECYCLE_IME_PID:-}" 2>/dev/null || true
+if [ -n "${LIFECYCLE_IME_PID:-}" ]; then
+    wait "$LIFECYCLE_IME_PID" 2>/dev/null || true
+fi
+LIFECYCLE_IME_PID=""
+kill "${LIFECYCLE_PID:-}" 2>/dev/null || true
+if [ -n "${LIFECYCLE_PID:-}" ]; then
+    wait "$LIFECYCLE_PID" 2>/dev/null || true
+fi
+LIFECYCLE_PID=""
+rm -f "$RUNTIME_DIR/$LIFECYCLE_SOCK" "$RUNTIME_DIR/$LIFECYCLE_SOCK.lock" "$LIFECYCLE_BRIDGE_SOCK"
 
 echo "== Nexus.dom / JS API =="
 # `Nexus.dom.*` は Promise<boolean> を返す:
@@ -3434,21 +3829,25 @@ SCENE_SOCK="wayland-nexus-scene-$$-$RANDOM"
 SCENE_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 SCENE_BASE="http://127.0.0.1:$SCENE_PORT"
 SCENE_CONTROL=$(mktemp /tmp/nexus-scene-hotplug-XXXXXX.control)
+SCENE_RESIZE_CONTROL=$(mktemp /tmp/nexus-scene-resize-XXXXXX.control)
 SCENE_CONFIG=$(mktemp /tmp/nexus-scene-config-XXXXXX.js)
 SCENE_PROBE=$(mktemp /tmp/nexus-scene-probe-XXXXXX.js)
 SCENE_LOG=$(mktemp /tmp/nexus-scene-XXXXXX.log)
 SCENE_IME_LOG=$(mktemp /tmp/nexus-scene-ime-XXXXXX.log)
 SCENE_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-scene-$$-$RANDOM.sock"
 printf '2\n' >"$SCENE_CONTROL"
+printf '800x600\n' >"$SCENE_RESIZE_CONTROL"
 cat >"$SCENE_CONFIG" <<'JS'
 globalThis.__sceneEvents = [];
+// Config評価時点で既にscene IDが割り当てられていることを確認する。
+globalThis.__sceneStartupOutputs = Nexus.outputs();
 globalThis.__nexus_on_element = (ev) => {
   globalThis.__sceneEvents.push(ev);
   return { handled: false };
 };
 const sceneStyle = '<style>html,body{margin:0;width:100%;height:100%}#only-a,#only-b{position:absolute;left:10px;top:10px;width:180px;height:30px}#q{position:absolute;left:10px;top:60px;width:180px;height:30px}</style>';
-Nexus.setOverlayFor("nexus-headless-0", sceneStyle + '<div id="only-a" data-nexus="a">A</div><input id="q" data-nexus="q">');
-Nexus.setOverlayFor("nexus-headless-1", sceneStyle + '<div id="only-b" data-nexus="b">B</div><input id="q" data-nexus="q">');
+Nexus.setOverlayFor("nexus-headless-0", sceneStyle + '<div id="only-a" data-nexus="a">A</div><div id="literal-host"><span id="literal">old</span></div><div id="field-host"><input id="q" data-nexus="q"></div>');
+Nexus.setOverlayFor("nexus-headless-1", sceneStyle + '<div id="only-b" data-nexus="b">B</div><div id="literal-host"><span id="literal">old</span></div><div id="field-host"><input id="q" data-nexus="q"></div>');
 JS
 scene_get() {
     command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
@@ -3458,7 +3857,8 @@ scene_post() {
         -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
 }
 NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=2 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
-    NEXUS_HEADLESS_HOTPLUG_CONTROL="$SCENE_CONTROL" NEXUS_CONFIG="$SCENE_CONFIG" \
+    NEXUS_HEADLESS_HOTPLUG_CONTROL="$SCENE_CONTROL" NEXUS_HEADLESS_RESIZE_CONTROL="$SCENE_RESIZE_CONTROL" \
+    NEXUS_CONFIG="$SCENE_CONFIG" \
     NEXUS_SOCKET="$SCENE_SOCK" NEXUS_BRIDGE_PORT="$SCENE_PORT" \
     NEXUS_BRIDGE_SOCK="$SCENE_BRIDGE_SOCK" \
     "$BIN" >"$SCENE_LOG" 2>&1 &
@@ -3483,6 +3883,13 @@ fi
 SCENE_ID0=$(echo "$scene_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); print(next((x.get("sceneId",0) for x in o if x.get("name")=="nexus-headless-0"),0))' 2>/dev/null)
 SCENE_ID1=$(echo "$scene_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); print(next((x.get("sceneId",0) for x in o if x.get("name")=="nexus-headless-1"),0))' 2>/dev/null)
 
+scene_startup=$(scene_post -d '{"code":"globalThis.__sceneStartupOutputs ?? null"}' "$SCENE_BASE/api/eval")
+if echo "$scene_startup" | python3 -c 'import json,sys; o=json.load(sys.stdin).get("result") or []; ids=[x.get("sceneId") for x in o]; sys.exit(0 if len(o)==2 and all(isinstance(i,int) and i>0 for i in ids) and len(set(ids))==2 else 1)' 2>/dev/null; then
+    pass "UiScene: config-time outputs expose scene IDs"
+else
+    fail "UiScene: config-time outputs expose scene IDs ($scene_startup)"
+fi
+
 scene_state=""
 for _ in $(seq 1 60); do
     scene_state=$(scene_get "$SCENE_BASE/api/state")
@@ -3495,6 +3902,11 @@ if echo "$scene_state" | python3 -c 'import json,sys; s=(json.load(sys.stdin).ge
     pass "UiScene: headless prepares one document per output"
 else
     fail "UiScene: headless prepares one document per output ($scene_state)"
+fi
+if echo "$scene_state" | python3 -c 'import json,sys; s=(json.load(sys.stdin).get("uiScenes") or []); v=[x.get("viewport") or {} for x in s]; sys.exit(0 if len(v)==2 and all(x.get("width")==800 and x.get("height")==600 and abs((x.get("scale") or 0)-1.0)<1e-9 for x in v) else 1)' 2>/dev/null; then
+    pass "UiScene: state exposes canonical viewport"
+else
+    fail "UiScene: state exposes canonical viewport ($scene_state)"
 fi
 
 # 同じセレクタを持つdocumentもsceneごとに独立している。
@@ -3519,6 +3931,34 @@ if echo "$scene_probe" | python3 -c 'import json,sys; r=(json.load(sys.stdin).ge
     pass "UiScene: Nexus.dom output context is isolated"
 else
     fail "UiScene: Nexus.dom output context is isolated ($scene_probe)"
+fi
+
+# setTextはliteral text、setHtmlだけmarkupとして解釈する。生成されたinputの
+# focus可否でAPI levelから差異を観測する。
+cat >"$SCENE_PROBE" <<'JS'
+(async () => {
+  const made = '<input id="made" data-nexus="made">';
+  globalThis.__sceneMarkup = {
+    literal: await Nexus.dom.setText("#literal-host", made, "nexus-headless-1"),
+    literalFocus: await Nexus.dom.focus("#made", "nexus-headless-1"),
+    html: await Nexus.dom.setHtml("#literal-host", made, "nexus-headless-1"),
+    htmlFocus: await Nexus.dom.focus("#made", "nexus-headless-1"),
+    restore: await Nexus.dom.setHtml("#literal-host", '<span id="literal">old</span>', "nexus-headless-1"),
+  };
+})()
+JS
+scene_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.read()}))' <"$SCENE_PROBE")
+scene_post -d "$scene_payload" "$SCENE_BASE/api/eval" >/dev/null
+scene_probe=""
+for _ in $(seq 1 60); do
+    scene_probe=$(scene_post -d '{"code":"globalThis.__sceneMarkup ?? null"}' "$SCENE_BASE/api/eval")
+    case "$scene_probe" in *'"restore"'*) break ;; esac
+    sleep 0.1
+done
+if echo "$scene_probe" | python3 -c 'import json,sys; r=(json.load(sys.stdin).get("result") or {}); sys.exit(0 if r.get("literal") is True and r.get("literalFocus") is False and r.get("html") is True and r.get("htmlFocus") is True and r.get("restore") is True else 1)' 2>/dev/null; then
+    pass "UiScene: setText is literal and setHtml accepts markup"
+else
+    fail "UiScene: setText is literal and setHtml accepts markup ($scene_probe)"
 fi
 
 # 外部IMEはregistry全体で一つだけfocused sceneへ配送する。
@@ -3549,15 +3989,27 @@ fi
 scene_post -d '{"type":"pointer-button","button":272,"pressed":true,"x":830,"y":70}' "$SCENE_BASE/api/input" >/dev/null
 for _ in $(seq 1 60); do
     scene_state=$(scene_get "$SCENE_BASE/api/state")
-    if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if s.get("nexus-headless-1",{}).get("focused") is True and s.get("nexus-headless-1",{}).get("wantsKeyboard") is True else 1)' 2>/dev/null; then
+    if echo "$scene_state" | python3 -c 'import json,sys; a=json.load(sys.stdin).get("uiScenes") or []; s={x.get("output"):x for x in a}; f=[x for x in a if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="nexus-headless-1" and s.get("nexus-headless-1",{}).get("wantsKeyboard") is True and s.get("nexus-headless-0",{}).get("focused") is False); sys.exit(0 if ok else 1)' 2>/dev/null; then
         break
     fi
     sleep 0.1
 done
-if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if s.get("nexus-headless-1",{}).get("focused") is True and s.get("nexus-headless-1",{}).get("wantsKeyboard") is True else 1)' 2>/dev/null; then
+if echo "$scene_state" | python3 -c 'import json,sys; a=json.load(sys.stdin).get("uiScenes") or []; s={x.get("output"):x for x in a}; f=[x for x in a if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="nexus-headless-1" and s.get("nexus-headless-1",{}).get("wantsKeyboard") is True and s.get("nexus-headless-0",{}).get("focused") is False); sys.exit(0 if ok else 1)' 2>/dev/null; then
     pass "UiScene: pointer focus selects exactly one scene"
 else
     fail "UiScene: pointer focus selects exactly one scene ($scene_state)"
+fi
+for _ in $(seq 1 60); do
+    scene_state=$(scene_get "$SCENE_BASE/api/state")
+    if echo "$scene_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); i=d.get("overlayIme") or {}; c=i.get("client") or {}; v=i.get("server") or {}; a=d.get("uiScenes") or []; f=[x for x in a if x.get("focused") is True]; t=i.get("target") or {}; ct=c.get("target") or {}; pt=c.get("pendingTarget"); ok=(i.get("active") is True and c.get("wantActive") is True and c.get("entered") is True and c.get("enabled") is True and v.get("focus")=="overlay" and v.get("activeTextInput")=="overlay" and len(f)==1 and t==ct and t.get("sceneId")==f[0].get("sceneId") and t.get("generation")==ct.get("generation") and (pt is None or pt==t)); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$scene_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); i=d.get("overlayIme") or {}; c=i.get("client") or {}; v=i.get("server") or {}; a=d.get("uiScenes") or []; f=[x for x in a if x.get("focused") is True]; t=i.get("target") or {}; ct=c.get("target") or {}; pt=c.get("pendingTarget"); ok=(i.get("active") is True and c.get("wantActive") is True and c.get("entered") is True and c.get("enabled") is True and v.get("focus")=="overlay" and v.get("activeTextInput")=="overlay" and len(f)==1 and t==ct and t.get("sceneId")==f[0].get("sceneId") and t.get("generation")==ct.get("generation") and (pt is None or pt==t)); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "UiScene: state exposes overlay IME client/server lifecycle"
+else
+    fail "UiScene: state exposes overlay IME client/server lifecycle ($scene_state)"
 fi
 
 # 要素eventは出力名とscene IDを常に持ち、focused sceneのDOM contextと一致する。
@@ -3675,6 +4127,111 @@ else
     fail "UiScene: text input state survives focus switch ($scene_len1_after -> $scene_len1_restored)"
 fi
 
+# focused inputをDOM mutationで削除すると、global focus/IME recipientを解除する。
+cat >"$SCENE_PROBE" <<'JS'
+(async () => {
+  globalThis.__sceneRemove = {
+    removed: await Nexus.dom.setHtml("#field-host", "", "nexus-headless-1"),
+  };
+})()
+JS
+scene_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.read()}))' <"$SCENE_PROBE")
+scene_post -d "$scene_payload" "$SCENE_BASE/api/eval" >/dev/null
+for _ in $(seq 1 60); do
+    scene_state=$(scene_get "$SCENE_BASE/api/state")
+    if echo "$scene_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s={x.get("output"):x for x in (d.get("uiScenes") or [])}; i=d.get("overlayIme") or {}; c=i.get("client") or {}; v=i.get("server") or {}; sys.exit(0 if s.get("nexus-headless-1",{}).get("focused") is False and s.get("nexus-headless-1",{}).get("wantsKeyboard") is False and i.get("active") is False and c.get("wantActive") is False and c.get("enabled") is False and v.get("activeTextInput")=="none" else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$scene_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s={x.get("output"):x for x in (d.get("uiScenes") or [])}; i=d.get("overlayIme") or {}; c=i.get("client") or {}; v=i.get("server") or {}; sys.exit(0 if s.get("nexus-headless-1",{}).get("focused") is False and s.get("nexus-headless-1",{}).get("wantsKeyboard") is False and i.get("active") is False and c.get("wantActive") is False and c.get("enabled") is False and v.get("activeTextInput")=="none" else 1)' 2>/dev/null; then
+    pass "UiScene: removing focused input clears global focus and IME"
+else
+    fail "UiScene: removing focused input clears global focus and IME ($scene_state)"
+fi
+
+# inputを戻してfocusし直してからdisabled属性を追加する。
+cat >"$SCENE_PROBE" <<'JS'
+(async () => {
+  globalThis.__sceneRestore = {
+    restored: await Nexus.dom.setHtml("#field-host", '<input id="q" data-nexus="q">', "nexus-headless-1"),
+    focused: await Nexus.dom.focus("#q", "nexus-headless-1"),
+  };
+})()
+JS
+scene_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.read()}))' <"$SCENE_PROBE")
+scene_post -d "$scene_payload" "$SCENE_BASE/api/eval" >/dev/null
+for _ in $(seq 1 60); do
+    scene_state=$(scene_get "$SCENE_BASE/api/state")
+    if echo "$scene_state" | python3 -c 'import json,sys; a=json.load(sys.stdin).get("uiScenes") or []; s={x.get("output"):x for x in a}; f=[x for x in a if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="nexus-headless-1" and s.get("nexus-headless-1",{}).get("wantsKeyboard") is True and s.get("nexus-headless-0",{}).get("focused") is False); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+cat >"$SCENE_PROBE" <<'JS'
+(async () => {
+  globalThis.__sceneDisable = {
+    disabled: await Nexus.dom.setAttribute("#q", "disabled", "", "nexus-headless-1"),
+  };
+})()
+JS
+scene_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.read()}))' <"$SCENE_PROBE")
+scene_post -d "$scene_payload" "$SCENE_BASE/api/eval" >/dev/null
+for _ in $(seq 1 60); do
+    scene_state=$(scene_get "$SCENE_BASE/api/state")
+    if echo "$scene_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s={x.get("output"):x for x in (d.get("uiScenes") or [])}; i=d.get("overlayIme") or {}; c=i.get("client") or {}; v=i.get("server") or {}; sys.exit(0 if s.get("nexus-headless-1",{}).get("focused") is False and s.get("nexus-headless-1",{}).get("wantsKeyboard") is False and i.get("active") is False and c.get("enabled") is False and v.get("activeTextInput")=="none" else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$scene_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s={x.get("output"):x for x in (d.get("uiScenes") or [])}; i=d.get("overlayIme") or {}; c=i.get("client") or {}; v=i.get("server") or {}; sys.exit(0 if s.get("nexus-headless-1",{}).get("focused") is False and s.get("nexus-headless-1",{}).get("wantsKeyboard") is False and i.get("active") is False and c.get("enabled") is False and v.get("activeTextInput")=="none" else 1)' 2>/dev/null; then
+    pass "UiScene: disabling focused input clears global focus and IME"
+else
+    fail "UiScene: disabling focused input clears global focus and IME ($scene_state)"
+fi
+
+# overlay disable境界では、DOM focus/IME/animationを明示的に解除する。
+cat >"$SCENE_PROBE" <<'JS'
+(async () => {
+  await Nexus.dom.removeAttribute("#q", "disabled", "nexus-headless-1");
+  await Nexus.dom.focus("#q", "nexus-headless-1");
+  globalThis.__sceneOverlayDisabled = { disabled: Nexus.configure({ overlay: false }) };
+})()
+JS
+scene_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.read()}))' <"$SCENE_PROBE")
+scene_post -d "$scene_payload" "$SCENE_BASE/api/eval" >/dev/null
+for _ in $(seq 1 60); do
+    scene_state=$(scene_get "$SCENE_BASE/api/state")
+    scene_config=$(scene_get "$SCENE_BASE/api/config")
+    if echo "$scene_config" | python3 -c 'import json,sys; sys.exit(0 if (json.load(sys.stdin).get("render") or {}).get("overlay") is False else 1)' 2>/dev/null && \
+       echo "$scene_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("uiScenes") or []; i=d.get("overlayIme") or {}; c=i.get("client") or {}; v=i.get("server") or {}; sys.exit(0 if all(x.get("focused") is False and x.get("wantsKeyboard") is False and x.get("animating") is False for x in s) and i.get("active") is False and c.get("enabled") is False and v.get("activeTextInput")=="none" else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$scene_config" | python3 -c 'import json,sys; sys.exit(0 if (json.load(sys.stdin).get("render") or {}).get("overlay") is False else 1)' 2>/dev/null && \
+   echo "$scene_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("uiScenes") or []; i=d.get("overlayIme") or {}; c=i.get("client") or {}; v=i.get("server") or {}; sys.exit(0 if all(x.get("focused") is False and x.get("wantsKeyboard") is False and x.get("animating") is False for x in s) and i.get("active") is False and c.get("enabled") is False and v.get("activeTextInput")=="none" else 1)' 2>/dev/null; then
+    pass "UiScene: overlay disable clears focus, IME, and animation"
+else
+    fail "UiScene: overlay disable clears focus, IME, and animation ($scene_state / $scene_config)"
+fi
+cat >"$SCENE_PROBE" <<'JS'
+(async () => {
+  Nexus.configure({ overlay: true });
+  await Nexus.dom.focus("#q", "nexus-headless-1");
+  globalThis.__sceneOverlayRestored = true;
+})()
+JS
+scene_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.read()}))' <"$SCENE_PROBE")
+scene_post -d "$scene_payload" "$SCENE_BASE/api/eval" >/dev/null
+for _ in $(seq 1 60); do
+    scene_state=$(scene_get "$SCENE_BASE/api/state")
+    if echo "$scene_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s={x.get("output"):x for x in (d.get("uiScenes") or [])}; i=d.get("overlayIme") or {}; c=i.get("client") or {}; sys.exit(0 if s.get("nexus-headless-1",{}).get("focused") is True and i.get("active") is True and c.get("enabled") is True else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+
 # source差し替えでfocused documentを失うsceneは、global focusとIMEも解除する。
 cat >"$SCENE_PROBE" <<'JS'
 (async () => {
@@ -3703,22 +4260,35 @@ fi
 # focused outputをunplugするとscene/documentを破棄し、replugは新しいscene IDを持つ。
 scene_post -d '{"type":"pointer-motion","x":830,"y":70}' "$SCENE_BASE/api/input" >/dev/null
 scene_post -d '{"type":"pointer-button","button":272,"pressed":true,"x":830,"y":70}' "$SCENE_BASE/api/input" >/dev/null
-sleep 0.3
+# setup clickが実際に古いsceneへ届いたことを確認してからbaselineを撮る。
+scene_event_baseline=0
+for _ in $(seq 1 60); do
+    scene_events_setup=$(scene_post -d '{"code":"globalThis.__sceneEvents ?? []"}' "$SCENE_BASE/api/eval")
+    scene_event_baseline=$(echo "$scene_events_setup" | SCENE_ID1="$SCENE_ID1" python3 -c 'import json,os,sys; e=json.load(sys.stdin).get("result") or []; old=int(os.environ["SCENE_ID1"]); ok=any(x.get("sceneId")==old and x.get("kind")=="click" for x in e); print(len(e) if ok else 0)' 2>/dev/null || echo 0)
+    [ "${scene_event_baseline:-0}" -gt 0 ] 2>/dev/null && break
+    sleep 0.05
+done
 printf '1\n' >"$SCENE_CONTROL"
+# unplug通知とinputを同一周 vicinityへ投入する。backendはinput dispatch前に
+# hotplugとscene registryを同期するため、removed outputへfocusを移すstale inputはrouteしない。
+scene_post -d '{"type":"pointer-motion","x":830,"y":70}' "$SCENE_BASE/api/input" >/dev/null
+scene_post -d '{"type":"pointer-button","button":272,"pressed":true,"x":830,"y":70}' "$SCENE_BASE/api/input" >/dev/null
 for _ in $(seq 1 80); do
     scene_outputs=$(scene_get "$SCENE_BASE/api/outputs")
     scene_state=$(scene_get "$SCENE_BASE/api/state")
     if echo "$scene_outputs" | python3 -c 'import json,sys; sys.exit(0 if len(json.load(sys.stdin))==1 else 1)' 2>/dev/null && \
-       echo "$scene_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; sys.exit(0 if len(s)==1 and not any(x.get("output")=="nexus-headless-1" for x in s) else 1)' 2>/dev/null; then
+       echo "$scene_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; sys.exit(0 if len(s)==1 and not any(x.get("output")=="nexus-headless-1" for x in s) and not any(x.get("focused") for x in s) else 1)' 2>/dev/null; then
         break
     fi
     sleep 0.1
 done
+scene_events_after_unplug=$(scene_post -d '{"code":"globalThis.__sceneEvents ?? []"}' "$SCENE_BASE/api/eval")
 if echo "$scene_outputs" | python3 -c 'import json,sys; sys.exit(0 if len(json.load(sys.stdin))==1 else 1)' 2>/dev/null && \
-   echo "$scene_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; sys.exit(0 if len(s)==1 and not any(x.get("output")=="nexus-headless-1" for x in s) else 1)' 2>/dev/null; then
-    pass "UiScene: unplug destroys output scene"
+   echo "$scene_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; sys.exit(0 if len(s)==1 and not any(x.get("output")=="nexus-headless-1" for x in s) and not any(x.get("focused") for x in s) else 1)' 2>/dev/null && \
+   echo "$scene_events_after_unplug" | SCENE_ID1="$SCENE_ID1" SCENE_EVENT_BASELINE="$scene_event_baseline" python3 -c 'import json,os,sys; e=json.load(sys.stdin).get("result") or []; base=int(os.environ["SCENE_EVENT_BASELINE"]); old=int(os.environ["SCENE_ID1"]); tail=e[base:]; kinds={"click","focus","enter","leave","blur"}; ok=(not any(x.get("sceneId")==old and x.get("kind") in kinds for x in tail)); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "UiScene: unplug destroys output scene before stale input"
 else
-    fail "UiScene: unplug destroys output scene ($scene_outputs / $scene_state)"
+    fail "UiScene: unplug destroys output scene ($scene_outputs / $scene_state / $scene_events_after_unplug)"
 fi
 printf '2\n' >"$SCENE_CONTROL"
 for _ in $(seq 1 80); do
@@ -3761,13 +4331,49 @@ else
     fail "UiScene: Nexus.dom default falls back to active output ($scene_probe)"
 fi
 
+# resizeはinput dispatch前にscene viewportへ反映する。旧viewport (800px)では
+# x=830のinput要素へ到達できないが、new viewport (1200px)では到達できる。
+# ここで保証するのは「resize変更の完了barrier後のinput」で、control file
+# 書き込みとHTTP requestの同一瞬時をatomicに扱う契約ではない。
+scene_far_html='<style>html,body{margin:0;width:100%;height:100%}#far{position:absolute;left:830px;top:10px;width:100px;height:30px}</style><div id="only-a" data-nexus="a">A</div><input id="far" data-nexus="far">'
+scene_replacement=$(python3 -c 'import json,sys; print(json.dumps({"output":"nexus-headless-0","html":sys.argv[1]}))' "$scene_far_html")
+scene_post -d "$scene_replacement" "$SCENE_BASE/api/overlay-for" >/dev/null
+printf '1200x600\n' >"$SCENE_RESIZE_CONTROL"
+for _ in $(seq 1 80); do
+    scene_outputs=$(scene_get "$SCENE_BASE/api/outputs")
+    scene_state=$(scene_get "$SCENE_BASE/api/state")
+    if echo "$scene_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); x=next((x for x in o if x.get("name")=="nexus-headless-0"),{}); sys.exit(0 if x.get("w")==1200 else 1)' 2>/dev/null && \
+       echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; v=(s.get("nexus-headless-0",{}).get("viewport") or {}); sys.exit(0 if v.get("width")==1200 else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+scene_post -d '{"type":"pointer-motion","x":830,"y":20}' "$SCENE_BASE/api/input" >/dev/null
+scene_post -d '{"type":"pointer-button","button":272,"pressed":true,"x":830,"y":20}' "$SCENE_BASE/api/input" >/dev/null
+for _ in $(seq 1 60); do
+    scene_state=$(scene_get "$SCENE_BASE/api/state")
+    if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; v=(s.get("nexus-headless-0",{}).get("viewport") or {}); sys.exit(0 if v.get("width")==1200 and s.get("nexus-headless-0",{}).get("focused") is True and s.get("nexus-headless-0",{}).get("wantsKeyboard") is True else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; v=(s.get("nexus-headless-0",{}).get("viewport") or {}); sys.exit(0 if v.get("width")==1200 and s.get("nexus-headless-0",{}).get("focused") is True and s.get("nexus-headless-0",{}).get("wantsKeyboard") is True else 1)' 2>/dev/null; then
+    pass "UiScene: resize updates viewport before post-barrier input"
+else
+    fail "UiScene: resize updates viewport before post-barrier input ($scene_state)"
+fi
+
 kill "$SCENE_IME_PID" 2>/dev/null || true
 wait "$SCENE_IME_PID" 2>/dev/null || true
 SCENE_IME_PID=""
 kill "$SCENE_PID" 2>/dev/null || true
 wait "$SCENE_PID" 2>/dev/null || true
 SCENE_PID=""
+if [ -s "$SCENE_LOG" ]; then
+    cp "$SCENE_LOG" /tmp/nexus-scene-last.log
+fi
 rm -f "$RUNTIME_DIR/$SCENE_SOCK" "$RUNTIME_DIR/$SCENE_SOCK.lock" "$SCENE_BRIDGE_SOCK"
+rm -f "$SCENE_CONTROL" "$SCENE_RESIZE_CONTROL" "$SCENE_CONFIG" "$SCENE_PROBE" "$SCENE_LOG" "$SCENE_IME_LOG"
 
 echo "== fractional scale =="
 # 親コンポジタの出力サイズを取得し、fullscreen後の物理サイズから期待する
