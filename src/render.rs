@@ -15,6 +15,32 @@ pub(crate) enum RenderError {
     Other(anyhow::Error),
 }
 
+/// screencopy用logical sceneのtransform。
+///
+/// `wl_output.transform` はmonitorの向きであり、Wayland clientは
+/// screencopy bufferをこのtransformで正規化する。従ってcompositor内侧の
+/// sceneはtransform前 (logical) の座標系で焼く。
+fn winit_logical_transform(_output: &Output) -> Transform {
+    Transform::Normal
+}
+
+/// 最終Winit framebufferへ描く時のtransform。
+///
+/// monitor transformを適用した後、Winit/EGLのY反転だけを補正する。
+/// この補正はrenderer内だけに留め、`Output::current_transform` へ混ぜない。
+fn winit_framebuffer_transform(output: &Output) -> Transform {
+    output.current_transform() + Transform::Flipped180
+}
+
+/// capture済みoffscreen textureをwindowへblitする時のtexture transform。
+///
+/// monitor transformはframe levelで適用するため、ここは常にNormalのままに
+/// する。90/270度でtexture transformを付けると`render_texture_at`の
+/// destination sizeが入れ替わり、window framebuffer外へclipされる。
+fn winit_capture_texture_transform() -> Transform {
+    Transform::Normal
+}
+
 impl std::fmt::Debug for RenderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -35,7 +61,8 @@ fn render_locked(
 
     let size: Size<i32, Physical> = backend.window_size();
     let scale = Scale::from(outputs::scale(output));
-    let transform = output.current_transform();
+    let logical_transform = winit_logical_transform(output);
+    let framebuffer_transform = winit_framebuffer_transform(output);
     let full = Rectangle::from_size(size);
 
     {
@@ -64,7 +91,7 @@ fn render_locked(
                 .map_err(|e| RenderError::Other(anyhow::anyhow!("offscreen bind: {e:?}")))?;
             {
                 let mut frame = renderer
-                    .render(&mut offscreen, size, transform)
+                    .render(&mut offscreen, size, logical_transform)
                     .map_err(|e| RenderError::Other(anyhow::anyhow!("render start: {e:?}")))?;
                 frame
                     .clear([0.0, 0.0, 0.0, 1.0].into(), &[full])
@@ -80,8 +107,11 @@ fn render_locked(
             let _ = screencopy::capture_pending(state, renderer, &offscreen, &output.name());
         }
 
+        // monitor transformとWinit/EGLのY反転はframe levelで適用する。
+        // texture側へ同じtransformを渡すと90/270度でdestination sizeが
+        // 入れ替わり、window framebuffer外へclipされる。
         let mut frame = renderer
-            .render(&mut framebuffer, size, Transform::Normal)
+            .render(&mut framebuffer, size, framebuffer_transform)
             .map_err(|e| RenderError::Other(anyhow::anyhow!("window render start: {e:?}")))?;
         frame
             .render_texture_at(
@@ -89,7 +119,7 @@ fn render_locked(
                 (0, 0).into(),
                 1,
                 Scale::from(1.0),
-                Transform::Normal,
+                winit_capture_texture_transform(),
                 &[full],
                 &[],
                 1.0,
@@ -353,7 +383,6 @@ fn draw_main_scene(
 struct Prepared {
     full: Rectangle<i32, Physical>,
     scale: Scale<f64>,
-    transform: Transform,
     /// この出力専用のシーン要素キャッシュ。
     scene_cache: SceneCache,
     grid_draw: Option<(GlesTexture, f32)>,
@@ -479,7 +508,6 @@ fn prepare_scene(
     size: Size<i32, Physical>,
 ) -> Prepared {
     let scale = Scale::from(outputs::scale(output));
-    let transform = output.current_transform();
     let out_name = output.name().to_string();
     let output_origin = crate::outputs::origin(state, output);
     // キャッシュは出力単位。構築中はmapから取り出し、描画完了後に戻す。
@@ -529,6 +557,7 @@ fn prepare_scene(
 
     // 内蔵HTMLオーバーレイ: 出力ごとに独立したsceneで描画する。
     // (DOM/hover/focus/texture/アニメ判定をscene内で分離する)
+    let transform = output.current_transform();
     let ov_scale = outputs::scale(output);
 
     // この出力に描くHTML: 出力専用 → 全出力共通 → 内蔵既定 の順。
@@ -1266,7 +1295,6 @@ fn prepare_scene(
     Prepared {
         full,
         scale,
-        transform,
         scene_cache,
         grid_draw,
         overlay: overlay_tex,
@@ -1872,7 +1900,8 @@ pub(crate) fn render(
         let scene_elements = &prepared.scene_cache.elements;
         let full = prepared.full;
         let scale = prepared.scale;
-        let transform = prepared.transform;
+        let logical_transform = winit_logical_transform(output);
+        let framebuffer_transform = winit_framebuffer_transform(output);
         let needs_capture = prepared.needs_capture;
         if needs_capture {
             // winit のスワップチェーンは内容を保持しないため、ウィンドウ
@@ -1890,9 +1919,11 @@ pub(crate) fn render(
                     .bind(&mut tex)
                     .map_err(|e| RenderError::Other(anyhow::anyhow!("offscreen bind: {e:?}")))?;
                 {
-                    let mut frame = renderer.render(&mut off_fb, size, transform).map_err(|e| {
-                        RenderError::Other(anyhow::anyhow!("offscreen render: {e:?}"))
-                    })?;
+                    let mut frame = renderer
+                        .render(&mut off_fb, size, logical_transform)
+                        .map_err(|e| {
+                            RenderError::Other(anyhow::anyhow!("offscreen render: {e:?}"))
+                        })?;
                     draw_main_scene(
                         &mut frame,
                         &[full],
@@ -1912,10 +1943,11 @@ pub(crate) fn render(
                 _captured = screencopy::capture_pending(state, renderer, &off_fb, &output.name());
             }
 
-            // オフスクリーン結果 (transform適用済み) をウィンドウへ等倍blitする。
-            // オフスクリーンもウィンドウも物理pxサイズなので、scale 倍しない。
+            // logical sceneをscreencopyへ渡したうえで、monitor transformと
+            // Winit/EGLのY反転補正だけを最終framebufferへ適用する。
+            // オフスクリーンもウィンドウも物理pxサイズなので、scale倍しない。
             let mut frame = renderer
-                .render(&mut framebuffer, size, Transform::Normal)
+                .render(&mut framebuffer, size, framebuffer_transform)
                 .map_err(|e| RenderError::Other(anyhow::anyhow!("render start: {e:?}")))?;
             frame
                 .render_texture_at(
@@ -1923,7 +1955,7 @@ pub(crate) fn render(
                     (0, 0).into(),
                     1,
                     Scale::from(1.0),
-                    Transform::Normal,
+                    winit_capture_texture_transform(),
                     &[full],
                     &[],
                     1.0,
@@ -1935,7 +1967,7 @@ pub(crate) fn render(
             state.tex.screencopy_tex = Some(tex);
         } else {
             let mut frame = renderer
-                .render(&mut framebuffer, size, transform)
+                .render(&mut framebuffer, size, framebuffer_transform)
                 .map_err(|e| RenderError::Other(anyhow::anyhow!("render start: {e:?}")))?;
             draw_main_scene(
                 &mut frame,
@@ -2309,6 +2341,38 @@ impl RenderElement<GlesRenderer> for NexusRenderElement {
 #[cfg(test)]
 mod element_tests {
     use super::*;
+
+    #[test]
+    fn capture_blit_keeps_quarter_turn_at_frame_level() {
+        let output = Output::new(
+            "rotated".into(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Nexus".into(),
+                model: "Test".into(),
+            },
+        );
+        output.change_current_state(
+            Some(Mode {
+                size: (1920, 1080).into(),
+                refresh: 60000,
+            }),
+            Some(Transform::_90),
+            Some(OutputScale::Fractional(1.0)),
+            Some((0, 0).into()),
+        );
+
+        // screencopy/off-screen sceneはtransform前のlogical座標を保持する。
+        assert_eq!(winit_logical_transform(&output), Transform::Normal);
+        // 90度回転はframe transformで適用し、texture transform側では
+        // destination sizeを交換しない。
+        assert_eq!(
+            winit_framebuffer_transform(&output),
+            output.current_transform() + Transform::Flipped180
+        );
+        assert_eq!(winit_capture_texture_transform(), Transform::Normal);
+    }
 
     #[test]
     fn blend_over_premultiplied() {

@@ -1870,12 +1870,13 @@ fn main() -> anyhow::Result<()> {
         },
     );
     let _global = output.create_global::<NexusState>(&display_handle);
-    // winitバックエンドではGL描画がY反転するため、anvil同様Flipped180で補正する
-    // (Normalのままだと全ウィンドウが上下逆さまに表示される)。
-    // ポインタ座標系には影響しない。
+    // winitのGL座標補正はrendererのframe transformだけで行う。outputの
+    // current_transformはWaylandクライアントへ広告する実際のmonitor transform
+    // であり、renderer補正のFlipped180を混在させるとpointer→DOM routingが
+    // 180度反転してしまう。
     output.change_current_state(
         Some(mode),
-        Some(Transform::Flipped180),
+        Some(Transform::Normal),
         Some(OutputScale::Fractional(output_scale)),
         Some((0, 0).into()),
     );
