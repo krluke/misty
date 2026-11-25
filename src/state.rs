@@ -635,8 +635,8 @@ impl NexusState {
             .source_for_output(&output.name())
             .map(str::to_owned);
         let is_default = source.is_none();
-        let html = source.unwrap_or_else(|| overlay_html(physical.w, physical.h));
         let scale = crate::outputs::scale(output);
+        let html = source.unwrap_or_else(|| default_overlay_html(physical.w, physical.h, scale));
         let changed = self.ui_scenes.ensure_document(
             output,
             &html,

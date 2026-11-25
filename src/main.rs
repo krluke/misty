@@ -1098,7 +1098,7 @@ delegate_input_method_manager!(NexusState);
 ///
 /// 窓数と時計は動的なstatusとしてdocument内でin-place更新する。ここでは
 /// source HTMLを固定し、毎分の時刻変化でinteractive documentを再生成しない。
-fn overlay_html(viewport_w: i32, viewport_h: i32) -> String {
+fn overlay_html(viewport_w: f64, viewport_h: f64) -> String {
     // 設定JSが失敗した場合、無言フォールバックにならないようエラーを可視化する。
     let errors = js::error_messages();
     let err_html = if errors.is_empty() {
@@ -1115,8 +1115,66 @@ fn overlay_html(viewport_w: i32, viewport_h: i32) -> String {
         s
     };
     format!(
-        r#"<div style="display:flex;flex-direction:column;justify-content:flex-end;width:{viewport_w}px;height:{viewport_h}px">{err_html}<div style="display:flex;flex-direction:row;align-items:center;gap:10px;margin:12px;padding:8px 14px;background:#0d1122dd;border-radius:14px;color:#e8ecf8;font-size:14px"><span>⬢ Nexus</span><span id="nexus-window-count">0 window(s)</span><span id="nexus-clock">--:--</span></div></div>"#
+        r#"<div style="display:flex;flex-direction:column;justify-content:flex-end;width:{}px;height:{}px">{err_html}<div style="display:flex;flex-direction:row;align-items:center;gap:10px;margin:12px;padding:8px 14px;background:#0d1122dd;border-radius:14px;color:#e8ecf8;font-size:14px"><span>⬢ Nexus</span><span id="nexus-window-count">0 window(s)</span><span id="nexus-clock">--:--</span></div></div>"#,
+        format_css_px(viewport_w),
+        format_css_px(viewport_h),
     )
+}
+
+/// 物理pxとoutput scaleから、Blitz CSS viewportへ合うlogical CSS pxを返す。
+///
+/// Blitzのviewportは `physical / scale` 個のCSS pxを持つ。物理pxをそのまま
+/// rootへ渡すとfractional scale時にrootがCSS viewportの奥へ拡大し、clock bar
+/// 等が画面外へ切れる。document準備とrenderは同じhelperを使う。
+pub(crate) fn default_overlay_html(physical_w: i32, physical_h: i32, scale: f64) -> String {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    overlay_html(
+        physical_w.max(1) as f64 / scale,
+        physical_h.max(1) as f64 / scale,
+    )
+}
+
+/// CSS px値を余分な末尾0なしで整形する。
+fn format_css_px(value: f64) -> String {
+    let mut formatted = format!("{value:.3}");
+    while formatted.ends_with('0') {
+        formatted.pop();
+    }
+    if formatted.ends_with('.') {
+        formatted.pop();
+    }
+    formatted
+}
+
+#[cfg(test)]
+mod default_overlay_tests {
+    use super::default_overlay_html;
+
+    #[test]
+    fn default_overlay_root_uses_logical_css_viewport_at_fractional_scale() {
+        let html = default_overlay_html(1920, 1080, 1.5);
+        assert!(
+            html.contains("width:1280px;height:720px"),
+            "fractional-scale root must match Blitz CSS viewport: {html}"
+        );
+        assert!(
+            !html.contains("width:1920px;height:1080px"),
+            "physical CSS px must not be used as the root viewport: {html}"
+        );
+    }
+
+    #[test]
+    fn default_overlay_root_preserves_fractional_css_dimensions() {
+        let html = default_overlay_html(1366, 768, 1.25);
+        assert!(
+            html.contains("width:1092.8px;height:614.4px"),
+            "fractional logical dimensions must not be rounded to physical pixels: {html}"
+        );
+    }
 }
 
 /// 開発用インスペクタ HUD のHTML (`NEXUS_INSPECT=1` / `Nexus.setInspect`)。
@@ -1778,7 +1836,7 @@ fn main() -> anyhow::Result<()> {
     if std::env::var_os("NEXUS_UI_TEST").is_some() {
         let size = backend.window_size();
         let mut eng = ui::blitz::BlitzEngine::new();
-        let html = overlay_html(size.w, size.h);
+        let html = default_overlay_html(size.w, size.h, 1.0);
         let rendered = eng
             .ensure_html(&html, size.w as u32, size.h as u32, 1.0)
             .ok()

@@ -535,7 +535,7 @@ fn prepare_scene(
         .overlay
         .source_for_output(&out_name)
         .map(str::to_owned)
-        .unwrap_or_else(|| overlay_html(size.w, size.h));
+        .unwrap_or_else(|| default_overlay_html(size.w, size.h, ov_scale));
     // インスペクタ HUD は出力ごとに出力名・scale を出す。
     let hud: Option<String> = if state.inspect {
         Some(inspect_html(state, &out_name, ov_scale, size.w, size.h))
