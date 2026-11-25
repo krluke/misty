@@ -1,4 +1,5 @@
 use std::mem;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tracing::debug;
@@ -18,7 +19,17 @@ use super::TextInputManagerState;
 pub(crate) struct TextInput {
     instances: Vec<Instance>,
     focus: Option<WlSurface>,
+    /// Monotonically changing focus-session identifier.
+    ///
+    /// The object identity of a surface is not enough: `set_focus(None)` and a
+    /// later `set_focus(Some(same_surface))` are different protocol sessions.
+    /// Per-instance entered state is tagged with this generation.
+    focus_generation: u64,
     active_text_input_id: Option<ObjectId>,
+    /// While set, ordinary keyboard-focus changes do not update text-input
+    /// focus. This lets a compositor route text input independently from the
+    /// application keyboard focus.
+    keyboard_focus_override: Option<WlSurface>,
 }
 
 impl TextInput {
@@ -31,7 +42,6 @@ impl TextInput {
                 let instance_id = text_input.instance.id();
                 if instance_id.same_client_as(&surface.id()) {
                     f(&text_input.instance, surface, text_input.serial);
-                    break;
                 }
             }
         };
@@ -67,6 +77,9 @@ impl TextInput {
 #[derive(Default, Debug, Clone)]
 pub struct TextInputHandle {
     pub(crate) inner: Arc<Mutex<TextInput>>,
+    /// Prevents a re-entrant focus transition from interleaving protocol
+    /// events with the transition already in progress.
+    transitioning: Arc<AtomicBool>,
 }
 
 impl TextInputHandle {
@@ -75,6 +88,8 @@ impl TextInputHandle {
         inner.instances.push(Instance {
             instance: instance.clone(),
             serial: 0,
+            entered_surface: None,
+            entered_generation: None,
             pending_state: Default::default(),
         });
     }
@@ -97,34 +112,190 @@ impl TextInputHandle {
         self.inner.lock().unwrap().focus.clone()
     }
 
+    /// Override the text-input focus affected by ordinary keyboard focus.
+    ///
+    /// While an override is installed, changing the keyboard focus does not
+    /// deactivate the input method or send text-input `leave`/`enter` events.
+    /// The override only suppresses the *automatic* keyboard-focus path; an
+    /// explicit focus transition still runs.
+    ///
+    /// This is intended for compositors which route text input to an internal
+    /// client while application keyboard focus remains on an ordinary surface.
+    pub(crate) fn set_keyboard_focus_override(&self, surface: Option<WlSurface>) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.keyboard_focus_override = surface.filter(|surface| surface.is_alive());
+    }
+
+    /// Whether ordinary keyboard-focus changes currently bypass text input.
+    pub(crate) fn keyboard_focus_is_overridden(&self) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let alive = inner
+            .keyboard_focus_override
+            .as_ref()
+            .is_some_and(|surface| surface.is_alive());
+        if !alive {
+            // A destroyed route target must not suppress keyboard-focus
+            // transitions forever.
+            inner.keyboard_focus_override = None;
+        }
+        alive
+    }
+
     /// Advance the focus for the client to `surface`.
     ///
-    /// This doesn't send any 'enter' or 'leave' events.
+    /// This doesn't send any 'enter' or 'leave' events. A changed focus
+    /// nevertheless starts a new focus session: old requests are rejected and
+    /// a later `enter` first emits the outstanding `leave` before entering
+    /// the new surface.
     pub fn set_focus(&self, surface: Option<WlSurface>) {
-        self.inner.lock().unwrap().focus = surface;
+        let surface = surface.filter(|surface| surface.is_alive());
+        let mut inner = self.inner.lock().unwrap();
+        let changed = match (&inner.focus, &surface) {
+            (Some(current), Some(next)) => current.id() != next.id(),
+            (None, None) => false,
+            _ => true,
+        };
+        if changed {
+            inner.focus_generation = inner.focus_generation.wrapping_add(1);
+            inner.active_text_input_id = None;
+            for instance in &mut inner.instances {
+                instance.pending_state = Default::default();
+            }
+        }
+        inner.focus = surface;
     }
 
-    /// Send `leave` on the text-input instance for the currently focused
-    /// surface.
+    /// Transition text-input focus to `surface` with ordered protocol
+    /// notifications.
+    ///
+    /// The regular keyboard-focus path updates [`Self::set_focus`] and emits
+    /// `enter`/`leave` separately. Callers which temporarily route text input
+    /// to another client (for example, an internal overlay client) need the
+    /// transition to be ordered from the text-input protocol's point of view:
+    /// the previous active text input must be cleared, the IME must be
+    /// deactivated, and only then may the new surface receive `enter`.
+    ///
+    /// This is intentionally separate from keyboard focus: the keyboard may
+    /// remain on an application surface while text input is temporarily routed
+    /// elsewhere.
+    pub(crate) fn set_focus_with_enter_leave<D>(
+        &self,
+        state: &mut D,
+        input_method: &InputMethodHandle,
+        surface: Option<WlSurface>,
+    ) where
+        D: SeatHandler + 'static,
+    {
+        if self
+            .transitioning
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            // A compositor callback re-entered the transition. Let the outer
+            // transition finish instead of interleaving a second sequence.
+            return;
+        }
+        let _transition = TransitionGuard(self.transitioning.clone());
+
+        let surface = surface.filter(|surface| surface.is_alive());
+        let current = self
+            .focus()
+            .filter(|surface| surface.is_alive());
+        let unchanged = match (&current, &surface) {
+            (Some(current), Some(surface)) => current.id() == surface.id(),
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+
+        // Match the keyboard-focus transition: deactivate the IME before the
+        // old text-input client is told to leave. `leave` also clears the
+        // active text-input object, which is required before another client
+        // can issue `enable`.
+        if current.is_some() {
+            input_method.deactivate_input_method(state);
+        }
+        self.leave();
+        self.set_focus(surface.clone());
+
+        // Smithay only exposes text-input focus to clients while an IME is
+        // present. If the IME appears later, its manager sends `enter` to the
+        // currently focused text input.
+        if surface.is_some() && input_method.has_instance() {
+            self.enter();
+        }
+    }
+
+    /// Send `leave` on every text-input object which received `enter`.
     pub fn leave(&self) {
         let mut inner = self.inner.lock().unwrap();
-        // Leaving clears the active text input.
+        // Leaving clears the active text input and any state which was queued
+        // by the leaving client. A later focus session must not inherit that
+        // pre-leave state.
         inner.active_text_input_id = None;
-        // NOTE: we implement it in a symmetrical way with `enter`.
-        inner.with_focused_client_all_text_inputs(|text_input, focus, _| {
-            text_input.leave(focus);
-        });
+        for instance in &mut inner.instances {
+            if let Some(surface) = instance.entered_surface.take() {
+                if surface.is_alive() {
+                    instance.instance.leave(&surface);
+                }
+            }
+            instance.entered_generation = None;
+            instance.pending_state = Default::default();
+        }
     }
 
-    /// Send `enter` on the text-input instance for the currently focused
+    /// Send `enter` on the text-input instances for the currently focused
     /// surface.
     pub fn enter(&self) {
         let mut inner = self.inner.lock().unwrap();
-        // NOTE: protocol states that if we have multiple text inputs enabled, `enter` must
-        // be send for each of them.
-        inner.with_focused_client_all_text_inputs(|text_input, focus, _| {
-            text_input.enter(focus);
-        });
+        let Some(focus) = inner.focus.clone().filter(|surface| surface.is_alive()) else {
+            return;
+        };
+        let focus_id = focus.id();
+        let generation = inner.focus_generation;
+
+        // `set_focus` is allowed to advance focus without emitting events.
+        // If such a transition skipped the ordinary leave path, finish the
+        // previous session before entering the new one. This guarantees that
+        // `leave` precedes `enter` and that old pending state is discarded.
+        let active_id = inner.active_text_input_id.clone();
+        let mut stale_active = false;
+        for instance in &mut inner.instances {
+            let stale = instance.entered_generation != Some(generation)
+                || instance
+                    .entered_surface
+                    .as_ref()
+                    .is_none_or(|surface| surface.id() != focus_id);
+            if !stale {
+                continue;
+            }
+            if let Some(surface) = instance.entered_surface.take() {
+                if surface.is_alive() {
+                    instance.instance.leave(&surface);
+                }
+            }
+            instance.entered_generation = None;
+            instance.pending_state = Default::default();
+            stale_active |= active_id == Some(instance.instance.id());
+        }
+        if stale_active {
+            inner.active_text_input_id = None;
+        }
+
+        // The protocol requires `enter` for every text-input object of the
+        // focused client. Track each object separately so a newly-created
+        // object receives `enter` without duplicating it for existing objects.
+        for instance in &mut inner.instances {
+            if instance.instance.id().same_client_as(&focus_id)
+                && instance.entered_surface.is_none()
+            {
+                instance.instance.enter(&focus);
+                instance.entered_surface = Some(focus.clone());
+                instance.entered_generation = Some(generation);
+            }
+        }
     }
 
     /// The `discard_state` is used when the input-method signaled that
@@ -182,6 +353,15 @@ impl TextInputHandle {
     }
 }
 
+/// Releases the focus-transition guard even if a compositor callback panics.
+struct TransitionGuard(Arc<AtomicBool>);
+
+impl Drop for TransitionGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// User data of ZwpTextInputV3 object
 #[derive(Debug)]
 pub struct TextInputUserData {
@@ -216,7 +396,11 @@ where
         }
 
         let focus = match data.handle.focus() {
-            Some(focus) if focus.id().same_client_as(&resource.id()) => focus,
+            Some(focus)
+                if focus.is_alive() && focus.id().same_client_as(&resource.id()) =>
+            {
+                focus
+            }
             _ => {
                 debug!("discarding text-input request for unfocused client");
                 return;
@@ -224,23 +408,37 @@ where
         };
 
         let mut guard = data.handle.inner.lock().unwrap();
+        let generation = guard.focus_generation;
+        let focus_id = focus.id();
         let pending_state = match guard.instances.iter_mut().find_map(|instance| {
-            if instance.instance == *resource {
-                Some(&mut instance.pending_state)
-            } else {
-                None
+            if instance.instance != *resource {
+                return None;
             }
+            let entered = instance.entered_generation == Some(generation)
+                && instance
+                    .entered_surface
+                    .as_ref()
+                    .is_some_and(|surface| surface.id() == focus_id);
+            if !entered {
+                return None;
+            }
+            Some(&mut instance.pending_state)
         }) {
             Some(pending_state) => pending_state,
             None => {
-                debug!("got request for untracked text-input");
+                debug!("discarding text-input request outside the current focus session");
                 return;
             }
         };
 
         match request {
             zwp_text_input_v3::Request::Enable => {
-                pending_state.enable = Some(true);
+                // `enable` invalidates every state value associated with the
+                // previous enable/disable cycle.
+                *pending_state = TextInputState {
+                    enable: Some(true),
+                    ..Default::default()
+                };
             }
             zwp_text_input_v3::Request::Disable => {
                 pending_state.enable = Some(false);
@@ -332,19 +530,16 @@ where
         let deactivate_im = {
             let mut inner = data.handle.inner.lock().unwrap();
             inner.instances.retain(|inst| inst.instance.id() != destroyed_id);
-            let destroyed_focused = inner
-                .focus
-                .as_ref()
-                .map(|focus| focus.id().same_client_as(&destroyed_id))
-                .unwrap_or(true);
 
-            // Deactivate IM when we either lost focus entirely or destroyed text-input for the
-            // currently focused client.
-            destroyed_focused
-                && !inner
-                    .instances
-                    .iter()
-                    .any(|inst| inst.instance.id().same_client_as(&destroyed_id))
+            // Destroying the active object disables the surfaces enabled
+            // through it. Clear the stale identity before deactivating the IME
+            // so a replacement object can become active immediately.
+            if inner.active_text_input_id == Some(destroyed_id) {
+                inner.active_text_input_id = None;
+                true
+            } else {
+                false
+            }
         };
 
         if deactivate_im {
@@ -357,6 +552,10 @@ where
 struct Instance {
     instance: ZwpTextInputV3,
     serial: u32,
+    /// Surface for which this object received `enter`.
+    entered_surface: Option<WlSurface>,
+    /// Focus session in which this object received `enter`.
+    entered_generation: Option<u64>,
     pending_state: TextInputState,
 }
 

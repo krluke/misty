@@ -55,22 +55,37 @@ pub struct InputMethodHandle {
 }
 
 impl InputMethodHandle {
-    pub(super) fn add_instance(&self, instance: &ZwpInputMethodV2) {
+    /// Add an input-method instance, returning whether it became active.
+    ///
+    /// Only one input method may drive a seat. A newcomer is made unavailable
+    /// and remains inert instead of replacing the active instance.
+    pub(super) fn add_instance(&self, instance: &ZwpInputMethodV2) -> bool {
         let mut inner = self.inner.lock().unwrap();
-        if let Some(instance) = inner.instance.as_mut() {
-            instance.serial = 0;
-            instance.object.unavailable();
+        if inner.instance.is_some() {
+            instance.unavailable();
+            false
         } else {
             inner.instance = Some(Instance {
                 object: instance.clone(),
                 serial: 0,
             });
+            true
         }
     }
 
     /// Whether there's an acitve instance of input-method.
     pub(crate) fn has_instance(&self) -> bool {
         self.inner.lock().unwrap().instance.is_some()
+    }
+
+    /// Whether `object` is the seat's active input-method instance.
+    pub(crate) fn is_active_instance(&self, object: &ZwpInputMethodV2) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .instance
+            .as_ref()
+            .is_some_and(|instance| instance.object.id() == object.id())
     }
 
     /// Callback function to access the input method object
@@ -204,6 +219,35 @@ where
         _dh: &DisplayHandle,
         data_init: &mut DataInit<'_, D>,
     ) {
+        // An unavailable newcomer is inert. It must not be able to commit
+        // text or drive the keyboard grab of the active input method.
+        if !data.handle.is_active_instance(seat) {
+            match request {
+                zwp_input_method_v2::Request::GetInputPopupSurface { id, .. } => {
+                    data_init.init(
+                        id,
+                        InputMethodPopupSurfaceUserData {
+                            alive_tracker: AliveTracker::default(),
+                        },
+                    );
+                }
+                zwp_input_method_v2::Request::GrabKeyboard { keyboard } => {
+                    // An unavailable input method owns no keyboard grab. Keep
+                    // its resource isolated from the active instance so that
+                    // destroying it cannot release the active IME's grab.
+                    data_init.init(
+                        keyboard,
+                        InputMethodKeyboardUserData {
+                            handle: Default::default(),
+                            keyboard_handle: data.keyboard_handle.clone(),
+                        },
+                    );
+                }
+                _ => {}
+            }
+            return;
+        }
+
         match request {
             zwp_input_method_v2::Request::CommitString { text } => {
                 data.text_input_handle.with_active_text_input(|ti, _surface| {
@@ -323,10 +367,14 @@ where
     fn destroyed(
         _state: &mut D,
         _client: ClientId,
-        _input_method: &ZwpInputMethodV2,
+        input_method: &ZwpInputMethodV2,
         data: &InputMethodUserData<D>,
     ) {
-        data.handle.inner.lock().unwrap().instance = None;
-        data.text_input_handle.leave();
+        // Only the active instance leaving frees the seat. An unavailable
+        // newcomer may be destroyed without tearing down the active IME.
+        if data.handle.is_active_instance(input_method) {
+            data.handle.inner.lock().unwrap().instance = None;
+            data.text_input_handle.leave();
+        }
     }
 }

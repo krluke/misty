@@ -55,14 +55,18 @@ use wayland_protocols::wp::text_input::zv3::server::{
     zwp_text_input_manager_v3::{self, ZwpTextInputManagerV3},
     zwp_text_input_v3::ZwpTextInputV3,
 };
-use wayland_server::{backend::GlobalId, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New};
+use wayland_server::{
+    backend::GlobalId,
+    protocol::wl_surface::WlSurface,
+    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New,
+};
 
 use crate::input::{Seat, SeatHandler};
 
 pub use text_input_handle::TextInputHandle;
 pub use text_input_handle::TextInputUserData;
 
-use super::input_method::InputMethodHandle;
+use super::input_method::{InputMethodHandle, InputMethodSeat};
 
 const MANAGER_VERSION: u32 = 1;
 
@@ -72,6 +76,23 @@ mod text_input_handle;
 pub trait TextInputSeat {
     /// Get text input associated with this seat
     fn text_input(&self) -> &TextInputHandle;
+
+    /// Override the text-input focus affected by ordinary keyboard focus.
+    ///
+    /// The override only suppresses the automatic keyboard-focus path. An
+    /// explicit text-input focus transition still runs.
+    fn set_keyboard_focus_override(&self, surface: Option<WlSurface>);
+
+    /// Transition this seat's text-input focus with ordered protocol events.
+    ///
+    /// Both the text-input and input-method handles are obtained from this
+    /// seat, preventing a caller from mixing handles from different seats.
+    fn set_text_input_focus_with_enter_leave<S>(
+        &self,
+        state: &mut S,
+        surface: Option<WlSurface>,
+    ) where
+        S: SeatHandler + 'static;
 }
 
 impl<D: SeatHandler + 'static> TextInputSeat for Seat<D> {
@@ -79,6 +100,22 @@ impl<D: SeatHandler + 'static> TextInputSeat for Seat<D> {
         let user_data = self.user_data();
         user_data.insert_if_missing(TextInputHandle::default);
         user_data.get::<TextInputHandle>().unwrap()
+    }
+
+    fn set_keyboard_focus_override(&self, surface: Option<WlSurface>) {
+        self.text_input().set_keyboard_focus_override(surface);
+    }
+
+    fn set_text_input_focus_with_enter_leave<S>(
+        &self,
+        state: &mut S,
+        surface: Option<WlSurface>,
+    ) where
+        S: SeatHandler + 'static,
+    {
+        let text_input = self.text_input().clone();
+        let input_method = self.input_method().clone();
+        text_input.set_focus_with_enter_leave(state, &input_method, surface);
     }
 }
 

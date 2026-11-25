@@ -178,6 +178,13 @@ impl<D: SeatHandler + 'static> KeyboardTarget<D> for WlSurface {
         let text_input = seat.text_input();
         let input_method = seat.input_method();
 
+        // A compositor may route text input independently from the application
+        // keyboard focus. In that case an ordinary keyboard-focus transition
+        // must not tear down the independently routed text-input session.
+        if text_input.keyboard_focus_is_overridden() {
+            return;
+        }
+
         if input_method.has_instance() {
             input_method.deactivate_input_method(state);
         }
@@ -197,6 +204,13 @@ impl<D: SeatHandler + 'static> KeyboardTarget<D> for WlSurface {
         for_each_focused_kbds(seat, self, |kbd| kbd.leave(serial.into(), self));
         let text_input = seat.text_input();
         let input_method = seat.input_method();
+
+        // A compositor may route text input independently from the application
+        // keyboard focus. In that case an ordinary keyboard-focus transition
+        // must not tear down the independently routed text-input session.
+        if text_input.keyboard_focus_is_overridden() {
+            return;
+        }
 
         if input_method.has_instance() {
             input_method.deactivate_input_method(state);

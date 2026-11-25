@@ -7,7 +7,7 @@ use wayland_protocols_misc::zwp_input_method_v2::server::zwp_input_method_keyboa
     self, ZwpInputMethodKeyboardGrabV2,
 };
 use wayland_server::backend::ClientId;
-use wayland_server::Dispatch;
+use wayland_server::{Dispatch, Resource};
 
 use crate::input::{
     keyboard::{
@@ -106,11 +106,29 @@ impl<D: SeatHandler + 'static> Dispatch<ZwpInputMethodKeyboardGrabV2, InputMetho
     fn destroyed(
         state: &mut D,
         _client: ClientId,
-        _object: &ZwpInputMethodKeyboardGrabV2,
+        object: &ZwpInputMethodKeyboardGrabV2,
         data: &InputMethodKeyboardUserData<D>,
     ) {
-        data.handle.inner.lock().unwrap().grab = None;
-        data.keyboard_handle.unset_grab(state);
+        // Only the resource which currently owns the shared grab may release
+        // it. This matters when an unavailable input method creates an inert
+        // grab resource, or when an old grab object is destroyed after a new
+        // input method has already taken the seat.
+        let owns_grab = {
+            let mut inner = data.handle.inner.lock().unwrap();
+            if inner
+                .grab
+                .as_ref()
+                .is_some_and(|grab| grab.id() == object.id())
+            {
+                inner.grab = None;
+                true
+            } else {
+                false
+            }
+        };
+        if owns_grab {
+            data.keyboard_handle.unset_grab(state);
+        }
     }
 
     fn request(
