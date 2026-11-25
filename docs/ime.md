@@ -16,30 +16,38 @@
 | 依存 | なし | `wayland-client` (in-process text-input client) + `zwp_virtual_keyboard_manager_v1` |
 
 理由: Tier 1 は Blitz が持つ編集モデル (`TextInputData`) へキーを渡すだけで完結し、
-自己完結・テスト可能。Tier 2 は smithay のプロトコル配線の制約により、
+自己完結・テスト可能でした。Tier 2 は smithay のプロトコル配線の制約により、
 オーバーレイを「本物の text-input-v3 クライアント」にしないと変換結果を
-受け取れないため、別マイルストーンとして切り出す。Tier 1 は Tier 2 の土台
-(フォーカス判定・キー配送・描画) でもある。
+受け取れないため、in-process clientで実装しています。Tier 1 は Tier 2 の土台
+(フォーカス判定・キー配送・描画) でもあります。
 
 ## Tier 1: 直接キーボード入力 (実装済み)
 
 - 使い方: `<input data-nexus="query">` を置く。クリックでフォーカスし、
   以降のキーはオーバーレイへ配送される (下のウィンドウへは流れない)。
 - 実装:
-  - `UiEngine::wants_keyboard()` … フォーカスノードが `<input>`/`<textarea>` か。
+  - `UiEngine::wants_keyboard()` … **registry全体でglobal focusを持つsceneの、
+    focusedかつenabledな `<input>`/`<textarea>` だけ**がキーを要求する。
   - `UiEngine::handle_key(&UiKey)` … `BlitzKeyEvent` に翻訳し
     `Document::handle_ui_event(UiEvent::KeyDown)` へ渡す。
   - `src/input.rs` … キーボード転送 (`keyboard.input`) のフィルタで、
     オーバーレイがテキスト入力を要求していれば `FilterResult::Intercept` して
     クライアントへ流さない。keysym は `ui_key_from_keysym()` で `UiKey` 化
     (修飾付きショートカットは修飾前のラテン文字を採用)。
+- focus lifecycle:
+  - DOM/editor stateはscene-localですが、keyboard/IME recipientはregistry全体で
+    **一つだけ**です。別sceneへfocusを移すと旧sceneの値は保持されますが、
+    blurred sceneはキーやIME deliveryのrecipientにはなりません。
+  - focused inputをDOM mutationで削除・置換した場合や、focused inputへ
+    `disabled` を追加した場合は、global focusを解除し、IME targetを無効化し、
+    変換中のcompositionも破棄します。
 - 制限:
   - Latinate のみ (IME無し)。日本語等の変換入力は不可。
   - IME候補ウィンドウは出ない (Tier 2)。
   - `data-nexus` は **入力要素自身** に付ける (祖先に付けるとフォーカスが
     その祖先になり `wants_keyboard` が false になる)。
 
-## Tier 2: 外部IME連携 (コア実装済み)
+## Tier 2: 外部IME連携 (実装済み)
 
 ### 制約 (調査結果)
 
@@ -55,48 +63,93 @@ text-input-v3 プロトコルリソースへ直接転送** する:
 - `TextInputHandle` は実クライアントの `ZwpTextInputV3` リソースと `WlSurface`
   に対してのみ動作し、コンポジタ内部の仮想 text-input を登録するAPIは無い。
 
-したがって「IMEの変換結果」は、オーバーレイが本物の text-input-v3
-クライアントでない限り取得できない (現状は破棄される)。
+したがってupstreamの単純なfocus routingだけでは「IMEの変換結果」を取得できず、
+破棄されます。Nexusは下記のin-process text-input-v3 clientでこれを回避します。
 
-### 選択肢
+### 採用方式: プロセス内 text-input-v3 クライアント
 
-1. **プロセス内 text-input-v3 クライアント (推奨)**
-   compositor が socketpair で自分自身の Display に接続し、`wayland-client` で
-   `zwp_text_input_manager_v3` を bind する。オーバーレイの入力欄フォーカス時に:
-   - `seat.text_input().set_focus(Some(dummy_surface))` + `enter()` で
-     text-input フォーカスをこのクライアントへ向ける (smithay は通常
-     キーボードフォーカスと同期するため、上書きが必要)。
-   - クライアントから `enable` / `set_cursor_rectangle` / `commit` を送る。
-   - IME からの `commit_string` / `preedit_string` / `done` を受信し、
-     `UiEngine::handle_ime(UiImeEvent::Commit/Preedit/...)` へ渡す。
-   - 必要な作業: `wayland-client` 依存の追加、ソケットペアと専用
-     `EventQueue` の生成、メインループへの非ブロッキング poll 統合、
-     ダミー `wl_surface` のライフサイクルとフォーカス競合の調停。
-2. smithay の input_method / text_input を vendoring して commit を横取り
-   — private 依存が多く現実的でないため却下。
-3. smithay 上流に「コンポジタ内部 text-input」フックを提案 — 長期。
+`src/ime_overlay.rs` に実装済みです。Compositorがsocketpairで自分自身の
+Displayへ接続し、`wayland-client`で `zwp_text_input_manager_v3` をbindする
+in-process client (「ダミー」surfaceも内部clientが所有) を使います。
 
-### 実装 (選択肢1: プロセス内クライアント)
+- 起動時に `NexusState::new` がsocketpairを作り、片端を
+  `DisplayHandle::insert_client`で自分自身へ接続、もう片端を
+  `wayland_client::Connection::from_socket`でclient化します。
+- `wl_registry` → `wl_compositor` / `wl_seat` /
+  `zwp_text_input_manager_v3`をbindし、dummy `wl_surface`と
+  `zwp_text_input_v3`を作ります。
+- メインループ (`backend.rs::run_loop`) が毎周 `ImeOverlay::pump()` を
+  非ブロッキング (poll(0) + `dispatch_pending`) で呼び、
+  `commit_string` / `preedit_string` / `delete_surrounding_text` を
+  `UiImeEvent`として扱い、受信時のtargetを付けて配送します。
+- `NexusState::sync_overlay_ime()` が、現在のglobal focusから
+  `(sceneId, generation)` targetを派生します。server-side text-input focusを
+  internal clientへ切り替えた後、clientが実際の`enter`を受けた時にだけ
+  `enable` + `set_cursor_rectangle` + `commit`を送ります。IME (fcitx5等) が
+  変換結果を返します。
+- overlay IMEを無効化する時は、keyboard focusを持つapplication surfaceへ
+  text-input focusを戻します。keyboard focusそのものはinternal overlayへ
+  移さず、text-input routingだけを切り替えます。
 
-`src/ime_overlay.rs` に実装済み:
+### focus targetとtransaction fencing
 
-- 起動時に `NexusState::new` が socketpair を作り、片端を `DisplayHandle::insert_client`
-  で自分自身へ接続、もう片端を `wayland_client::Connection::from_socket` で
-  クライアント化する (`ImeOverlay`)。
-- `wl_registry` → `wl_compositor` / `wl_seat` / `zwp_text_input_manager_v3` を
-  bind し、ダミー `wl_surface` と `zwp_text_input_v3` を作る。
-- メインループ (`backend.rs::run_loop`) が毎周 `ImeOverlay::pump()` を非ブロッキング
-  (poll(0) + `dispatch_pending`) で呼び、`commit_string`/`preedit_string`/
-  `delete_surrounding_text` を `UiImeEvent` にして `UiEngine::handle_ime` へ渡す。
-- `CompositorHandler::new_surface` がこのクライアントの surface を捕捉し、
-  `NexusState::set_overlay_ime_active(true)` がサーバ側 text-input フォーカス
-  (`TextInputSeat::text_input().set_focus/enter`) をダミー surface へ向ける。
-  クライアントは `enable` + `set_cursor_rectangle` + `commit` を送り、
-  IME (fcitx5等) が変換結果を返す。無効化時はキーボードフォーカスの面へ戻す。
-- キーボード配送: IME が `keyboard_grabbed()` の間はキーを IME に流し、
-  そうでなければ Tier 1 が直接編集する。
-- Blitz 側の受け口 (`UiEngine::handle_ime` → `BlitzImeEvent` → `UiEvent::Ime`) は
-  Tier 1 実装時に用意済み。
+- IME targetは`sceneId`だけで識別しません。同一scene内で別のinputへfocusを
+  移した場合も古いeventを誤って新しいinputへ適用しないよう、
+  `(sceneId, generation)`の組で表します。`generation`はfocused DOM要素が
+  変わるたびに更新されます。
+- 受信eventは「受信時点のtarget」を保持します。配送時には現在targetを
+  再付記せず、focus切替後に届いた古いeventも元のtargetのままdropします。
+- clientが発行したcommit request serialをtarget epochへ記録し、`done`の
+  serialが既知なら、そのepochのtargetとpayload受信targetを照合します。
+  既知epochのtargetが現在targetと異なるtransactionだけを、古いfocus
+  sessionの残骸としてdropします。
+- text-input-v3仕様どおり、`done.serial=0`または履歴外のunknown serialでも
+  受信済みpayloadは通常の順序で評価・適用します。serial mismatchは
+  text-input objectのcurrent state更新だけを保留する意味であり、commit
+  payloadのdrop根拠ではありません。
+- target切替後の既知epochの空`done`も新しいfocus sessionの境界として記録します。
+  そのsession内のserial 0/unknown payloadは新targetへ適用できます。
+- payloadのtargetは受信時に固定し、配送時に現在targetで再taggingしません。
+  receipt targetが現在のglobal focus targetでなくなった場合もdropします。
+- text-input-v3の確定順は「旧preedit clear → surrounding text削除 →
+  commit → 新しいpreedit」です。commitだけで旧preeditを残しません。
+
+### server-side text-input focusのordered protocol transition
+
+同梱Smithayのlocal patchで、text-input focusの切替をatomicではなく順序付き
+protocol transitionとして実行します。旧clientから新clientへ移る順序は次の通りです。
+
+1. 旧text-input focusがあり接続中のIMEがあればdeactivateする。
+2. `enter`を受けた全text-input objectへ`leave`を送り、active text-input objectを
+   clearしてpending/queued requestを破棄する。
+3. server-side text-input focusを新しいsurfaceへ設定し、focus generationを進める。
+4. 接続中のIMEがあれば新しいfocusのclientへ`enter`を送る。
+
+`TextInputSeat::set_text_input_focus_with_enter_leave()`は同一seatのtext-input/
+input-method handleだけを取得するため、別seatのhandleを混在させません。surface
+identityだけでなくfocus generationでsessionを追跡するため、同じsurfaceへの
+再focusも別sessionとして扱います。callbackからの再入ではtransitionを重複実行
+しません。
+
+internal clientは`enter`受信後にだけ`enable`するため、server focusと
+clientのenabled stateが分離しません。`set_keyboard_focus_override()`は通常の
+keyboard-focus pathだけを停止し、明示的なtext-input focus transitionは順序付き
+で実行します。このordered transitionはkeyboard focusとは独立しており、
+application surfaceのkeyboard focusを維持したままinternal overlay clientへ
+text-inputだけをrouteできます。
+
+### cleanup semantics
+
+- focus移動時はtargetの`generation`を更新する前に旧editorのcompositionをclearします。
+- target変更は旧targetをdisableし、partial/queued transaction、composition、
+  cursor/surrounding cacheを破棄してから新targetをenableします。
+- focused inputの削除・置換、`disabled`属性追加はglobal focusを解除し、
+  server/clientのtext-input recipientも無効化します。overlay source/viewportの
+  document差し替えでは、そのsceneがglobal focus所持中なら同様に解除します。
+  global focus所持中のoutputをunplugした場合もglobal focusを解除します。
+- `Nexus.configure({overlay:false})`は全sceneのDOM focusを解除し、overlay IMEを
+  disableしてtransactionを破棄し、animation bookkeepingも停止します。
+  `overlay:true`へ戻してもfocusは自動復元されません。
 
 ### fcitx5 / 実IME の初期化 (`zwp_virtual_keyboard_manager_v1`)
 
@@ -137,14 +190,20 @@ inherited fd/tokenを引き継ぐ方式を検討する。
 ### カーソル位置と候補ウィンドウ
 
 - `UiEngine::caret_rect()` (Blitz実装) が、フォーカス中の入力欄の
-  カーソル矩形を CSS px (=論理px) で返す。`document文字座標` +
-  `content_box` + parley の `cursor_geometry`/`scale` - `scroll_offset`。
-- `ImeOverlay` が `set_cursor_rectangle` として送信し、`refresh_overlay_ime_cursor`
-  が入力・変換のたびに再送する。候補はダミー surface を原点 (0,0) とみなして
-  カーソル位置に追従する。
+  カーソル矩形を **transform前のsource-local CSS px** で返す。
+  `document文字座標` + `content_box` + parleyの
+  `cursor_geometry`/`scale` - `scroll_offset` から算出する。
+- `overlay_rect_to_global()` がsource-local座標へoutput transformを適用し、
+  focused outputのglobal originを加算してglobal logical座標へ変換する。
+  90/270度回転では矩形幅高も交換する。pointer/DOM routingと同じ座標contractを
+  使うため、候補windowはカーソル位置へ追従する。
+- `ImeOverlay` が `set_cursor_rectangle` として送信し、
+  `refresh_overlay_ime_cursor` が入力・変換のたびに再送する。
 - 同じ矩形の再送は抑止する (`last_cursor`)。fcitx5 は `set_cursor_rectangle` を
   受けると preedit を再送出するため、無条件に再送すると 30ms 周期の
   preedit↔cursor ループになる。
+- Winitのrenderer-only Y反転補正は Wayland output transformへ混ぜません。
+  広告するoutput transformとpointer/DOM/IME routingのtransformを同一に保ちます。
 
 ### 外部IME候補windowのparent origin
 
@@ -176,11 +235,31 @@ ICU4X の同梱辞書 (`compiled_data`) で日本語・中国語の単語分割/
 
 ### テスト
 
+- `src/ime_overlay.rs` のunit testで、commit epochとreceipt/current targetの
+  一致、既知epochのtarget不一致によるstale drop、`done.serial=0`とunknown
+  serialでのpayload適用、既知epochの空`done`による新session確立、target変更時の
+  partial/queued transaction破棄、commit前のpreedit clear、delete surroundingの
+  順序を検証する。
+- `src/ui/scene.rs` のunit testで、同一scene内のfocus世代変更、focus移動後の
+  stale event drop、global focusRecipientの一意性を検証する。
+- `src/ui/blitz.rs` のunit testで、focus loss、disabled input、composition clear、
+  UTF-8 byte単位のdelete surroundingを検証する。
 - `examples/fake-ime.rs`: 検証用の最小 IME (`zwp_input_method_v2` クライアント)。
   `activate`→`done` で確定文字列 (`FAKE_IME_COMMIT`、既定 `テスト`) を commit する。
+  第2IMEの`unavailable`/inert grab isolationも検証します。
+- `examples/fake-text-input-lifecycle.rs`: 同一接続に2つのtext-input objectと
+  2つのXDG toplevelを作る回帰clientです。全objectの`enter`/`leave`、leave後の
+  pending surrounding text破棄、active object破棄後のreplacement遷移を観測します。
 - `tests/e2e.sh` の "overlay IME" セクションが、オーバーレイの `<input>` を
   クリック → `fake-ime` が commit → compositor ログに
   `overlay IME apply: Commit(...)` が出ることを検証する (実IMEデーモン不要)。
+- `tests/e2e.sh` の "text-input focus lifecycle" / "unavailable IME keyboard grab
+  isolation" セクションが、server-side focus lifecycleと第2IMEのgrab isolationを
+  検証します。
+- `tests/e2e.sh` の "UiScene (headless, 2 outputs)" セクションは、startup scene ID、
+  scene-local DOM、global focus/IME切替、focused input削除・disable、overlay disable、
+  hotplug/resize orderingを検証する。対象E2Eは **26 passed / 0 failed** を確認済み。
+  full E2Eのbaseline合計は **320項目**（320 passed / 0 failed）です。
 - `/api/input` の合成キーに `"forward": true` を付けると、実キーボードと
   同じ `KeyboardHandle::input` 経路へ流れる (`src/input.rs::synthetic_key`)。
   `"code"` は xkb/X keycode (evdev + 8)。これで fcitx5 を実キー無しで駆動できる。
@@ -192,10 +271,10 @@ ICU4X の同梱辞書 (`compiled_data`) で日本語・中国語の単語分割/
 ### 既知の制限
 
 - IME が grab 中に fcitx5 が未処理キーを `zwp_virtual_keyboard_v1` で返すが、
-  オーバーレイは Wayland クライアントではないためそのキーはオーバーレイへ
-  届かない (直接入力モードの ASCII が落ちる)。変換確定は
-  `commit_string` 経路なので影響しない。必要なら virtual keyboard の
-  キーを in-process クライアントの `wl_keyboard` で受けて UI へ流す。
+  internal text-input clientは `wl_keyboard` をbindしていないため、そのキーは
+  overlay editorへ直接届かない (直接入力モードのASCIIが落ちる可能性がある)。
+  変換確定は `commit_string` 経路なので影響しない。必要ならvirtual keyboardの
+  キーをin-process clientの `wl_keyboard`で受けてUIへ流す。
 - 対象グローバルはcanonical path + device/inode + metadataの許可リストで
   制限している (上記注意)。許可リストに無いIMEを使う場合は
   `NEXUS_IME_CLIENTS` で絶対pathを指定する。

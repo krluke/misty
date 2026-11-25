@@ -118,11 +118,16 @@ await Nexus.spawn("foot");
 `usableX/Y/W/H` は各出力の利用可能領域。内蔵グリッド (`compute_rust_grid`) は
 出力ごとに独立してこの領域を基準に配置する。
 
-`sceneId` は内蔵HTML UIのscene世代ID。各live出力は独立したDOM document、
-hover、DOM focus、scroll、text input、texture/render stateを持ちます。
+`sceneId` は内蔵HTML UIのscene instance ID (scene lifecycle ID)。起動時にlive出力へ正のunique IDを
+割り当て、JavaScript設定の評価時から`Nexus.outputs()`へ公開します。各live出力は
+独立したDOM document、hover、DOM focus、scroll、text input、texture/render
+stateを持ちますが、keyboard/IME recipientはregistry全体で一つだけです。
+
 出力名ではなく接続した`Output`の同一性でsceneを区別するため、同名出力が複数
 存在してもIDは異なります。unplugでsceneを破棄し、replugすると同じ出力名でも
-新しい`sceneId`になります。
+新しい`sceneId`になります。resizeはoutput identityを変えないため同じIDを
+保持しますが、viewport変更でdocumentが差し替わりscene-local DOM stateは
+破棄されます。そのsceneがglobal focus所持中ならglobal focus/IMEも解除されます。
 
 ## Nexus.modifiers() -> {ctrl,alt,shift,logo,caps,num,altgr}
 
@@ -234,6 +239,13 @@ Nexus.configure({ animations: { zoom: { enabled: true, duration: 260, easing: "c
 Nexus.configure({ animations: { marks: "high" } });
 Nexus.configure({ window: { margin: 8, titlebar: false } });
 ```
+
+`overlay:false`はoverlayの描画だけを止めるのではありません。無効化境界で
+全sceneのDOM focusを解除し、overlay IMEをdisableしてpending/queued
+transactionを破棄し、scene-local animation bookkeepingを停止します。
+overlay source/DOM自体は保持されますが、`overlay:true`へ戻してもfocusやIME
+recipientは自動復元されません。再度クリックするか `Nexus.dom.focus()`で
+明示的にfocusしてください。
 
 ## Nexus.configure({window})
 
@@ -483,14 +495,15 @@ Nexus.setOverlayFor(outs[1].name, "<span>RIGHT</span>");
 ## Nexus.dom.* (文書の直接操作)
 
 内蔵エンジン (Blitz) のscene-local documentを直接編集する。選択子は
-`#id` / `.class` / `tag` / `[attr]` など CSS セレクタ。変更は次フレームで
-反映される (自動再描画)。戻り値は **`Promise<boolean>`**:
-`true`=適用, `false`=セレクタ不一致/変化なし。適用はメインループで行うため、
-判定結果は次のフレームで確定する (`await` して結果を受け取る)。
+`#id` / `.class` / `tag` / `[attr]` など CSS セレクタ。戻り値は
+**`Promise<boolean>`**で、`true`=適用、`false`=セレクタ不一致/変化なし。
+要求はメインループで適用されるため、`await`した判定結果は次のフレームで
+確定します。
 
 各メソッドの最後の引数にはoptionalな出力名を渡せます。省略時は
 **focused scene → active output**の順で対象sceneを選びます。出力名が指定
-されている場合は、その出力のdocumentだけを変更します。
+されている場合は、その出力のdocumentだけを変更します。同じ出力名のlive outputが
+複数ある場合、明示output contextはambiguousとして失敗し、`false`を返します。
 
 ```js
 await Nexus.dom.setStyle("#clock", "color", "#9fe6a0");
@@ -509,13 +522,26 @@ await Nexus.dom.setText("#clock", "12:34", "eDP-1");
 await Nexus.dom.focus("#search", "HDMI-A-1");
 ```
 
-出力ごとにdocumentは独立するため、同じセレクタでも別出力のDOMへ서는
-変更できません。`Nexus.dom.focus()`でfocusしたsceneはregistry全体で一つだけ
-keyboard/IME delivery targetになります。overlayのsourceや出力sizeを変更して
-documentが差し替えられると、そのsceneのDOM state (focus、text input、scroll)
-は破棄され、global focusとIMEも解除されます。一方、既定オーバーレイの
-窓数と時計はdocument内のtextをin-place更新するため、時刻変化だけでDOM stateを
-破棄しません。
+- `setText(selector, value)`は`value`を**literal text**として扱い、単一text nodeは
+  in-place更新、混在した子要素は1個のtext nodeへ置換します。
+  `<b>...</b>`等のmarkupは解釈されず文字列として表示されます。markupを生成する
+  APIは`setHtml`です。
+- `setHtml(selector, html)`は`html`をmarkupとしてparseし、対象要素の
+  `innerHTML`相当を置換します。
+- 構造DOM mutationがBlitzへ適用されると、直ちにlayout/paint treeを再buildします。
+  したがって`setHtml`/`setText`で要素を差し替えた直後のhit-testは新しい
+  layout/paint treeを参照し、古いchildへのstale参照は発生しません。
+- 出力ごとにdocumentは独立するため、同じセレクタでも別出力のDOMへ서는
+  変更できません。DOM focus state自体はscene-localですが、registry全体で
+  keyboard/IME delivery targetとなるfocused sceneは **一つだけ**です。
+- focused inputを`setHtml`等で削除・置換した場合や、focused inputへ
+  `disabled`を追加した場合は、global focusを解除し、IME targetを無効化し、
+  compositionを破棄します。blurred sceneのtext input値は保持されます。
+- overlay sourceや出力size/viewportを変更してdocumentが差し替えられると、その
+  sceneのDOM state (focus、text input、scroll) は破棄されます。そのsceneが
+  global focus所持中ならglobal focusとIMEも解除されます。一方、既定オーバーレイの
+  窓数と時計はdocument内のtextをin-place更新するため、時刻変化だけでDOM stateを
+  破棄しません。
 
 ## __nexus_on_element(ev) -> {handled?} | null
 
@@ -536,7 +562,7 @@ globalThis.__nexus_on_element = (ev) => {
 `ev = { type:"element", kind, tag, id, x, y, output, sceneId }`。
 
 - `output`: eventが起きたsceneの出力名。
-- `sceneId`: eventが起きたsceneの世代ID (`Nexus.outputs()`の値と一致)。
+- `sceneId`: eventが起きたsceneのinstance ID (`Nexus.outputs()`の値と一致)。
 - `enter`/`leave`: ポインタが `data-nexus` 要素へ出入りしたとき。
 - `focus`/`blur`: クリックで `data-nexus` 要素へフォーカスが移ったとき
   (非操作領域のクリックで解除)。
@@ -912,6 +938,22 @@ focused_window}` を返す。IMEが繋がると `keyboard_grabbed` や `popups` 
 ```
 `data-nexus` は入力要素自身に付けること (祖先に付けるとフォーカスが移らない)。
 
+registry全体でkeyboard/IME recipientは一つだけです。別sceneへfocusを移すと
+旧sceneのeditor値とscroll stateは保持されますが、blurred sceneはIME eventの
+recipientにはなりません。IME targetは`(sceneId, generation)`で識別し、
+payload受信targetと現在targetの一致を必須とします。`done.serial`が既知の
+commit epochならそのtargetも照合し、target不一致の古いtransactionだけを
+dropします。protocol仕様のserial 0/unknown serialでは受信済みpayloadを
+dropしません。focused inputの削除・置換と`disabled`追加は古いtargetと
+pending transactionを破棄します。source/viewport差し替えとoutput unplugでも、
+対象sceneがglobal focus所持中なら同じcleanupを行います。
+
+server-side text-input focusの切替は、旧focusがあり接続中IMEがあれば旧IMEの
+deactivate → `enter`を受けた全text-input objectへの`leave`/active object clear →
+新focus設定とgeneration更新 → focused clientの全text-input objectへの`enter`の順で
+ordered protocol transitionとして行います。keyboard focusは別contractで
+維持されます。詳細は[`ime.md`](ime.md)を参照してください。
+
 ## layer-shell (バー/パネル/壁紙)
 
 `zwlr_layer_shell_v1` に対応している。waybar / swaybg / mako など通常の
@@ -929,7 +971,9 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
 - fractional-scale時はlayer-shellのgeometryとrender位置がSmithay 0.7.0の
   `LayerMap` (scale→round→transform) と`Space` (transform→scale→ceil) の
   丸め順差で最大1pxずれる既知制限があります。privateな`LayerMap` geometryを
-  application側からは補正できないため、local dependency patchが必要です
+  application側からは補正できないため、**追加の**local dependency patch
+  (丸め順の統一またはpublic geometry API)が必要です。同梱しているXDG role
+  validation / ordered text-input focus patchはこのF5制限を修正しません
 - 排他ゾーンは内蔵グリッド (`compute_rust_grid`) の最大化/タイル配置にも反映される
   (`Nexus.output().usable` と同値)
 - レイヤー面のポップアップ (メニュー等) も追従描画する
@@ -1044,6 +1088,21 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
   出力ごとに独立して配置する。`active_output` はポインタ位置で切り替わる。
   IME候補windowのparent originはxdg toplevel/popup、layer-shell root/popup、
   subsurface親鎖からglobal logical座標へ解決します。
+- `UiScene` lifecycle: live出力には起動時に正のunique `sceneId`を割り当てます。
+  unplugでscene/DOM/textureを破棄し、そのsceneがglobal focus所持中ならglobal
+  focusも解除します。replugでは同じ出力名でも新しいIDになります。resizeはIDを
+  維持しますが、viewport変更でdocumentを差し替えるためscene-local DOM stateは
+  破棄され、そのsceneがglobal focus所持中ならglobal focus/IMEも解除されます。
+  DRM/headlessのhotplug・resize reconcileとscene registry同期は、後続input
+  routingより前に完了します。Winitのresizeもevent dispatch中のscene再prepare
+  结束后、後続inputへ新しいviewportを適用します。
+- `transform` contract: Waylandへ広告する`wl_output.transform`は実際のmonitor
+  transformであり、pointer/DOM/IME routingでも同じ値を使います。Winitの
+  OpenGL Y反転補正はrenderer-onlyで、`output.current_transform() +
+  Transform::Flipped180`として合成時にだけ適用します。この補正を広告する
+  output transformへ混ぜません。overlay sceneはtransform前のmode物理サイズを
+  canonical viewportとし、90/270度回転時はDOM hit-testとIME cursor矩形を
+  同じ逆変換/順変換で扱います。
 - `fractional-scale`: `NEXUS_SCALE` (0.5〜4.0) で出力scaleを設定し、winit入力の
   物理座標を論理座標へ変換する。`Nexus.outputs()` の `scale` に現れる。窓が
   載る出力に応じて `wp_fractional_scale_v1` の preferred scale を通知する
@@ -1107,7 +1166,7 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 | GET | `/api/output` | `Nexus.output()` と同内容 |
 | GET | `/api/outputs` | `Nexus.outputs()` と同内容 |
 | GET | `/api/version` | `{api, compositor}` |
-| GET | `/api/state` | `{appliedSeq,js,configPath,configWatch,workspace,windows,hiddenWindows,keybinds,activeWindow}` |
+| GET | `/api/state` | 状態スナップショット `{appliedSeq,js,configPath,configWatch,workspace,windows,hiddenWindows,keybinds,keyboard,activeWindow,uiScenes,overlayIme}` |
 | GET | `/api/config` | 現在の設定スナップショット (`render/grid/layout/window/input/wm/keybinds/windowRules`。ルールは件数のみ) |
 | GET | `/api/xwayland` | XWayland状態 (`{running,display,displayString,xauthority}`)。外部ランチャーが `DISPLAY`/`XAUTHORITY` を再利用できる |
 | GET | `/api/errors` | JS例外リングバッファ (`{errors:[{ts,message}],count}`) |
@@ -1143,6 +1202,26 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 | POST | `/api/errors/clear` `{}` | 例外リングを空にする |
 | POST | `/api/eval` `{"code"}` | JS式を評価して `{ok,result}` を返す (デバッグ用。下記参照) |
 | POST | `/api/config/validate` `{configure?,inputPolicy?,inputCapture?,keybinds?,windowRules?,windowFlags?,workspace?}` | 状態を変更せず設定の形を検査。`{ok,errors[]}` |
+
+`/api/state`のUI診断は、scene-local stateとregistry-wide recipientを分けて
+観測できます。
+
+- `uiScenes[]`: `output`, `sceneId`, `focused`, `hovered`, `wantsKeyboard`,
+  `hasDocument`, `animating`, `viewport {width,height,scale}`,
+  `focusedTextLen`。`focusedTextLen`は focused textのUTF-8 byte長で、
+  入力本文は公開しません。`viewport`はoverlayのcanonical physical viewportと
+  fractional scaleです。
+- `overlayIme.active`: overlay IME recipientがあるかどうか。
+- `overlayIme.target`: 現在の `{sceneId,generation}` target。
+- `overlayIme.client`: internal text-input clientの
+  `wantActive`/`entered`/`enabled`/`composing`/`commitSerial`と、
+  client側target/pending target。
+- `overlayIme.server`: server-side text-input focusの
+  `focus` (`none`/`overlay`/`other`)とactive text-input objectの
+  `activeTextInput` (`none`/`overlay`/`other`)。
+
+focused inputの削除・disable、overlay disable、source/viewport差し替え、
+unplugのcleanupをAPIから確認できます。
 
 `/api/configure`・`/api/keybinds`・`/api/window/flags`・`/api/window/rules`
 も適用前に同じ規則で検証し、不正な入力は `400 {ok:false,errors[]}` を返す。`/api/close` は

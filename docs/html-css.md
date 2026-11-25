@@ -7,7 +7,7 @@ Nexus には HTML/CSS を使う経路が **2つ** あります。用途で使い
 | 実行主体 | Compositor内の **Blitz** (`src/ui/blitz.rs`): html5ever→Stylo(CSS)→Taffy(layout)→Parley(text)→vello_cpu(CPU raster) | 本物のブラウザ (Firefox/WPE等) をクライアント起動 |
 | HTML | ほぼフルHTML (`<style>`, class, `@media`, grid, table, absolute…) | フルHTML5 |
 | CSS | **本物のCSS** (Stylo) | フルCSS |
-| JS | 設定JS (`config.js`, deno) が挙動を担当。**DOM API/`<script>`実行は未対応** (ロードマップ) | 任意のJS (DOM/イベント/Canvas/WebGL) |
+| JS | 設定JS (`config.js`, deno) から `Nexus.dom.*` と要素イベントを利用可能。**HTML内`<script>`/HTML内JSは未対応** | 任意のJS (DOM/イベント/Canvas/WebGL) |
 | 画像/CSS資産 | `<img>`・`<link rel=stylesheet>` など **`/ui/` 配下のみ** (外部URLは拒否) | 何でも |
 | 動画 | 不可 | `<video>` 可 |
 | 追加依存 | Rustクレート (Blitz/Stylo/Parley/vello_cpu) | ブラウザが必要 |
@@ -35,15 +35,28 @@ Compositor が **Blitz** で解釈し、**CPUでオフスクリーン描画**し
   (詳細は [`js-api.md`](js-api.md))。`Nexus.dom.{setStyle,setText,setHtml,
   setAttribute,removeAttribute,addClass,removeClass,toggleClass,focus,scrollBy}`
   で文書を直接書き換えられます。複数出力ではdocument/hover/focus/scroll/
-  text inputをscene-localに分離し、keyboard/IMEはglobal focused sceneへ
-  配送します。`Nexus.dom.*`の最後のoptional引数で出力名を指定できます。
+  text inputをscene-localに分離し、keyboard/IMEはregistry全体で一つの
+  global focused sceneへだけ配送します。`Nexus.dom.*`の最後のoptional引数で
+  出力名を指定できます。
+- **DOM mutation**: `setText`は値をliteral textとして扱い、混在した子要素を
+  1個のtext nodeへ置換します。markupを生成するAPIは`setHtml`です。構造DOM mutation
+  の適用時にはBlitzのlayout/paint treeを直ちに再buildするため、
+  `setHtml`/`setText`による要素差し替え後も直後のhit-testは新しいtreeを安全に
+  参照します。
+- **focus/IME lifecycle**: focused inputの削除・置換や`disabled`属性追加は
+  global focusを解除し、IME targetとcompositionを破棄します。blurred sceneの
+  text input値は保持されますが、key/IME recipientにはなりません。
+  `Nexus.configure({overlay:false})`は全sceneのfocus/IME/transactionを解除し、
+  animation bookkeepingも停止します。再度`overlay:true`へ戻してもfocusは
+  自動復元されません。
 - **テキスト入力**: `<input data-nexus="...">` はクリックでフォーカスし、
   ラテン文字と編集キーを直接受け付けます (Tier 1)。さらに外部IME
   (fcitx5等) による変換入力にも対応しています (Tier 2、実機検証済み)。
   詳細は [`ime.md`](ime.md) を参照。
 - 注意 (現状の制限):
-  - **`<script>` は実行しません**。動的な挙動は `config.js` (deno) 側で
-    `Nexus.*` を呼んで行います。HTML内JSからのDOM APIは対象外です。
+  - **HTML内`<script>` は実行しません**。動的な挙動は `config.js` (deno) 側の
+    `Nexus.*`から行います。設定JSから利用できるDOM APIと、HTML内JSで利用できる
+    browser-standard DOM APIは別物です。
   - 動画/WebGL/WebSocket などは対象外 (必要なら外部ブラウザ経路 or 将来の WPE)。
   - Blitz は beta のため、失敗時はオーバーレイをスキップしてCompositorは継続します。
   - 部分再描画 (dirty領域のみの再ラスタ) は未対応です。詳細は
@@ -111,9 +124,11 @@ firefox templates/_shared/ui/demo.html   # mock-nexus.js でAPI模倣
 ## 5. ロードマップ (2026-11監査)
 
 - **M3**: DOM/要素イベント (`Nexus.on("element", …)`、`Nexus.dom.*`) と
-  クリック/ホバー/スクロール/テキスト入力は **実装済み** (上記「使える範囲」参照)。
-  残るのは、`Nexus.dom.*` の適用の反映タイミングを即時化すること
-  (現在はメインループ経由なので次フレームで確定する)。
+  クリック/ホバー/スクロール/テキスト入力、literal `setText` / markup `setHtml`、
+  global focus/IME lifecycleは **実装済み** (上記「使える範囲」参照)。
+  `Nexus.dom.*`のrequest自体はメインループで適用されるためPromise結果は
+  次のフレームで確定しますが、構造mutationが適用された時点でlayout/paint tree
+  は再buildされます。残るのは一般DOM APIの拡張と部分再描画です。
 - **M6**: 出力別のDOM/`UiScene`分離は **実装済み**。残るのはBlitz sceneの
   damage管理 (部分再描画) です。
 - **M7**: Canvas/WebGL/Three.jsはBlitzへ移植せず、browser/WPEをWayland

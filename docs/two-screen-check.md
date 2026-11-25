@@ -130,6 +130,12 @@ curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/outputs | python3 -
 - それぞれに `name` / `x` / `y` / `w` / `h` / `scale` がある
 - `x` が異なる (0 と 1920 など。左右に並んでいれば別値)
 - `w`/`h` が各モニターの実解像度
+- `sceneId` が **正の整数**で、2件で異なる
+
+live出力には設定JSの評価前から正のunique `sceneId`を割り当てます。設定開始時に
+`Nexus.outputs()`を保存するconfigでも2件とも正のIDが返ることを確認します。
+出力名ではなく`Output` identityでsceneを区別するため、同名connectorでもIDは
+異なります。
 
 > 1個しか出ない場合: connector が `connected` になっているか、
 > `NEXUS_OUTPUT` で出力を絞っていないかを確認する。
@@ -138,7 +144,8 @@ curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/outputs | python3 -
 
 - モニター1に `DISPLAY 1 · <name>`、モニター2に `DISPLAY 2 · <name>` が出る。
 - **両方同じ内容にならない**こと (共有1枚だと同じ表示になる)。
-- 文字が画面外にはみ出さないこと (物理px 1:1 描画)。
+- 文字が画面外にはみ出さないこと (fractional scaleでもlogical CSS viewportから
+  物理サイズへ正しく変換されること)。
 
 ## 5. 状態分離 (API 側)
 
@@ -151,6 +158,25 @@ curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/debug | python3 -m 
 - `overlays[]` に **2件** (出力名ごと)
 - 各件が `{"output": "<name>", "hash": <different>, "tex": true, "animating": false, "frames": N}`
 - 2件の `hash` が **異なる** (同じなら共有された state が残っている)
+
+`/api/state`も確認します。
+
+```bash
+curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/state | python3 -m json.tool
+```
+
+期待:
+
+- `uiScenes[]` に **2件**。`output`/`sceneId`が`/api/outputs`と一致する
+- 各件に `focused`/`hovered`/`wantsKeyboard`/`hasDocument`/`animating`と
+  `viewport {width,height,scale}`がある
+- `viewport`はoverlayのcanonical physical viewportで、scaleは出力の
+  fractional scale
+- global focusを持つsceneは高々1件。`wantsKeyboard`がtrueなのは
+  focusedかつenabledなtext inputがあるsceneだけ
+- `focusedTextLen`は入力本文でなくUTF-8 byte長
+- `overlayIme`に`active`/`target {sceneId,generation}`、clientの
+  `wantActive`/`entered`/`enabled`、serverの`focus`/`activeTextInput`がある
 
 片方だけ差し替えても他が変わらないこと:
 
@@ -169,6 +195,37 @@ curl -s -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: text/plain' \
 > ものではありません。解除後は全出力共通overlayがあればそれを、なければ内蔵
 > 既定overlayへfallbackします。元の専用表示へ戻すには元のHTMLを再設定するか、
 > configをreloadしてください。
+
+### 5b. UiScene DOM / global focus / IME lifecycle
+
+出力別DOMとregistry-wide focus/IME recipientの境界を、APIと実際のクリックで
+確認します。自動回帰はheadlessで同じcontractを検証しますが、この節の実操作
+結果はphysical pointer/IME環境の確認として別記録します。
+
+1. `setText`と`setHtml`を別のcontainerへ適用します。`setText`の値に
+   `<input>`等を含んでも **literal text**として表示され、`setHtml`だけがmarkup
+   としてinputを生成します。生成/置換した要素へ直後にクリックでき、
+   hit-testが古いchildでなく新しいelementを返すことを確認します。構造DOM
+   mutationは適用の瞬間にBlitz layout/paint treeを再buildするためです。
+2. output 0のinputへfocusし、`/api/state`でoutput 0だけが
+   `focused=true`/`wantsKeyboard=true`、他sceneはfalseになることを確認します。
+   output 1のinputへfocusを移すと、output 0のeditor値は保持されますが、
+   `focused`/`wantsKeyboard`とIME recipientはoutput 1へ移ります。
+3. focused inputを`setHtml`で削除するか`disabled`を追加すると、global focusと
+   overlay IMEが解除され、compositionが残らないことを確認します。
+4. `Nexus.configure({overlay:false})`で全sceneの`focused`/`wantsKeyboard`/
+   `animating`がfalse、`overlayIme.active=false`、serverの
+   `activeTextInput="none"`になることを確認します。`overlay:true`へ戻しても
+   focusは自動復元されません。
+5. overlay sourceまたはviewportを置き換えるとdocumentが差し替わり、そのsceneの
+   DOM stateは破棄されます。そのsceneがglobal focus所持中ならglobal focus/IMEも
+   解除されます。
+
+IME transactionは`(sceneId, generation)`をtargetとしてfenceします。同一scene内で
+inputを切り替えた後の古いcommitはdeliveryされません。payload receipt targetと
+現在targetの一致は必須で、`done.serial`が既知epochならそのepoch targetも
+照合します。serial 0/unknown serialはprotocol仕様どおりpayloadをdropしません。
+詳細なordered server-focus遷移順序は [`ime.md`](ime.md)を参照してください。
 
 ## 6. 毎フレーム再描画バグがないこと
 
@@ -217,9 +274,25 @@ NEXUS_SCALE=1.5 NEXUS_DPMS_TIMEOUT=0 NEXUS_CONFIG=examples/multi-output-example.
   scale→round→transform順と`Space`のtransform→scale→ceil順との差で最大1px
   ずれる既知制限があります。`LayerMap`のprivate geometryをapplication側からは
   補正できないため、F5は未修正の既知制限です。同梱したlocal patchはXDG role
-  validationだけを対象としており、この丸め順は変更しません。1pxを超えるずれは
-  不具合として記録します。
+  validationとordered text-input focus transitionを対象としており、この丸め順は
+  変更しません。1pxを超えるずれは不具合として記録します。
 - `NEXUS_DPMS_TIMEOUT=0` を付けると無入力での画面消灯を防げる (確認中は推奨)。
+
+### 8a. output transform contract
+
+- Waylandの`wl_output.transform`は実際のmonitor transformとして広告し、
+  pointer→DOM routing、logical size、overlay hit-test、IME cursor位置で同じ
+  transformを使います。
+- 90/270度回転出力では、transform後のlogical `w/h`とsource modeの
+  `w/h`が入れ替わり、IME cursor矩形も幅高が交換されます。overlay sceneの
+  canonical viewportはtransform前のmode物理サイズです。
+- WinitのOpenGL Y反転補正はrenderer-onlyで、
+  `output.current_transform() + Transform::Flipped180`として合成時にだけ
+  適用します。補正値を出力広告やpointer/DOM routingへ混ぜないことを
+  unit/E2Eで確認します。
+- 実機monitorの物理mode/transform変更は(output-managementのhardware mode
+  切替が未実装のため)このチェックの完了証拠にはなりません。DRM実画面で
+  90/270度を設定できる環境で確認できるまで **未検証** として記録します。
 
 ### 8b. キャプチャ (screencopy) の確認
 
@@ -238,6 +311,29 @@ od -An -tu4 -j16 -N8 --endian=big /tmp/shotA.png    # → 1920 1080
 - 文字が画面中央にあること (隅や右下に寄っていないこと)。
 
 ## 9. P0 protocol / 2画面実機確認
+
+### 9.0 output lifecycle / input ordering
+
+DRM/headless backendはhotplug・resizeを後続input dispatchより先に反映し、
+その後でscene registryとdocumentを同期します。確認項目は次の通りです。
+
+- unplug時、removed outputのscene/DOM/textureを破棄してから同一周のinputを
+  routeしません。そのsceneがglobal focus所持中ならglobal focusも解除します。
+  解除済みのoutputへ古いpointer eventを送ってもfocusやIMEが移動しないことを
+  確認します。
+- replug時、接続identityが新しいため同じ出力名でも **新しい正の`sceneId`**
+  を割り当てます。古いIDやdocumentを復元しません。
+- resize時、output identityは変わらないため`sceneId`を維持します。ただし
+  canonical viewportとdocumentを新しいmodeサイズへ更新してから後続inputを
+  処理します。更新前のviewportでは届かなかった位置のclickが、新viewportの
+  inputへ届くことを確認します。
+- viewport/sourceのdocument差し替えでscene-local DOM stateは破棄されます。
+  そのsceneがglobal focus所持中ならglobal focus/IMEも解除されます。focused inputの
+  値はdocumentごと破棄されます。
+
+headlessのhotplug/resize controlはorderingの自動回帰専用hookです。実機の
+physical hotplug操作を完了した証拠にはせず、physical connectorの挿抜、
+DRM hardware mode切替、physical output disableは引き続き未検証です。
 
 ### 9.1 multi-outputのglobal座標
 
@@ -454,8 +550,8 @@ runtime hotplug通知は無効です。
     ./target/debug/examples/fake-invalid-xdg-role
   ```
 
-  このlocal dependency patchはXDG role validationだけを対象とし、F5の`LayerMap`
-  丸め順は変更しません。
+  このlocal dependency patch群はXDG role validationとordered text-input focus
+  transitionを対象とし、F5の`LayerMap`丸め順は変更しません。
 
 ---
 
@@ -481,8 +577,16 @@ runtime hotplug通知は無効です。
 | 16 | F2 surface-tree描画順 | root < child < overlay、X11/IME/session-lockもgroup内bottom-to-top、popupはparentより前面、window/layer z-order不変、closing windowは元のslotを保持してexpiry後に消滅、dead roleはactivation対象外、activationはActivated configureを送ってtopmost化、closing active fallbackはraiseしない |
 | 17 | F4 grab cleanup | 別surface開始grabはtarget cleanupで維持、対象surface開始grabのみ解除 |
 | 18 | F2 XDG role validation | role付きsurfaceの`get_xdg_surface`は`xdg_wm_base.error.role`、live roleの二重生成は`xdg_surface.error.already_constructed`、旧role object破棄後の同一role再生成は許可 |
+| 19 | startup scene ID | `/api/outputs`と設定評価時`Nexus.outputs()`の2件が正のunique ID。unplug/replugは新ID、resizeはID維持 |
+| 20 | UiScene/IME diagnostics | `/api/state`の`uiScenes`が2件、global focusは高々1件、`overlayIme`のclient/server/targetがconsistent |
+| 21 | DOM/focus/IME cleanup | `setText`=literal、`setHtml`=markup、直後のhit-testが新tree、focused input削除/disableでfocus+IME解除、global focus所持中のsource置換でも解除、overlay disableでtransaction/animation停止 |
+| 22 | hotplug/resize ordering | detach/attachとviewport更新が後続inputより先。removed outputへstale inputをrouteしない |
+| 23 | transform contract | 広告transformとpointer/DOM/IME routingが一致、90/270で寸法交換、Winitのrenderer-only flipは広告へ混在しない。physical hardware transformは別途未検証 |
 
-全部クリアで **P0の2画面実機検証完了**。1つでも落ちた項目は
+#1〜#23がclearなら、このchecklistのP0 protocol/DOM/UiScene項目は完了です。
+ただしphysical connector hotplug、DRM hardware mode切替、physical output disable、
+実monitorの90/270度transform変更は別項目で未検証であり、ここをclearしただけで
+「physical 2画面検証完了」とは記録しません。1つでも落ちた項目は
 `/tmp/nexus-2screen.log` と上記JSONを添えて報告する。
 
 ### 残存P0監査 F1〜F5
@@ -499,30 +603,26 @@ F5の1px既知制限を除くF1〜F4は自動回帰まで実装済みです。�
 と、実compositor/pixel/実DRM integration coverageは下列の件数どおり分離して
 記録します。
 
-## P0自動回帰結果 (2026-11-23)
+## P0自動回帰baseline (2026-11-25)
 
-debug profileで次を確認済みです。実機の画面・vblank/page-flipは下の「実測結果》及
-ユーザー実施チェックと分離し、release buildは使用していません。
+現時点のbaselineはdefault unit **299**、DRM feature込みunit **315**、
+full integration E2E **320**です。実機の画面・vblank/page-flipは下の「実測結果」及
+ユーザー実施チェックと分離し、default/DRM release buildもbaselineとして確認済みです。
 
-- `cargo fmt --check`: 成功
-- `cargo check --locked --all-targets`: 成功
-- `cargo check --locked --all-targets --features drm`: 成功
-- `cargo clippy --all-targets --locked -- -D warnings`: 成功
-- `cargo clippy --all-targets --locked --features drm -- -D warnings`: 成功
-- `cargo test --locked`: **252 passed / 0 failed**（構造的unit coverage）
-- `cargo test --locked --features drm`: **268 passed / 0 failed**（DRM feature込みの
-  構造的unit coverage）
-- `cargo build --locked`: 成功
-- `cargo build --locked --features drm`: 成功
-- `scripts/headless-smoke.sh`: **5 passed / 0 failed**
-- `tests/e2e.sh`: **283 passed / 0 failed**（実compositorを起動する
-  integration/pixel coverage。F2のroot/child/overlayとclosing window stack
-  slot・fade減衰・expiry後の消滅、dead-role activation、activation configure/topmost、
-  不正XDG roleのexact protocol errorと合法role再生成、subsurface leaf focus、
-  session-lock lifecycleとpending中のblack screencopy、output-management
-  hotplug/resize/stop/capacityを含む）
+- `cargo test --locked`: **299 passed / 0 failed**（default unit。確認済み）
+- `cargo test --locked --features drm`: **315 passed / 0 failed**（DRM feature込みの
+  構造的unit。確認済み）
+- `tests/e2e.sh`: **320 passed / 0 failed**（実compositor/pixelを含むfull
+  integration E2E。確認済み）。このうち対象UiScene E2Eは **26 passed / 0 failed** を
+  確認済みです。UiSceneはstartup/config-time scene ID、scene-local DOM、
+  global focus/IME切替、focused input削除・disable、overlay disable cleanup、
+  hotplug/resize orderingを検証します。
 - `tests/drm-session-lock-screencopy.sh`: **1 passed / 0 failed**（実DRM専用。
   2出力それぞれでlock中の`grim`が即時完了し、black lock frameを返す）
+- 2026-11-25 baselineでは `cargo fmt --check`、default/DRMの
+  `cargo check --all-targets`と`cargo clippy --all-targets -- -D warnings`、
+  default/DRM release build、`scripts/headless-smoke.sh` **5 passed / 0 failed** が
+  成功済みです。
 - deno_core 0.412の構文検証isolateはTokio context内で生成・実行します。context外で
   生成するとV8の遅延GCタスクが`process::abort()`するため、parallel unitの
   非再現SIGABRTを回避する回帰testを追加済みです。
@@ -581,6 +681,9 @@ debug profileで次を確認済みです。実機の画面・vblank/page-flipは
 現実機には対象外の`ydotoold`以外にabsolute pointer/touch deviceがなく、F1/F3の
 実absolute入力と複数device切替は未検証です。F4のclick grabとclient DnD併用、
 XDG popup親子menu、layer-shell/IME popupの実操作も残課題として維持します。
+physical connector hotplug、DRM hardware mode切替、physical output disable、
+実monitorの90/270度transform変更も未検証であり、headless ordering/unit testを
+physical validationの代替として扱いません。
 
 ユーザー操作終了後の`/api/stats/frame`は`session_locked=false`,
 `session_lock_confirmed=false`, `session_lock_fallback_outputs=0`で、compositor

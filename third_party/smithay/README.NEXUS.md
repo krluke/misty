@@ -1,7 +1,8 @@
 # Smithay 0.7.0 local patch
 
-This directory contains the crates.io source of Smithay 0.7.0, with a small
-xdg-shell protocol-validation patch applied by Nexus.
+This directory contains the crates.io source of Smithay 0.7.0, with Nexus
+patches in two areas: xdg-shell protocol validation and ordered text-input /
+input-method lifecycle support for internal overlay routing.
 
 ## Upstream origin
 
@@ -31,6 +32,32 @@ The upstream source is otherwise unchanged.
   existing role-object destroy handlers still clear that state, allowing the
   same role to be legally recreated after the previous role object is
   destroyed.
+- `src/wayland/text_input/mod.rs`, `text_input_handle.rs`: adds the seat-bound
+  `TextInputSeat::set_text_input_focus_with_enter_leave` and
+  `set_keyboard_focus_override` APIs. The transition deactivates the input
+  method, leaves every text-input object which received `enter`, clears the
+  active text-input object and pending state, changes the focus, and enters the
+  new client. Focus sessions are tracked by a generation as well as surface
+  identity. Requests received after `leave` are rejected, and a callback which
+  re-enters the transition cannot interleave a second event sequence.
+- `src/wayland/seat/keyboard.rs`: honors the keyboard-focus override while
+  Nexus routes text input to its internal overlay client. Ordinary keyboard
+  focus may remain on an application surface; an explicit text-input focus
+  transition still runs in protocol order.
+- `src/wayland/input_method/input_method_handle.rs`,
+  `input_method_keyboard_grab.rs`: only one input method may drive a seat. A
+  newcomer receives `unavailable` and remains inert. Its keyboard-grab
+  resource is isolated from the active input method, so destroying or releasing
+  it cannot release the active grab. A grab is unset only when the destroyed
+  resource is the current owner.
+
+The text-input focus transition is an ordered protocol transition, not an
+atomic operation: deactivate, leave / active-object clear, focus change, and
+enter. The public API obtains both handles from the same seat so text-input and
+input-method state from different seats cannot be mixed.
+
+These patches do not change the `LayerMap` rounding order. The F5
+fractional-scale maximum-1px limitation therefore remains unchanged.
 
 The root `Cargo.toml` selects this copy with
 `[patch.crates-io] smithay = { path = "third_party/smithay" }`.

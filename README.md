@@ -136,7 +136,7 @@ coverage** を分けて記録します。X11のgroup反転はX11-shaped fixture�
 | F2 | 修正済み | `e4685d9`（初回）<br>`280e071`（拡張） | Smithay 0.7のsurface treeはtop-firstで返るため、Nexus固有のbottom-to-top描画規約へgroup内で正規化。XDG/X11のroot・popup・subsurfaceは完全なwindow groupを境界で一度だけ反転し、IME popupは挿入順、session-lock surface treeとDRM cursorもbottom-to-topへ正規化。closing windowは破棄時のgeometry・output・stack slotを保持し、append-only serialでlive windowと統合・欠落/重複keyを順序保存修復します。activationはraiseから分離してActivated configureを明示送信し、dead roleのactivationではclosing windowを再focusしません。window間・layer間・popup間の既存z-orderは維持 | complete group reverse/X11 fixture、IME挿入順、DRM front-to-back境界、live/closing stack統合・重複/欠落key修復のunit test、X11 map transaction test、root/child/overlay・closing slot・activation configure/topmostの実ピクセルE2E | closing stackの実画面slot保持はPASS。XDG popup親子menuの実操作は残課題。closing fadeのcontentは`wl_surface`生存中のみ取得可能 |
 | F3 | 修正済み | `2ed5350` | absolute motion履歴をphysical deviceの`Device::sysname()`単位へ分離し、synthetic入力は別namespaceで保持。各deviceの初回sampleはdelta 0とし、device間の前回位置を混用しない | device別履歴・初回delta・synthetic分離のunit test | 複数physical absolute pointer/touch deviceを同時使用する構成は未検証。tablet-tool pen eventsは対象外 |
 | F4 | 修正済み | `c37a08d` | focus対象surfaceのunmap/destroy cleanupで、active pointer grabの開始surface (`GrabStartData.focus`) が対象surfaceと一致する場合だけgrabを解除。別surface開始・開始focusなしのgrabは維持。session-lockのglobal grab isolationは意図を維持し変更しない | matching/other/noneのdecision-matrix unit test | pointer-constraintsの実mouse motion停止/解除はPASS。click grabとclient DnD併用は別途未検証 |
-| F5 | 既知制限 | なし（fix commit未作成） | Smithay 0.7.0の`LayerMap`はscale→round→transform、Wayland `Space`はtransform→scale→ceilで丸めます。`LayerMap`のzone/output rectangleはprivateで、application側だけで両者の順序を一致させるAPIがありません | fractional-scaleの1px差を許容する実機checkへ反映 | 最大1pxのずれが残るため、修正には同梱Smithayへの追加local patch (順序統一またはpublic geometry API)が必要。既存のrole validation patchとは独立 |
+| F5 | 既知制限 | なし（fix commit未作成） | Smithay 0.7.0の`LayerMap`はscale→round→transform、Wayland `Space`はtransform→scale→ceilで丸めます。`LayerMap`のzone/output rectangleはprivateで、application側だけで両者の順序を一致させるAPIがありません | fractional-scaleの1px差を許容する実機checkへ反映 | 最大1pxのずれが残るため、修正には同梱Smithayへの追加local patch (順序統一またはpublic geometry API)が必要。同梱のrole validation / ordered text-input focus patchとは独立 |
 
 ### session-lock中のscreencopy修正 (2026-11-23)
 
@@ -177,9 +177,10 @@ test failureではなくvendored dependencyの既知警告です。
 
 ### Smithay 0.7.0 local patch
 
-xdg-shellのrole validationを严格执行するため、crates.ioのSmithay 0.7.0 sourceを
-`third_party/smithay/`へ同梱し、rootの`[patch.crates-io]`で参照します。upstream
-archiveのSHA-256、commit、ライセンス、同梱範囲、local差分は
+xdg-shellのrole validationと、overlay IME用のordered text-input focus transitionを
+严格执行するため、crates.ioのSmithay 0.7.0 sourceを`third_party/smithay/`へ
+同梱し、rootの`[patch.crates-io]`で参照します。upstream archiveのSHA-256、
+commit、ライセンス、同梱範囲、local差分は
 [`third_party/smithay/README.NEXUS.md`](third_party/smithay/README.NEXUS.md)を
 参照してください。
 
@@ -189,7 +190,24 @@ archiveのSHA-256、commit、ライセンス、同梱範囲、local差分は
   `xdg_surface.error.already_constructed`で拒否します。
 - 旧role object破棄後の同一role再生成は許可し、Nexus側のwindow metadata cleanupは
   `xdg_toplevel().id()`の世代単位で分離します。
-- このpatchはF5の`LayerMap`丸め順を修正しません。F5は最大1pxの既知制限のままです。
+- seat-bound API `TextInputSeat::set_text_input_focus_with_enter_leave()`は、
+  同一seatのtext-input/input-method handleだけを使って、旧IMEのdeactivate →
+  全text-input objectへの`leave`/active object clear → 新focus設定 →
+  新clientへの`enter`の順にserver-side text-input focusを切り替えます。
+  surface identityだけでなくfocus generationでsessionを追跡するため、同じsurface
+  への再focusも別sessionとして扱います。別seatのhandleを混在させません。
+- `TextInputSeat::set_keyboard_focus_override()`は、overlay active中の通常の
+  keyboard-focus pathを停止し、application surfaceのkeyboard focusを維持したまま
+  text-inputだけをinternal clientへrouteできます。明示的なtext-input focus
+  transitionは順序付きで実行されます。
+- text-input objectの`leave`/`enter`、pending requestの破棄、request-after-leave
+  拒否を全object単位で管理します。接続済みの第2IMEは`unavailable`かつinertとなり、
+  そのkeyboard-grab resourceはactive IMEのgrabと分離されます。grabの解除は現在の
+  resource owner identityが一致するものだけが実行できます。
+- このfocus transitionはatomicではなく、順序付きprotocol transitionです。
+  keyboard focusとは独立したcontractです。
+- これらのpatchはF5の`LayerMap`丸め順を修正しません。F5は最大1pxの既知制限の
+  ままです。
 
 ### 既知の制限と残タスク
 
@@ -225,18 +243,25 @@ archiveのSHA-256、commit、ライセンス、同梱範囲、local差分は
 - fractional-scaleのlayer-shell geometryは、Smithay 0.7.0の`LayerMap`が
   scale→round→transform、Wayland `Space`がtransform→scale→ceilで丸めるため、
   最大1pxのずれが残る既知制限です。`LayerMap`のzone/output rectangleはprivateで
-  application側からは順序を統一できないため、修正には同梱Smithayへの追加local
-  patch (丸め順の統一またはpublic geometry API)が必要です。既存のrole validation
-  patchはF5を修正しません。
+  application側からは順序を統一できないため、修正には同梱Smithayへの**追加**
+  local patch (丸め順の統一またはpublic geometry API)が必要です。同梱のrole
+  validation / ordered text-input focus patchはF5を修正しません。
 - 内蔵Blitzのoverlay UIは出力別`UiScene`で分離済みです。DOM/hover/focus/
   scroll/text input/texture/render stateはscene-localで、keyboard/IMEのglobal
-  focusだけがregistry全体で一つです。出力別layer/window sceneは未実装です。
+  focusだけがregistry全体で一つです。focused inputの削除・置換、`disabled`追加は
+  global focus/IME recipientを解除します。source/viewport差し替えでも、そのsceneが
+  global focus所持中なら解除します。global focus所持中のoutputをunplugした場合も
+  global focusを解除します。
+  `Nexus.configure({overlay:false})`は全focus/IME transactionを破棄してanimation
+  bookkeepingも停止し、再有効化してもfocusは復元しません。出力別layer/window
+  sceneは未実装です。
 - DRM present判定はqueue受理ではなく`DrmCompositor::frame_submitted()`のvblank完了を
   境界にします。window/layerのframe callbackとpresentation feedbackもvblank完了
   まで保留し、queue失敗時はcallback復元・feedback discardとします。実機2画面の
   page-flip/tearing視認はPASSしましたが、定量timing計測とhotplug検証は残ります。
-- release buildはP0検証では使用せず、debug build/check/testのみをCI相当として
-  実行します。
+- CI相当の自動回帰はdebug build/check/testで実行し、加えてdefault/DRMの
+  release buildもbaselineとして確認します。実機の画面・page-flip検証は
+  別途実施します。
 
 Atlas固有 (`NEXUS_TILES_ONLY` / `NEXUS_TILE_TERM` / `NEXUS_SUPER`) は
 [Atlas README](templates/atlas/README.md) を参照。
@@ -419,10 +444,14 @@ Nexus.tween(0, 1, 300, { easing: "cubicOut", onUpdate: v => Nexus.setOverlay(car
 - 資産は `/ui/` とテンプレートの `ui/` 配下のみ (`<img>`/`<link>`。外部URLは拒否)。
 - `<script>` は実行しない。挙動は `config.js` (deno) の `Nexus.*` で。
   DOM操作は `Nexus.dom.setStyle/setText/setHtml`ほか (最後のoptional引数で出力名)。
+  `setText`はliteral textとして1個のtext nodeへ置換し、markup生成は`setHtml`が
+  担当します。構造DOM mutationは適用の瞬間にBlitz layout/paint treeを再build
+  するため、要素差し替え後のhit-testも新しいtreeを安全に使えます。
   要素クリックは `data-nexus` + `__nexus_on_element` (eventに`output`/`sceneId`あり)。
   ホバー/フォーカス/スクロール/テキスト入力 (Tier 1) と外部IME (Tier 2)に対応。
-  複数出力ではoverlay DOM/input/texture sceneを分離し、keyboard/IMEはglobal
-  focused sceneへ配送する。動画/WebGL は外部ブラウザ or 将来のWPE。
+  複数出力ではoverlay DOM/input/texture sceneを分離し、keyboard/IMEはregistry
+  全体で一つのglobal focused sceneへだけ配送する。動画/WebGL は外部ブラウザ
+  or 将来のWPE。
 - 旧 `src/webui.rs` (独自サブセット) は削除。失敗時はオーバーレイをスキップし
   Compositorは継続 (Blitzはbetaのためpanic隔離あり)。
 
@@ -470,7 +499,10 @@ nexus-compositor --new-template my-theme   # templates/my-theme/ を生成
    - CPU full-rasterを基本とする。Blitzはbetaのためpanic隔離とtexture cacheを持つ。
    - overlay DOM engineは出力別`UiScene`で分離済み。DOM/hover/focus/scroll/
      text input/texture/render stateはscene-localで、keyboard/IMEはglobalな
-     focused scene 1つだけへ配送する。HUD/titlebarはinteractive DOMから分離。
+     focused scene 1つだけへ配送する。startup時にlive outputへ正のunique
+     `sceneId`を割り当て、unplug/replugは新ID、resizeはID維持ですがdocumentを
+     差し替えてDOM stateを破棄します。そのsceneがglobal focus所持中なら
+     global focus/IMEも解除します。HUD/titlebarはinteractive DOMから分離。
 2. **Canvas/WebGL/Three.js: 外部process**
    - 外部browser (Chromium/Firefox) またはWPEをlayer-shell/xdg-shell clientとして
      起動し、Blitz内にCanvas命令を実装しない。
@@ -498,7 +530,22 @@ nexus-compositor --new-template my-theme   # templates/my-theme/ を生成
 | アニメーション | CSS `animation`/`transition`/`@keyframes` を自動で連続描画 |
 | 入力 | `data-nexus` 要素のクリック/ホバー/フォーカス/スクロールを `__nexus_on_element` へ (eventに`output`/`sceneId`あり)。`<input data-nexus>` は直接入力 (Tier 1) と外部IME (Tier 2) に対応。keyboard/IMEはglobal focused sceneへ配送 |
 | 配置 | 全画面overlayのみ (出力別layer/窓別tileは未)。overlay DOM/render stateは出力別`UiScene` |
-| プログラムからのDOM操作 | `Nexus.dom.setStyle/setText/setHtml`ほか。最後のoptional引数で出力名を指定でき、省略時はfocused scene→active output |
+| プログラムからのDOM操作 | `Nexus.dom.setStyle/setText/setHtml`ほか。最後のoptional引数で出力名を指定でき、省略時はfocused scene→active output。`setText`=literal text、`setHtml`=markup。構造mutationはlayout/paint treeを即時再build |
+
+### 出力transformのcontract
+
+Waylandへ広告する`wl_output.transform`は実際のmonitor transformであり、
+pointer→DOM routingとlogical size、IME cursor座標でも同じ値を使います。
+WinitのOpenGL Y反転補正はrenderer-onlyで、
+`output.current_transform() + Transform::Flipped180`として合成時にだけ適用します。
+このrenderer補正を広告するoutput transformへ混在させないことで、DOM/
+pointer routingが180度反転するのを防ぎます。
+
+overlay sceneはtransform前のmode物理サイズをcanonical viewportとし、DRMの
+scene transform、DOM hit-test、IME caretの逆変換/順変換を同じcoordinate contract
+へ揃えます。DRM hardware mode切替とphysical output disableは未実装で、実機monitorの
+物理mode/transform変更は未検証です。Winitのrenderer-only補正の確認は
+物理DRM検証の代替にはなりません。
 
 ### アーキテクチャ
 
@@ -645,7 +692,14 @@ WAYLAND_DISPLAY=wayland-nexus-0 chromium \
 
 ### テスト計画
 
-- 単体: CSS parser/layout、画像decode、hit-test、座標変換。
+- 単体: CSS parser/layout、画像decode、hit-test、座標変換、literal `setText` /
+  markup `setHtml`、構造mutation後のlayout/paint tree再build。
+- `UiScene`: startup scene ID、scene-local DOM/editor state、registry-wide focus 1個、
+  `(sceneId, generation)` IME target、commit serial epoch fencing、focused input
+  削除・`disabled`、overlay disable cleanup。
+- 出力lifecycle: DRM/headless hotplug・resize reconcileとscene registry同期が
+  後続input routingより前に行われること、unplug/replugのscene ID、resize後の
+  viewport更新。
 - ピクセル: 既存 `NEXUS_UI_TEST` を拡張 (グラデ/影/画像のgolden)。
 - e2e: layer/装飾/タイル描画、`html-click`、`frame`アニメ、出力別bar。
 - browser/WPEは任意profileで、surface合成・focus・座標・screencopyを検証。
@@ -661,15 +715,18 @@ WAYLAND_DISPLAY=wayland-nexus-0 chromium \
 
 - **M1 完了**: 内蔵UIをBlitzへ移行 (本物のCSS/画像/transform/transition)。
 - **M2 完了**: `/ui/` 資産ローダ (画像/CSSをファイル限定で許可)。
-- **M3 ほぼ完了**: CSSアニメの連続描画、`Nexus.dom.*` (setStyle/setText/setHtml/
+- **M3 完了**: CSSアニメの連続描画、`Nexus.dom.*` (setStyle/setText/setHtml/
   setAttribute/removeAttribute/addClass/removeClass/toggleClass/focus/scrollBy)、
   `data-nexus` 要素の click/enter/leave/focus/blur (`__nexus_on_element`)、
   `:hover`/`:focus` の反映、`overflow:auto` のホイールスクロール、
   オーバーレイ `<input>` へのキーボード入力 (Tier 1、ラテン文字+編集キー)。
-  部分再描画の設計調査は [`docs/partial-redraw.md`](docs/partial-redraw.md)、
-  IME統合のスコープ判断と実装は [`docs/ime.md`](docs/ime.md)
-  (Tier 2 = プロセス内 text-input-v3 クライアントで外部IME連携。
-  候補位置追従まで実装し、実機 fcitx5 + mozc で変換・確定を検証済み)。
+  `setText`はliteral text、`setHtml`はmarkupとして区別し、構造DOM mutationは
+  layout/paint treeを即時再buildします。DOM/editor stateはscene-local、keyboard/
+  IME recipientはregistry全体で一つのglobal focusです。部分再描画の設計調査は
+  [`docs/partial-redraw.md`](docs/partial-redraw.md)、IME統合のスコープ判断と実装は
+  [`docs/ime.md`](docs/ime.md) (Tier 2 = プロセス内 text-input-v3 クライアントで
+  外部IME連携。候補位置追従とtarget/serial fencingまで実装し、実機 fcitx5 + mozc
+  で変換・確定を検証済み)。
 - **M4 完了**: `templates/<name>/ui/index.html` をUIとして読み込み。
 - **M5 一部完了 (描画性能)**: Blitz のラスタライズを
   `anyrender_vello_cpu/multithreading` で並列化し、描画先(`VelloCpuImageRenderer`)を
@@ -888,9 +945,12 @@ e2e は compositor を起動し、HTTPブリッジ経由で起動・spawn・装�
 session-lock)・フレーム統計・生入力/ヒットテスト・UI PNG・Atlasタイル/航行/
 カメラアニメ・ウィンドウルール・レイアウト契約v2・セッション復元 (argv含む)・
 XWayland (X11窓のマップ/close)・ログ衛生・golden画像一致 (CPU描画と実フレーム)
-を検証します。自動回帰は構造的な **unit 262件**、DRM feature込みの **unit 278件**、
-実compositor/pixelを含む **integration E2E 301項目**と、実DRM session-lock
-screencopyの **1項目**を分けて記録します。CIは
+を検証します。自動回帰の現時点のbaselineは構造的な **unit 299件**、
+DRM feature込みの **unit 315件**、実compositor/pixelを含む
+**integration E2E 320項目**と、実DRM session-lock screencopyの **1項目**です。
+default unitは299 passed / 0 failed、DRM unitは315 passed / 0 failed、
+full E2Eは320 passed / 0 failed、対象UiScene E2Eは26 passed / 0 failedを
+確認済みです。default/DRM release buildも成功済みです。CIは
 `.github/workflows/ci.yml` (fmt/clippy/test/e2e、`--features drm` のテスト含む)。
 Cargo registryと `target/` は依存lock/rustc/nixpkgsをキーにした `actions/cache` で
 再利用できる。
@@ -950,14 +1010,16 @@ swapが暗黙同期を提供)。
   (ドラッグ移動/右ドラッグリサイズを保持)/最小化/常に前面/所属ワークスペースを指定でき、
   `Nexus.setWorkspace` で表示集合を切り替える。
 
-## 現状評価 (2026-11-23)
+## 現状評価 (2026-11-25)
 
 実測 (コード量・プロトコル面・テスト・実行ログ) とコード/設定レビューに基づく自己評価。
 **位置づけ: Beta相当。Phase 2/5 完了、Phase 3 は HWカーソルまで、Phase 4 は
 マルチ出力＋udevホットプラグ＋`wlr-output-management-v1` (configuration状態機械、
-test/apply、apply後・hotplug時のmanager通知) まで実装済み。P0 2画面の
-protocol/vblank/実画面確認も完了し、残る穴は direct scanout・explicit-sync・
-Phase 6 のDRM自動テスト、および `main.rs` モノリス分割。**
+test/apply、apply後・hotplug時のmanager通知) まで実装済み。基本的な2画面描画と
+user実施のprotocol/page-flipチェックは完了していますが、physical connector
+hotplug、DRM hardware mode切替、physical output disable、実monitorのtransform変更は
+未検証です。残る穴はこれらとdirect scanout・explicit-sync・Phase 6 のDRM自動テスト、
+および `main.rs` モノリス分割。**
 
 | 観点 | 評価 | 根拠 |
 |---|---|---|
@@ -968,7 +1030,7 @@ Phase 6 のDRM自動テスト、および `main.rs` モノリス分割。**
 | 入力 | ○ | 生入力フック・IME・拘束/抑止/ロック・touch・疑似ジェスチャAPI対応。**XKBレイアウト/リピートを実行時設定可 (`Nexus.configure({keyboard})`)、libinputデバイス設定 (タップ/自然スクロール/加速/左右入替) 対応**。実ジェスチャ未配線・tablet protocol/eventは未実装・未広告 |
 | 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。xwayland の潜在panicも修正済み |
 | セキュリティ | ○ | ブリッジは unix socket＋トークン+Origin検査で堅牢。`/api/eval` は既定無効 (`NEXUS_ALLOW_EVAL=1`)、設定JSの読込は所有権検査 (本人/root所有かつgroup/other書込不可)、CWD設定は `NEXUS_TRUST_CWD=1` 限定、privileged globalは canonical path + device/inode + metadata許可リスト、未設定なら **広告しない** (fail-closed)、screencopy保留は64件上限、接続処理は固定ワーカープool。残: `spawn`とLD_PRELOAD耐性を持つhelper token方式 |
-| テスト | ○ | 構造的unit 262 (golden/Blitz描画含む)/DRM feature込みunit 278＋実compositor/pixel integration E2E 301項目＋実DRM session-lock screencopy 1項目＋CI (fmt/clippy/test/e2e、`--features drm` 含む) |
+| テスト | ○ | baselineは構造的unit 299 (golden/Blitz描画含む)/DRM feature込みunit 315＋実compositor/pixel integration E2E 320項目＋実DRM session-lock screencopy 1項目。default unit 299、DRM unit 315、full E2E 320はいずれもpassed / 0 failedを確認済み。default/DRM release buildも成功済み。CI (fmt/clippy/test/e2e、`--features drm` 含む) |
 | 構造 | ○− | `main.rs` 2.4k行。共通コアループ (`backend::run_loop`)・描画要素 (`render`)・CLI (`cli`)・ポインタ/ヒットテスト (`pointer`)・全ハンドラ群 (`handlers`)・`NexusState` メソッド (`state`)・キーバインド型 (`keybinds`) は抽出済み。残るは `NexusState` struct 定義とプロトコル global 初期化 |
 
 詳細な課題・セキュリティ所見・改善計画は「[総合レビューと改善計画](#総合レビューと改善計画-2026-10)」を参照。
@@ -1068,7 +1130,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | # | 項目 | 難度 | 状態 |
 |---|---|---|---|
 | 1 | explicit-sync | 高 | 未着手 (linux-dmabuf v4 feedback は完了) |
-| 2 | マルチ出力 / DRMバックエンド実機 | 高 | 一部 (`--features drm` でマルチ出力＋udevイベント/2秒ポーリングの挿抜追従、HWカーソル、wlr-output-management の読み出し＋apply/test＋apply後/hotplug時のmanager通知。出力別オーバーレイ (`Nexus.setOverlayFor`) も実装済み。P0 2画面の実機検証は完了。残: DRM実モード切替・physical disable、direct scanout) |
+| 2 | マルチ出力 / DRMバックエンド実機 | 高 | 一部 (`--features drm` でマルチ出力＋udevイベント/2秒ポーリングの挿抜追従、HWカーソル、wlr-output-management の読み出し＋apply/test＋apply後/hotplug時のmanager通知。出力別オーバーレイ (`Nexus.setOverlayFor`) も実装済み。基本的な2画面描画とuser実施のprotocol/page-flipチェックまで確認済み。残: physical connector hotplug、DRM hardware mode切替、physical output disable、実monitor transform変更、direct scanout) |
 | 3 | `main.rs` 分割 / `NexusState` サブステート化 | 高 | ほぼ完了 (stats/windows/caches/protocols/render要素/cli/pointer/handlers 群/`NexusState`メソッド を抽出。残: struct定義と global 初期化) |
 | 4 | touch / pointer-gestures | 中 | 一部 (winit touch転送＋疑似ジェスチャAPI。実ジェスチャはDRM後) |
 | 5 | 入力バインド拡張 (任意JSアクション / 条件 / ジェスチャ) | 中 | 一部 (`when` 条件＋疑似ジェスチャAPI。実ジェスチャはDRM後) |
@@ -1090,14 +1152,15 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | **1. 単一出力DRM安定化** | 完了 | 実機の穴を潰す | pause/activateのbuffer再構成、XWayland/dmabuf/screencopy実機検証、seatd/logind差 | `scripts/drm-smoke.sh` と実機チェックリストが緑 |
 | **2. バックエンド抽象化＋ループ統合** | 完了 | 重複解消・テスト土台 | winit/DRMの共通コアループ抽出、`Backend` trait、headlessバックエンド新設 | winit/DRM/headless が同一コアを共有、回帰なし |
 | **3. 描画性能** | 大部分完了 (DPMS・部分再描画・HWカーソル・dmabuf feedback) | 体感品質 | 部分再描画、HWカーソル(DRM)、direct scanout、explicit-sync、GPUテキスト | アイドル低負荷・スクロール滑らか |
-| **4. マルチ出力/ホットプラグ** | 一部 | daily driverの必須要件 | 複数connector/CRTC同時駆動、udevイベント＋2秒ポーリングで挿抜追従、`NEXUS_OUTPUT`、`wlr-output-management-v1` (読み出し＋apply/test＋apply後/hotplug時のmanager通知)。出力別オーバーレイ (`Nexus.setOverlayFor`) も実装。P0 2画面protocol/vblank/実画面検証は完了。残: DRM実モード切替・physical disable、hotplug実操作 | 抜き差し・2画面が安定 |
+| **4. マルチ出力/ホットプラグ** | 一部 | daily driverの必須要件 | 複数connector/CRTC同時駆動、udevイベント＋2秒ポーリングで挿抜追従、`NEXUS_OUTPUT`、`wlr-output-management-v1` (読み出し＋apply/test＋apply後/hotplug時のmanager通知)。出力別オーバーレイ (`Nexus.setOverlayFor`) も実装。基本的な2画面描画とuser実施のprotocol/page-flipチェックは完了。残: physical connector hotplug、DRM hardware mode切替、physical output disable、実monitor transform変更 | 抜き差し・2画面が安定 |
 | **5. セッション/運用** | 概ね完了 | 実運用 | NixOS module (`programs.nexus`)・flake app/package・自動再起動・CLI。残: DRM lease、`wp-security-context` | display-manager から起動可 |
-| **6. 自動テスト/リリース** | 一部 (構造的unit 262 / DRM feature込みunit 278 / 実compositor・実ピクセルE2E 301項目 / 実DRM session-lock screencopy 1項目、flake app/package あり) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
+| **6. 自動テスト/リリース** | 一部 (baseline: default unit 299 / DRM feature込みunit 315 / 実compositor・実ピクセルE2E 320項目 / 実DRM session-lock screencopy 1項目、flake app/package あり。default/DRM unitとfull E2Eはpassed / 0 failed、default/DRM release buildも確認済み) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
 
-> 現況 (2026-11-23): Phase 1・2 完了。Phase 3 は DPMS・部分再描画・
+> 現況 (2026-11-25): Phase 1・2 完了。Phase 3 は DPMS・部分再描画・
 > HWカーソル・linux-dmabuf v4 feedback を実機 (i915) 確認済み。Phase 4 は
-> マルチ出力＋udevホットプラグまで。基本的な2画面描画とsession-lock・
-> pointer-constraints・output-management・page-flip timingのP0確認は完了。
+> マルチ出力＋udevホットプラグまで。基本的な2画面描画とuser実施の
+> protocol/page-flipチェックは完了しましたが、physical connector hotplug、
+> DRM hardware mode切替、physical output disable、実monitor transform変更は未検証です。
 > Phase 5 は `programs.nexus` モジュール・
 > flake package/app・自動再起動・CLI を実装。`wlr-output-management-v1` は
 > configuration状態機械、test/apply、apply後のmanager通知まで実装。
@@ -1110,7 +1173,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 - [~] ネット・クリップボード・スクショ (screencopy→grim) は動く。音は対象外、
   画面共有は portal/xdg-desktop-portal 未対応
 - [~] 蓋を閉じてスリープ→復帰は logind＋libseat で追従 (inhibitor は無し)
-- [~] 外部モニタの挿抜は udev＋ポーリングで追従。基本的な2画面同時駆動とsession-lock/pointer-constraints/output-management/page-flip timingのP0実機確認は完了。実hotplug操作は残作業
+- [~] 外部モニタの挿抜は udev＋ポーリングで追従。基本的な2画面同時駆動とsession-lock/pointer-constraints/page-flip timingのuser実施チェックは完了。output-managementのsoftware lifecycleは自動/headless regressionの対象ですが、physical connector hotplug、DRM hardware mode切替、physical output disable、実monitor transform変更は未検証
 - [~] 2〜3時間の電池/ファンは部分再描画・DPMS・HWカーソルで改善 (連続計測は未)
 - [x] クラッシュ時は `programs.nexus` の `Restart=always` で自動再起動
 - [x] `programs.nexus.enable = true;` のように入れて更新できる (再現性)
@@ -1168,8 +1231,9 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 > `wlr-output-management-v1` は全headをちょうど一度ずつ設定するconfiguration
 > 状態機械、test/apply、apply後とhotplug時のbound manager通知まで実装
 > (DRM実モード切替・physical disableは未)。出力別オーバーレイ
-> (`Nexus.setOverlayFor`) は実装済み。基本的な2画面描画は実機確認済みだが、
-> P0 protocol/vblankの実機検証は未実施 (手順は
+> (`Nexus.setOverlayFor`) は実装済み。基本的な2画面描画とuser実施の
+> protocol/page-flipチェックはPASSですが、physical hotplug実操作とmonitorの
+> hardware mode/transform変更は未検証です (手順は
 > [2画面 実機検証チェックリスト](docs/two-screen-check.md))。
 
 ### Phase 5: 運用・セッション (実運用)
@@ -1202,7 +1266,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 
 - **短期 (まず動くもの)**: 完了 (Phase 1: XWayland/dmabuf/screencopyを実機確認)。
 - **中期 (毎日使える)**: ほぼ完了 (Phase 3: 部分再描画・DPMS・HWカーソル・dmabuf feedback)。
-- **中期 (環境が広がる)**: ほぼ完了 (Phase 4: マルチ出力・udevホットプラグ。P0 2画面検証は完了、実hotplug操作が残)。
+- **中期 (環境が広がる)**: ほぼ完了 (Phase 4: マルチ出力・udevホットプラグ。基本的な2画面描画とuser実施のprotocol/page-flipチェックまで完了。physical hotplug/mode/transform変更は残)。
 - **長期 (安心して使える)**: 概ね完了 (Phase 5: `programs.nexus`・自動再起動・CLI・suspend追従)。残は Phase 6 のCI/VMテスト。
 
 設計は引き続き「JS/HTTP駆動・Compositorは最小」を維持する。
