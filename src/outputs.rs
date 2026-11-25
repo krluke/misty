@@ -134,9 +134,14 @@ pub(crate) fn logical_size(output: &Output) -> (i32, i32) {
         .unwrap_or((0, 0))
 }
 
+/// フォーカスoutputとのidentity一致を判定する。
+fn is_active_output(active: Option<&Output>, output: &Output) -> bool {
+    active.is_some_and(|active| active == output)
+}
+
 /// JS/HTTPブリッジ用の出力一覧を作る。`active` はフォーカス出力。
 pub(crate) fn infos(state: &NexusState) -> Vec<js::OutputInfo> {
-    let active = focused(state).map(|o| o.name());
+    let active = focused(state);
     state
         .space
         .outputs()
@@ -154,7 +159,8 @@ pub(crate) fn infos(state: &NexusState) -> Vec<js::OutputInfo> {
                 y,
                 w,
                 h,
-                active: active.as_deref() == Some(o.name().as_str()),
+                // 同名のlive outputが存在しても、focusはOutput identityで判定する。
+                active: is_active_output(active.as_ref(), o),
                 scale: scale(o),
                 usable_x: usable.loc.x,
                 usable_y: usable.loc.y,
@@ -169,6 +175,30 @@ pub(crate) fn infos(state: &NexusState) -> Vec<js::OutputInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_output_uses_identity_instead_of_name() {
+        let active = Output::new(
+            "same".into(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Nexus".into(),
+                model: "Test".into(),
+            },
+        );
+        let other = Output::new(
+            "same".into(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Nexus".into(),
+                model: "Test".into(),
+            },
+        );
+        assert!(is_active_output(Some(&active), &active));
+        assert!(!is_active_output(Some(&active), &other));
+    }
 
     #[test]
     fn parsed_scale_rejects_non_finite_values_and_clamps_range() {

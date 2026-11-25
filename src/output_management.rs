@@ -975,6 +975,15 @@ fn validate_configuration(s: &ConfigState) -> Result<(), &'static str> {
                 return Err("hardware mode change is not supported");
             }
         }
+        if let Some(transform) = settings.transform {
+            // `Output::current_transform`は実際のmonitor transformだけを保持する。
+            // hardware mode/transformをcommitできないbackendでlogical stateだけ
+            // 書き換えると、Wayland geometry・pointer/DOM・描画の座標系が
+            // 別物になる。現在の実transformと同じ指定だけを受け付ける。
+            if output.current_transform() != transform {
+                return Err("hardware output transform change is not supported");
+            }
+        }
     }
     if !s.disabled.is_empty() {
         if s.disabled.iter().any(|weak| weak.upgrade().is_none()) {
@@ -1506,6 +1515,47 @@ mod tests {
                 Err("output scale is outside the supported range")
             );
         }
+    }
+
+    #[test]
+    fn configuration_rejects_unapplied_hardware_transform_change() {
+        let (output, _) = test_output();
+        let config = ConfigState {
+            base_serial: 1,
+            manager_id: None,
+            heads: vec![output.downgrade()],
+            enabled: vec![(
+                output.downgrade(),
+                HeadSettings {
+                    transform: Some(Transform::_90),
+                    ..HeadSettings::default()
+                },
+            )],
+            disabled: Vec::new(),
+            used: false,
+            ..ConfigState::default()
+        };
+        assert_eq!(
+            validate_configuration(&config),
+            Err("hardware output transform change is not supported")
+        );
+
+        let config = ConfigState {
+            base_serial: 1,
+            manager_id: None,
+            heads: vec![output.downgrade()],
+            enabled: vec![(
+                output.downgrade(),
+                HeadSettings {
+                    transform: Some(Transform::Normal),
+                    ..HeadSettings::default()
+                },
+            )],
+            disabled: Vec::new(),
+            used: false,
+            ..ConfigState::default()
+        };
+        assert_eq!(validate_configuration(&config), Ok(()));
     }
 
     #[test]
