@@ -187,6 +187,32 @@ input-method の keyboard grab による**キー入力の傍受**や virtual-key
 運用とする。より強い境界が必要なら、compositorが起動するhelperが
 inherited fd/tokenを引き継ぐ方式を検討する。
 
+### virtual-keyboard のキー配送
+
+`zwp_virtual_keyboard_v1.key` は Linux evdev keycode (Aなら30) を渡します。
+同梱Smithayのvirtual-keyboard handlerは、keymap stateを更新したうえで
+XKB keycode (`evdev + 8`)、解決済みkeysym、modifier state、press/releaseを
+`SeatHandler::handle_virtual_keyboard_key`へ渡します。このhookはdefault method
+なので、既存Smithay利用者は変更なしで利用できます。
+
+Nexusのroutingは次のcontractです。
+
+- focused sceneのtext inputがvirtual pressを受け付けた場合、そのpressは
+  application `wl_keyboard`へ配送しません。scene側へ渡したkeycodeを保持し、
+  対応するreleaseもapplicationへ漏らしません。
+- focused sceneがvirtual pressを処理しなかった場合、またはscene focusが
+  ない場合は通常のapplication keyboard focusへfallbackします。
+- hookの戻り値が`false`なら、Smithayは通常のapplication `wl_keyboard`配送へ
+  進みます。Nexusはこのfallbackとsceneの排他routeを両立します。
+- input-methodのkeyboard grabが受け取ったphysical keyをvirtual keyboardへ
+  返す経路は、keyboard grabへ同じkeyを再入力しません。virtual keyは別の
+  resourceとして扱います。
+- keymapとmodifierはphysical keyboardと同じ解決順で更新するため、Shift等の
+  modifier付きvirtual keyも解決済みkeysymとしてsceneへ渡されます。
+
+このrouteによって、English入力はoverlay editorへ一度だけ入り、application
+windowへ重複しません。IME mode切替後やJapanese commitでも同じ排他性を保ちます。
+
 ### カーソル位置と候補ウィンドウ
 
 - `UiEngine::caret_rect()` (Blitz実装) が、フォーカス中の入力欄の
@@ -246,7 +272,11 @@ ICU4X の同梱辞書 (`compiled_data`) で日本語・中国語の単語分割/
   UTF-8 byte単位のdelete surroundingを検証する。
 - `examples/fake-ime.rs`: 検証用の最小 IME (`zwp_input_method_v2` クライアント)。
   `activate`→`done` で確定文字列 (`FAKE_IME_COMMIT`、既定 `テスト`) を commit する。
-  第2IMEの`unavailable`/inert grab isolationも検証します。
+  第2IMEの`unavailable`/inert grab isolationも検証します。virtual-keyboard modeでは
+  input-method keyboard grab、runtime US keymap、English/Japanese mode、virtual
+  press/release/commitも観測できます。
+- `examples/fake-keyboard-listener.rs`: XDG toplevelを作り、application
+  `wl_keyboard`のenter/leaveとkey press/releaseを記録する回帰clientです。
 - `examples/fake-text-input-lifecycle.rs`: 同一接続に2つのtext-input objectと
   2つのXDG toplevelを作る回帰clientです。全objectの`enter`/`leave`、leave後の
   pending surrounding text破棄、active object破棄後のreplacement遷移を観測します。
@@ -256,10 +286,15 @@ ICU4X の同梱辞書 (`compiled_data`) で日本語・中国語の単語分割/
 - `tests/e2e.sh` の "text-input focus lifecycle" / "unavailable IME keyboard grab
   isolation" セクションが、server-side focus lifecycleと第2IMEのgrab isolationを
   検証します。
+- `tests/e2e.sh` の "virtual keyboard routing" セクションが、English physical
+  key、Shift modifier、Japanese commit/release、scene focus解除後のapplication
+  fallbackを、external IMEの`surrounding_text`と`wl_keyboard`記録で検証します。
+  focused sceneはvirtual keyを排他的に消費し、unfocused時はapplicationへ
+  press/releaseを各1回だけfallbackします。
 - `tests/e2e.sh` の "UiScene (headless, 2 outputs)" セクションは、startup scene ID、
   scene-local DOM、global focus/IME切替、focused input削除・disable、overlay disable、
   hotplug/resize orderingを検証する。対象E2Eは **26 passed / 0 failed** を確認済み。
-  full E2Eのbaseline合計は **320項目**（320 passed / 0 failed）です。
+  full E2Eのbaseline合計は **329項目**（329 passed / 0 failed）です。
 - `/api/input` の合成キーに `"forward": true` を付けると、実キーボードと
   同じ `KeyboardHandle::input` 経路へ流れる (`src/input.rs::synthetic_key`)。
   `"code"` は xkb/X keycode (evdev + 8)。これで fcitx5 を実キー無しで駆動できる。
@@ -270,11 +305,8 @@ ICU4X の同梱辞書 (`compiled_data`) で日本語・中国語の単語分割/
 
 ### 既知の制限
 
-- IME が grab 中に fcitx5 が未処理キーを `zwp_virtual_keyboard_v1` で返すが、
-  internal text-input clientは `wl_keyboard` をbindしていないため、そのキーは
-  overlay editorへ直接届かない (直接入力モードのASCIIが落ちる可能性がある)。
-  変換確定は `commit_string` 経路なので影響しない。必要ならvirtual keyboardの
-  キーをin-process clientの `wl_keyboard`で受けてUIへ流す。
+- virtual-keyboard key routingは、許可されたIME(globalのallowlist)だけが
+  供給するkeyを対象とします。任意のclientによるkey injectionは未公開です。
 - 対象グローバルはcanonical path + device/inode + metadataの許可リストで
   制限している (上記注意)。許可リストに無いIMEを使う場合は
   `NEXUS_IME_CLIENTS` で絶対pathを指定する。

@@ -582,8 +582,9 @@ runtime hotplug通知は無効です。
 | 21 | DOM/focus/IME cleanup | `setText`=literal、`setHtml`=markup、直後のhit-testが新tree、focused input削除/disableでfocus+IME解除、global focus所持中のsource置換でも解除、overlay disableでtransaction/animation停止 |
 | 22 | hotplug/resize ordering | detach/attachとviewport更新が後続inputより先。removed outputへstale inputをrouteしない |
 | 23 | transform contract | 広告transformとpointer/DOM/IME routingが一致、90/270で寸法交換、Winitのrenderer-only flipは広告へ混在しない。physical hardware transformは別途未検証 |
+| 24 | external IME virtual-key routing | focused sceneのEnglish/Shift/Japaneseは各1回だけ入力、releaseで文字が増えない。左右sceneへfocus移動しても値とfocus inputを保持し、focus解除後のvirtual keyはapplication focusへpress/release各1回だけfallbackする |
 
-#1〜#23がclearなら、このchecklistのP0 protocol/DOM/UiScene項目は完了です。
+#1〜#24がclearなら、このchecklistのP0 protocol/DOM/UiScene項目は完了です。
 ただしphysical connector hotplug、DRM hardware mode切替、physical output disable、
 実monitorの90/270度transform変更は別項目で未検証であり、ここをclearしただけで
 「physical 2画面検証完了」とは記録しません。1つでも落ちた項目は
@@ -603,23 +604,27 @@ F5の1px既知制限を除くF1〜F4は自動回帰まで実装済みです。�
 と、実compositor/pixel/実DRM integration coverageは下列の件数どおり分離して
 記録します。
 
-## P0自動回帰baseline (2026-11-25)
+## P0自動回帰baseline (2026-11-27)
 
-現時点のbaselineはdefault unit **299**、DRM feature込みunit **315**、
-full integration E2E **320**です。実機の画面・vblank/page-flipは下の「実測結果」及
+現時点のbaselineはdefault unit **302**、DRM feature込みunit **318**、
+full integration E2E **329**です。実機の画面・vblank/page-flipは下の「実測結果」及
 ユーザー実施チェックと分離し、default/DRM release buildもbaselineとして確認済みです。
 
-- `cargo test --locked`: **299 passed / 0 failed**（default unit。確認済み）
-- `cargo test --locked --features drm`: **315 passed / 0 failed**（DRM feature込みの
+- `cargo test --locked`: **302 passed / 0 failed**（default unit。確認済み）
+- `cargo test --locked --features drm`: **318 passed / 0 failed**（DRM feature込みの
   構造的unit。確認済み）
-- `tests/e2e.sh`: **320 passed / 0 failed**（実compositor/pixelを含むfull
+- `tests/e2e.sh`: **329 passed / 0 failed**（実compositor/pixelを含むfull
   integration E2E。確認済み）。このうち対象UiScene E2Eは **26 passed / 0 failed** を
   確認済みです。UiSceneはstartup/config-time scene ID、scene-local DOM、
   global focus/IME切替、focused input削除・disable、overlay disable cleanup、
-  hotplug/resize orderingを検証します。
+  hotplug/resize orderingを検証します。virtual-keyboard routingは別セクションで
+  English/Shift/Japanese/release/application fallbackを検証します。
 - `tests/drm-session-lock-screencopy.sh`: **1 passed / 0 failed**（実DRM専用。
   2出力それぞれでlock中の`grim`が即時完了し、black lock frameを返す）
-- 2026-11-25 baselineでは `cargo fmt --check`、default/DRMの
+- vendored Smithay: `cargo test --manifest-path third_party/smithay/Cargo.toml --locked --lib`
+  は **71 passed / 0 failed**。Nix shellでは`pkg-config --variable=libdir xkbcommon`の
+  pathを`LIBRARY_PATH`へ渡して実行します。
+- 2026-11-27 baselineでは `cargo fmt --check`、default/DRMの
   `cargo check --all-targets`と`cargo clippy --all-targets -- -D warnings`、
   default/DRM release build、`scripts/headless-smoke.sh` **5 passed / 0 failed** が
   成功済みです。
