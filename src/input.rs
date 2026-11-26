@@ -5,7 +5,7 @@
 
 use super::*;
 
-use smithay::input::keyboard::{keysyms, KeysymHandle, ModifiersState};
+use smithay::input::keyboard::{keysyms, KeysymHandle, ModifiersState, VirtualKeyboardKeyEvent};
 use smithay::wayland::input_method::InputMethodSeat;
 
 use crate::ui::{UiKey, UiMods, UiNamedKey};
@@ -1009,6 +1009,80 @@ fn ui_key_from_keysym(keysym: &KeysymHandle<'_>, mods: &ModifiersState) -> UiKey
     }
 }
 
+/// virtual-keyboard eventをオーバーレイのキー表現へ翻訳する。
+///
+/// Ctrl/Super shortcutは修飾前のLatin文字を優先する。通常の文字はvirtual
+/// keyboard-side keymapで解決済みのkeysymを使うため、Shiftやlayout変更も
+/// physical keyと同じ結果になる。
+fn ui_key_from_virtual_event(event: &VirtualKeyboardKeyEvent) -> UiKey {
+    let mods = &event.modifiers;
+    let named = named_key_from_raw(event.keysym.raw());
+    let text = if named.is_some() {
+        None
+    } else {
+        let action_mod = mods.ctrl || mods.logo;
+        let ch = if action_mod {
+            event.raw_keysym.and_then(|sym| sym.key_char())
+        } else {
+            event.keysym.key_char()
+        };
+        ch.map(|c| c.to_string())
+    };
+    UiKey {
+        text,
+        named,
+        mods: UiMods {
+            ctrl: mods.ctrl,
+            alt: mods.alt,
+            shift: mods.shift,
+            meta: mods.logo,
+        },
+    }
+}
+
+/// virtual-keyboard keyをfocused sceneへ排他的にrouteする。
+///
+/// focused text inputがkeyを受け付ける場合だけpressをsceneへ渡し、対応する
+/// releaseもconsumeする。sceneで処理できないkeyはfalseを返し、Smithayの
+/// default pathで通常のapplication keyboard focusへfallbackさせる。
+pub(crate) fn route_virtual_keyboard_key(
+    state: &mut NexusState,
+    event: &VirtualKeyboardKeyEvent,
+) -> bool {
+    // virtual protocol eventも通常入力と同じscene/output lifecycleを前提にする。
+    state.prepare_ui_scenes();
+
+    match event.state {
+        smithay::backend::input::KeyState::Pressed => {
+            if !state.render_flags.draw_overlay || !state.ui_scenes.focused_wants_keyboard() {
+                tracing::debug!(
+                    draw_overlay = state.render_flags.draw_overlay,
+                    wants_keyboard = state.ui_scenes.focused_wants_keyboard(),
+                    "virtual keyboard key fell back to application focus"
+                );
+                return false;
+            }
+            let key = ui_key_from_virtual_event(event);
+            tracing::debug!(?key, "routing virtual keyboard key to focused scene");
+            let before = state.ui_scenes.focused_ime_target();
+            let handled = state.ui_scenes.handle_focused_key(&key);
+            if !handled {
+                return false;
+            }
+            state.virtual_scene_pressed_keys.insert(event.raw_keycode);
+            if before != state.ui_scenes.focused_ime_target() {
+                state.sync_overlay_ime();
+            }
+            state.refresh_overlay_ime_cursor();
+            state.redraw_dirty = true;
+            true
+        }
+        smithay::backend::input::KeyState::Released => {
+            state.virtual_scene_pressed_keys.remove(&event.raw_keycode)
+        }
+    }
+}
+
 /// 出力sceneへ渡すphysical-local座標とscaleを返す。
 fn overlay_target(
     state: &NexusState,
@@ -1779,9 +1853,27 @@ mod absolute_motion_tests {
 
 #[cfg(test)]
 mod key_tests {
-    use super::named_key_from_raw;
+    use super::{named_key_from_raw, ui_key_from_virtual_event};
     use crate::ui::UiNamedKey;
-    use smithay::input::keyboard::keysyms;
+    use smithay::{
+        backend::input::KeyState,
+        input::keyboard::{keysyms, Keycode, Keysym, ModifiersState, VirtualKeyboardKeyEvent},
+    };
+
+    fn virtual_event(
+        keysym: u32,
+        raw_keysym: Option<u32>,
+        modifiers: ModifiersState,
+    ) -> VirtualKeyboardKeyEvent {
+        VirtualKeyboardKeyEvent {
+            raw_keycode: 30,
+            keycode: Keycode::new(38),
+            keysym: Keysym::new(keysym),
+            raw_keysym: raw_keysym.map(Keysym::new),
+            state: KeyState::Pressed,
+            modifiers,
+        }
+    }
 
     #[test]
     fn named_edit_keys_map() {
@@ -1834,6 +1926,46 @@ mod key_tests {
         assert_eq!(named_key_from_raw(0x61), None);
         // Latin-1 の keysym も名前付きではない。
         assert_eq!(named_key_from_raw(keysyms::KEY_space), None);
+    }
+
+    #[test]
+    fn virtual_key_uses_resolved_modifier_keysym() {
+        let event = virtual_event(
+            keysyms::KEY_A,
+            Some(keysyms::KEY_a),
+            ModifiersState {
+                shift: true,
+                ..ModifiersState::default()
+            },
+        );
+        let key = ui_key_from_virtual_event(&event);
+        assert_eq!(key.text.as_deref(), Some("A"));
+        assert!(key.mods.shift);
+        assert!(!key.mods.ctrl);
+        assert!(!key.mods.meta);
+    }
+
+    #[test]
+    fn virtual_shortcut_keeps_unmodified_latin_character() {
+        let event = virtual_event(
+            keysyms::KEY_a,
+            Some(keysyms::KEY_a),
+            ModifiersState {
+                ctrl: true,
+                ..ModifiersState::default()
+            },
+        );
+        let key = ui_key_from_virtual_event(&event);
+        assert_eq!(key.text.as_deref(), Some("a"));
+        assert!(key.mods.ctrl);
+    }
+
+    #[test]
+    fn virtual_named_key_has_no_character_text() {
+        let event = virtual_event(keysyms::KEY_Return, None, ModifiersState::default());
+        let key = ui_key_from_virtual_event(&event);
+        assert_eq!(key.text, None);
+        assert_eq!(key.named, Some(UiNamedKey::Enter));
     }
 }
 

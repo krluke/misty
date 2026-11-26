@@ -4,20 +4,60 @@
 //! コンポジタの input-method グローバルへ接続し、`activate` → `done` を受けたら
 //! 確定文字列を commit する。fcitx5 等の実IMEの代わりに使う。
 //!
+//! `FAKE_IME_VIRTUAL_KEYBOARD=1` を指定すると、実IMEと同じ
+//! `zwp_input_method_keyboard_grab_v2` → `zwp_virtual_keyboard_v1` の経路を
+//! 再現する。control fileには1行のJSON objectを書き込み、`id`を増加させる。
+//! 対応commandは `mode` (english/japanese), `virtual-a`, `virtual-release-a`,
+//! `shift-a`, `japanese-commit`。
+//!
 //! 使い方:
 //!   WAYLAND_DISPLAY=wayland-nexus-0 cargo run --example fake-ime
 //!
 //! 既定の確定文字列は `テスト`。`FAKE_IME_COMMIT` で変更できる。
 
-use std::{fs, path::PathBuf};
+use std::{
+    collections::HashSet,
+    fs::{self, File},
+    io::{Seek, SeekFrom, Write},
+    os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use wayland_client::protocol::{wl_keyboard, wl_registry, wl_seat};
 use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle};
-use wayland_protocols_misc::zwp_input_method_v2::client::{
-    zwp_input_method_keyboard_grab_v2,
-    zwp_input_method_manager_v2::ZwpInputMethodManagerV2,
-    zwp_input_method_v2::{self, ZwpInputMethodV2},
+use wayland_protocols_misc::{
+    zwp_input_method_v2::client::{
+        zwp_input_method_keyboard_grab_v2,
+        zwp_input_method_manager_v2::ZwpInputMethodManagerV2,
+        zwp_input_method_v2::{self, ZwpInputMethodV2},
+    },
+    zwp_virtual_keyboard_v1::client::{
+        zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
+        zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
+    },
 };
+use xkbcommon::xkb;
+
+const DEFAULT_COMMIT: &str = "テスト";
+const DEFAULT_JAPANESE_COMMIT: &str = "日";
+const EVDEV_KEY_A: u32 = 30;
+const EVDEV_KEY_SHIFT_L: u32 = 42;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ImeMode {
+    English,
+    Japanese,
+}
+
+impl ImeMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::English => "english",
+            Self::Japanese => "japanese",
+        }
+    }
+}
 
 struct State {
     seat: Option<wl_seat::WlSeat>,
@@ -45,26 +85,80 @@ struct State {
     grab_release_pending: bool,
     /// release requestとroundtrip完了まで確認できたか。
     grab_released: bool,
+    /// input-method grabのkeymap eventを受け取ったか。
+    grab_keymap_ready: bool,
+    /// virtual keyboard managerへ接続したか。
+    pending_virtual_manager: Option<ZwpVirtualKeyboardManagerV1>,
+    /// virtual keyboard object。
+    virtual_keyboard: Option<ZwpVirtualKeyboardV1>,
+    /// keymap requestで渡すfdを、request送信後も保持する。
+    virtual_keymap_file: Option<File>,
+    /// virtual keymap requestを送信したか。
+    virtual_keyboard_ready: bool,
+    /// physical keyをvirtual keyとして返す現在のmode。
+    mode: ImeMode,
+    /// `done` 受領時に自動commitするか。
+    auto_commit: bool,
+    /// input-method grabで押下中なraw evdev keycode。
+    grab_pressed_keys: HashSet<u32>,
+    grab_key_presses: u32,
+    grab_key_releases: u32,
+    virtual_key_presses: u32,
+    virtual_key_releases: u32,
+    /// 送ったvirtual keyの観測列。
+    virtual_keys: Vec<serde_json::Value>,
+    /// 確定文字列の観測列。
+    commits: Vec<String>,
+    /// control fileの最後のid。
+    control_id: Option<u64>,
+    /// control file path。
+    control_path: Option<PathBuf>,
     /// 任意のJSON state path。
     state_path: Option<PathBuf>,
 }
 
 impl State {
     fn try_create(&mut self, qh: &QueueHandle<Self>) {
-        if self.im.is_some() {
-            return;
-        }
-        if let (Some(manager), Some(seat)) = (&self.pending_manager, &self.seat) {
-            let im = manager.get_input_method(seat, qh, ());
-            if std::env::var_os("FAKE_IME_GRAB_KEYBOARD").is_some() && self.keyboard.is_some() {
-                let grab = im.grab_keyboard(qh, ());
-                self.keyboard_grab = Some(grab);
-                self.grab_requested = true;
-                self.events.push("grab-requested".to_string());
+        if self.im.is_none() {
+            if let (Some(manager), Some(seat)) = (&self.pending_manager, &self.seat) {
+                let im = manager.get_input_method(seat, qh, ());
+                if std::env::var_os("FAKE_IME_GRAB_KEYBOARD").is_some() && self.keyboard.is_some() {
+                    let grab = im.grab_keyboard(qh, ());
+                    self.keyboard_grab = Some(grab);
+                    self.grab_requested = true;
+                    self.events.push("grab-requested".to_string());
+                }
+                self.im = Some(im);
+                eprintln!("fake-ime: input method created");
+                self.write_state();
             }
-            self.im = Some(im);
-            eprintln!("fake-ime: input method created");
-            self.write_state();
+        }
+
+        if self.virtual_keyboard.is_none() {
+            if let (Some(manager), Some(seat)) = (&self.pending_virtual_manager, &self.seat) {
+                if std::env::var_os("FAKE_IME_VIRTUAL_KEYBOARD").is_none() {
+                    return;
+                }
+                let virtual_keyboard = manager.create_virtual_keyboard(seat, qh, ());
+                match create_virtual_keymap_file() {
+                    Ok((file, size)) => {
+                        virtual_keyboard.keymap(
+                            wl_keyboard::KeymapFormat::XkbV1 as u32,
+                            file.as_fd(),
+                            size,
+                        );
+                        self.virtual_keymap_file = Some(file);
+                        self.virtual_keyboard = Some(virtual_keyboard);
+                        self.virtual_keyboard_ready = true;
+                        self.events.push("virtual-keyboard-created".to_string());
+                        eprintln!("fake-ime: virtual keyboard created");
+                        self.write_state();
+                    }
+                    Err(error) => {
+                        eprintln!("fake-ime: failed to create virtual keymap: {error}");
+                    }
+                }
+            }
         }
     }
 
@@ -80,6 +174,15 @@ impl State {
             "unavailable": self.unavailable,
             "grabRequested": self.grab_requested,
             "grabReleased": self.grab_released,
+            "grabKeymapReady": self.grab_keymap_ready,
+            "virtualKeyboardReady": self.virtual_keyboard_ready,
+            "mode": self.mode.as_str(),
+            "grabKeyPresses": self.grab_key_presses,
+            "grabKeyReleases": self.grab_key_releases,
+            "virtualKeyPresses": self.virtual_key_presses,
+            "virtualKeyReleases": self.virtual_key_releases,
+            "virtualKeys": self.virtual_keys,
+            "commits": self.commits,
         });
         let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
         let bytes = serde_json::to_vec_pretty(&value).unwrap_or_else(|_| b"{}".to_vec());
@@ -87,6 +190,162 @@ impl State {
             let _ = fs::remove_file(&temporary);
         }
     }
+
+    fn send_virtual_key(&mut self, key: u32, state: u32, time: u32) {
+        let Some(virtual_keyboard) = self.virtual_keyboard.as_ref() else {
+            return;
+        };
+        virtual_keyboard.key(time, key, state);
+        if state == 1 {
+            self.virtual_key_presses = self.virtual_key_presses.wrapping_add(1);
+        } else {
+            self.virtual_key_releases = self.virtual_key_releases.wrapping_add(1);
+        }
+        self.virtual_keys.push(serde_json::json!({
+            "key": key,
+            "state": state,
+            "time": time,
+        }));
+    }
+
+    fn send_virtual_sequence(&mut self, sequence: &[(u32, u32)]) {
+        let base = now_millis();
+        for (index, (key, state)) in sequence.iter().enumerate() {
+            self.send_virtual_key(*key, *state, base + index as u32);
+        }
+        self.write_state();
+    }
+
+    fn commit_japanese(&mut self) {
+        if !self.active || self.done_count == 0 {
+            return;
+        }
+        let Some(im) = self.im.as_ref() else {
+            return;
+        };
+        let text = std::env::var("FAKE_IME_JAPANESE_COMMIT")
+            .unwrap_or_else(|_| DEFAULT_JAPANESE_COMMIT.to_string());
+        let serial = self.done_count;
+        eprintln!("fake-ime: japanese commit {text:?} (serial={serial})");
+        im.commit_string(text.clone());
+        im.commit(serial);
+        self.commits.push(text.clone());
+        self.events.push(format!("ime-commit:{text}:{serial}"));
+        self.write_state();
+    }
+
+    fn handle_grab_key(&mut self, key: u32, state: wl_keyboard::KeyState, time: u32) {
+        match state {
+            wl_keyboard::KeyState::Pressed => {
+                self.grab_key_presses = self.grab_key_presses.wrapping_add(1);
+                let first_press = self.grab_pressed_keys.insert(key);
+                self.events.push(format!("grab-key:press:{key}"));
+                match self.mode {
+                    ImeMode::English => self.send_virtual_key(key, 1, time),
+                    ImeMode::Japanese if first_press => self.commit_japanese(),
+                    ImeMode::Japanese => {}
+                }
+            }
+            wl_keyboard::KeyState::Released => {
+                self.grab_key_releases = self.grab_key_releases.wrapping_add(1);
+                self.grab_pressed_keys.remove(&key);
+                self.events.push(format!("grab-key:release:{key}"));
+                if self.mode == ImeMode::English {
+                    self.send_virtual_key(key, 0, time);
+                }
+            }
+            _ => return,
+        }
+        self.write_state();
+    }
+
+    fn process_control(&mut self) {
+        let Some(path) = self.control_path.as_ref() else {
+            return;
+        };
+        let Ok(contents) = fs::read_to_string(path) else {
+            return;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&contents) else {
+            return;
+        };
+        let Some(id) = value.get("id").and_then(serde_json::Value::as_u64) else {
+            return;
+        };
+        if self.control_id.is_some_and(|last| id <= last) {
+            return;
+        }
+        self.control_id = Some(id);
+        let command = value
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        self.events.push(format!("control:{command}:{id}"));
+        match command {
+            "mode" => {
+                self.mode = match value.get("mode").and_then(serde_json::Value::as_str) {
+                    Some("japanese") => ImeMode::Japanese,
+                    _ => ImeMode::English,
+                };
+            }
+            "virtual-a" => {
+                self.send_virtual_sequence(&[(EVDEV_KEY_A, 1), (EVDEV_KEY_A, 0)]);
+            }
+            "virtual-release-a" => {
+                self.send_virtual_sequence(&[(EVDEV_KEY_A, 0)]);
+            }
+            "shift-a" => {
+                self.send_virtual_sequence(&[
+                    (EVDEV_KEY_SHIFT_L, 1),
+                    (EVDEV_KEY_A, 1),
+                    (EVDEV_KEY_A, 0),
+                    (EVDEV_KEY_SHIFT_L, 0),
+                ]);
+            }
+            "japanese-commit" => self.commit_japanese(),
+            _ => {}
+        }
+        self.write_state();
+    }
+}
+
+/// Build a deterministic US keymap and expose it through a seekable memfd.
+///
+/// The virtual-keyboard protocol expects an XKB text keymap whose final byte
+/// is NUL. Keeping the file open also keeps the descriptor valid until the
+/// Wayland connection has flushed the request.
+fn create_virtual_keymap_file() -> std::io::Result<(File, u32)> {
+    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    let keymap = xkb::Keymap::new_from_names(
+        &context,
+        "",
+        "pc105",
+        "us",
+        "",
+        None,
+        xkb::KEYMAP_COMPILE_NO_FLAGS,
+    )
+    .ok_or_else(|| std::io::Error::other("failed to compile test XKB keymap"))?;
+    let mut bytes = keymap
+        .get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1)
+        .into_bytes();
+    bytes.push(0);
+
+    let fd = unsafe { libc::memfd_create(c"nexus-fake-ime-keymap".as_ptr(), libc::MFD_CLOEXEC) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut file = unsafe { File::from(OwnedFd::from_raw_fd(fd)) };
+    file.write_all(&bytes)?;
+    file.seek(SeekFrom::Start(0))?;
+    Ok((file, bytes.len() as u32))
+}
+
+fn now_millis() -> u32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u32
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
@@ -119,6 +378,15 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                         qh,
                         (),
                     ));
+                }
+                "zwp_virtual_keyboard_manager_v1" => {
+                    state.pending_virtual_manager =
+                        Some(registry.bind::<ZwpVirtualKeyboardManagerV1, _, _>(
+                            name,
+                            version.min(1),
+                            qh,
+                            (),
+                        ));
                 }
                 _ => return,
             }
@@ -168,9 +436,9 @@ impl Dispatch<ZwpInputMethodV2, ()> for State {
             zwp_input_method_v2::Event::Done => {
                 state.done_count = state.done_count.wrapping_add(1);
                 state.events.push(format!("done:{}", state.done_count));
-                if state.active && !state.sent {
-                    let text =
-                        std::env::var("FAKE_IME_COMMIT").unwrap_or_else(|_| "テスト".to_string());
+                if state.active && !state.sent && state.auto_commit {
+                    let text = std::env::var("FAKE_IME_COMMIT")
+                        .unwrap_or_else(|_| DEFAULT_COMMIT.to_string());
                     eprintln!("fake-ime: commit {text:?} (serial={})", state.done_count);
                     state
                         .events
@@ -186,10 +454,59 @@ impl Dispatch<ZwpInputMethodV2, ()> for State {
     }
 }
 
+impl Dispatch<zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2,
+        event: zwp_input_method_keyboard_grab_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_input_method_keyboard_grab_v2::Event::Keymap { .. } => {
+                state.grab_keymap_ready = true;
+                state.events.push("grab-keymap".to_string());
+                state.write_state();
+            }
+            zwp_input_method_keyboard_grab_v2::Event::Key {
+                key,
+                state: key_state,
+                time,
+                ..
+            } => {
+                let key_state = match key_state {
+                    wayland_client::WEnum::Value(value) => value,
+                    wayland_client::WEnum::Unknown(_) => return,
+                };
+                state.handle_grab_key(key, key_state, time);
+            }
+            zwp_input_method_keyboard_grab_v2::Event::Modifiers {
+                mods_depressed,
+                mods_latched,
+                mods_locked,
+                group,
+                ..
+            } => {
+                state.events.push(format!(
+                    "grab-modifiers:{mods_depressed}:{mods_latched}:{mods_locked}:{group}"
+                ));
+                state.write_state();
+            }
+            zwp_input_method_keyboard_grab_v2::Event::RepeatInfo { rate, delay } => {
+                state.events.push(format!("grab-repeat:{rate}:{delay}"));
+                state.write_state();
+            }
+            _ => {}
+        }
+    }
+}
+
 delegate_noop!(State: ignore wl_seat::WlSeat);
 delegate_noop!(State: ignore wl_keyboard::WlKeyboard);
 delegate_noop!(State: ignore ZwpInputMethodManagerV2);
-delegate_noop!(State: ignore zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2);
+delegate_noop!(State: ignore ZwpVirtualKeyboardManagerV1);
+delegate_noop!(State: ignore ZwpVirtualKeyboardV1);
 
 fn main() {
     let conn = Connection::connect_to_env().expect("connect to compositor");
@@ -197,6 +514,10 @@ fn main() {
     let qh = queue.handle();
     let display = conn.display();
     display.get_registry(&qh, ());
+    let virtual_keyboard_enabled = std::env::var_os("FAKE_IME_VIRTUAL_KEYBOARD").is_some();
+    let auto_commit = std::env::var("FAKE_IME_AUTO_COMMIT")
+        .map(|value| value != "0")
+        .unwrap_or(true);
     let mut state = State {
         seat: None,
         keyboard: None,
@@ -214,12 +535,50 @@ fn main() {
             .is_some(),
         grab_release_pending: false,
         grab_released: false,
+        grab_keymap_ready: false,
+        pending_virtual_manager: None,
+        virtual_keyboard: None,
+        virtual_keymap_file: None,
+        virtual_keyboard_ready: false,
+        mode: ImeMode::English,
+        auto_commit,
+        grab_pressed_keys: HashSet::new(),
+        grab_key_presses: 0,
+        grab_key_releases: 0,
+        virtual_key_presses: 0,
+        virtual_key_releases: 0,
+        virtual_keys: Vec::new(),
+        commits: Vec::new(),
+        control_id: None,
+        control_path: std::env::var_os("FAKE_IME_CONTROL").map(PathBuf::from),
         state_path: std::env::var_os("FAKE_IME_STATE").map(PathBuf::from),
     };
+    if virtual_keyboard_enabled {
+        eprintln!("fake-ime: virtual keyboard mode enabled");
+    }
     state.write_state();
     eprintln!("fake-ime: ready");
+
+    let queue_fd = queue.as_fd().as_raw_fd();
     loop {
-        queue.blocking_dispatch(&mut state).expect("dispatch");
+        let mut pollfd = libc::pollfd {
+            fd: queue_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&mut pollfd, 1, 50) } > 0;
+        if ready {
+            queue
+                .blocking_dispatch(&mut state)
+                .expect("dispatch fake-ime events");
+        } else {
+            queue
+                .dispatch_pending(&mut state)
+                .expect("dispatch pending fake-ime events");
+        }
+
+        state.process_control();
+
         if state.grab_release_pending {
             let Some(grab) = state.keyboard_grab.take() else {
                 state.grab_release_pending = false;
@@ -238,5 +597,6 @@ fn main() {
             state.events.push("grab-released".to_string());
             state.write_state();
         }
+        conn.flush().expect("flush fake-ime requests");
     }
 }

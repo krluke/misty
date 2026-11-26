@@ -7,7 +7,7 @@
 //!   WAYLAND_DISPLAY=wayland-nexus-0 alacritty
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -874,6 +874,9 @@ struct NexusState {
     scenes: HashMap<String, SceneCache>,
     /// 出力別 UI scene registry (DOM/hover/focus/scroll/texture)。
     ui_scenes: ui::scene::UiSceneRegistry,
+    /// virtual keyboardのpressをsceneが消費したkeycode。
+    /// 対応するreleaseをapplication focusへ漏らさないために保持する。
+    virtual_scene_pressed_keys: HashSet<u32>,
     /// 開発用インスペクタ HUD 専用エンジン (interactive DOM と分離)。
     hud_engine: ui::blitz::BlitzEngine,
     /// ウィンドウタイトルバー専用エンジン (interactive DOM と分離)。

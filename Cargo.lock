@@ -2341,6 +2341,7 @@ dependencies = [
  "wayland-protocols-wlr",
  "winit",
  "xcursor",
+ "xkbcommon",
 ]
 
 [[package]]

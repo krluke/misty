@@ -275,6 +275,26 @@ cleanup() {
         "${LIFECYCLE_BRIDGE_SOCK:-}"; do
         [ -n "$f" ] && rm -f "$f"
     done
+    if [ -n "${VK_APP_PID:-}" ]; then
+        kill "$VK_APP_PID" 2>/dev/null || true
+        wait "$VK_APP_PID" 2>/dev/null || true
+    fi
+    if [ -n "${VK_IME_PID:-}" ]; then
+        kill "$VK_IME_PID" 2>/dev/null || true
+        wait "$VK_IME_PID" 2>/dev/null || true
+    fi
+    if [ -n "${VK_PID:-}" ]; then
+        kill "$VK_PID" 2>/dev/null || true
+        wait "$VK_PID" 2>/dev/null || true
+    fi
+    if [ -n "${VK_SOCK:-}" ]; then
+        rm -f "$RUNTIME_DIR/$VK_SOCK" "$RUNTIME_DIR/$VK_SOCK.lock"
+    fi
+    for f in "${VK_CONFIG:-}" "${VK_IME_STATE:-}" "${VK_APP_STATE:-}" \
+        "${VK_CONTROL:-}" "${VK_BRIDGE_SOCK:-}" "${VK_LOG:-}" \
+        "${VK_IME_LOG:-}" "${VK_APP_LOG:-}"; do
+        [ -n "$f" ] && rm -f "$f"
+    done
     # 失敗時はコンポジタのログを残す (CIの原因究明用)
     if [ "${FAIL:-0}" -gt 0 ] && [ -f "$LOG" ]; then
         cp -f "$LOG" /tmp/nexus-e2e-last.log 2>/dev/null || true
@@ -319,9 +339,27 @@ cleanup() {
         tail -n 30 "$LIFECYCLE_IME_LOG" 2>/dev/null || true
         echo "===== end text-input lifecycle IME log ====="
     fi
+    if [ "${FAIL:-0}" -gt 0 ] && [ -f "${VK_LOG:-}" ]; then
+        cp -f "$VK_LOG" "/tmp/nexus-e2e-vk-last-$$-$RANDOM.log" 2>/dev/null || true
+        echo "===== virtual-keyboard compositor log (tail) ====="
+        tail -n 60 "$VK_LOG" 2>/dev/null || true
+        echo "===== end virtual-keyboard compositor log ====="
+    fi
+    if [ "${FAIL:-0}" -gt 0 ] && [ -f "${VK_IME_STATE:-}" ]; then
+        echo "===== virtual-keyboard IME state ====="
+        cat "$VK_IME_STATE" 2>/dev/null || true
+        echo "===== end virtual-keyboard IME state ====="
+    fi
+    if [ "${FAIL:-0}" -gt 0 ] && [ -f "${VK_APP_STATE:-}" ]; then
+        echo "===== virtual-keyboard application state ====="
+        cat "$VK_APP_STATE" 2>/dev/null || true
+        echo "===== end virtual-keyboard application state ====="
+    fi
     rm -f "$LOG" "${SCENE_LOG:-}" "${SCENE_IME_LOG:-}" "${LIFECYCLE_LOG:-}" \
         "${LIFECYCLE_CLIENT_LOG:-}" "${LIFECYCLE_IME_LOG:-}" \
-        "${LIFECYCLE_STATE:-}" "${LIFECYCLE_IME_STATE:-}"
+        "${LIFECYCLE_STATE:-}" "${LIFECYCLE_IME_STATE:-}" \
+        "${VK_LOG:-}" "${VK_IME_LOG:-}" "${VK_APP_LOG:-}" \
+        "${VK_IME_STATE:-}" "${VK_APP_STATE:-}"
 }
 trap cleanup EXIT
 
@@ -355,6 +393,8 @@ cargo build --bin nexus-compositor --quiet || exit 2
 cargo build --example fake-ime --quiet || exit 2
 # text-input-v3 focus lifecycle検証用クライアント。
 cargo build --example fake-text-input-lifecycle --quiet || exit 2
+# virtual-keyboardのapplication fallback検証用クライアント。
+cargo build --example fake-keyboard-listener --quiet || exit 2
 # output-management 検証用クライアント (zwlr_output_manager_v1)。
 cargo build --example fake-output-mgmt --quiet || exit 2
 # pointer-constraints / session-lock のprotocol lifecycle検証用クライアント。
@@ -368,6 +408,7 @@ cargo build --example fake-invalid-xdg-role --quiet || exit 2
 WAYLAND_INFO_BIN="$(command -v wayland-info 2>/dev/null || true)"
 FAKE_IME_BIN="$ROOT/target/debug/examples/fake-ime"
 FAKE_TEXT_INPUT_LIFECYCLE_BIN="$ROOT/target/debug/examples/fake-text-input-lifecycle"
+FAKE_KEYBOARD_LISTENER_BIN="$ROOT/target/debug/examples/fake-keyboard-listener"
 FAKE_OUTPUT_MGMT_BIN="$ROOT/target/debug/examples/fake-output-mgmt"
 FAKE_POINTER_CONSTRAINTS_BIN="$ROOT/target/debug/examples/fake-pointer-constraints"
 FAKE_POINTER_LEAF_BIN="$ROOT/target/debug/examples/fake-pointer-leaf"
@@ -2566,6 +2607,231 @@ fi
 LIFECYCLE_PID=""
 rm -f "$RUNTIME_DIR/$LIFECYCLE_SOCK" "$RUNTIME_DIR/$LIFECYCLE_SOCK.lock" "$LIFECYCLE_BRIDGE_SOCK"
 
+echo "== virtual keyboard routing =="
+# physical keyboardをexternal IMEのkeyboard grabが受け、Englishでは
+# virtual-keyboardへ返す。focused sceneはvirtual keyを排他的に消費し、
+# application wl_keyboardへは配送しない。scene focusが無ければ同じvirtual keyを
+# application focusへfallbackさせ、press/releaseを各1回だけ配送する。
+VK_SOCK="wayland-nexus-vk-$$-$RANDOM"
+VK_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+VK_BASE="http://127.0.0.1:$VK_PORT"
+VK_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-vk-$$-$RANDOM.sock"
+VK_CONFIG=$(mktemp /tmp/nexus-vk-config-XXXXXX.js)
+VK_IME_STATE=$(mktemp /tmp/nexus-vk-ime-state-XXXXXX.json)
+VK_APP_STATE=$(mktemp /tmp/nexus-vk-app-state-XXXXXX.json)
+VK_CONTROL=$(mktemp /tmp/nexus-vk-control-XXXXXX.txt)
+VK_LOG=$(mktemp /tmp/nexus-vk-compositor-XXXXXX.log)
+VK_IME_LOG=$(mktemp /tmp/nexus-vk-ime-XXXXXX.log)
+VK_APP_LOG=$(mktemp /tmp/nexus-vk-app-XXXXXX.log)
+rm -f "$VK_IME_STATE" "$VK_APP_STATE"
+: >"$VK_CONTROL"
+cat >"$VK_CONFIG" <<'JS'
+(async () => {
+  await Nexus.configure({ overlay: true });
+  // Atlas既定configは新規窓を隠すため、fallback検証窓だけを専用configへ配置する。
+  globalThis.__nexus_on_layout = (windows) => windows.map((w) => ({ id: w.id, x: 700, y: 500, w: 64, h: 64 }));
+  Nexus.on("window-opened", () => Nexus.relayout());
+  Nexus.setOverlay('<style>html,body{margin:0;width:100%;height:100%}#q{position:absolute;left:10px;top:10px;width:300px;height:50px}</style><input id="q" data-nexus="q">');
+})();
+JS
+vk_get() {
+    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+}
+vk_post() {
+    command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+}
+NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
+    NEXUS_CONFIG="$VK_CONFIG" NEXUS_SOCKET="$VK_SOCK" NEXUS_BRIDGE_PORT="$VK_PORT" \
+    NEXUS_BRIDGE_SOCK="$VK_BRIDGE_SOCK" NEXUS_IME_CLIENTS="$FAKE_IME_BIN" \
+    "$BIN" >"$VK_LOG" 2>&1 &
+VK_PID=$!
+vk_booted=0
+for _ in $(seq 1 100); do
+    if vk_get "$VK_BASE/api/outputs" >/dev/null 2>&1; then
+        vk_booted=1
+        break
+    fi
+    if ! kill -0 "$VK_PID" 2>/dev/null; then break; fi
+    sleep 0.1
+done
+if [ "$vk_booted" -eq 1 ]; then
+    pass "virtual keyboard routing: headless boot"
+else
+    fail "virtual keyboard routing: headless boot"
+fi
+
+if [ "$vk_booted" -eq 1 ] && [ -x "$FAKE_KEYBOARD_LISTENER_BIN" ]; then
+    WAYLAND_DISPLAY="$VK_SOCK" FAKE_KEYBOARD_LISTENER_STATE="$VK_APP_STATE" \
+        "$FAKE_KEYBOARD_LISTENER_BIN" >"$VK_APP_LOG" 2>&1 &
+    VK_APP_PID=$!
+    vk_app_ready=0
+    for _ in $(seq 1 150); do
+        if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("ready") is True and d.get("entered") is True else 1)' "$VK_APP_STATE" 2>/dev/null; then
+            vk_app_ready=1
+            break
+        fi
+        sleep 0.05
+    done
+    if [ "$vk_app_ready" -eq 1 ]; then
+        pass "virtual keyboard routing: application listener has keyboard focus"
+    else
+        fail "virtual keyboard routing: application listener has keyboard focus"
+    fi
+
+    WAYLAND_DISPLAY="$VK_SOCK" FAKE_IME_VIRTUAL_KEYBOARD=1 FAKE_IME_GRAB_KEYBOARD=1 \
+        FAKE_IME_AUTO_COMMIT=0 FAKE_IME_CONTROL="$VK_CONTROL" FAKE_IME_STATE="$VK_IME_STATE" \
+        "$FAKE_IME_BIN" >"$VK_IME_LOG" 2>&1 &
+    VK_IME_PID=$!
+    vk_ime_ready=0
+    for _ in $(seq 1 150); do
+        if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); ok=(d.get("virtualKeyboardReady") is True and d.get("grabRequested") is True); sys.exit(0 if ok else 1)' "$VK_IME_STATE" 2>/dev/null; then
+            vk_ime_ready=1
+            break
+        fi
+        sleep 0.05
+    done
+    if [ "$vk_ime_ready" -eq 1 ]; then
+        pass "virtual keyboard routing: external IME is active with keyboard grab"
+    else
+        fail "virtual keyboard routing: external IME is active with keyboard grab"
+    fi
+
+    # scene inputをfocusしても、application keyboard focusはlistener surfaceへ残す。
+    vk_focus_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' '(async()=>{await Nexus.dom.focus("#q")})()')
+    vk_post -d "$vk_focus_payload" "$VK_BASE/api/eval" >/dev/null
+    vk_scene_focused=0
+    for _ in $(seq 1 150); do
+        vk_state=$(vk_get "$VK_BASE/api/state")
+        vk_ime_state=$(cat "$VK_IME_STATE" 2>/dev/null || true)
+        if echo "$vk_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=(d.get("uiScenes") or [{}])[0]; i=d.get("overlayIme") or {}; sys.exit(0 if s.get("focused") is True and s.get("wantsKeyboard") is True and i.get("active") is True else 1)' 2>/dev/null && \
+           python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d.get("active") is True and d.get("doneCount",0)>=1 else 1)' "$vk_ime_state" 2>/dev/null; then
+            vk_scene_focused=1
+            break
+        fi
+        sleep 0.05
+    done
+    if [ "$vk_scene_focused" -eq 1 ]; then
+        pass "virtual keyboard routing: scene input receives global focus and activates IME"
+    else
+        fail "virtual keyboard routing: scene input receives global focus and activates IME ($vk_state / $vk_ime_state)"
+    fi
+
+    # English physical AはIME grab → virtual A → focused sceneへ一度だけ入る。
+    vk_post -d '{"type":"key","code":38,"pressed":true,"forward":true}' "$VK_BASE/api/input" >/dev/null
+    for _ in $(seq 1 150); do
+        if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("virtualKeyPresses")==1 else 1)' "$VK_IME_STATE" 2>/dev/null; then break; fi
+        sleep 0.05
+    done
+    vk_post -d '{"type":"key","code":38,"pressed":false,"forward":true}' "$VK_BASE/api/input" >/dev/null
+    for _ in $(seq 1 150); do
+        vk_ime_state=$(cat "$VK_IME_STATE" 2>/dev/null || true)
+        vk_state=$(vk_get "$VK_BASE/api/state")
+        if python3 -c 'import json,sys; i=json.loads(sys.argv[1]); d=json.loads(sys.argv[2]); s=(d.get("uiScenes") or [{}])[0]; t=i.get("surroundingTexts") or []; sys.exit(0 if i.get("virtualKeyPresses")==1 and i.get("virtualKeyReleases")==1 and t[-1:]==["a"] and s.get("focusedTextLen")==1 else 1)' "$vk_ime_state" "$vk_state" 2>/dev/null; then break; fi
+        sleep 0.05
+    done
+    vk_app_state=$(cat "$VK_APP_STATE" 2>/dev/null || true)
+    if python3 -c 'import json,sys; i=json.loads(sys.argv[1]); a=json.loads(sys.argv[2]); d=json.loads(sys.argv[3]); s=(d.get("uiScenes") or [{}])[0]; t=i.get("surroundingTexts") or []; ok=(i.get("virtualKeyPresses")==1 and i.get("virtualKeyReleases")==1 and t[-1:]==["a"] and s.get("focusedTextLen")==1 and a.get("keyPresses")==0 and a.get("keyReleases")==0); sys.exit(0 if ok else 1)' "$vk_ime_state" "$vk_app_state" "$vk_state" 2>/dev/null; then
+        pass "virtual keyboard routing: focused scene consumes English virtual key once"
+    else
+        fail "virtual keyboard routing: focused scene consumes English virtual key once ($vk_ime_state / $vk_app_state / $vk_state)"
+    fi
+
+    # Shift modifierを含むvirtual keyもscene contentへ反映し、applicationへは漏らさない。
+    printf '{"id":1,"command":"shift-a"}\n' >"$VK_CONTROL"
+    for _ in $(seq 1 150); do
+        vk_ime_state=$(cat "$VK_IME_STATE" 2>/dev/null || true)
+        vk_state=$(vk_get "$VK_BASE/api/state")
+        if python3 -c 'import json,sys; i=json.loads(sys.argv[1]); d=json.loads(sys.argv[2]); t=i.get("surroundingTexts") or []; s=(d.get("uiScenes") or [{}])[0]; sys.exit(0 if i.get("virtualKeyPresses")==3 and i.get("virtualKeyReleases")==3 and t[-1:]==["aA"] and s.get("focusedTextLen")==2 else 1)' "$vk_ime_state" "$vk_state" 2>/dev/null; then break; fi
+        sleep 0.05
+    done
+    vk_app_state=$(cat "$VK_APP_STATE" 2>/dev/null || true)
+    if python3 -c 'import json,sys; i=json.loads(sys.argv[1]); a=json.loads(sys.argv[2]); d=json.loads(sys.argv[3]); t=i.get("surroundingTexts") or []; s=(d.get("uiScenes") or [{}])[0]; ok=(i.get("virtualKeyPresses")==3 and i.get("virtualKeyReleases")==3 and t[-1:]==["aA"] and s.get("focusedTextLen")==2 and a.get("keyPresses")==0 and a.get("keyReleases")==0); sys.exit(0 if ok else 1)' "$vk_ime_state" "$vk_app_state" "$vk_state" 2>/dev/null; then
+        pass "virtual keyboard routing: Shift virtual key updates focused scene once"
+    else
+        fail "virtual keyboard routing: Shift virtual key updates focused scene once ($vk_ime_state / $vk_app_state / $vk_state)"
+    fi
+
+    # Japanese physical Aはvirtual keyではなくcommitを1回生成する。releaseは
+    # commit/surrounding/scene contentを増やさない。
+    printf '{"id":2,"command":"mode","mode":"japanese"}\n' >"$VK_CONTROL"
+    for _ in $(seq 1 150); do
+        if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("mode")=="japanese" else 1)' "$VK_IME_STATE" 2>/dev/null; then break; fi
+        sleep 0.05
+    done
+    vk_post -d '{"type":"key","code":38,"pressed":true,"forward":true}' "$VK_BASE/api/input" >/dev/null
+    for _ in $(seq 1 150); do
+        vk_ime_state=$(cat "$VK_IME_STATE" 2>/dev/null || true)
+        vk_state=$(vk_get "$VK_BASE/api/state")
+        if python3 -c 'import json,sys; i=json.loads(sys.argv[1]); d=json.loads(sys.argv[2]); t=i.get("surroundingTexts") or []; s=(d.get("uiScenes") or [{}])[0]; sys.exit(0 if i.get("commits")==["日"] and t[-1:]==["aA日"] and s.get("focusedTextLen")==5 else 1)' "$vk_ime_state" "$vk_state" 2>/dev/null; then break; fi
+        sleep 0.05
+    done
+    vk_japanese_len=$(echo "$vk_state" | python3 -c 'import json,sys; print((json.load(sys.stdin).get("uiScenes") or [{}])[0].get("focusedTextLen"))' 2>/dev/null || true)
+    vk_post -d '{"type":"key","code":38,"pressed":false,"forward":true}' "$VK_BASE/api/input" >/dev/null
+    sleep 0.3
+    vk_ime_state=$(cat "$VK_IME_STATE" 2>/dev/null || true)
+    vk_state=$(vk_get "$VK_BASE/api/state")
+    vk_app_state=$(cat "$VK_APP_STATE" 2>/dev/null || true)
+    if python3 -c 'import json,sys; i=json.loads(sys.argv[1]); a=json.loads(sys.argv[2]); d=json.loads(sys.argv[3]); before=int(sys.argv[4]); t=i.get("surroundingTexts") or []; s=(d.get("uiScenes") or [{}])[0]; ok=(i.get("commits")==["日"] and i.get("virtualKeyPresses")==3 and i.get("virtualKeyReleases")==3 and t[-1:]==["aA日"] and s.get("focusedTextLen")==before and a.get("keyPresses")==0 and a.get("keyReleases")==0); sys.exit(0 if ok else 1)' "$vk_ime_state" "$vk_app_state" "$vk_state" "${vk_japanese_len:-0}" 2>/dev/null; then
+        pass "virtual keyboard routing: Japanese commit is applied once and release adds no text"
+    else
+        fail "virtual keyboard routing: Japanese commit is applied once and release adds no text ($vk_ime_state / $vk_app_state / $vk_state / len=$vk_japanese_len)"
+    fi
+
+    # focused inputをsource差し替えで失うと、application keyboard focusは保持した
+    # ままscene focusだけを解除する。この状態ではvirtual keyがapplicationへfallbackする。
+    printf '{"id":3,"command":"mode","mode":"english"}\n' >"$VK_CONTROL"
+    for _ in $(seq 1 150); do
+        if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("mode")=="english" else 1)' "$VK_IME_STATE" 2>/dev/null; then break; fi
+        sleep 0.05
+    done
+    vk_replace_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' 'Nexus.setOverlay("<div>fallback</div>")')
+    vk_post -d "$vk_replace_payload" "$VK_BASE/api/eval" >/dev/null
+    vk_unfocused=0
+    for _ in $(seq 1 150); do
+        vk_state=$(vk_get "$VK_BASE/api/state")
+        vk_app_state=$(cat "$VK_APP_STATE" 2>/dev/null || true)
+        if echo "$vk_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=(d.get("uiScenes") or [{}])[0]; i=d.get("overlayIme") or {}; sys.exit(0 if s.get("focused") is False and s.get("wantsKeyboard") is False and i.get("active") is False else 1)' 2>/dev/null && \
+           python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d.get("entered") is True and d.get("keyPresses")==0 and d.get("keyReleases")==0 else 1)' "$vk_app_state" 2>/dev/null; then
+            vk_unfocused=1
+            break
+        fi
+        sleep 0.05
+    done
+    if [ "$vk_unfocused" -eq 1 ]; then
+        pass "virtual keyboard routing: source replacement removes only scene focus"
+    else
+        fail "virtual keyboard routing: source replacement removes only scene focus ($vk_state / $vk_app_state)"
+    fi
+
+    vk_post -d '{"type":"key","code":38,"pressed":true,"forward":true}' "$VK_BASE/api/input" >/dev/null
+    vk_post -d '{"type":"key","code":38,"pressed":false,"forward":true}' "$VK_BASE/api/input" >/dev/null
+    for _ in $(seq 1 150); do
+        vk_ime_state=$(cat "$VK_IME_STATE" 2>/dev/null || true)
+        vk_app_state=$(cat "$VK_APP_STATE" 2>/dev/null || true)
+        if python3 -c 'import json,sys; i=json.loads(sys.argv[1]); a=json.loads(sys.argv[2]); keys=a.get("keys") or []; ok=(i.get("virtualKeyPresses")==4 and i.get("virtualKeyReleases")==4 and a.get("keyPresses")==1 and a.get("keyReleases")==1 and len(keys)==2 and keys[0].get("key")==30 and keys[0].get("pressed") is True and keys[1].get("key")==30 and keys[1].get("pressed") is False); sys.exit(0 if ok else 1)' "$vk_ime_state" "$vk_app_state" 2>/dev/null; then break; fi
+        sleep 0.05
+    done
+    if python3 -c 'import json,sys; i=json.loads(sys.argv[1]); a=json.loads(sys.argv[2]); keys=a.get("keys") or []; ok=(i.get("virtualKeyPresses")==4 and i.get("virtualKeyReleases")==4 and a.get("keyPresses")==1 and a.get("keyReleases")==1 and len(keys)==2 and keys[0].get("key")==30 and keys[0].get("pressed") is True and keys[1].get("key")==30 and keys[1].get("pressed") is False); sys.exit(0 if ok else 1)' "$vk_ime_state" "$vk_app_state" 2>/dev/null; then
+        pass "virtual keyboard routing: unfocused virtual key falls back to application once"
+    else
+        fail "virtual keyboard routing: unfocused virtual key falls back to application once ($vk_ime_state / $vk_app_state)"
+    fi
+else
+    fail "virtual keyboard routing: regression clients became ready"
+fi
+
+kill "${VK_APP_PID:-}" 2>/dev/null || true
+if [ -n "${VK_APP_PID:-}" ]; then wait "$VK_APP_PID" 2>/dev/null || true; fi
+VK_APP_PID=""
+kill "${VK_IME_PID:-}" 2>/dev/null || true
+if [ -n "${VK_IME_PID:-}" ]; then wait "$VK_IME_PID" 2>/dev/null || true; fi
+VK_IME_PID=""
+kill "${VK_PID:-}" 2>/dev/null || true
+if [ -n "${VK_PID:-}" ]; then wait "$VK_PID" 2>/dev/null || true; fi
+VK_PID=""
+rm -f "$RUNTIME_DIR/$VK_SOCK" "$RUNTIME_DIR/$VK_SOCK.lock" "$VK_BRIDGE_SOCK"
+
 echo "== Nexus.dom / JS API =="
 # `Nexus.dom.*` は Promise<boolean> を返す:
 #   true  = セレクタ一致 かつ 変化あり
@@ -4258,14 +4524,18 @@ else
 fi
 
 # focused outputをunplugするとscene/documentを破棄し、replugは新しいscene IDを持つ。
+# 以前のfocus切替で記録済みのclickをbaseline扱いしないよう、setup click前の
+# event数を取得し、その後に追加された古いsceneのclickを基準にする。
+scene_events_before_setup=$(scene_post -d '{"code":"globalThis.__sceneEvents ?? []"}' "$SCENE_BASE/api/eval")
+scene_event_before=$(echo "$scene_events_before_setup" | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("result") or []))' 2>/dev/null || echo 0)
 scene_post -d '{"type":"pointer-motion","x":830,"y":70}' "$SCENE_BASE/api/input" >/dev/null
 scene_post -d '{"type":"pointer-button","button":272,"pressed":true,"x":830,"y":70}' "$SCENE_BASE/api/input" >/dev/null
 # setup clickが実際に古いsceneへ届いたことを確認してからbaselineを撮る。
 scene_event_baseline=0
 for _ in $(seq 1 60); do
     scene_events_setup=$(scene_post -d '{"code":"globalThis.__sceneEvents ?? []"}' "$SCENE_BASE/api/eval")
-    scene_event_baseline=$(echo "$scene_events_setup" | SCENE_ID1="$SCENE_ID1" python3 -c 'import json,os,sys; e=json.load(sys.stdin).get("result") or []; old=int(os.environ["SCENE_ID1"]); ok=any(x.get("sceneId")==old and x.get("kind")=="click" for x in e); print(len(e) if ok else 0)' 2>/dev/null || echo 0)
-    [ "${scene_event_baseline:-0}" -gt 0 ] 2>/dev/null && break
+    scene_event_baseline=$(echo "$scene_events_setup" | SCENE_ID1="$SCENE_ID1" SCENE_EVENT_BEFORE="$scene_event_before" python3 -c 'import json,os,sys; e=json.load(sys.stdin).get("result") or []; old=int(os.environ["SCENE_ID1"]); base=int(os.environ["SCENE_EVENT_BEFORE"]); tail=e[base:]; ok=any(x.get("sceneId")==old and x.get("kind")=="click" for x in tail); print(len(e) if ok else 0)' 2>/dev/null || echo 0)
+    [ "${scene_event_baseline:-0}" -gt "${scene_event_before:-0}" ] 2>/dev/null && break
     sleep 0.05
 done
 printf '1\n' >"$SCENE_CONTROL"
