@@ -65,6 +65,7 @@ const MANAGER_VERSION: u32 = 1;
 
 mod virtual_keyboard_handle;
 
+pub use crate::input::keyboard::VirtualKeyboardKeyEvent;
 pub use virtual_keyboard_handle::VirtualKeyboardUserData;
 
 /// State of wp misc virtual keyboard protocol

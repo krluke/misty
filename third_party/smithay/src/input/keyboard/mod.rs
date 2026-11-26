@@ -394,6 +394,27 @@ impl fmt::Debug for KeysymHandle<'_> {
     }
 }
 
+/// A key event received from a `zwp_virtual_keyboard_v1`.
+///
+/// The virtual-keyboard protocol uses Linux evdev keycodes, while XKB keycodes
+/// are offset by eight. Both representations are included so consumers can
+/// resolve a keysym without guessing the protocol's offset.
+#[derive(Debug, Clone, Copy)]
+pub struct VirtualKeyboardKeyEvent {
+    /// The Linux evdev keycode supplied by the client.
+    pub raw_keycode: u32,
+    /// The corresponding XKB keycode (`raw_keycode + 8`).
+    pub keycode: Keycode,
+    /// The keysym resolved with the virtual keyboard's current modifier state.
+    pub keysym: Keysym,
+    /// The layout-aware keysym without the current modifier state applied.
+    pub raw_keysym: Option<Keysym>,
+    /// Whether the key was pressed or released.
+    pub state: KeyState,
+    /// The virtual keyboard's current modifier state.
+    pub modifiers: ModifiersState,
+}
+
 impl<'a> KeysymHandle<'a> {
     /// Get the reference to the xkb state.
     pub fn xkb(&self) -> &Mutex<Xkb> {

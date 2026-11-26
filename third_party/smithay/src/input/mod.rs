@@ -128,7 +128,9 @@ use tracing::{info_span, instrument};
 
 use self::touch::TouchTarget;
 use self::{
-    keyboard::{Error as KeyboardError, KeyboardHandle, KeyboardTarget, LedState},
+    keyboard::{
+        Error as KeyboardError, KeyboardHandle, KeyboardTarget, LedState, VirtualKeyboardKeyEvent,
+    },
     touch::TouchHandle,
 };
 use self::{
@@ -161,6 +163,15 @@ pub trait SeatHandler: Sized {
 
     /// Callback that will be notified whenever the keyboard led state changes.
     fn led_state_changed(&mut self, _seat: &Seat<Self>, _led_state: LedState) {}
+
+    /// Handle a key event received from a virtual keyboard.
+    ///
+    /// Returning `true` consumes the event and prevents the default delivery to
+    /// the keyboard-focused Wayland client. This is useful for compositor-owned
+    /// input surfaces which are not regular `wl_keyboard` clients.
+    fn handle_virtual_keyboard_key(&mut self, _event: &VirtualKeyboardKeyEvent) -> bool {
+        false
+    }
 }
 /// Delegate type for all [Seat] globals.
 ///

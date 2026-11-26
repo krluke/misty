@@ -1,8 +1,9 @@
 # Smithay 0.7.0 local patch
 
 This directory contains the crates.io source of Smithay 0.7.0, with Nexus
-patches in two areas: xdg-shell protocol validation and ordered text-input /
-input-method lifecycle support for internal overlay routing.
+patches in three areas: xdg-shell protocol validation, ordered text-input /
+input-method lifecycle support for internal overlay routing, and a virtual-
+keyboard event hook for compositor-specific key routing.
 
 ## Upstream origin
 
@@ -50,6 +51,15 @@ The upstream source is otherwise unchanged.
   resource is isolated from the active input method, so destroying or releasing
   it cannot release the active grab. A grab is unset only when the destroyed
   resource is the current owner.
+- `src/input/mod.rs`, `src/input/keyboard/mod.rs`,
+  `src/wayland/virtual_keyboard/virtual_keyboard_handle.rs`: virtual-keyboard
+  events are exposed through the default
+  `SeatHandler::handle_virtual_keyboard_key` hook. The hook receives the raw
+  Linux evdev code, the corresponding XKB keycode, the keysym and modifiers
+  resolved after keymap state updates, and the press/release state. Returning
+  `true` suppresses the normal application `wl_keyboard` delivery. Existing
+  Smithay users remain source-compatible because the hook has a default
+  implementation.
 
 The text-input focus transition is an ordered protocol transition, not an
 atomic operation: deactivate, leave / active-object clear, focus change, and
