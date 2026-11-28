@@ -9,6 +9,10 @@ pointer-constraints・output-management・page-flip timing** を実機 (DRM) で
 - 対応済み: `c6f95ce` (出力別overlay) / `5d9f09d` (出力別描画状態・scale修正・importホットリロード)
 - P0自動回帰は debug build/check/test で行います。この実機確認も release
   buildは使わず、**debug build**のDRMバイナリを使います
+- 例外: **実IME (external IME) の入力・auto-repeat視認確認だけはrelease build**
+  を使います。debug buildのCPU scene render遅延でIME内部auto-repeatが
+  誤発火し、routing不具合と誤診するためです
+  (`cargo build --locked --release --features drm` → `target/release/nexus-compositor`)
 
 ---
 
@@ -49,7 +53,9 @@ nix develop -c cargo build --locked --examples
 ```
 
 生成物は `target/debug/nexus-compositor` と `target/debug/examples/*` です。
-release buildはP0検証では使用しません。
+release buildはP0 protocol検証では使用しません。実IMEの入力・auto-repeat
+視認確認だけは `nix develop -c cargo build --locked --release --features drm`
+の `target/release/nexus-compositor` を使います。
 
 ## 1. 2台目のモニターを接続する
 
@@ -228,10 +234,17 @@ curl -s -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: text/plain' \
 external IMEのauto-repeatは、fcitx5 5.1.23の
 `src/frontend/waylandim/waylandimserverv2.cpp`で、physical press時刻を
 `repeatTime_`へ保存し、repeat時にそのtimestampでrelease → pressの対を
-virtual keyboardへ送る実装です。Nexusは同じraw keycode・同じtimestampの対を
-1 logical inputとしてまとめます。protocol timestamp、具体的な
+virtual keyboardへ送る実装です。Nexusはlogical inputの境界をpress/releaseの
+対で判定し、releaseでlogical inputを閉じた後のpressを新しいlogical input
+(auto-repeat) として扱います。protocol timestamp、具体的な
 timestamp contract、既知の制限は [`ime.md`](ime.md)の「Fcitx 5.1.23の
 auto-repeat根拠」を参照してください。
+
+実機のIME/auto-repeat視認確認は **release build** で行ってください。debug
+buildのCPU scene render (1920x1080で110-144ms) によりphysical keyのreleaseが
+fcitx5へ約616ms遅延し、IME内部auto-repeatが11回発火して「1入力が複数文字」
+に見えるためです。debug buildのまま実機IMEを確認すると、routingの不具合と
+誤診します。
 
 IME transactionは`(sceneId, generation)`をtargetとしてfenceします。同一scene内で
 inputを切り替えた後の古いcommitはdeliveryされません。payload receipt targetと
@@ -594,7 +607,7 @@ runtime hotplug通知は無効です。
 | 21 | DOM/focus/IME cleanup | `setText`=literal、`setHtml`=markup、直後のhit-testが新tree、focused input削除/disableでfocus+IME解除、global focus所持中のsource置換でも解除、overlay disableでtransaction/animation停止 |
 | 22 | hotplug/resize ordering | detach/attachとviewport更新が後続inputより先。removed outputへstale inputをrouteしない |
 | 23 | transform contract | 広告transformとpointer/DOM/IME routingが一致、90/270で寸法交換、Winitのrenderer-only flipは広告へ混在しない。physical hardware transformは別途未検証 |
-| 24 | external IME virtual-key routing | focused sceneのEnglish/Shift/Japaneseは各1回だけ入力、releaseで文字が増えない。同一raw keycode・同一timestampのlogical input burstは1文字だけ挿入し、途中のrelease/重複pressもfinal releaseもapplication listenerへ漏らさない。timestampが異なるrepeat pressは複数文字を維持する。左右sceneへfocus移動しても値とfocus inputを保持し、focus解除後のvirtual keyはapplication focusへpress/release各1回だけfallbackする。scene UI (interactive要素) のclickはbackground clickとしてwindowをblurせず、application keyboard focusを保持する |
+| 24 | external IME virtual-key routing | focused sceneのEnglish/Shift/Japaneseは各1回だけ入力、releaseで文字が増えない。logical inputの境界はpress/releaseの対なので、同一timestampのrelease/press対も別入力として1文字ずつ挿入する (Fcitx 5.1.23のauto-repeat相当)。press無しの孤立release (IME消費経路) はapplication listenerへ漏らさない。timestampが異なるrepeat pressは複数文字を維持する。左右sceneへfocus移動しても値とfocus inputを保持し、focus解除後のvirtual keyはapplication focusへlogical inputごとにpress/release各1回だけfallbackする。scene UI (interactive要素) のclickはbackground clickとしてwindowをblurせず、application keyboard focusを保持する |
 
 #1〜#24がclearなら、このchecklistのP0 protocol/DOM/UiScene項目は完了です。
 ただしphysical connector hotplug、DRM hardware mode切替、physical output disable、
@@ -618,21 +631,21 @@ F5の1px既知制限を除くF1〜F4は自動回帰まで実装済みです。�
 
 ## P0自動回帰baseline (2026-11-28)
 
-現時点のbaselineはdefault unit **306**、DRM feature込みunit **322**、
-full integration E2E **333**です。実機の画面・vblank/page-flipは下の「実測結果」及
+現時点のbaselineはdefault unit **308**、DRM feature込みunit **324**、
+full integration E2E **335**です。実機の画面・vblank/page-flipは下の「実測結果」及
 ユーザー実施チェックと分離し、default/DRM release buildもbaselineとして確認済みです。
 
-- `cargo test --locked`: **306 passed / 0 failed**（default unit。確認済み）
-- `cargo test --locked --features drm`: **322 passed / 0 failed**（DRM feature込みの
+- `cargo test --locked`: **308 passed / 0 failed**（default unit。確認済み）
+- `cargo test --locked --features drm`: **324 passed / 0 failed**（DRM feature込みの
   構造的unit。確認済み）
-- `tests/e2e.sh`: **333 passed / 0 failed**（実compositor/pixelを含むfull
+- `tests/e2e.sh`: **335 passed / 0 failed**（実compositor/pixelを含むfull
   integration E2E。確認済み）。このうち対象UiScene E2Eは **26 passed / 0 failed** を
   確認済みです。UiSceneはstartup/config-time scene ID、scene-local DOM、
   global focus/IME切替、focused input削除・disable、overlay disable cleanup、
   hotplug/resize orderingを検証します。virtual-keyboard routingは別セクションで
-  English/Shift/Japanese、同一timestampのlogical input burst、異なるtimestampの
-  repeat、余分なrelease、application fallback、scene UI clickによるapplication
-  keyboard focus保持を検証します。
+  English/Shift/Japanese、logical input境界 (press/releaseの対)、Fcitx 5.1.23の
+  auto-repeat再現、IME消費経路の孤立release、異なるtimestampのrepeat、余分なrelease、
+  application fallback、scene UI clickによるapplication keyboard focus保持を検証します。
 - `tests/drm-session-lock-screencopy.sh`: **1 passed / 0 failed**（実DRM専用。
   2出力それぞれでlock中の`grim`が即時完了し、black lock frameを返す）
 - vendored Smithay: `cargo test --manifest-path third_party/smithay/Cargo.toml --locked --lib`

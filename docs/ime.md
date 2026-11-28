@@ -203,17 +203,20 @@ XKB keycode (`evdev + 8`)、解決済みkeysym、modifier state、press/release�
 
 Nexusのroutingは次のcontractです。
 
-- route stateはraw evdev keycodeごとに、logical inputのprotocol timestampと
-  配送先 (focused scene / application fallback) を保持します。
-- 同じraw keycode・同じtimestampのpress/releaseは、1つのlogical input burst
-  として扱います。最初のpressだけをscene/applicationへ渡し、burst内の重複press
-  とreleaseは抑制します。
-- burst後の、timestampが異なる最初のreleaseだけをfinal releaseとして扱います。
-  focused sceneがpressを消費していたcaseではfinal releaseもapplicationへ
-  漏らしません。application fallbackでは、このfinal releaseを1回だけ配送し、
+- route stateはraw evdev keycodeごとに、**進行中のlogical input** (press済み・
+  release未) の配送先 (focused scene / application fallback) と、その
+  protocol timestampを保持します。
+- logical inputの境界は **press/releaseの対** で判定します。protocol timestamp
+  だけでは「1入力」と「auto-repeat」を区別できないためです。
+- 進行中のlogical inputと同じraw keycode・同じtimestampのpressは重複として
+  抑制します。
+- release到来でlogical inputを閉じます。次のpressは新しいlogical input
+  (auto-repeat) として扱い、scene/applicationへ配送します。
+- 対応するpressが無いrelease (IMEがkeyを消費した経路のrepeat release等) は
+  applicationへ漏らしません。
+- focused sceneがpressを消費していたcaseでは、対応するreleaseもapplicationへ
+  漏らしません。application fallbackでは、releaseを1回だけ配送し、
   その後の余分なreleaseも抑制します。
-- timestampが異なるpressは別のlogical inputとして扱い、keyboard auto-repeat
-  相当の複数入力を抑制しません。
 - focused sceneのtext inputがvirtual pressを受け付けた場合、そのpressは
   application `wl_keyboard`へ配送しません。scene focusが外れた後や、
   focused sceneがpressを処理しなかった場合にも、論理入力のpress/releaseは
@@ -249,17 +252,45 @@ keyboardへrelease → pressの対を送ります。physical keyの最終release
 release eventの時刻を使います。
 
 このため、release/pressの対は同じraw keycode・同じtimestampで届きます。
-timestamp単独のrelease/press列を別入力として扱うと、1回のphysical key入力
-で複数文字が挿入され、releaseがapplication listenerへ漏れます。上のlogical
-input contractは、このFcitx 5.1.23の並びを1入力へ正規化します。
+**timestampが同じpressを1入力へ正規化するとauto-repeatが失われます。**
+そこでlogical inputの境界はpress/releaseの対で判定します。
 
-なお、同じtimestampのreleaseはburst内として扱うため、final releaseもpressと
-同じtimestampになるvirtual-keyboard clientでは、そのreleaseは省略されます。
-Fcitx 5.1.23のphysical final releaseは現在の時刻を使うため、この制限には
-該当しません。
+- 1入力 (通常tap): `press(t)` → `release(t')`。
+- auto-repeat: 最初の `press(t)` の後、repeat tick毎に `release(t)` →
+  `press(t)`。repeat tickは同じphysical pressのtimestamp `t`を使い回します。
+- IMEがkeyを消費した経路 (日本語preedit中): virtual keyboardへは
+  `release(t)` だけを送り、pressは送りません。
 
-このrouteによって、English入力はoverlay editorへ一度だけ入り、application
-windowへ重複しません。IME mode切替後やJapanese commitでも同じ排他性を保ちます。
+このcontractでは、repeat tickの`release(t)`でlogical inputを閉じ、直後の
+`press(t)`を新しいlogical input (auto-repeat) としてsceneへ渡します。よって
+長押し1回で複数文字が入り、releaseがapplication listenerへ漏れません。
+消費経路のreleaseのみが孤立したreleaseなので、applicationへは漏らしません。
+
+#### 実機IME検証はrelease buildで行う
+
+debug buildのCPU scene renderは遅く、入力遅延がIMEの内部auto-repeatを
+発火させます。実測 (1920x1080、Blitz CPU render) は次の通りです。
+
+| build | scene render | content signature |
+|---|---|---|
+| debug | 110-144 ms | 17.6-22.4 ms |
+| release | 0.6-16.6 ms | 6.87-6.88 ms |
+
+2出力分の周回がdebugでは約300msに達し、physical keyのreleaseがfcitx5へ
+約616ms遅延しました。fcitx5のauto-repeat設定 (delay 200ms / rate 25ms) より
+遅いので、IME内部でrepeatが11回発火し、preedit「あ」が13文字commitされました。
+debug buildで「1入力が複数文字になる」「auto-repeatが効かない」と判定された
+症状の主因は、routingの重複判定ではなくこの入力遅延です。
+
+そのため:
+
+- 実機のIME/auto-repeat視認確認は **release build** を使います
+  (`cargo build --locked --release --features drm`)。
+- 自動回帰 (unit/E2E) はdebug buildのままで構いません。E2Eは入力遅延に
+  依存しない deterministicなsynthetic inputとvirtual-keyboard sequenceを
+  使います。
+- release buildでも CPU scene renderのコストは残るので、検証panelは
+  1920x1080のstatic HTMLに固定します。
 
 ### カーソル位置と候補ウィンドウ
 
@@ -324,7 +355,10 @@ ICU4X の同梱辞書 (`compiled_data`) で日本語・中国語の単語分割/
   input-method keyboard grab、runtime US keymap、English/Japanese mode、virtual
   press/release/commitも観測できます。`virtual-a-burst`はFcitx 5.1.23と同じ
   timestampのrelease/press burst、`virtual-a-multiple-release`は余分なrelease、
-  `virtual-a-repeat`はtimestampが異なるrepeat pressを再現します。
+  `virtual-a-repeat`はtimestampが異なるrepeat press、
+  `virtual-a-fcitx-repeat`はFcitx 5.1.23のauto-repeat実装
+  (`press(t)` → `(release(t), press(t))` ×N → 最終release)、
+  `virtual-a-ime-consumed`はpress無しのreleaseのみ (IME消費経路) を再現します。
 - `examples/fake-keyboard-listener.rs`: XDG toplevelを作り、application
   `wl_keyboard`のenter/leaveとkey press/releaseを記録する回帰clientです。
 - `examples/fake-text-input-lifecycle.rs`: 同一接続に2つのtext-input objectと
@@ -339,7 +373,10 @@ ICU4X の同梱辞書 (`compiled_data`) で日本語・中国語の単語分割/
 - `tests/e2e.sh` の "virtual keyboard routing" セクションが、English physical
   key、Shift modifier、Japanese commit/release、scene focus解除後のapplication
   fallbackを、external IMEの`surrounding_text`と`wl_keyboard`記録で検証します。
-  timestamp付きlogical input burstは1文字だけ挿入し、releaseは漏らしません。
+  logical input境界はpress/releaseの対なので、同一timestampのrelease/press対は
+  1文字ずつ挿入し、releaseは漏らしません。Fcitx 5.1.23のauto-repeat
+  (`virtual-a-fcitx-repeat`) はrepeat 1回につき1文字が入り、IME消費経路の
+  孤立release (`virtual-a-ime-consumed`) はapplicationへ漏らしません。
   timestampが異なるrepeat pressは複数文字を維持し、余分なreleaseもapplicationへ
   漏らしません。focused sceneはvirtual keyを排他的に消費し、unfocused時は
   applicationへpress/releaseを各1回だけfallbackします。scene UI (interactive要素)
@@ -348,8 +385,8 @@ ICU4X の同梱辞書 (`compiled_data`) で日本語・中国語の単語分割/
 - `tests/e2e.sh` の "UiScene (headless, 2 outputs)" セクションは、startup scene ID、
   scene-local DOM、global focus/IME切替、focused input削除・disable、overlay disable、
   hotplug/resize orderingを検証する。対象E2Eは **26 passed / 0 failed** を確認済み。
-  2026-11-28のbaselineはdefault unit **306 passed / 0 failed**、DRM feature込みunit
-  **322 passed / 0 failed**、full E2E **333 passed / 0 failed**です。
+  2026-11-28のbaselineはdefault unit **308 passed / 0 failed**、DRM feature込みunit
+  **324 passed / 0 failed**、full E2E **335 passed / 0 failed**です。
 - `/api/input` の合成キーに `"forward": true` を付けると、実キーボードと
   同じ `KeyboardHandle::input` 経路へ流れる (`src/input.rs::synthetic_key`)。
   `"code"` は xkb/X keycode (evdev + 8)。これで fcitx5 を実キー無しで駆動できる。
