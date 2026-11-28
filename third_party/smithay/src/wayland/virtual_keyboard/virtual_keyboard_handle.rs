@@ -193,6 +193,7 @@ where
                     raw_keysym = ?event.raw_keysym,
                     state = ?event.state,
                     modifiers = ?event.modifiers,
+                    timestamp = time,
                     "virtual keyboard key event"
                 );
 
@@ -206,8 +207,9 @@ where
 
                 // A compositor-owned input surface can consume the event before
                 // it reaches the regular wl_keyboard focus. Do not send it to
-                // both destinations.
-                if user_data.handle_virtual_keyboard_key(&event) {
+                // both destinations. The timestamp-aware hook delegates to the
+                // original hook by default, preserving existing users.
+                if user_data.handle_virtual_keyboard_key_with_timestamp(&event, time) {
                     return;
                 }
 

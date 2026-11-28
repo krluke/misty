@@ -57,9 +57,12 @@ The upstream source is otherwise unchanged.
   `SeatHandler::handle_virtual_keyboard_key` hook. The hook receives the raw
   Linux evdev code, the corresponding XKB keycode, the keysym and modifiers
   resolved after keymap state updates, and the press/release state. Returning
-  `true` suppresses the normal application `wl_keyboard` delivery. Existing
-  Smithay users remain source-compatible because the hook has a default
-  implementation.
+  `true` suppresses the normal application `wl_keyboard` delivery. A second
+  default hook, `SeatHandler::handle_virtual_keyboard_key_with_timestamp`, also
+  receives the protocol timestamp. Its default implementation delegates to the
+  original hook, so existing Smithay users remain source-compatible and keep
+  receiving events through that hook. The virtual-keyboard handler logs the
+  timestamp as well.
 
 The text-input focus transition is an ordered protocol transition, not an
 atomic operation: deactivate, leave / active-object clear, focus change, and

@@ -172,6 +172,22 @@ pub trait SeatHandler: Sized {
     fn handle_virtual_keyboard_key(&mut self, _event: &VirtualKeyboardKeyEvent) -> bool {
         false
     }
+
+    /// Handle a virtual-keyboard key event together with its protocol timestamp.
+    ///
+    /// The virtual-keyboard protocol has no separate auto-repeat state. A
+    /// client can therefore use the timestamp to distinguish a new key press
+    /// from a release/press burst generated for the same logical input. The
+    /// default delegates to [`SeatHandler::handle_virtual_keyboard_key`] so
+    /// existing implementations remain source-compatible and keep receiving
+    /// events through the original hook.
+    fn handle_virtual_keyboard_key_with_timestamp(
+        &mut self,
+        event: &VirtualKeyboardKeyEvent,
+        _timestamp: u32,
+    ) -> bool {
+        self.handle_virtual_keyboard_key(event)
+    }
 }
 /// Delegate type for all [Seat] globals.
 ///
