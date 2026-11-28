@@ -8,7 +8,8 @@
 //! `zwp_input_method_keyboard_grab_v2` → `zwp_virtual_keyboard_v1` の経路を
 //! 再現する。control fileには1行のJSON objectを書き込み、`id`を増加させる。
 //! 対応commandは `mode` (english/japanese), `virtual-a`, `virtual-release-a`,
-//! `shift-a`, `japanese-commit`。
+//! `shift-a`, `virtual-a-burst`, `virtual-a-multiple-release`,
+//! `virtual-a-repeat`, `japanese-commit`。
 //!
 //! 使い方:
 //!   WAYLAND_DISPLAY=wayland-nexus-0 cargo run --example fake-ime
@@ -107,6 +108,8 @@ struct State {
     virtual_key_releases: u32,
     /// 送ったvirtual keyの観測列。
     virtual_keys: Vec<serde_json::Value>,
+    /// control commandへ割り当てる単調増加protocol timestamp。
+    virtual_time: u32,
     /// 確定文字列の観測列。
     commits: Vec<String>,
     /// control fileの最後のid。
@@ -208,10 +211,28 @@ impl State {
         }));
     }
 
+    /// control commandへ単調増加timestampを割り当てる。
+    fn reserve_virtual_time(&mut self, span: u32) -> u32 {
+        let now = now_millis();
+        let base = now.max(self.virtual_time.saturating_add(1));
+        self.virtual_time = base.saturating_add(span);
+        base
+    }
+
     fn send_virtual_sequence(&mut self, sequence: &[(u32, u32)]) {
-        let base = now_millis();
+        let base = self.reserve_virtual_time(sequence.len() as u32);
         for (index, (key, state)) in sequence.iter().enumerate() {
             self.send_virtual_key(*key, *state, base + index as u32);
+        }
+        self.write_state();
+    }
+
+    /// 明示timestamp付きvirtual key列を送る。
+    ///
+    /// 同じtimestampのrelease/pressは、実IMEのlogical input burstを再現する。
+    fn send_virtual_sequence_at(&mut self, sequence: &[(u32, u32, u32)]) {
+        for (key, state, timestamp) in sequence {
+            self.send_virtual_key(*key, *state, *timestamp);
         }
         self.write_state();
     }
@@ -293,6 +314,38 @@ impl State {
             }
             "virtual-release-a" => {
                 self.send_virtual_sequence(&[(EVDEV_KEY_A, 0)]);
+            }
+            "virtual-a-burst" => {
+                // Fcitx 5.1.23と同じlogical inputのrelease/press burst。
+                // 最初のpressだけを有効pressとし、異なるtimestampの2つ目release
+                // をfinal release、3つ目を余分なreleaseとして再現する。
+                let base = self.reserve_virtual_time(3);
+                self.send_virtual_sequence_at(&[
+                    (EVDEV_KEY_A, 1, base),
+                    (EVDEV_KEY_A, 0, base),
+                    (EVDEV_KEY_A, 1, base),
+                    (EVDEV_KEY_A, 0, base + 1),
+                    (EVDEV_KEY_A, 0, base + 2),
+                ]);
+            }
+            "virtual-a-multiple-release" => {
+                let base = self.reserve_virtual_time(4);
+                self.send_virtual_sequence_at(&[
+                    (EVDEV_KEY_A, 1, base),
+                    (EVDEV_KEY_A, 0, base + 1),
+                    (EVDEV_KEY_A, 0, base + 2),
+                    (EVDEV_KEY_A, 0, base + 3),
+                ]);
+            }
+            "virtual-a-repeat" => {
+                // timestampが進む別pressは通常repeatとして区別する。
+                let base = self.reserve_virtual_time(4);
+                self.send_virtual_sequence_at(&[
+                    (EVDEV_KEY_A, 1, base),
+                    (EVDEV_KEY_A, 1, base + 1),
+                    (EVDEV_KEY_A, 1, base + 2),
+                    (EVDEV_KEY_A, 0, base + 3),
+                ]);
             }
             "shift-a" => {
                 self.send_virtual_sequence(&[
@@ -548,6 +601,7 @@ fn main() {
         virtual_key_presses: 0,
         virtual_key_releases: 0,
         virtual_keys: Vec::new(),
+        virtual_time: 0,
         commits: Vec::new(),
         control_id: None,
         control_path: std::env::var_os("FAKE_IME_CONTROL").map(PathBuf::from),

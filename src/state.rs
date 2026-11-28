@@ -576,7 +576,7 @@ impl NexusState {
             tex: TexCaches::default(),
             scenes: HashMap::new(),
             ui_scenes: ui::scene::UiSceneRegistry::default(),
-            virtual_scene_pressed_keys: HashSet::new(),
+            virtual_keyboard_routes: Default::default(),
             hud_engine: ui::blitz::BlitzEngine::new(),
             titlebar_engine: ui::blitz::BlitzEngine::new(),
             ime_overlay,

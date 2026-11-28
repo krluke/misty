@@ -2752,9 +2752,57 @@ if [ "$vk_booted" -eq 1 ] && [ -x "$FAKE_KEYBOARD_LISTENER_BIN" ]; then
         fail "virtual keyboard routing: Shift virtual key updates focused scene once ($vk_ime_state / $vk_app_state / $vk_state)"
     fi
 
+    # Fcitx 5.1.23と同じlogical inputのrelease/press burstでは、最初のpress
+    # だけがsceneへ入る。burst内の重複pressと全releaseはapplicationへ漏らさない。
+    printf '{"id":2,"command":"virtual-a-burst"}\n' >"$VK_CONTROL"
+    for _ in $(seq 1 150); do
+        vk_ime_state=$(cat "$VK_IME_STATE" 2>/dev/null || true)
+        vk_state=$(vk_get "$VK_BASE/api/state")
+        if python3 -c 'import json,sys; i=json.loads(sys.argv[1]); d=json.loads(sys.argv[2]); t=i.get("surroundingTexts") or []; s=(d.get("uiScenes") or [{}])[0]; sys.exit(0 if i.get("virtualKeyPresses")==5 and i.get("virtualKeyReleases")==6 and t[-1:]==["aAa"] and s.get("focusedTextLen")==3 else 1)' "$vk_ime_state" "$vk_state" 2>/dev/null; then break; fi
+        sleep 0.05
+    done
+    vk_app_state=$(cat "$VK_APP_STATE" 2>/dev/null || true)
+    if python3 -c 'import json,sys; i=json.loads(sys.argv[1]); a=json.loads(sys.argv[2]); d=json.loads(sys.argv[3]); t=i.get("surroundingTexts") or []; s=(d.get("uiScenes") or [{}])[0]; ok=(i.get("virtualKeyPresses")==5 and i.get("virtualKeyReleases")==6 and t[-1:]==["aAa"] and s.get("focusedTextLen")==3 and a.get("keyPresses")==0 and a.get("keyReleases")==0); sys.exit(0 if ok else 1)' "$vk_ime_state" "$vk_app_state" "$vk_state" 2>/dev/null; then
+        pass "virtual keyboard routing: one timestamp burst inserts one character and leaks no release"
+    else
+        fail "virtual keyboard routing: one timestamp burst inserts one character and leaks no release ($vk_ime_state / $vk_app_state / $vk_state)"
+    fi
+
+    # timestampが異なるpressは別のlogical inputとして残す。keyboard repeat相当の
+    # 複数文字入力を抑制しない。
+    printf '{"id":3,"command":"virtual-a-repeat"}\n' >"$VK_CONTROL"
+    for _ in $(seq 1 150); do
+        vk_ime_state=$(cat "$VK_IME_STATE" 2>/dev/null || true)
+        vk_state=$(vk_get "$VK_BASE/api/state")
+        if python3 -c 'import json,sys; i=json.loads(sys.argv[1]); d=json.loads(sys.argv[2]); t=i.get("surroundingTexts") or []; s=(d.get("uiScenes") or [{}])[0]; sys.exit(0 if i.get("virtualKeyPresses")==8 and i.get("virtualKeyReleases")==7 and t[-1:]==["aAaaaa"] and s.get("focusedTextLen")==6 else 1)' "$vk_ime_state" "$vk_state" 2>/dev/null; then break; fi
+        sleep 0.05
+    done
+    vk_app_state=$(cat "$VK_APP_STATE" 2>/dev/null || true)
+    if python3 -c 'import json,sys; i=json.loads(sys.argv[1]); a=json.loads(sys.argv[2]); d=json.loads(sys.argv[3]); t=i.get("surroundingTexts") or []; s=(d.get("uiScenes") or [{}])[0]; ok=(i.get("virtualKeyPresses")==8 and i.get("virtualKeyReleases")==7 and t[-1:]==["aAaaaa"] and s.get("focusedTextLen")==6 and a.get("keyPresses")==0 and a.get("keyReleases")==0); sys.exit(0 if ok else 1)' "$vk_ime_state" "$vk_app_state" "$vk_state" 2>/dev/null; then
+        pass "virtual keyboard routing: distinct timestamp presses preserve key repeat"
+    else
+        fail "virtual keyboard routing: distinct timestamp presses preserve key repeat ($vk_ime_state / $vk_app_state / $vk_state)"
+    fi
+
+    # 1つのlogical input後に余分なreleaseが複数来ても、scene consumerの
+    # releaseをapplication listenerへ漏らさない。
+    printf '{"id":4,"command":"virtual-a-multiple-release"}\n' >"$VK_CONTROL"
+    for _ in $(seq 1 150); do
+        vk_ime_state=$(cat "$VK_IME_STATE" 2>/dev/null || true)
+        vk_state=$(vk_get "$VK_BASE/api/state")
+        if python3 -c 'import json,sys; i=json.loads(sys.argv[1]); d=json.loads(sys.argv[2]); t=i.get("surroundingTexts") or []; s=(d.get("uiScenes") or [{}])[0]; sys.exit(0 if i.get("virtualKeyPresses")==9 and i.get("virtualKeyReleases")==10 and t[-1:]==["aAaaaaa"] and s.get("focusedTextLen")==7 else 1)' "$vk_ime_state" "$vk_state" 2>/dev/null; then break; fi
+        sleep 0.05
+    done
+    vk_app_state=$(cat "$VK_APP_STATE" 2>/dev/null || true)
+    if python3 -c 'import json,sys; i=json.loads(sys.argv[1]); a=json.loads(sys.argv[2]); d=json.loads(sys.argv[3]); t=i.get("surroundingTexts") or []; s=(d.get("uiScenes") or [{}])[0]; ok=(i.get("virtualKeyPresses")==9 and i.get("virtualKeyReleases")==10 and t[-1:]==["aAaaaaa"] and s.get("focusedTextLen")==7 and a.get("keyPresses")==0 and a.get("keyReleases")==0); sys.exit(0 if ok else 1)' "$vk_ime_state" "$vk_app_state" "$vk_state" 2>/dev/null; then
+        pass "virtual keyboard routing: extra releases never leak from a scene-consumed key"
+    else
+        fail "virtual keyboard routing: extra releases never leak from a scene-consumed key ($vk_ime_state / $vk_app_state / $vk_state)"
+    fi
+
     # Japanese physical Aはvirtual keyではなくcommitを1回生成する。releaseは
     # commit/surrounding/scene contentを増やさない。
-    printf '{"id":2,"command":"mode","mode":"japanese"}\n' >"$VK_CONTROL"
+    printf '{"id":5,"command":"mode","mode":"japanese"}\n' >"$VK_CONTROL"
     for _ in $(seq 1 150); do
         if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("mode")=="japanese" else 1)' "$VK_IME_STATE" 2>/dev/null; then break; fi
         sleep 0.05
@@ -2763,7 +2811,7 @@ if [ "$vk_booted" -eq 1 ] && [ -x "$FAKE_KEYBOARD_LISTENER_BIN" ]; then
     for _ in $(seq 1 150); do
         vk_ime_state=$(cat "$VK_IME_STATE" 2>/dev/null || true)
         vk_state=$(vk_get "$VK_BASE/api/state")
-        if python3 -c 'import json,sys; i=json.loads(sys.argv[1]); d=json.loads(sys.argv[2]); t=i.get("surroundingTexts") or []; s=(d.get("uiScenes") or [{}])[0]; sys.exit(0 if i.get("commits")==["日"] and t[-1:]==["aA日"] and s.get("focusedTextLen")==5 else 1)' "$vk_ime_state" "$vk_state" 2>/dev/null; then break; fi
+        if python3 -c 'import json,sys; i=json.loads(sys.argv[1]); d=json.loads(sys.argv[2]); t=i.get("surroundingTexts") or []; s=(d.get("uiScenes") or [{}])[0]; sys.exit(0 if i.get("commits")==["日"] and t[-1:]==["aAaaaaa日"] and s.get("focusedTextLen")==10 else 1)' "$vk_ime_state" "$vk_state" 2>/dev/null; then break; fi
         sleep 0.05
     done
     vk_japanese_len=$(echo "$vk_state" | python3 -c 'import json,sys; print((json.load(sys.stdin).get("uiScenes") or [{}])[0].get("focusedTextLen"))' 2>/dev/null || true)
@@ -2772,7 +2820,7 @@ if [ "$vk_booted" -eq 1 ] && [ -x "$FAKE_KEYBOARD_LISTENER_BIN" ]; then
     vk_ime_state=$(cat "$VK_IME_STATE" 2>/dev/null || true)
     vk_state=$(vk_get "$VK_BASE/api/state")
     vk_app_state=$(cat "$VK_APP_STATE" 2>/dev/null || true)
-    if python3 -c 'import json,sys; i=json.loads(sys.argv[1]); a=json.loads(sys.argv[2]); d=json.loads(sys.argv[3]); before=int(sys.argv[4]); t=i.get("surroundingTexts") or []; s=(d.get("uiScenes") or [{}])[0]; ok=(i.get("commits")==["日"] and i.get("virtualKeyPresses")==3 and i.get("virtualKeyReleases")==3 and t[-1:]==["aA日"] and s.get("focusedTextLen")==before and a.get("keyPresses")==0 and a.get("keyReleases")==0); sys.exit(0 if ok else 1)' "$vk_ime_state" "$vk_app_state" "$vk_state" "${vk_japanese_len:-0}" 2>/dev/null; then
+    if python3 -c 'import json,sys; i=json.loads(sys.argv[1]); a=json.loads(sys.argv[2]); d=json.loads(sys.argv[3]); before=int(sys.argv[4]); t=i.get("surroundingTexts") or []; s=(d.get("uiScenes") or [{}])[0]; ok=(i.get("commits")==["日"] and i.get("virtualKeyPresses")==9 and i.get("virtualKeyReleases")==10 and t[-1:]==["aAaaaaa日"] and s.get("focusedTextLen")==before and a.get("keyPresses")==0 and a.get("keyReleases")==0); sys.exit(0 if ok else 1)' "$vk_ime_state" "$vk_app_state" "$vk_state" "${vk_japanese_len:-0}" 2>/dev/null; then
         pass "virtual keyboard routing: Japanese commit is applied once and release adds no text"
     else
         fail "virtual keyboard routing: Japanese commit is applied once and release adds no text ($vk_ime_state / $vk_app_state / $vk_state / len=$vk_japanese_len)"
@@ -2780,7 +2828,7 @@ if [ "$vk_booted" -eq 1 ] && [ -x "$FAKE_KEYBOARD_LISTENER_BIN" ]; then
 
     # focused inputをsource差し替えで失うと、application keyboard focusは保持した
     # ままscene focusだけを解除する。この状態ではvirtual keyがapplicationへfallbackする。
-    printf '{"id":3,"command":"mode","mode":"english"}\n' >"$VK_CONTROL"
+    printf '{"id":6,"command":"mode","mode":"english"}\n' >"$VK_CONTROL"
     for _ in $(seq 1 150); do
         if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("mode")=="english" else 1)' "$VK_IME_STATE" 2>/dev/null; then break; fi
         sleep 0.05
@@ -2804,18 +2852,19 @@ if [ "$vk_booted" -eq 1 ] && [ -x "$FAKE_KEYBOARD_LISTENER_BIN" ]; then
         fail "virtual keyboard routing: source replacement removes only scene focus ($vk_state / $vk_app_state)"
     fi
 
-    vk_post -d '{"type":"key","code":38,"pressed":true,"forward":true}' "$VK_BASE/api/input" >/dev/null
-    vk_post -d '{"type":"key","code":38,"pressed":false,"forward":true}' "$VK_BASE/api/input" >/dev/null
+    # fallback側でも同じburstからapplication listenerへ届くのはpress/release
+    # 各1回だけ。途中releaseと余分なreleaseはlistenerへ出さない。
+    printf '{"id":7,"command":"virtual-a-burst"}\n' >"$VK_CONTROL"
     for _ in $(seq 1 150); do
         vk_ime_state=$(cat "$VK_IME_STATE" 2>/dev/null || true)
         vk_app_state=$(cat "$VK_APP_STATE" 2>/dev/null || true)
-        if python3 -c 'import json,sys; i=json.loads(sys.argv[1]); a=json.loads(sys.argv[2]); keys=a.get("keys") or []; ok=(i.get("virtualKeyPresses")==4 and i.get("virtualKeyReleases")==4 and a.get("keyPresses")==1 and a.get("keyReleases")==1 and len(keys)==2 and keys[0].get("key")==30 and keys[0].get("pressed") is True and keys[1].get("key")==30 and keys[1].get("pressed") is False); sys.exit(0 if ok else 1)' "$vk_ime_state" "$vk_app_state" 2>/dev/null; then break; fi
+        if python3 -c 'import json,sys; i=json.loads(sys.argv[1]); a=json.loads(sys.argv[2]); keys=a.get("keys") or []; ok=(i.get("virtualKeyPresses")==11 and i.get("virtualKeyReleases")==13 and a.get("keyPresses")==1 and a.get("keyReleases")==1 and len(keys)==2 and keys[0].get("key")==30 and keys[0].get("pressed") is True and keys[1].get("key")==30 and keys[1].get("pressed") is False); sys.exit(0 if ok else 1)' "$vk_ime_state" "$vk_app_state" 2>/dev/null; then break; fi
         sleep 0.05
     done
-    if python3 -c 'import json,sys; i=json.loads(sys.argv[1]); a=json.loads(sys.argv[2]); keys=a.get("keys") or []; ok=(i.get("virtualKeyPresses")==4 and i.get("virtualKeyReleases")==4 and a.get("keyPresses")==1 and a.get("keyReleases")==1 and len(keys)==2 and keys[0].get("key")==30 and keys[0].get("pressed") is True and keys[1].get("key")==30 and keys[1].get("pressed") is False); sys.exit(0 if ok else 1)' "$vk_ime_state" "$vk_app_state" 2>/dev/null; then
-        pass "virtual keyboard routing: unfocused virtual key falls back to application once"
+    if python3 -c 'import json,sys; i=json.loads(sys.argv[1]); a=json.loads(sys.argv[2]); keys=a.get("keys") or []; ok=(i.get("virtualKeyPresses")==11 and i.get("virtualKeyReleases")==13 and a.get("keyPresses")==1 and a.get("keyReleases")==1 and len(keys)==2 and keys[0].get("key")==30 and keys[0].get("pressed") is True and keys[1].get("key")==30 and keys[1].get("pressed") is False); sys.exit(0 if ok else 1)' "$vk_ime_state" "$vk_app_state" 2>/dev/null; then
+        pass "virtual keyboard routing: unfocused burst falls back to application once"
     else
-        fail "virtual keyboard routing: unfocused virtual key falls back to application once ($vk_ime_state / $vk_app_state)"
+        fail "virtual keyboard routing: unfocused burst falls back to application once ($vk_ime_state / $vk_app_state)"
     fi
 else
     fail "virtual keyboard routing: regression clients became ready"

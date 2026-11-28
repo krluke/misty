@@ -284,11 +284,12 @@ impl SeatHandler for NexusState {
         self.cursor_status = image;
         self.redraw_dirty = true;
     }
-    fn handle_virtual_keyboard_key(
+    fn handle_virtual_keyboard_key_with_timestamp(
         &mut self,
         event: &smithay::input::keyboard::VirtualKeyboardKeyEvent,
+        timestamp: u32,
     ) -> bool {
-        crate::input::route_virtual_keyboard_key(self, event)
+        crate::input::route_virtual_keyboard_key(self, event, timestamp)
     }
 }
 

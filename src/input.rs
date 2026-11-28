@@ -1040,36 +1040,162 @@ fn ui_key_from_virtual_event(event: &VirtualKeyboardKeyEvent) -> UiKey {
     }
 }
 
+/// virtual-keyboard eventの配送先。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum VirtualKeyboardRouteTarget {
+    /// focused sceneがkeypressを受け取る。
+    Scene,
+    /// 通常のapplication keyboard focusへfallbackする。
+    Application,
+}
+
+/// virtual-keyboard releaseの処理結果。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum VirtualKeyboardReleaseAction {
+    /// scene消費burstのreleaseまたは余分なreleaseなので抑制する。
+    Suppress,
+    /// application fallbackのlogical inputを閉じるreleaseを配送する。
+    DeliverToApplication,
+}
+
+/// raw keycodeごとのvirtual-keyboard logical input state。
+#[derive(Clone, Copy, Debug)]
+struct VirtualKeyboardKeyRoute {
+    /// このlogical inputのprotocol timestamp。
+    timestamp: u32,
+    /// pressの配送先。
+    target: VirtualKeyboardRouteTarget,
+    /// 異なるtimestampのfinal releaseを既に見たか。
+    final_release_seen: bool,
+}
+
+/// virtual-keyboardのlogical input burstをroute stateとして保持する。
+///
+/// `zwp_virtual_keyboard_v1`にはauto-repeat状態がない。Fcitx 5.1.23は
+/// auto-repeatをrelease/pressの対で表現し、同一physical pressのtimestampを
+/// 使い回す。そのため、raw keycodeとprotocol timestampが同じpressは同一
+/// logical inputの重複として扱う。timestampが異なるpressは別のlogical input
+/// なので、keyboard auto-repeat相当の複数入力も維持される。
+#[derive(Default)]
+pub(crate) struct VirtualKeyboardRouteState {
+    keys: HashMap<u32, VirtualKeyboardKeyRoute>,
+}
+
+impl VirtualKeyboardRouteState {
+    /// 同一logical input内の重複pressか。
+    fn is_duplicate_press(&self, raw_keycode: u32, timestamp: u32) -> bool {
+        self.keys
+            .get(&raw_keycode)
+            .is_some_and(|route| route.timestamp == timestamp)
+    }
+
+    /// 新しいlogical pressのrouteを記録する。
+    fn begin_press(
+        &mut self,
+        raw_keycode: u32,
+        timestamp: u32,
+        target: VirtualKeyboardRouteTarget,
+    ) {
+        self.keys.insert(
+            raw_keycode,
+            VirtualKeyboardKeyRoute {
+                timestamp,
+                target,
+                final_release_seen: false,
+            },
+        );
+    }
+
+    /// releaseをscene消費として抑制するか、applicationへ配送するか。
+    fn release_action(&mut self, raw_keycode: u32, timestamp: u32) -> VirtualKeyboardReleaseAction {
+        let Some(route) = self.keys.get_mut(&raw_keycode) else {
+            // 対応するpressがないreleaseは通常のapplication pathへ戻す。
+            return VirtualKeyboardReleaseAction::DeliverToApplication;
+        };
+        if route.timestamp == timestamp {
+            // 同一logical input内のrelease/press burst。final releaseではない。
+            return VirtualKeyboardReleaseAction::Suppress;
+        }
+        if route.final_release_seen {
+            // final release後に届いた重複releaseも抑制する。
+            return VirtualKeyboardReleaseAction::Suppress;
+        }
+        route.final_release_seen = true;
+        match route.target {
+            VirtualKeyboardRouteTarget::Scene => VirtualKeyboardReleaseAction::Suppress,
+            VirtualKeyboardRouteTarget::Application => {
+                VirtualKeyboardReleaseAction::DeliverToApplication
+            }
+        }
+    }
+}
+
 /// virtual-keyboard keyをfocused sceneへ排他的にrouteする。
 ///
 /// focused text inputがkeyを受け付ける場合だけpressをsceneへ渡し、対応する
 /// releaseもconsumeする。sceneで処理できないkeyはfalseを返し、Smithayの
 /// default pathで通常のapplication keyboard focusへfallbackさせる。
+///
+/// protocol timestampが同じraw keycodeのpress/releaseは1つのlogical input
+/// burstとして扱う。最初のpressだけをscene/applicationへ渡し、burst内の
+/// releaseと重複pressは抑制する。timestampが異なる最初のreleaseだけを
+/// application fallbackのfinal releaseとして配送する。
 pub(crate) fn route_virtual_keyboard_key(
     state: &mut NexusState,
     event: &VirtualKeyboardKeyEvent,
+    timestamp: u32,
 ) -> bool {
     // virtual protocol eventも通常入力と同じscene/output lifecycleを前提にする。
     state.prepare_ui_scenes();
 
     match event.state {
         smithay::backend::input::KeyState::Pressed => {
+            if state
+                .virtual_keyboard_routes
+                .is_duplicate_press(event.raw_keycode, timestamp)
+            {
+                tracing::debug!(
+                    raw_keycode = event.raw_keycode,
+                    timestamp,
+                    "coalescing duplicate virtual keyboard press"
+                );
+                return true;
+            }
             if !state.render_flags.draw_overlay || !state.ui_scenes.focused_wants_keyboard() {
                 tracing::debug!(
                     draw_overlay = state.render_flags.draw_overlay,
                     wants_keyboard = state.ui_scenes.focused_wants_keyboard(),
+                    timestamp,
                     "virtual keyboard key fell back to application focus"
+                );
+                state.virtual_keyboard_routes.begin_press(
+                    event.raw_keycode,
+                    timestamp,
+                    VirtualKeyboardRouteTarget::Application,
                 );
                 return false;
             }
             let key = ui_key_from_virtual_event(event);
-            tracing::debug!(?key, "routing virtual keyboard key to focused scene");
+            tracing::debug!(
+                ?key,
+                timestamp,
+                "routing virtual keyboard key to focused scene"
+            );
             let before = state.ui_scenes.focused_ime_target();
             let handled = state.ui_scenes.handle_focused_key(&key);
             if !handled {
+                state.virtual_keyboard_routes.begin_press(
+                    event.raw_keycode,
+                    timestamp,
+                    VirtualKeyboardRouteTarget::Application,
+                );
                 return false;
             }
-            state.virtual_scene_pressed_keys.insert(event.raw_keycode);
+            state.virtual_keyboard_routes.begin_press(
+                event.raw_keycode,
+                timestamp,
+                VirtualKeyboardRouteTarget::Scene,
+            );
             if before != state.ui_scenes.focused_ime_target() {
                 state.sync_overlay_ime();
             }
@@ -1078,7 +1204,20 @@ pub(crate) fn route_virtual_keyboard_key(
             true
         }
         smithay::backend::input::KeyState::Released => {
-            state.virtual_scene_pressed_keys.remove(&event.raw_keycode)
+            let action = state
+                .virtual_keyboard_routes
+                .release_action(event.raw_keycode, timestamp);
+            match action {
+                VirtualKeyboardReleaseAction::Suppress => {
+                    tracing::debug!(
+                        raw_keycode = event.raw_keycode,
+                        timestamp,
+                        "suppressing virtual keyboard release"
+                    );
+                    true
+                }
+                VirtualKeyboardReleaseAction::DeliverToApplication => false,
+            }
         }
     }
 }
@@ -1966,6 +2105,71 @@ mod key_tests {
         let key = ui_key_from_virtual_event(&event);
         assert_eq!(key.text, None);
         assert_eq!(key.named, Some(UiNamedKey::Enter));
+    }
+}
+
+#[cfg(test)]
+mod virtual_keyboard_route_tests {
+    use super::{
+        VirtualKeyboardReleaseAction, VirtualKeyboardRouteState, VirtualKeyboardRouteTarget,
+    };
+
+    #[test]
+    fn same_timestamp_press_is_one_logical_input() {
+        let mut routes = VirtualKeyboardRouteState::default();
+        assert!(!routes.is_duplicate_press(30, 100));
+        routes.begin_press(30, 100, VirtualKeyboardRouteTarget::Scene);
+        assert!(routes.is_duplicate_press(30, 100));
+        assert!(!routes.is_duplicate_press(30, 101));
+        assert!(!routes.is_duplicate_press(31, 100));
+    }
+
+    #[test]
+    fn scene_burst_suppresses_intermediate_and_extra_releases() {
+        let mut routes = VirtualKeyboardRouteState::default();
+        routes.begin_press(30, 100, VirtualKeyboardRouteTarget::Scene);
+        assert_eq!(
+            routes.release_action(30, 100),
+            VirtualKeyboardReleaseAction::Suppress
+        );
+        assert_eq!(
+            routes.release_action(30, 101),
+            VirtualKeyboardReleaseAction::Suppress
+        );
+        assert_eq!(
+            routes.release_action(30, 102),
+            VirtualKeyboardReleaseAction::Suppress
+        );
+    }
+
+    #[test]
+    fn application_burst_delivers_only_one_final_release() {
+        let mut routes = VirtualKeyboardRouteState::default();
+        routes.begin_press(30, 100, VirtualKeyboardRouteTarget::Application);
+        assert_eq!(
+            routes.release_action(30, 100),
+            VirtualKeyboardReleaseAction::Suppress
+        );
+        assert_eq!(
+            routes.release_action(30, 101),
+            VirtualKeyboardReleaseAction::DeliverToApplication
+        );
+        assert_eq!(
+            routes.release_action(30, 102),
+            VirtualKeyboardReleaseAction::Suppress
+        );
+    }
+
+    #[test]
+    fn distinct_timestamp_press_remains_a_separate_repeat() {
+        let mut routes = VirtualKeyboardRouteState::default();
+        routes.begin_press(30, 100, VirtualKeyboardRouteTarget::Scene);
+        assert!(!routes.is_duplicate_press(30, 101));
+        routes.begin_press(30, 101, VirtualKeyboardRouteTarget::Scene);
+        assert_eq!(
+            routes.release_action(30, 102),
+            VirtualKeyboardReleaseAction::Suppress
+        );
     }
 }
 
