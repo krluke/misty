@@ -637,8 +637,12 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
             }
             // オーバーレイ要素イベント: `data-nexus` を持つ要素のクリックをJSへ渡し、
             // `{handled:true}` なら入力を消費する (テンプレートが明示した要素のみ)。
+            let mut scene_ui_interactive = false;
             if pressed {
                 let pos = state.pointer_pos;
+                // interactive要素へのクリックはdesktop背景クリックではないため、
+                // 背景blurの抑制に使う。
+                scene_ui_interactive = overlay_interactive_hit(state, pos);
                 overlay_focus(state, js, pos);
                 if overlay_click(state, js, pos) {
                     return;
@@ -763,7 +767,7 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
                     pointer.frame(state);
                     return;
                 }
-                pointer_click_focus(state, pos);
+                pointer_click_focus(state, pos, scene_ui_interactive);
             }
             let pointer = state.pointer.clone();
             pointer.button(
@@ -1292,6 +1296,25 @@ fn overlay_hover(state: &mut NexusState, js: &mut js::NexusJs, global: Point<f64
     dispatch_scene_events(js, hovered.events);
 }
 
+/// ポインタ位置がsceneのinteractive要素上にあるか。
+///
+/// interactive要素へのクリックはdesktopの背景クリックではないため、
+/// application windowをblurしない判定に使う。
+fn overlay_interactive_hit(state: &NexusState, global: Point<f64, Logical>) -> bool {
+    let Some((output, local, scale)) = overlay_target(state, global) else {
+        return false;
+    };
+    if !overlay_active(state, &output) {
+        return false;
+    }
+    let (px, py) = overlay_physical(local, scale);
+    state
+        .ui_scenes
+        .hit_context(&output, px, py)
+        .map(|hit| hit.hit.interactive)
+        .unwrap_or(false)
+}
+
 /// sceneの `data-nexus` 要素へフォーカスを移す。
 fn overlay_focus(state: &mut NexusState, js: &mut js::NexusJs, global: Point<f64, Logical>) {
     let target = overlay_target(state, global);
@@ -1752,12 +1775,15 @@ pub(crate) fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJ
         "pointer-motion" => overlay_hover(state, js, pos),
         "pointer-button" => {
             if ev["pressed"].as_bool().unwrap_or(false) {
+                // interactive要素へのクリックはdesktop背景クリックではないため、
+                // 背景blurの抑制に使う。
+                let scene_ui_interactive = overlay_interactive_hit(state, pos);
                 overlay_focus(state, js, pos);
                 if overlay_click(state, js, pos) {
                     return;
                 }
                 // 最小限のWM挙動 (フォーカス/最前面/背景blur)
-                pointer_click_focus(state, state.pointer_pos);
+                pointer_click_focus(state, state.pointer_pos, scene_ui_interactive);
                 update_hit_scene(state);
             }
         }

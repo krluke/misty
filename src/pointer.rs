@@ -991,7 +991,11 @@ pub(crate) struct ResizeMove {
     pub(crate) start_size: (i32, i32),
 }
 
-pub(crate) fn pointer_click_focus(state: &mut NexusState, pos: Point<f64, Logical>) {
+pub(crate) fn pointer_click_focus(
+    state: &mut NexusState,
+    pos: Point<f64, Logical>,
+    scene_ui_interactive: bool,
+) {
     let target = pointer_target(state, pos);
     let policy = state.input_policy;
     if let Some(window) = target.as_ref().and_then(|t| t.window().cloned()) {
@@ -1024,7 +1028,11 @@ pub(crate) fn pointer_click_focus(state: &mut NexusState, pos: Point<f64, Logica
         }
         _ => {}
     }
-    if policy.blur_on_background_click {
+    // sceneのinteractive要素へのクリックはdesktopの背景クリックではない。
+    // ここでwindowをblurすると、scene focusとapplication keyboard focusが
+    // 独立であるというcontractを壊し、scene focus解除後のapplication fallbackを
+    // 失う (実機の2画面構成では、windowのない出力のoverlay clickで発生しうる)。
+    if policy.blur_on_background_click && !scene_ui_interactive {
         // 背景クリック: 全窓を非アクティブ化しフォーカスを外す
         deactivate_all(state);
     }

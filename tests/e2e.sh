@@ -2866,6 +2866,54 @@ if [ "$vk_booted" -eq 1 ] && [ -x "$FAKE_KEYBOARD_LISTENER_BIN" ]; then
     else
         fail "virtual keyboard routing: unfocused burst falls back to application once ($vk_ime_state / $vk_app_state)"
     fi
+
+    # scene UIのinteractive要素をpointerでclickしても、application keyboard focusは
+    # blurしない。実機の2画面構成では、windowのない出力のoverlay clickがこれに当たる。
+    # 背景blurでfallback先を失うと、focus解除後のfallbackが成立しなくなる。
+    vk_before_click_app=$(cat "$VK_APP_STATE" 2>/dev/null || true)
+    vk_restore_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' 'Nexus.setOverlay("<style>html,body{margin:0;width:100%;height:100%}#q{position:absolute;left:10px;top:10px;width:300px;height:50px}</style><input id=\"q\" data-nexus=\"q\">")')
+    vk_post -d "$vk_restore_payload" "$VK_BASE/api/eval" >/dev/null
+    # input documentの存在を確定させてからclickする (click対象がinteractive要素である保証)。
+    vk_focus_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' '(async()=>{await Nexus.dom.focus("#q")})()')
+    vk_post -d "$vk_focus_payload" "$VK_BASE/api/eval" >/dev/null
+    for _ in $(seq 1 150); do
+        vk_state=$(vk_get "$VK_BASE/api/state")
+        if echo "$vk_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=(d.get("uiScenes") or [{}])[0]; sys.exit(0 if s.get("focused") is True else 1)' 2>/dev/null; then
+            break
+        fi
+        sleep 0.05
+    done
+    # click点はinput内 (かつwindow外) を選ぶ。window上のclickはbackground blurの
+    # 対象外なので、テスト条件を満たす点だけを自動選択する。
+    vk_windows=$(vk_get "$VK_BASE/api/windows")
+    vk_click_point=$(printf '%s' "$vk_windows" | python3 -c '
+import json,sys
+try:
+    wins = json.loads(sys.stdin.read() or "[]")
+except Exception:
+    wins = []
+for y in (25, 35, 45, 15):
+    for x in (20, 40, 60, 80, 100, 120, 140, 160, 180, 200, 220, 240, 260, 280, 300):
+        if not any(w.get("x", 0) <= x < w.get("x", 0) + w.get("w", 0) and w.get("y", 0) <= y < w.get("y", 0) + w.get("h", 0) for w in wins):
+            print(f"{x} {y}")
+            raise SystemExit(0)
+raise SystemExit(1)
+' 2>/dev/null || true)
+    if [ -n "$vk_click_point" ]; then
+        vk_click_x=${vk_click_point% *}
+        vk_click_y=${vk_click_point#* }
+        vk_post -d "{\"type\":\"pointer-motion\",\"x\":$vk_click_x,\"y\":$vk_click_y}" "$VK_BASE/api/input" >/dev/null
+        vk_post -d "{\"type\":\"pointer-button\",\"button\":272,\"pressed\":true,\"x\":$vk_click_x,\"y\":$vk_click_y}" "$VK_BASE/api/input" >/dev/null
+        vk_post -d "{\"type\":\"pointer-button\",\"button\":272,\"pressed\":false,\"x\":$vk_click_x,\"y\":$vk_click_y}" "$VK_BASE/api/input" >/dev/null
+        sleep 0.3
+    fi
+    vk_click_state=$(vk_get "$VK_BASE/api/state")
+    vk_click_app=$(cat "$VK_APP_STATE" 2>/dev/null || true)
+    if python3 -c 'import json,sys; a=json.loads(sys.argv[1]); b=json.loads(sys.argv[2]); d=json.loads(sys.argv[3]); s=(d.get("uiScenes") or [{}])[0]; ok=(bool(sys.argv[4]) and a.get("entered") is True and b.get("entered") is True and a.get("keyPresses")==b.get("keyPresses") and a.get("keyReleases")==b.get("keyReleases") and s.get("focused") is True and s.get("wantsKeyboard") is True); sys.exit(0 if ok else 1)' "$vk_before_click_app" "$vk_click_app" "$vk_click_state" "${vk_click_point:-}" 2>/dev/null; then
+        pass "virtual keyboard routing: scene UI click keeps application keyboard focus"
+    else
+        fail "virtual keyboard routing: scene UI click keeps application keyboard focus ($vk_before_click_app / $vk_click_app / $vk_click_state / point=$vk_click_point)"
+    fi
 else
     fail "virtual keyboard routing: regression clients became ready"
 fi
