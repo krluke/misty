@@ -1,0 +1,313 @@
+# ロードマップ (2026-11-28 統合版)
+
+> **この文書が Nexus Compositor の canonical roadmap です。**
+> README の「表現力の拡張計画」「開発ロードマップ」「現状評価」「総合レビューと改善計画」を
+> 統合し、**優先順位・依存関係・各項目の検証手段**を明示したものです。
+> 旧章は詳細仕様として残しますが、優先順位の判断は本文書を優先してください。
+> 状態 (§9) は本ドキュメントで管理し、レビューごとに更新します。
+
+関連ドキュメント:
+
+- [HTML/CSS の使い方](html-css.md) — 内蔵(Blitz) UI と外部ブラウザの書き分け
+- [JS API リファレンス](js-api.md) — 公開APIの契約
+- [部分再描画の設計](partial-redraw.md) — WS-3 の前提
+- [IME 統合スコープ](ime.md) — 入力表現の契約
+- [2画面 実機検証チェックリスト](two-screen-check.md) — 実機確認手順
+- [Atlas タイルウィンドウ設計](atlas-tile-window.md) — 表現力の実例
+
+---
+
+## 1. 原則（変えない技術境界）
+
+ロードマップの提案が破ってはいけない技術境界。ここを破る提案は採用しない。
+
+| # | 原則 | 理由 / 既存の決定 |
+|---|---|---|
+| 1 | **設定は JS/HTTP。** Rust を再ビルドせず UI/挙動を拡張できる | 再ビルドなしの設定即時リロードが Compositor の中核価値 |
+| 2 | **Compositor は最小、重い表現は外部 process へ委譲** | Canvas/WebGL/Three.js は deno_core へ移植せず、browser/WPE を Wayland client として合成する |
+| 3 | **内蔵 UI は Blitz (HTML/CSS) + CPU full-raster を基本とする** | 既存の計測: release 1080p アニメ約1.8ms/frame。GPU は部分追加ではなく **renderer 全体の migration** として扱う |
+| 4 | **CPU/GPU の hybrid 合成は採らない** | 部分混在は同期モデルと負荷予測が壊れやすい。移行は一括、CPU 版は fallback/比較用に残す |
+| 5 | **protocol / security / coordinate / lifecycle は Rust core** | 壊れやすい差分（座標変換・hotplug・focus lifecycle）は Rust に置き、JS から安全に使わせる |
+| 6 | **任意 Rust plugin ABI は提供しない** | JS/HTML で足りる範囲を優先。ABI 固定のコストに見合わない |
+| 7 | **failure isolation** | HTML/CSS parse、browser process、resource 取得の失敗は scene/surface 単位で隔離し、全体を落とさない |
+| 8 | **自動検証優先** | unit / headless E2E で判定できるものは自動化する。実操作が必要なものはスクリプト化し、ユーザー実施の手順は check list に残す |
+| 9 | **破壊的変更は logical commit 単位** | 1 commit = 1 意味。公開済み API/UiScene の commit は書き換えず、修正は追加 commit にする |
+
+---
+
+## 2. 優先度と Definition of Done
+
+### 2.1 優先度
+
+| 優先度 | 意味 | 例 |
+|---|---|---|
+| **P0** | daily driver の blocker / correctness。壊れたまま出すべきでない | DRM hardware mode、physical output disable、入力検証の穴 |
+| **P1** | 表現力・操作性の中核。利用価値を作る | layer/window scene、通知/OSD、アセット、アクセシビリティ |
+| **P2** | 性能・将来拡張。P1 の土台の上に乗る | GPU renderer、explicit-sync、dirty 領域再描画 |
+| **P3** | 任意連携・環境依存。欠けても成立する | WPE、portal、DRM lease |
+
+### 2.2 Definition of Done (各項目の完了条件)
+
+1. **自動回帰テスト**を unit または headless E2E で追加する。
+   自動化が不可能な場合は「実機手順 + 期待結果」を docs に残し、代替として headless 模擬テストを追加する。
+2. `./scripts/check.sh` が緑（fmt / clippy(default+drm) / test / E2E）。
+3. default / `--features drm` の **release build** が成功する。
+4. 公開 API を変えた場合は `docs/js-api.md` を更新する。
+5. **logical commit** に整理し、origin/main へ push、実機 `deployed` ブランチへ同期、CI green を確認する。
+6. 実機での確認が必要な項目は `docs/two-screen-check.md` 等に結果を記録する。
+
+> 既知の運用注意: E2E 実行中に `cargo build` を並行すると session-lock 系が flaky 失敗するため、
+> E2E は単独実行を前提とする。実機の release binary は `--features drm` ビルドが必須。
+
+---
+
+## 3. 現在の基準値 (2026-11-28)
+
+| 指標 | 値 |
+|---|---|
+| 構造的 unit テスト | 311 (default) / 327 (`--features drm`) |
+| E2E (実 compositor / 実ピクセル) | 340 項目 (0 failed) |
+| UiScene E2E | 27 項目 |
+| headless smoke | 5 項目 (0 failed) |
+| fmt / clippy (default + drm) | clean |
+| release build (default + drm) | 成功 |
+| CI | fmt / clippy / test / E2E (drm feature 含む) green |
+
+**達成済み (WS-1〜5 の土台)**
+
+- 共通コアループ + `Backend` trait (winit / DRM / headless)、headless backend、CI smoke。
+- マルチ出力: udev イベント + 2 秒ポーリング、2 画面同時駆動、per-output overlay source policy (hotplug 保持)。
+- `wlr-output-management-v1`: configuration 状態機械 / test / apply / 適用後・hotplug 時の manager 通知 (software lifecycle まで)。
+- 描画: 無変化スキップ、DRM 部分再描画、DPMS、HW カーソル、linux-dmabuf v4 feedback、Blitz CPU 並列ラスタ。
+- 入力: 生入力フック、IME (外部 fcitx5 + mozc 実機確認済)、pointer-constraints、shortcuts-inhibit、session-lock、touch 転送、疑似ジェスチャ API、XKB/libinput 設定。
+- UI: Blitz HTML/CSS、scene-local DOM/editor state、global focus 1 つ、`Nexus.dom.*`、`data-nexus` イベント、hover/focus/scroll、`/ui/` からの template 読込。
+- 運用: `programs.nexus` NixOS module、flake app/package/overlay、自動再起動、CLI、HTTP bridge (unix socket + token + Origin 検査)。
+
+**未達 (本ロードマップの対象)**
+
+- DRM hardware mode / physical output disable / 実 monitor transform 変更。
+- 実機入力経路の一部 (absolute input、multi-device、click grab + DnD、XDG popup 親子 menu、layer-shell / IME popup)。
+- GPU renderer、dirty 領域再描画、explicit-sync、direct scanout、GPU テキスト。
+- layer / window decoration / tile の scene 化、画像・SVG アセット、通知/OSD、アクセシビリティ。
+- DRM 自動 CI (vkms / VM) と fuzz。
+
+---
+
+## 4. ワークストリーム
+
+ID 体系: `D` = daily driver、`E` = expression (表現力)、`R` = renderer/platform、
+`Q` = engineering quality (運用・検証)、`X` = external integration。
+
+### WS-1 Daily driver 化 (P0)
+
+| ID | 項目 | 現状 | 完了条件 | 自動検証 | 依存 |
+|---|---|---|---|---|---|
+| **D-1** | DRM **hardware mode set** | `wlr-output-management-v1` の apply は software lifecycle まで。hardware mode は `failed` | 実 connector で mode 変更が反映され、mode 不整合時は `failed` を返し画面が壊れない | headless 状態機械 E2E ＋ 実機 `wlr-randr`-相当チェック | D-2 |
+| **D-2** | **physical output disable** (connector 停止) | 未実装 (software disable のみ) | disable した出力が Wayland から消え、再 enable で復帰する。headless は software 相当、DRM は実機 | headless E2E ＋ 実機抜差し/再広告 | D-1 |
+| **D-3** | 実 **monitor transform** 変更 | `wl_output.transform` は実 monitor transform を保持。hardware 変更は拒否 | 回転した monitor で pointer routing / logical size / IME caret が一致する | coordinate unit ＋ 実機確認 | D-1 |
+| **D-4** | **session-lock secure recovery UI** | lock 中の認証済み recovery UI 未実装。復帰には Compositor 再起動 | lock → recovery → unlock が protocol 的に成立する | session-lock state machine E2E | — |
+| **D-5** | **XWayland HiDPI scaling** | fractional-scale 未対応 (X11 アプリが小さく/ぼやける) | X11 window が fractional-scale に追従する | unit ＋ 実機 (X11 クライアント) | — |
+| **D-6** | 実機 **入力経路の検証** (F1–F4) | absolute input / multi-device / click grab + DnD / XDG popup 親子 menu / layer-shell / IME popup が未検証 | 各項目に再現手順と期待結果、可能ならスクリプト化 | 疑似入力 E2E ＋ 実機手順書 | — |
+| **D-7** | **複数 monitor 運用モデル** | 出力別 overlay はあるが、layout/decor/theme の出力別 policy が未整備 | 設定だけで「eDP = 内蔵 UI / HDMI = ダッシュボード」構成を script 化 | headless E2E (source policy) | E-1 |
+| **D-8** | idle inhibit / 電源 profile | suspend/蓋は logind 追従、inhibitor は無し | idle-inhibit 相当の要求で DPMS/suspend を抑制できる | unit ＋ 実機 | — |
+
+> D-1〜D-3 は DRM kernel/driver 差の影響が大きい。**software fallback を必ず残し**、
+> 失敗時は `failed` を返す（誤った success を返さない）ことを完了条件に含める。
+
+### WS-2 表現力の拡張 (P1)
+
+| ID | 項目 | 概要 | 完了条件 | 自動検証 | 依存 |
+|---|---|---|---|---|---|
+| **E-1** | **統合 scene model** (旧 Phase B2) | overlay / layer / window decoration / tile を **1 つの UiScene パイプライン**へ統一。scene-local DOM + global focus 1 つの維持 | `Nexus.setLayer` / 装飾 scene / tile scene が overlay と同じ DOM/入力/IME 契約で動く | scene lifecycle unit ＋ headless E2E (hotplug/focus/IME) | — |
+| **E-1a** | 出力別 **layer** (bar/panel) | 出力固定・anchor 付き HTML/CSS シーン | anchor 4 方向、per-output 指定、layer-shell client との共存 | pixel golden ＋ headless E2E | E-1 |
+| **E-1b** | **window decoration scene** | server-side 固定装飾を HTML/CSS frame に置換 or 並走 | 窓ごとの decoration HTML、focus/hover 連動、closure 時破棄 | unit ＋ pixel golden | E-1 |
+| **E-1c** | **カスタムタイル** (Atlas) | タイルの内容を HTML/CSS で描画 | Atlas の tile が HTML scene を表示し、click/focus が既存の tile 選択と整合 | E2E (Atlas) ＋ pixel golden | E-1 |
+| **E-2** | **画像・SVG アセット** (旧 Phase B) | `<img src>` / `background-image` / `/ui/` アセットローダ / LRU cache / サイズ上限 | 画像 decode が scene-local cache に入り、壊れた画像で scene が落ちない | unit (decode/cache) ＋ pixel golden | — |
+| **E-3** | **テーマ / CSS 変数** | 共有テーマ、per-output theme、CSS custom property | テーマ切替が scene 単位で即時反映、reload 後維持 | headless E2E ＋ pixel golden | E-1 |
+| **E-4** | **アニメーション拡張** | timeline / easing 一括管理、`reduceMotion` 連動、frame budget、動的品質 (アニメ中は shadow 簡略化) | `Nexus.tween` 相当が scene 群を横断し、予算超過時に品質を落とす | unit (budget) ＋ stats API 観測 | — |
+| **E-5** | **通知 / OSD** | `Nexus.notify()` → notification surface/scene。出力指定、優先度、dismiss、queue | 通知が overlay より前面、dismiss 後 state 破棄、headless で件数確認 | headless E2E ＋ pixel golden | E-1 |
+| **E-6** | **入力表現** | absolute input、multi-device、gesture 実配線、tablet (protocol/event 未実装・未広告のまま) | 実 device で absolute/gesture が apps へ届く。tablet は広告しない前提を維持 | 疑似入力 E2E ＋ 実機 (D-6) | D-6 |
+| **E-7** | **クリップボード/選択の拡張** | data-control ベース clipboard manager の組み込み例、primary selection UI | allowlist 必須のまま UI 提供 (fail-closed 維持) | unit ＋ E2E | — |
+| **E-8** | **アクセシビリティ** | UI semantics (role/label)、focus order、Tab 巡回、高コントラスト、reduced motion 既定尊重、スクリーンリーダー bridge | キーボードのみでの UI 操作、reduced-motion でアニメ停止 | unit ＋ headless E2E | E-1 |
+| **E-9** | **外部 browser content 連携** (旧 Phase C) | compositor 側は「Wayland client として起動し合成」だけを担う。自動起動、出力固定、focus 規則、sandbox、失敗隔離を規格化 | browser プロセスが落ちても Compositor は無傷、focus/damage/screencopy に正常参加 | 任意 profile の E2E (client として検証) | — |
+| **E-10** | 観測 HUD / インスペクト拡張 | 出力別 scene 一覧、IME 状態、layer 構成の可視化 (debug 既定無効) | HUD 表示が Compositor 挙動を壊さない | headless E2E | — |
+
+> E-9 は「ブラウザ機能をCompositorに移植する」ではない。**ブラウザを起動して Wayland
+> socket に繋ぐ**だけで、Canvas/WebGL/Three.js の表現力は browser 側の責任のまま維持する。
+
+### WS-3 Renderer / Platform (P2)
+
+| ID | 項目 | 概要 | 完了条件 | 自動検証 | 依存 |
+|---|---|---|---|---|---|
+| **R-1** | **dirty 領域再描画** (overlay) | 変更矩形だけ再ラスタ、texture 更新量を削減 | 静的 UI の idle 再描画 0 回/秒、アニメ中も dirty 矩形のみ更新 | `damage_area` / `overlay_renders` の観測値 | — |
+| **R-2** | **GPU renderer migration** (旧 Phase D/E) | `wgpu` + Vello 等の GPU rasterizer へ **一括** 移行。CPU 版は fallback として維持 | 1080p で 60fps / 1 frame 8ms 目安、CPU 版と出力同等の見た目を維持 | pixel golden 差分 ＋ 性能計測 | R-1 |
+| **R-3** | **explicit-sync** | linux-dmabuf v4 の explicit sync 対応 (feedback は実装済) | GPU app で tearing/tearing artifacts が発生しない | driver 依存。実機 + CI (vkms) | — |
+| **R-4** | **direct scanout** | 単一全画面 client を scanout 直送 | 動画/ゲームで合成コストが最小 | 実機 latency/負荷測定 | 要素ベース合成の要素化 |
+| **R-5** | GPU テキスト | GPU 側でのテキスト描画 | CPU 負荷下がる | 実機計測 | R-2 |
+| **R-6** | occlusion 短絡 | 隠れた surface の描画省略 | 負荷低下 | 実機計測 | R-4 |
+
+> R-2 は最大リスク項目。**CPU 版を必ず維持**し、切り替えは feature/flag で行い、
+> visual regression (pixel golden) で差分を detectable にしてから既定化する。
+
+### WS-4 運用・検証基盤 (P1 continuous)
+
+| ID | 項目 | 概要 | 完了条件 | 自動検証 | 依存 |
+|---|---|---|---|---|---|
+| **Q-1** | `main.rs` 分割 / `NexusState` サブステート化 | 残存は `NexusState` struct 定義と protocol global 初期化 | 残りの monolith が解消し、差分が局所化 | 既存 suite が緑のまま | — |
+| **Q-2** | **DRM 自動 CI** (vkms / NixOS VM) | `scripts/drm-smoke.sh` を CI で nightly 実行、VM test で起動→bridge→screencopy | CI/nightly で DRM smoke が緑 (失敗時は regression として起票) | CI job 追加 | — |
+| **Q-3** | **fuzz** | bridge 入力、config parser、scene HTML/CSS parser | 既知 crash なし、fuzz corpus を repo に置く | cargo-fuzz job | — |
+| **Q-4** | release channel / bisect | nightly build、git bisect 補助スクリプト、regression 時の bisect 手順 | 問題発生時に 10分以内に bisect できる | 手順書 + スクリプト | — |
+| **Q-5** | 観測 API の拡張 | `/api/state` `/api/stats` `/api/errors` の拡張と snapshot 取得 | 診断が remote から可能 | E2E | — |
+
+### WS-5 外部連携 (P3)
+
+| ID | 項目 | 概要 | 備考 |
+|---|---|---|---|
+| **X-1** | 外部 notification daemon 連携 | Wayland 通知プロトコル対応 daemon を接続 | コアに protocol を増やさず client として扱う |
+| **X-2** | screen sharing portal | xdg-desktop-portal 相当 | 依存が大きい。P3 |
+| **X-3** | DRM lease / security-context | VR 用途・隔離クライアント | 既存 `wp-security-context-v1` あり |
+| **X-4** | WPE / WebKitGTK (旧 Phase E/F) | 任意 feature / 外部 process | コア必須依存にしない |
+| **X-5** | multi-seat | 複数 seat | daily driver では不要との判断 |
+| **X-6** | remote-control / scripting API | 外部から UI を駆動する script API | `/api/eval` は既定無効のまま。安全な subset を別途設計 |
+
+---
+
+## 5. 進行順 (wave)
+
+依存関係と「最短でユーザー価値が出る順」で並べます。各 wave は **1 logical commit 群**で進めます。
+
+### Wave 0 — 土台を固める (P0/P1, 即着手)
+
+| 対象 | 内容 | 完了条件 |
+|---|---|---|
+| D-6 | 実機入力検証の残り項目に再現手順と結果表を追加。可能なら `scripts/` に自動化 | check list が「未検証」から「手順確定」へ更新 |
+| Q-1 | `NexusState` の残 monolith 分割 | 既存 suite 緑 |
+| E-1a | 出力別 layer scene (bar/panel) | headless E2E + pixel golden |
+| E-2 | 画像/SVG アセット | decode/cache unit + pixel golden |
+| E-4 | アニメーション基盤 (timeline/budget/reduceMotion) | stats 観測で予算超過が分かる |
+
+**Wave 0 exit**: headless E2E で「出力別 bar + 画像 + アニメ」の 1 シーンが成立。
+
+### Wave 1 — 表現力の中核 (P1)
+
+E-1b (window decoration) → E-1c (custom tile) → E-3 (theme) → E-5 (通知/OSD)。
+scene model を 1 つに統一することで以後の追加が「scene 追加」だけになる。
+
+**Wave 1 exit**: 設定 JS だけで「出力別 bar + 窓装飾 + タイル + 通知」が出る。
+
+### Wave 2 — daily driver の穴を埋める (P0)
+
+D-1 → D-2 → D-3 (DRM hardware control、software fallback 必須)、
+D-4 (session-lock recovery)、D-5 (XWayland HiDPI)、D-7 (複数 monitor 運用モデル)、D-8。
+
+**Wave 2 exit**: 2 画面運用で mode/rotation/disable が実機で成立し、lock からの復帰経路がある。
+
+### Wave 3 — 性能と検証 (P2 + Q)
+
+R-1 (dirty 領域再描画) → Q-2 (vkms/VM CI) → Q-3 (fuzz) → R-3 (explicit-sync)。
+
+**Wave 3 exit**: idle 時の overlay 再描画が 0、DRM smoke が nightly CI で緑。
+
+### Wave 4 — GPU renderer とアクセシビリティ (P2/P1)
+
+R-2 (GPU renderer 一括移行、CPU fallback 維持) → E-8 (アクセシビリティ) → R-5/R-6。
+
+**Wave 4 exit**: pixel golden 差分が説明可能で、CPU 版と GPU 版が同じ UX。
+
+### Wave 5 — 外部表現 (P3)
+
+E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
+
+---
+
+## 6. テスト戦略
+
+| レベル | 手段 | 対象 | 実行 |
+|---|---|---|---|
+| L0 unit | `cargo test` / `cargo test --features drm` | scene lifecycle、座標、DOM/IME、config、JS bridge | CI 必須 |
+| L1 headless E2E | `tests/e2e.sh` (headless backend) | 出力追加/削除、scene registry、source policy、focus/IME routing、API 契約 | CI 必須 |
+| L2 pixel golden | `NEXUS_UI_TEST` / `tests/golden` | CSS 表現、layer/装飾/タイル、通知、テーマ | CI 必須 |
+| L3 実機 script | `scripts/drm-smoke.sh`, `scripts/ime-verify.sh`, `scripts/report-spec.sh` | DRM mode/hotplug、IME、2 画面運用 | 実機 / ユーザー実施 |
+| L4 手動チェック | `docs/two-screen-check.md` | 実 monitor transform、DnD、popup menu | ユーザー実施 |
+
+原則:
+
+- **gate** は L0〜L2。L3/L4 は「merge 可能だが未完成」の明示を許す。
+- 実機が必要な項目は、headless で擬似再現できるなら擬似テストを先に足す
+  （例: hotplug は headless の出力集合差し替えで代替し、実 uniqueness のみ L3 で確認）。
+- performance は `/api/stats/frame` (`last_frame_ms`, `damage_area`, `overlay_ms`,
+  `overlay_renders`, `overlay_animating`) を観測指標にし、閾値を E2E で検証する。
+
+---
+
+## 7. リスクと緩和
+
+| リスク | 影響 | 緩和 |
+|---|---|---|
+| GPU renderer migration の工数/互換性 | 高 | 一括移行・CPU fallback 維持・hybrid 禁止・pixel golden で差分可視化・既定化は最後 |
+| DRM hardware mode の driver 差/クラッシュ | 高 | software fallback、timeout、`failed` 返却、実機 2 画面で確認。D-1 は opt-in から |
+| 外部 browser 依存の環境差 | 中 | 失敗は surface 単位で隔離、内蔵 HTML UI を常に fallback として残す |
+| CI DRM の不安定さ | 中 | 既存の poll-based readiness を維持、nightly 専用、flaky は即座に revert せず隔離 |
+| API 面肥大（Nexus.* の増加） | 中 | 1 wave = 1 API グループ、API contract を先に docs 化、既存 API は non-breaking |
+| 実機検証のユーザー負担 | 中 | スクリプト自動化 (`scripts/ime-verify.sh` 等)を先に作る。check list は期待結果つきで短く |
+| scope creep（3D/効果/汎用WM への拡大） | 中 | §8 の非目标和 §1 の原則で gate する |
+
+---
+
+## 8. 非目標・却下した案
+
+| 案 | 判断 | 理由 |
+|---|---|---|
+| Rust plugin ABI | 却下 | JS/HTML で足りる範囲を優先。ABI 固定のコストに見合わない |
+| deno_core 内へ Canvas/WebGL を移植 | 却下 | engine 依存とセキュリティ境界の侵食。browser を Wayland client として合成する |
+| CPU/GPU hybrid 合成 | 却下 | 同期モデルと負荷予測が壊れやすい。一括移行のみ |
+| 汎用 WM の完全再現 (niri/Sway 対抗) | 却下 | JS 駆動 + 空間認知 (Atlas) に特化 |
+| 3D/美麗エフェクト (blur 等) | 保留 | CPU raster がボトルネック。R-2 (GPU) 完了後に再検討 |
+| 任意の外部 process 実行 API の拡張 | 保留 | `/api/spawn` は既に高リスク。拡張せず、X-6 は安全な subset として再設計 |
+| tablet protocol/event の広告 | 保留 | 実装と実機検証が未。F1/F3 対象外として明示済み |
+
+---
+
+## 9. 状態一覧 (2026-11-28)
+
+| ID | 項目 | 状態 | 備考 |
+|---|---|---|---|
+| D-1 | DRM hardware mode set | 未着手 | `wlr-output-management-v1` の software lifecycle は実装済 |
+| D-2 | physical output disable | 未着手 | software disable は headless regression 済 |
+| D-3 | 実 monitor transform | 未着手 | transform は「実 monitor transform を保持」する契約は確定 |
+| D-4 | session-lock secure recovery | 未着手 | lock 中は再起動が必要 |
+| D-5 | XWayland HiDPI scaling | 未着手 | fractional-scale は Wayland 側のみ |
+| D-6 | 実機入力検証 (F1–F4) | 手順一部のみ | IME/HDMI unplug-replug は検証済 |
+| D-7 | 複数 monitor 運用モデル | 一部 | per-output overlay source policy は hotplug 保持で実装済 |
+| D-8 | idle inhibit | 未着手 | suspend/蓋は logind 追従 |
+| E-1 | 統合 scene model | 未着手 (overlay scene は実装済) | global focus / IME target の contract は確定済 |
+| E-2 | 画像・SVG アセット | 未着手 | |
+| E-3 | テーマ / CSS 変数 | 未着手 | |
+| E-4 | アニメーション拡張 | 一部 | `tween`/`ease`/`onFrame`/reducedMotion は存在。timeline・budget 未実装 |
+| E-5 | 通知 / OSD | 未着手 | |
+| E-6 | 入力表現 | 一部 | 疑似ジェスチャ API は存在。実 absolute/gesture 未検証 |
+| E-7 | クリップボード/選択 | 一部 | data-control は対応済 (allowlist 必須) |
+| E-8 | アクセシビリティ | 未着手 | reducedMotion のみ |
+| E-9 | 外部 browser content | 未着手 | 手動起動は可能 (Wayland client として) |
+| E-10 | 観測 HUD 拡張 | 一部 | inspect HUD / `/api/state` / `/api/errors` は存在 |
+| R-1 | dirty 領域再描画 (overlay) | 未着手 | 部分再描画は DRM client commit 単位で実装済 |
+| R-2 | GPU renderer migration | 未着手 | CPU 版 (release 1080p 約 1.8ms/frame) を維持 |
+| R-3 | explicit-sync | 未着手 | dmabuf v4 feedback は実装済 |
+| R-4 | direct scanout | 未着手 | |
+| R-5 | GPU テキスト | 未着手 | |
+| R-6 | occlusion 短絡 | 未着手 | |
+| Q-1 | main.rs 分割 | ほぼ完了 | 残: `NexusState` struct 定義 と protocol global 初期化 |
+| Q-2 | DRM 自動 CI | 未着手 | headless smoke は CI で緑 |
+| Q-3 | fuzz | 未着手 | |
+| Q-4 | release channel / bisect | 未着手 | |
+| Q-5 | 観測 API 拡張 | 一部 | `/api/state` `/api/stats` `/api/errors` は存在 |
+| X-1〜X-6 | 外部連携 | 未着手 | optional |
+
+---
+
+## 10. 更新手順
+
+1. 実装・検証が完了したら、本文書の §9 の該当行の「状態」を更新し、基準値 (§3) を最新化する。
+2. 優先度・依存関係が変わった場合は §4 の表と §5 の wave を更新する。
+3. README の「現状評価」「表現力の拡張計画」「開発ロードマップ」の参照リンクを本ドキュメントに揃える。
+4. 大きな方向転換 (原則 §1 の変更、wave の再編) は、決定理由と却下案 (§8) を残す。

@@ -9,6 +9,7 @@ JS単一言語で配置・アニメ・装飾・UIを即時リロードし、失�
 ## ドキュメント
 
 - [テンプレート](docs/templates.md) — 作品単位の作り方・選び方・探索順
+- [ロードマップ (統合版)](docs/roadmap.md) — 優先順位・依存関係・マイルストーン・状態一覧
 - [HTML/CSS の使い方](docs/html-css.md) — 内蔵(Blitz: 本物CSS) と 外部ブラウザ(フルHTML/CSS/JS)
 - [Atlas (既定テンプレート)](templates/atlas/README.md) — 白黒ダッシュボード/ワークスペース/タイルの操作
 - [Standard (最小テンプレート)](templates/standard/README.md)
@@ -685,14 +686,17 @@ WAYLAND_DISPLAY=wayland-nexus-0 chromium \
 
 ### 実装フェーズ
 
-| フェーズ | 内容 | 主なAPI/方式 | 優先度 |
-|---|---|---|---|
-| A | CSS表現力 + damage/再描画 | 既存 `setOverlay`、`on("frame")` | 実装済み |
-| B | 出力別overlay UiScene | DOM/input/texture scene分離、global focus/IME、hotplug lifecycle | 実装済み |
-| B2 | 出力別layer/window scene | layer/windowのscene化とz順・入力 | P1 |
-| C | 外部browser content | browser/WPEをWayland clientとして起動 | P1 |
-| D | GPU renderer migration | wgpu + Vello/rasterizerへの一括移行 | P2 |
-| E | 任意WPE/WebKitGTK連携 | 任意feature、外部process境界 | P3 |
+| フェーズ | 内容 | 主なAPI/方式 | ロードマップID | 優先度 |
+|---|---|---|---|---|
+| A | CSS表現力 + damage/再描画 | 既存 `setOverlay`、`on("frame")` | — | 実装済み |
+| UiScene | 出力別overlay UiScene | DOM/input/texture scene分離、global focus/IME、hotplug lifecycle | E-1 (基盤) | 実装済み |
+| B2 | 出力別layer/window scene | layer/windowのscene化とz順・入力 | E-1 | P1 |
+| B | 画像・SVG/背景 | `<img src>`、`background-image`、`/ui/` アセット | E-2 | P1 (**未着手**) |
+| C | 外部browser content | browser/WPEをWayland clientとして起動 | E-9 | P1 |
+| E | GPU renderer migration | wgpu + Vello/rasterizerへの一括移行 | R-2 | P2 |
+| F | 任意WPE/WebKitGTK連携 | 任意feature、外部process境界 | X-4 | P3 |
+
+> 優先順位・依存関係・各項目の完了条件は [ロードマップ (統合版)](docs/roadmap.md) を参照。
 
 #### Phase A: CSS表現力と再描画効率
 
@@ -709,6 +713,13 @@ WAYLAND_DISPLAY=wayland-nexus-0 chromium \
 - デコード結果をLRUキャッシュ (サイズ上限付き)。背景は `cover/contain/tile`。
 - 目標: 壁紙・アイコン・ロゴを設定だけで表示。
 
+#### Phase B2: レイヤ/アンカー (出力別layer/window scene)
+
+- `overlay` (全画面) に加え、`layer` (出力別バー) と `window/tile` (装飾・タイル) を
+  シーンとして管理。z順は background → decoration → window → layer → overlay。
+- 出力ごとの排他ゾーン (`usable`) と連動し、バーが窓を隠さない。
+- 目標: 出力別バー、窓枠/影/ラベル、カスタムタイル (HTML/CSS) を実現。
+
 #### Phase C: 外部browserによるCanvas/WebGL/Three.js
 
 - Canvas 2D/WebGL/WebGPU/Three.jsはbrowser process内で実行する。
@@ -718,13 +729,6 @@ WAYLAND_DISPLAY=wayland-nexus-0 chromium \
   browser compositorが担当し、deno_coreへCanvas命令を移植しない。
 - 目標: 既存ブラウザ資産とThree.jsエコシステムをCompositorのWayland surfaceとして
   再利用し、Compositor側にWeb engine依存を増やさない。
-
-#### Phase D: レイヤ/アンカー
-
-- `overlay` (全画面) に加え、`layer` (出力別バー) と `window/tile` (装飾・タイル) を
-  シーンとして管理。z順は background → decoration → window → layer → overlay。
-- 出力ごとの排他ゾーン (`usable`) と連動し、バーが窓を隠さない。
-- 目標: 出力別バー、窓枠/影/ラベル、カスタムタイル (HTML/CSS) を実現。
 
 #### Phase E: GPU renderer migration
 
@@ -1101,6 +1105,33 @@ hotplug、DRM hardware mode切替、physical output disable、実monitorのtrans
 詳細な課題・セキュリティ所見・改善計画は「[総合レビューと改善計画](#総合レビューと改善計画-2026-10)」を参照。
 Atlas固有の評価は [Atlas README](templates/atlas/README.md#評価-2026-10) を参照。
 
+## ロードマップ (2026-11-28 統合版)
+
+**正典は [docs/roadmap.md](docs/roadmap.md)** です。この章は優先順位の要約で、
+详细仕様は旧章（[表現力の拡張計画](#表現力の拡張計画-web-ui--canvas--アニメーション) /
+[開発ロードマップ](#開発ロードマップ-実機drm--daily-driver)）に残しています。
+
+### 優先順位の要約
+
+| 優先度 | テーマ | 主な項目 |
+|---|---|---|
+| **P0** | daily driver 化 | DRM hardware mode set / physical output disable / 実 monitor transform、session-lock の secure recovery、XWayland HiDPI、入力経路の実機検証 (F1–F4)、複数 monitor 運用モデル |
+| **P1** | 表現力の中核 | 統合 scene model (出力別layer / window decoration / custom tile)、画像・SVGアセット、テーマ、アニメ予算、通知/OSD、アクセシビリティ、外部browser content 連携 |
+| **P2** | renderer / platform | overlay dirty 領域再描画、GPU renderer 一括移行、explicit-sync、direct scanout、GPUテキスト、occlusion 短絡 |
+| **P1 (継続)** | 運用・検証 | `main.rs` 分割、DRM 自動 CI (vkms/VM)、fuzz、release/bisect 整備、観測 API 拡張 |
+| **P3** | 外部連携 | notification daemon、screen sharing portal、DRM lease、WPE/WebKitGTK、multi-seat |
+
+### wave (依存関係順)
+
+1. **Wave 0 土台** — 実機入力検証の残手順、`NexusState` 分割、出力別layer scene、画像アセット、アニメ予算
+2. **Wave 1 表現力** — window decoration → custom tile → テーマ → 通知/OSD
+3. **Wave 2 daily driver** — DRM hardware control (mode/disable/transform) → session-lock recovery → XWayland HiDPI
+4. **Wave 3 性能と検証** — dirty 領域再描画 → DRM 自動 CI → fuzz → explicit-sync
+5. **Wave 4 GPU / a11y** — GPU renderer 一括移行 (CPU fallback 維持) → アクセシビリティ
+6. **Wave 5 外部表現 (任意)** — 外部 browser content → portal/lease/WPE
+
+各項目の完了条件・テスト戦略・リスク・状態一覧は [docs/roadmap.md](docs/roadmap.md) を参照。
+
 ## 総合レビューと改善計画 (2026-10)
 
 コードベース全体をレビューした結果と、着手順の提案。
@@ -1205,6 +1236,9 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | 9 | `close(id)` / spawnオプション / `hiddenBy` / `window-moved` | 低 | 一部 |
 
 ## 開発ロードマップ (実機DRM → daily driver)
+
+> この節はフェーズ別の進捗記録です。**優先順位・依存関係・wave 別の進行順**は
+> [ロードマップ (統合版)](docs/roadmap.md) を参照してください。
 
 方針: winit を開発/CI、DRM を実機の主軸にする。JS/HTTP駆動アーキテクチャは
 不変。各フェーズで `./scripts/check.sh` を緑に保つ。対象は AMD/Intel (Mesa) を
