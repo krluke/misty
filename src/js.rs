@@ -222,6 +222,12 @@ struct JsBridge {
     sse: Vec<mpsc::Sender<String>>,
     /// JS例外のリングバッファ (新しいものが末尾、最大32件)
     errors: VecDeque<Value>,
+    /// 現在の設定エラー (履歴リングとは別)。
+    ///
+    /// overlayの "config error" バナーはこの現在エラーだけを参照する。設定
+    /// 再読込の開始でclearし、再読込が失敗したときだけ記録し直す。履歴
+    /// リングは失敗的事实の記録として残す。
+    current_errors: Vec<Value>,
     /// `/api/state` が返す適用状態スナップショット
     state_json: String,
     /// `/api/config` が返す現在設定スナップショット
@@ -247,13 +253,20 @@ pub(crate) fn frame_active() -> bool {
 
 static BRIDGE: LazyLock<Mutex<JsBridge>> = LazyLock::new(|| Mutex::new(JsBridge::default()));
 
+/// グローバルなエラー状態 (履歴/現在の設定エラー) を触るテスト同士の直列化。
+///
+/// bridgeはプロセス-globalなので、cargo testの並列実行でテスト同士が
+/// 干渉しないよう同じlockを使う。
+#[cfg(test)]
+pub(crate) static ERROR_STATE_LOCK: Mutex<()> = Mutex::new(());
+
 fn bridge() -> std::sync::MutexGuard<'static, JsBridge> {
     // パニック時のpoisonでも致命化させない (状態は次回更新で上書きされる)
     BRIDGE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// JS例外をリングバッファへ記録する (最大32件、1件あたり8KiB)。
-pub(crate) fn record_error(message: impl Into<String>) {
+/// エラーメッセージを履歴用のJSONエントリへ整形する。
+fn error_entry(message: impl Into<String>) -> Value {
     const MAX_MESSAGE: usize = 8 * 1024;
     let mut message = message.into();
     if message.len() > MAX_MESSAGE {
@@ -264,31 +277,87 @@ pub(crate) fn record_error(message: impl Into<String>) {
         message.truncate(end);
         message.push_str("...[truncated]");
     }
-    let mut b = bridge();
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    b.errors.push_back(json!({ "ts": ts, "message": message }));
+    json!({ "ts": ts, "message": message })
+}
+
+/// JS実行エラーなどを履歴リングへ記録する (最大32件、1件あたり8KiB)。
+pub(crate) fn record_error(message: impl Into<String>) {
+    let entry = error_entry(message);
+    let mut b = bridge();
+    b.errors.push_back(entry);
     while b.errors.len() > 32 {
         b.errors.pop_front();
     }
 }
 
+/// 現在の設定エラーとして記録する (履歴リングにも残す)。
+///
+/// overlayの "config error" バナーは「現在の設定エラー」だけを参照する。
+/// 設定の読み込み/評価に失敗したときだけ呼ぶ。
+pub(crate) fn record_config_error(message: impl Into<String>) {
+    let entry = error_entry(message);
+    let mut b = bridge();
+    b.errors.push_back(entry.clone());
+    while b.errors.len() > 32 {
+        b.errors.pop_front();
+    }
+    b.current_errors.push(entry);
+}
+
 /// `/api/errors` の本文。
+///
+/// `errors` は履歴リング、`current` は現在の設定エラー。
 pub(crate) fn errors_json() -> String {
     let b = bridge();
-    json!({ "errors": b.errors, "count": b.errors.len() }).to_string()
+    json!({
+        "errors": b.errors,
+        "count": b.errors.len(),
+        "current": b.current_errors,
+    })
+    .to_string()
 }
 
+/// 履歴リングと現在の設定エラーを両方クリアする。
 pub(crate) fn clear_errors() {
-    bridge().errors.clear();
+    let mut b = bridge();
+    b.errors.clear();
+    b.current_errors.clear();
 }
 
-/// 直近のエラーメッセージ (新しい順に最大3件)。フォールバックoverlay表示用。
+/// 現在の設定エラーだけをクリアする (履歴リングは残す)。
+///
+/// 設定再読込の開始時に呼ぶ。直前の失敗は履歴として残るが、現在の設定
+/// エラーは再読込結果で決まるため消える。
+pub(crate) fn clear_current_errors() {
+    bridge().current_errors.clear();
+}
+
+/// 直近のエラーメッセージ (新しい順に最大3件)。履歴リングからの取得。
 pub(crate) fn error_messages() -> Vec<String> {
     bridge()
         .errors
+        .iter()
+        .rev()
+        .take(3)
+        .filter_map(|v| {
+            v.get("message")
+                .and_then(|m| m.as_str())
+                .map(|s| s.to_string())
+        })
+        .collect()
+}
+
+/// 現在の設定エラーメッセージ (新しい順に最大3件)。
+///
+/// overlayの "config error" バナー表示用。履歴リングではなく、設定再読込で
+/// 解消された過去のエラーを表示しない。
+pub(crate) fn current_error_messages() -> Vec<String> {
+    bridge()
+        .current_errors
         .iter()
         .rev()
         .take(3)
@@ -2594,6 +2663,15 @@ pub fn check_template(target: &str) -> Result<(), Vec<String>> {
     }
 }
 
+/// JS実行エラーの記録先。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ErrorScope {
+    /// 履歴リングのみ (実行時エラー)。
+    History,
+    /// 履歴リングと「現在の設定エラー」の両方 (設定の読み込み/評価失敗)。
+    Current,
+}
+
 fn run_config_code(js: &mut NexusJs, name: &'static str, code: String) {
     // 購読の重複登録を避けるため、設定実行前にリセットする
     if js
@@ -2605,7 +2683,9 @@ fn run_config_code(js: &mut NexusJs, name: &'static str, code: String) {
     {
         return;
     }
-    match js.exec(name, code) {
+    // 設定の評価失敗は「現在の設定エラー」として記録する。overlayの
+    // "config error" バナーはこの現在エラーだけを参照する。
+    match js.exec_scoped(name, code, ErrorScope::Current) {
         Ok(()) => tracing::info!("JS config loaded ({name})"),
         Err(e) => tracing::warn!("JS config failed ({name}): {e:?}"),
     }
@@ -2696,6 +2776,19 @@ impl NexusJs {
     /// (deno_core 0.412のopドライバはasync opを呼び出し時に即時pollするため、
     ///  リアクタ無しではop_nexus_sleep等のfuture生成時にpanicする)
     fn exec(&mut self, name: &'static str, code: String) -> anyhow::Result<()> {
+        self.exec_scoped(name, code, ErrorScope::History)
+    }
+
+    /// [`Self::exec`] の記録先を指定する版。
+    ///
+    /// `ErrorScope::Current` は設定の読み込み/評価にだけ使う。失敗は履歴
+    /// リングへ残し、同時に「現在の設定エラー」としても記録する。
+    fn exec_scoped(
+        &mut self,
+        name: &'static str,
+        code: String,
+        scope: ErrorScope,
+    ) -> anyhow::Result<()> {
         let run = |runtime: &mut deno_core::JsRuntime| {
             runtime
                 .execute_script(name, code)
@@ -2708,16 +2801,24 @@ impl NexusJs {
             (None, _) => Err(anyhow::anyhow!("JS runtime disabled")),
         };
         if let Err(e) = &result {
-            record_error(format!("{name}: {e:?}"));
+            let message = format!("{name}: {e:?}");
+            match scope {
+                ErrorScope::History => record_error(message),
+                ErrorScope::Current => record_config_error(message),
+            }
         }
         result
     }
 
     /// 設定ファイルを(再)読み込みする。
+    ///
+    /// 再読込のたびに「現在の設定エラー」を消してから評価し直す。直前の失敗は
+    /// 履歴リングへ残るので、overlayの "config error" バナーだけ解消される。
     pub fn load_config_file(&mut self) {
         if self.runtime.is_none() {
             return;
         }
+        clear_current_errors();
         match config_path() {
             Some(path) => match std::fs::read_to_string(&path) {
                 Ok(code) => {
@@ -2729,13 +2830,13 @@ impl NexusJs {
                     let (code, errs) = resolve_template_imports(&base, &code);
                     for e in errs {
                         tracing::warn!("{e}");
-                        record_error(e);
+                        record_config_error(e);
                     }
                     run_config_code(self, "nexus:config", code)
                 }
                 Err(e) => {
                     tracing::warn!("JS config read failed ({path:?}): {e}");
-                    record_error(format!("config read failed ({path:?}): {e}"));
+                    record_config_error(format!("config read failed ({path:?}): {e}"));
                 }
             },
             None => {
@@ -2959,8 +3060,54 @@ impl NexusJs {
 mod tests {
     use super::{
         clean_exec, parse_desktop, parse_wireless_signal, split_argv, with_syntax_check_runtime,
-        Placement,
+        Placement, ERROR_STATE_LOCK,
     };
+
+    /// 現在の設定エラーは再読込成功で解消し、履歴リングには残す。
+    ///
+    /// overlayの "config error" バナーは「現在の設定エラー」だけを参照する。
+    /// 古い失敗を履歴に残したまま，成功した再読込でバナーだけ消える。
+    #[test]
+    fn current_config_error_is_cleared_while_history_is_kept() {
+        let _guard = ERROR_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        super::clear_errors();
+        super::record_config_error("nexus:config: boom");
+        assert_eq!(
+            super::current_error_messages(),
+            vec!["nexus:config: boom".to_string()]
+        );
+        assert!(super::error_messages().iter().any(|m| m.contains("boom")));
+
+        // 設定再読込の開始 (=現在エラーのクリア) でバナー相当は消える。
+        super::clear_current_errors();
+        assert!(super::current_error_messages().is_empty());
+        // 履歴は残る。
+        assert!(super::error_messages().iter().any(|m| m.contains("boom")));
+
+        // `/api/errors` は履歴と現在エラーを分けて返す。
+        let json = super::errors_json();
+        let value: serde_json::Value = serde_json::from_str(&json).expect("errors json");
+        assert_eq!(value.get("count").and_then(|v| v.as_u64()), Some(1));
+        assert_eq!(
+            value
+                .get("current")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len()),
+            Some(0)
+        );
+        super::clear_errors();
+    }
+
+    /// 実行時エラー (eval等) は履歴だけで、現在の設定エラーにはしない。
+    #[test]
+    fn runtime_error_is_history_only() {
+        let _guard = ERROR_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        super::clear_errors();
+        super::record_error("nexus:eval: boom");
+        assert!(super::current_error_messages().is_empty());
+        assert!(super::error_messages().iter().any(|m| m.contains("boom")));
+        super::clear_errors();
+    }
 
     #[test]
     fn syntax_check_runtime_is_created_inside_tokio_context() {

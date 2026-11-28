@@ -3894,6 +3894,46 @@ for _ in $(seq 1 40); do
     sleep 0.1
 done
 if [ "$seq_after" -gt "$seq_before" ] 2>/dev/null; then pass "hotreload: appliedSeq advances ($seq_before -> $seq_after)"; else fail "hotreload: appliedSeq advances ($seq_before -> $seq_after)"; fi
+
+# 壊れた設定は「現在の設定エラー」として記録される。overlayの "config error"
+# バナーはこの現在エラーだけを参照し、成功した再読込で解消される。失敗の
+# 履歴 (`/api/errors`) は残る。
+printf 'await 1;\nconsole.log("[hotreload] broken");\n' > "$HOT_CONFIG"
+broken_current=0
+for _ in $(seq 1 60); do
+    errs=$(curl -sf --max-time 2 "$BASE/api/errors" 2>/dev/null)
+    if echo "$errs" | python3 -c 'import json,sys; d=json.load(sys.stdin); c=d.get("current") or []; sys.exit(0 if len(c)>=1 else 1)' 2>/dev/null; then
+        broken_current=1
+        break
+    fi
+    sleep 0.2
+done
+if [ "$broken_current" = "1" ]; then
+    pass "hotreload: broken config becomes a current config error"
+else
+    fail "hotreload: broken config becomes a current config error"
+fi
+# 設定を直すと現在エラーは解消し、履歴は失敗の記録として残る。
+printf 'Nexus.configure({grid:{show:true,stepX:56,stepY:56}});\nconsole.log("[hotreload] v3");\n' > "$HOT_CONFIG"
+recovered=0
+for _ in $(seq 1 60); do
+    grep -aq '\[hotreload\] v3' "$LOG" && recovered=1 && break
+    sleep 0.2
+done
+cleared_current=0
+for _ in $(seq 1 40); do
+    errs=$(curl -sf --max-time 2 "$BASE/api/errors" 2>/dev/null)
+    if echo "$errs" | python3 -c 'import json,sys; d=json.load(sys.stdin); c=d.get("current") or []; n=d.get("count",0); sys.exit(0 if len(c)==0 and n>=1 else 1)' 2>/dev/null; then
+        cleared_current=1
+        break
+    fi
+    sleep 0.1
+done
+if [ "$recovered" = "1" ] && [ "$cleared_current" = "1" ]; then
+    pass "hotreload: successful reload clears current error and keeps history"
+else
+    fail "hotreload: successful reload clears current error and keeps history (recovered=$recovered cleared=$cleared_current)"
+fi
 kill "$NEXUS_PID" 2>/dev/null || true
 wait "$NEXUS_PID" 2>/dev/null || true
 sleep 1

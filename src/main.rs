@@ -1105,7 +1105,9 @@ delegate_input_method_manager!(NexusState);
 /// source HTMLを固定し、毎分の時刻変化でinteractive documentを再生成しない。
 fn overlay_html(viewport_w: f64, viewport_h: f64) -> String {
     // 設定JSが失敗した場合、無言フォールバックにならないようエラーを可視化する。
-    let errors = js::error_messages();
+    // 表示するのは「現在の設定エラー」だけ。設定再読込で解消した過去のエラー
+    // (履歴) はバナーに出さない。
+    let errors = js::current_error_messages();
     let err_html = if errors.is_empty() {
         String::new()
     } else {
@@ -1179,6 +1181,36 @@ mod default_overlay_tests {
             html.contains("width:1092.8px;height:614.4px"),
             "fractional logical dimensions must not be rounded to physical pixels: {html}"
         );
+    }
+
+    /// "config error" バナーは「現在の設定エラー」だけを表示する。
+    ///
+    /// 履歴に残った古い失敗 (設定再読込で解消済み) をバナーに出さない。
+    #[test]
+    fn default_overlay_banner_uses_current_config_errors_only() {
+        let _guard = crate::js::ERROR_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::js::clear_errors();
+        // 実行時エラー (履歴だけ) はバナーに出さない。
+        crate::js::record_error("nexus:eval: stale runtime error");
+        assert!(!default_overlay_html(800, 600, 1.0).contains("config error"));
+        // 現在の設定エラーはバナーに出す。
+        crate::js::record_config_error("nexus:config: boom");
+        let html = default_overlay_html(800, 600, 1.0);
+        assert!(html.contains("config error"), "banner missing: {html}");
+        assert!(
+            html.contains("nexus:config: boom"),
+            "message missing: {html}"
+        );
+        assert!(
+            !html.contains("stale runtime error"),
+            "history error must not be shown: {html}"
+        );
+        // 再読込成功 (=現在エラーのクリア) でバナーは消える。
+        crate::js::clear_current_errors();
+        assert!(!default_overlay_html(800, 600, 1.0).contains("config error"));
+        crate::js::clear_errors();
     }
 }
 

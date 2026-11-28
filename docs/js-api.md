@@ -480,6 +480,11 @@ Nexus.setOverlayFor(outs[1].name, "<span>RIGHT</span>");
 
 オーバーレイHTML差し替え。空文字で内蔵既定に戻す。
 
+内蔵既定 (source未設定) のオーバーレイには、設定JSの失敗時に赤い
+`config error` バナーが出ます。このバナーは **現在の設定エラー**
+(`/api/errors` の `current`) だけを表示し、設定を再読込して成功すると
+消えます。失敗の履歴 (`/api/errors` の `errors`) は残ります。
+
 対応範囲は Servo 由来の Stylo による本物のCSSです
 (`<style>` ブロック、class/id セレクタ、CSS変数、`@media`、flex/grid/table、
 `position`、グラデーション、`border`、`box-shadow`、`transform`/`transition`/
@@ -1171,7 +1176,7 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 | GET | `/api/state` | 状態スナップショット `{appliedSeq,js,configPath,configWatch,workspace,windows,hiddenWindows,keybinds,keyboard,activeWindow,uiScenes,overlayIme}` |
 | GET | `/api/config` | 現在の設定スナップショット (`render/grid/layout/window/input/wm/keybinds/windowRules`。ルールは件数のみ) |
 | GET | `/api/xwayland` | XWayland状態 (`{running,display,displayString,xauthority}`)。外部ランチャーが `DISPLAY`/`XAUTHORITY` を再利用できる |
-| GET | `/api/errors` | JS例外リングバッファ (`{errors:[{ts,message}],count}`) |
+| GET | `/api/errors` | JS例外リングバッファ (`{errors:[{ts,message}],count,current:[{ts,message}]}`)。`current` は現在の設定エラー |
 | GET | `/api/capabilities` | 機能一覧 |
 | GET | `/api/apps` | `Nexus.apps.list()` と同内容 |
 | GET | `/api/theme` | `Nexus.theme.get()` と同内容 |
@@ -1201,7 +1206,7 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 | POST | `/api/window/flags` `{"id",...}` | `Nexus.setWindowFlags` 相当 |
 | POST | `/api/window/rules` `[...]` | `Nexus.setWindowRules` 相当 (不正は400) |
 | POST | `/api/workspace` `{"index"}` | `Nexus.setWorkspace` 相当 |
-| POST | `/api/errors/clear` `{}` | 例外リングを空にする |
+| POST | `/api/errors/clear` `{}` | 例外リング (履歴と現在の設定エラー) を空にする |
 | POST | `/api/eval` `{"code"}` | JS式を評価して `{ok,result}` を返す (デバッグ用。下記参照) |
 | POST | `/api/config/validate` `{configure?,inputPolicy?,inputCapture?,keybinds?,windowRules?,windowFlags?,workspace?}` | 状態を変更せず設定の形を検査。`{ok,errors[]}` |
 
