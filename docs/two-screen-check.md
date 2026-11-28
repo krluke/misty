@@ -691,6 +691,29 @@ full integration E2E **335**です。実機の画面・vblank/page-flipは下の
   生成するとV8の遅延GCタスクが`process::abort()`するため、parallel unitの
   非再現SIGABRTを回避する回帰testを追加済みです。
 
+### ユーザー実操作確認 (2026-11-28, external IME)
+
+実機 (release build) でのexternal IME入力をユーザーが実キーボードで操作して
+確認しました。**日本語入力 (mozc) は正常に動作**し、1入力が複数文字に化ける
+现象・releaseの漏出も再現していません。
+
+| 実操作 | 判定 | 確認内容 |
+|---|---|---|
+| 日本語 (mozc) の入力・変換・commit | PASS | `Commit("あいう")` が入1回につき1回だけ。preedit/clear/commitの順序も正常 |
+| 文字編集 (Backspace) | PASS | sceneのtext inputで Backspace が有効に動作 |
+| scene focus への排他route | PASS | 物理キーはfocused sceneへrouteされ、対応releaseはapplication listenerへ漏れない |
+
+- compositor log (`overlay IME apply`) で `Preedit("あ")` → `Preedit("あｂ")` →
+  `Commit("あいう")` を確認。1入力で複数文字に化けていません。
+- application listener (`fake-keyboard-listener`) は keyPresses=0 / keyReleases=0。
+  sceneが消費したkeyのreleaseがapplicationへ漏れていません。
+- 自動検証 (`scripts/ime-verify.sh`) は **3 passed / 0 failed**
+  (English tap +1文字、長押し1.2秒で27文字、Japanese tap +3 bytes)。
+- 未実施: **HDMI unplug/replug の実操作**。watcherログにconnector状態変化の
+  記録が無く、compositor logにも `ui scene detached` が発生していないため、
+  hotplug経路は実操作未検証として残します (headless E2Eのhotplug/resize
+  orderingとscene ID再採番は PASS)。
+
 ### 実DRM output-management lifecycle (2026-11-23)
 
 - `FAKE_OUTPUT_MGMT_SCENARIO=lifecycle`は

@@ -168,6 +168,27 @@ baselineと完全一致することまで検証しています。実画面の視
 実absolute入力と複数device切替は未検証です。F4のclick grabとclient DnD併用、
 XDG popup親子menu、layer-shell/IME popupの実操作も別途未検証として残します。
 
+### ユーザー実操作結果 (2026-11-28, external IME)
+
+実機 (release build) でのexternal IME入力をユーザーが実キーボードで操作して
+確認しました。**日本語入力 (mozc) は正常に動作**し、1入力が複数文字に化ける
+現象・releaseの漏出も再現していません。
+
+| 実操作 | 結果 |
+|---|---|
+| 日本語 (mozc) の入力・変換・commit | `Commit("あいう")` が入1回につき1回だけで、preedit/clear/commitの順序も正常 |
+| 文字編集 (Backspace) | sceneのtext inputで Backspace が有効に動作 |
+| scene focus への排他route | 物理キーはfocused sceneへrouteされ、対応releaseはapplication listenerへ漏れない |
+
+- compositor log (`overlay IME apply`) で `Preedit("あ")` → `Preedit("あｂ")` →
+  `Commit("あいう")` を確認。1入力で複数文字に化けていません。
+- application listener (`fake-keyboard-listener`) は keyPresses=0 / keyReleases=0。
+- 自動検証 (`scripts/ime-verify.sh`) は **3 passed / 0 failed**
+  (English tap +1文字、長押し1.2秒で27文字、Japanese tap +3 bytes)。
+- 未実施: **HDMI unplug/replug の実操作**。watcherログにconnector状態変化の
+  記録が無く、compositor logにも `ui scene detached` が発生していないため、
+  hotplug経路は実操作未検証として残します。
+
 実機debug buildログのRust warning summaryはdefault 5件、DRM 7件で、**すべて同梱
 `third_party/smithay` 0.7.0由来**です（unused import、function item cast）。
 DRM buildにはこれに加え、SmithayのGBM testで`_FORTIFY_SOURCE`のC warningも
