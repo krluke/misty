@@ -603,6 +603,10 @@ impl NexusState {
             input_device_config: InputDeviceConfig::default(),
             #[cfg(feature = "drm")]
             input_devices: Vec::new(),
+            #[cfg(feature = "drm")]
+            input_device_connectors: HashMap::new(),
+            #[cfg(feature = "drm")]
+            absolute_input_devices: std::collections::HashSet::new(),
             pending_inputs: std::collections::VecDeque::new(),
             style_dirty: true,
             marks: Vec::new(),

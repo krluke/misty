@@ -10,6 +10,7 @@ JS単一言語で配置・アニメ・装飾・UIを即時リロードし、失�
 
 - [テンプレート](docs/templates.md) — 作品単位の作り方・選び方・探索順
 - [ロードマップ (統合版)](docs/roadmap.md) — 優先順位・依存関係・マイルストーン・状態一覧
+- [実機入力検証手順](docs/input-verification.md) — 未検証の入力経路 (absolute device / grab / popup / layer-shell / IME候補窓)
 - [HTML/CSS の使い方](docs/html-css.md) — 内蔵(Blitz: 本物CSS) と 外部ブラウザ(フルHTML/CSS/JS)
 - [Atlas (既定テンプレート)](templates/atlas/README.md) — 白黒ダッシュボード/ワークスペース/タイルの操作
 - [Standard (最小テンプレート)](templates/standard/README.md)

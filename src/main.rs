@@ -925,6 +925,17 @@ struct NexusState {
     /// 設定適用済みのlibinputデバイス (DRMのみ)
     #[cfg(feature = "drm")]
     input_devices: Vec<smithay::reexports::input::Device>,
+    /// libinput deviceのsysname → 対応kernel connector名 (DRMのみ)。
+    ///
+    /// 実機のabsolute入力検証 (F1) で「deviceがどの出力へ関連付くか」を
+    /// 観測するためのread-only情報。関連付けはDeviceRemovedまで不変。
+    #[cfg(feature = "drm")]
+    input_device_connectors: HashMap<String, String>,
+    /// absolute motion/touchを実際に送った物理deviceのsysname集合 (DRMのみ)。
+    ///
+    /// 実機にabsolute deviceが存在するかを判定する観測用。
+    #[cfg(feature = "drm")]
+    absolute_input_devices: std::collections::HashSet<String>,
     /// `/api/input` の疑似入力キュー (テスト・自動化用)
     pending_inputs: std::collections::VecDeque<String>,
     /// per-windowスタイルを再解決すべきか (焦点/タイトル/レイアウト変化で立てる)
@@ -1415,6 +1426,29 @@ fn state_status_json(
             "generation": target.generation,
         })
     });
+    // 接続中のlibinput device (DRMのみ)。実機のabsolute入力検証 (F1/F3) と
+    // device→connector関連付けの観測に使うread-only情報。
+    #[cfg(feature = "drm")]
+    let input_devices: Vec<serde_json::Value> = state
+        .input_devices
+        .iter()
+        .map(|device| {
+            serde_json::json!({
+                "name": device.name(),
+                "sysname": device.sysname(),
+                "connector": state
+                    .input_device_connectors
+                    .get(device.sysname())
+                    .cloned(),
+                "absolute": state
+                    .absolute_input_devices
+                    .contains(device.sysname()),
+                "capabilities": input_capability_labels(|cap| device.has_capability(cap)),
+            })
+        })
+        .collect();
+    #[cfg(not(feature = "drm"))]
+    let input_devices: Vec<serde_json::Value> = Vec::new();
     let overlay_ime_client = state.ime_overlay.as_ref().map(|ime| {
         let debug = ime.debug();
         serde_json::json!({
@@ -1497,8 +1531,34 @@ fn state_status_json(
             "client": overlay_ime_client,
             "server": overlay_ime_server,
         },
+        "inputDevices": input_devices,
     })
     .to_string()
+}
+
+/// libinput device capability を表示用ラベルへ変換する。
+///
+/// `DeviceCapability` は `#[non_exhaustive]` なので、列挙した
+/// capabilityだけを静的にラベルへ写す。
+#[cfg(feature = "drm")]
+fn input_capability_labels<F>(has: F) -> Vec<&'static str>
+where
+    F: Fn(smithay::reexports::input::DeviceCapability) -> bool,
+{
+    use smithay::reexports::input::DeviceCapability;
+    [
+        (DeviceCapability::Keyboard, "keyboard"),
+        (DeviceCapability::Pointer, "pointer"),
+        (DeviceCapability::Touch, "touch"),
+        (DeviceCapability::TabletTool, "tabletTool"),
+        (DeviceCapability::TabletPad, "tabletPad"),
+        (DeviceCapability::Gesture, "gesture"),
+        (DeviceCapability::Switch, "switch"),
+    ]
+    .into_iter()
+    .filter(|(cap, _)| has(*cap))
+    .map(|(_, label)| label)
+    .collect()
 }
 
 /// `/api/config` 用の現在設定スナップショット。
@@ -2490,6 +2550,25 @@ fn pump_js(state: &mut NexusState, js: &mut js::NexusJs) -> bool {
             }
         }
     })
+}
+
+#[cfg(all(test, feature = "drm"))]
+mod input_device_tests {
+    use super::input_capability_labels;
+    use smithay::reexports::input::DeviceCapability;
+
+    #[test]
+    fn capability_labels_are_filtered_and_ordered() {
+        let labels = input_capability_labels(|cap| {
+            matches!(cap, DeviceCapability::Touch | DeviceCapability::Pointer)
+        });
+        assert_eq!(labels, vec!["pointer", "touch"]);
+    }
+
+    #[test]
+    fn capability_labels_can_be_empty() {
+        assert!(input_capability_labels(|_| false).is_empty());
+    }
 }
 
 #[cfg(test)]

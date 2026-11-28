@@ -107,7 +107,7 @@ ID 体系: `D` = daily driver、`E` = expression (表現力)、`R` = renderer/pl
 | **D-3** | 実 **monitor transform** 変更 | `wl_output.transform` は実 monitor transform を保持。hardware 変更は拒否 | 回転した monitor で pointer routing / logical size / IME caret が一致する | coordinate unit ＋ 実機確認 | D-1 |
 | **D-4** | **session-lock secure recovery UI** | lock 中の認証済み recovery UI 未実装。復帰には Compositor 再起動 | lock → recovery → unlock が protocol 的に成立する | session-lock state machine E2E | — |
 | **D-5** | **XWayland HiDPI scaling** | fractional-scale 未対応 (X11 アプリが小さく/ぼやける) | X11 window が fractional-scale に追従する | unit ＋ 実機 (X11 クライアント) | — |
-| **D-6** | 実機 **入力経路の検証** (F1–F4) | absolute input / multi-device / click grab + DnD / XDG popup 親子 menu / layer-shell / IME popup が未検証 | 各項目に再現手順と期待結果、可能ならスクリプト化 | 疑似入力 E2E ＋ 実機手順書 | — |
+| **D-6** | 実機 **入力経路の検証** (F1–F4) | absolute input / multi-device / click grab + DnD / XDG popup 親子 menu / layer-shell / IME popup が未検証 | 各項目に再現手順と期待結果、可能ならスクリプト化 | 疑似入力 E2E ＋ 実機手順書 ([input-verification.md](input-verification.md)) | — |
 | **D-7** | **複数 monitor 運用モデル** | 出力別 overlay はあるが、layout/decor/theme の出力別 policy が未整備 | 設定だけで「eDP = 内蔵 UI / HDMI = ダッシュボード」構成を script 化 | headless E2E (source policy) | E-1 |
 | **D-8** | idle inhibit / 電源 profile | suspend/蓋は logind 追従、inhibitor は無し | idle-inhibit 相当の要求で DPMS/suspend を抑制できる | unit ＋ 実機 | — |
 
@@ -180,7 +180,7 @@ ID 体系: `D` = daily driver、`E` = expression (表現力)、`R` = renderer/pl
 
 | 対象 | 内容 | 完了条件 |
 |---|---|---|
-| D-6 | 実機入力検証の残り項目に再現手順と結果表を追加。可能なら `scripts/` に自動化 | check list が「未検証」から「手順確定」へ更新 |
+| D-6 | 実機入力検証の残り項目に再現手順と結果表を追加。可能なら `scripts/` に自動化 | check list が「未検証」から「手順確定」へ更新 ([input-verification.md](input-verification.md) 追加、`scripts/input-devices.sh` 追加) |
 | Q-1 | `NexusState` の残 monolith 分割 | 既存 suite 緑 |
 | E-1a | 出力別 layer scene (bar/panel) | headless E2E + pixel golden |
 | E-2 | 画像/SVG アセット | decode/cache unit + pixel golden |
@@ -277,7 +277,7 @@ E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
 | D-3 | 実 monitor transform | 未着手 | transform は「実 monitor transform を保持」する契約は確定 |
 | D-4 | session-lock secure recovery | 未着手 | lock 中は再起動が必要 |
 | D-5 | XWayland HiDPI scaling | 未着手 | fractional-scale は Wayland 側のみ |
-| D-6 | 実機入力検証 (F1–F4) | 手順一部のみ | IME/HDMI unplug-replug は検証済 |
+| D-6 | 実機入力検証 (F1–F4) | 手順確定 (実機実施待ち) | [docs/input-verification.md](input-verification.md) に IV-1〜IV-8 の再現手順と期待結果を定義。`/api/state` の `inputDevices` と `scripts/input-devices.sh` で接続deviceとconnector関連付けを観測可能。IME/HDMI unplug-replug は検証済 |
 | D-7 | 複数 monitor 運用モデル | 一部 | per-output overlay source policy は hotplug 保持で実装済 |
 | D-8 | idle inhibit | 未着手 | suspend/蓋は logind 追従 |
 | E-1 | 統合 scene model | 未着手 (overlay scene は実装済) | global focus / IME target の contract は確定済 |

@@ -657,6 +657,10 @@ runtime hotplug通知は無効です。
 
 ### 残存P0監査 F1〜F5
 
+> 未実施の入力経路 (absolute device、grab × DnD、XDG popup 親子menu、
+> layer-shell、IME 候補窓) の再現手順と期待結果は
+> [実機入力検証手順](input-verification.md) に分離しています。
+
 | ID | 判定 | 根拠commit | 確認済み | 残課題 |
 |---|---|---|---|---|
 | F1 | 修正済み | `2ed5350` | output別origin/transform/logical寸法とDRM device関連付けのunit test | 実機には対象外のtablet-tool pen以外にabsolute pointer/touch deviceがなく、実absolute入力は未検証。relative mouse/touchpadの境界移動はPASS |

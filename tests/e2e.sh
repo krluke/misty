@@ -619,6 +619,12 @@ fi
 echo "== state / config / errors / eval =="
 seq0=$(curl -sf --max-time 2 "$BASE/api/state" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("appliedSeq",-1))' 2>/dev/null)
 if [ "$seq0" -ge 0 ] 2>/dev/null; then pass "api/state appliedSeq ($seq0)"; else fail "api/state appliedSeq ($seq0)"; fi
+# 入力device観測 (実機absolute入力検証の前提)。DRMビルドでは接続deviceが列挙され、
+# headless/winitでは空配列になる。
+devs=$(curl -sf --max-time 2 "$BASE/api/state" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin).get("inputDevices"); print("missing" if d is None else ("ok" if isinstance(d,list) else "bad"))' 2>/dev/null)
+if [ "$devs" = "ok" ]; then pass "api/state inputDevices is a list"; else fail "api/state inputDevices ($devs)"; fi
+devs_shape=$(curl -sf --max-time 2 "$BASE/api/state" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin).get("inputDevices") or []; ok=all(isinstance(x.get("name"),str) and isinstance(x.get("sysname"),str) and isinstance(x.get("absolute"),bool) and isinstance(x.get("capabilities"),list) for x in d); print("ok" if ok else "bad")' 2>/dev/null)
+if [ "$devs_shape" = "ok" ]; then pass "api/state inputDevices entry shape"; else fail "api/state inputDevices entry shape ($devs_shape)"; fi
 cfg=$(curl -sf --max-time 2 "$BASE/api/config" 2>/dev/null)
 if echo "$cfg" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if isinstance(d.get("layout",{}).get("gap"),int) and "grid" in d and "input" in d else 1)' 2>/dev/null; then
     pass "api/config snapshot"

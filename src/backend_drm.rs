@@ -284,7 +284,12 @@ impl DrmBackend {
     /// libinput deviceをkernel connector出力へ関連付ける。
     ///
     /// 一度関連付けたdeviceはDeviceRemovedまで関連付けを変更しない。
-    fn ensure_input_device_association(&mut self, device: &smithay::reexports::input::Device) {
+    /// 解決したconnectorは観測用 (`/api/state` の `inputDevices`) にも記録する。
+    fn ensure_input_device_association(
+        &mut self,
+        state: &mut NexusState,
+        device: &smithay::reexports::input::Device,
+    ) {
         let connector_names: Vec<String> = self
             .outputs
             .iter()
@@ -295,15 +300,23 @@ impl DrmBackend {
             device.output_name(),
             &connector_names,
         );
+        if let Some(connector) = self
+            .input_output_associations
+            .connector_for(device.sysname())
+        {
+            state
+                .input_device_connectors
+                .insert(device.sysname().to_string(), connector.to_string());
+        }
     }
 
     /// device固有のabsolute sampleを対応出力のglobal logical座標へ写像するcontext。
     fn input_context_for_device(
         &mut self,
-        state: &NexusState,
+        state: &mut NexusState,
         device: &smithay::reexports::input::Device,
     ) -> input::InputEventContext {
-        self.ensure_input_device_association(device);
+        self.ensure_input_device_association(state, device);
         let history_key = AbsoluteDeviceKey::Physical(device.sysname().to_string());
         let connector = self
             .input_output_associations
@@ -518,7 +531,7 @@ impl crate::backend::Backend for DrmBackend {
         // startupで先に列挙したdeviceにも、output scanner後の関連付けを与える。
         let tracked_devices = state.input_devices.clone();
         for device in tracked_devices {
-            self.ensure_input_device_association(&device);
+            self.ensure_input_device_association(state, &device);
         }
 
         let pending = std::mem::take(&mut *self.pending_input.borrow_mut());
@@ -528,7 +541,7 @@ impl crate::backend::Backend for DrmBackend {
                 smithay::backend::input::InputEvent::DeviceAdded { mut device } => {
                     let cfg = state.input_device_config.clone();
                     apply_device_config(&mut device, &cfg);
-                    self.ensure_input_device_association(&device);
+                    self.ensure_input_device_association(state, &device);
                     if !state.input_devices.contains(&device) {
                         state.input_devices.push(device);
                     }
@@ -540,6 +553,8 @@ impl crate::backend::Backend for DrmBackend {
                         &mut state.absolute_history,
                         &sysname,
                     );
+                    state.input_device_connectors.remove(&sysname);
+                    state.absolute_input_devices.remove(&sysname);
                     state.input_devices.retain(|d| d != &device);
                 }
                 event => {
@@ -548,11 +563,23 @@ impl crate::backend::Backend for DrmBackend {
                         smithay::backend::input::InputEvent::PointerMotionAbsolute {
                             event,
                             ..
-                        } => self.input_context_for_device(state, &event.device()),
+                        } => {
+                            // absolute motionを実際に送ったdeviceを記録する (実機検証用)。
+                            state
+                                .absolute_input_devices
+                                .insert(event.device().sysname().to_string());
+                            self.input_context_for_device(state, &event.device())
+                        }
                         smithay::backend::input::InputEvent::TouchDown { event, .. } => {
+                            state
+                                .absolute_input_devices
+                                .insert(event.device().sysname().to_string());
                             self.input_context_for_device(state, &event.device())
                         }
                         smithay::backend::input::InputEvent::TouchMotion { event, .. } => {
+                            state
+                                .absolute_input_devices
+                                .insert(event.device().sysname().to_string());
                             self.input_context_for_device(state, &event.device())
                         }
                         _ => input::InputEventContext::direct(self.output_scale),

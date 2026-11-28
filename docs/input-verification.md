@@ -1,0 +1,226 @@
+# 実機入力検証手順 (残課題)
+
+DRM 実機 (2画面) で **まだ実操作で確認していない入力経路** を、再現可能な手順と
+期待結果つきでまとめる文書です。自動回帰(unit / headless E2E) で構造は担保済み、
+残っているのは **実 device・実画面での確認だけ** の項目に限定しています。
+
+- 対象: DRM 実機 (i915/AMD)、`--features drm` build
+- 関連: [2画面 実機検証チェックリスト](two-screen-check.md) (P0 protocol/DOM/UiScene)、
+  [ロードマップ D-6](roadmap.md#ws-1-daily-driver-化-p0)
+- 対象外: **tablet-tool pen events** (F1/F3対象外、未実装・未広告)
+
+> 手順書中の記号はそのまま使う。判定は「期待」を満たすかで記録し、
+> 落ちた項目はログと JSON を添えて報告する。
+
+---
+
+## 0. 観測の土台
+
+### 0.1 接続deviceの確認 (新規)
+
+`/api/state` に read-only の `inputDevices` を公開している。実機の
+device 名・関連connector・absolute motion を実際に送ったdevice を確認できる。
+
+```bash
+# 実機 (Compositor起動中)
+./scripts/input-devices.sh
+# 既定 token/base を変えたい場合
+NEXUS_TOKEN=... NEXUS_BASE=http://127.0.0.1:3940 ./scripts/input-devices.sh
+```
+
+出力例:
+
+```
+3 device(s)
+- name=SynPS/2_Synaptics Touchpad sysname=event5 connector=eDP-1 absolute=no capabilities=pointer
+- name=HDMI-A-1-1 conn sysname=event7 connector=HDMI-A-1 absolute=yes capabilities=pointer
+absolute motion/touch を送った device: event7
+```
+
+- `connector` … device が関連付いた **kernel connector** (`eDP-1` / `HDMI-A-1`)。
+  `Device::output_name()` 一致を優先し、一致なし/未指定時は先頭mapped outputへfallback。
+  関連付けは DeviceRemoved まで不変。
+- `absolute` … そのdeviceが **実際に absolute motion / touch を送った** か。
+  実absolute入力の検証可否をこれ来判断する。
+
+### 0.2 出力側の確認
+
+```bash
+curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3940/api/outputs | python3 -m json.tool
+```
+
+`name` (例 `nexus-drm-HDMIA-1`) と `connector`/座標/解像度を確認)。
+connector 名は `journalctl -k | grep -i drm` の `cardN-HDMI-A-1` 形式に対応する。
+
+### 0.3 ログ
+
+Compositor は `RUST_LOG=info` で起動し、`/tmp/nexus-input-verify.log` へ保存する。
+device追加/削除・connector関連付けは debug レベルで記録されている。
+
+---
+
+## IV-1: absolute pointer / touch device の出力関連付け (F1)
+
+**前提**: absolute device (タッチパネル等) が接続されていること。
+実機には tablet-tool pen 以外に該当deviceが無い場合が多く、その場合は
+**「対象deviceなし」として未検証のまま記録**する (推測で PASS 扱いしない)。
+
+**手順**:
+
+1. `./scripts/input-devices.sh` で対象deviceの `sysname` と `connector` を確認する。
+2. 対象deviceのconnectorに対応する出力へApps を1つ起動する (例: `foot`)。
+3. deviceの **画面上の位置** (端/中央) を触る、またはクリックする。
+4. カーソルが触った位置へ移動する (global logical 座標が一致) ことを確認する。
+
+**期待**:
+
+- `connector` が device の kernel connector と一致する (fallback した
+  場合は先頭mapped output = `connector` が最初の出力名になっている)。
+- カーソル位置が触った位置と一致する (出力境界を跨いでも飛ばない)。
+- 同じ device で2回目のタッチ位置も前回位置から連続 (初回 delta 0)。
+**記録**: `scripts/input-devices.sh` の出力、connector名、cursor 位置の観察結果。
+
+---
+
+## IV-2: 複数 absolute device の同時使用 (F3)
+
+**前提**: absolute device が2つ以上 (例: 内蔵タッチパネル + 外付タッチパネル)。
+
+**手順**:
+
+1. 2つのdeviceの `sysname` を `./scripts/input-devices.sh` で確認する。
+2. device A で出力1の端を触る → device B で出力2の端を触る → =device A へ戻る。
+3. 各deviceでのカーソル位置を記録する。
+
+**期待**:
+
+- device ごとに前回位置の履歴が分離される (B→A の切替時に A のカーソルが
+  B の最終位置へ飛ばない)。
+- 各deviceの初回サンプルは delta 0 (初回位置への跳躍なし)。
+
+---
+
+## IV-3: pointer-constraints と absolute device の併用 (F1 × constraints)
+
+**前提**: `examples/fake-pointer-constraints.rs` (protocol回帰client) と、
+absolute device。
+
+**手順**:
+
+1. `fake-pointer-constraints` を起動し、locked / confined を各1回要求する。
+2. device で pointer を動かす。
+3. 制約領域の内/外で挙動を観察する。
+
+**期待**:
+
+- locked: absolute motion が抑止される。ただし **relative-pointer event は
+  維持**される (delta だけが残る)。
+- confined: 領域外でもabsolute位置は保持され、motion は抑止される。
+  領域境界へ **clip される前の relative motion は drop しない**。
+- 制約の解除後は通常どおり absolute motion が効く。
+
+---
+
+## IV-4: click grab と client DnD の併用 (F4)
+
+**前提**: pointer button を押したまま移動するclient (D&D 対応GTK等) と、
+click grab を使うclient の両方。
+
+**手順**:
+
+1. D&D client 上で button を押下し、のままドラッグする。
+2. 同時に別のclient が click grab を保持している状態を作る。
+3. D&D が継続するか、click grab が解放されるかを観察する。
+
+**期待**:
+
+- 開始 surface が **別** の grab は維持される (target cleanup では解除されない)。
+- D&D 対象の surface を開始surfaceとする grab だけが解除される。
+- どちらの client も固まらない。
+
+---
+
+## IV-5: XDG popup 親子 menu (F2)
+
+**前提**: サブメニューを持つGTK/Qt アプリ (例: `yad` の設定画面、
+`foot` の context menu、GTK の Galculator 等)。
+
+**手順**:
+
+1. 親メニューを開く。
+2. サブメニュー (子 popup) を開く。
+3. 親/子の z-order と配置、入力の到達を観察する。
+
+**期待**:
+
+- 子 popup が親より前面に出る。
+- 子 popup 上のクリックが子popupへ届く (親が奪わない)。
+- popup チェーンの破棄 (親 closes) で子も破棄される。
+
+---
+
+## IV-6: layer-shell surface の配置と座標 (multi-output)
+
+**前提**: layer-shell を使うclient。`examples/` には該当clientが無いため、
+既存のlayer-shell client (waybar 等) を使うか、最小client を用意する。
+
+**手順**:
+
+1. layer-shell surface を `top` anchor で要求する。
+2. 出力境界をまたいで配置し、global→output-local→inverse transform の
+   変換が正しいか確認する (pointer を ENG button に置く)。
+3. transform 付き出力 (90/270) でも配置と hit-test を確認する。
+
+**期待**:
+
+- layer surface は anchor 側に配置され、端の1px误差以外的ずれがない。
+- pointer が layer 上の ENG button を正しく hit する。
+- transform 出力でも座標が一致する (既知制限: fractional-scale は最大1px差)。
+- layer-shell は overlay より前 (z-order: background → window → layer → overlay)。
+
+---
+
+## IV-7: IME 候補窓 (popup) の位置追従
+
+**前提**: 外部IME (fcitx5) 接続済み。**release build** を使う (debug build は
+CPU scene render 遅延で IME 内部 auto-repeat が誤発火し、誤診する)。
+
+**手順**:
+
+1. 内蔵UI (scene) の `<input>` をクリックして focus する。
+2. Japanese 入力模式下で文字を入力し、候補窓をCommite表示させる。
+3. 候補窓がキャレット位置へ追従することを確認する。
+4. 入力を確定し、候補窓が消えることを確認する。
+
+**期待**:
+
+- 候補窓はキャレット位置 (scene-local 座標 → global 座標) に表示される。
+- transform 出力 でも位置が一致する。
+- 確定後に候補窓と preedit が消える。
+
+**関連**: [実機IMEの自動検証](../scripts/ime-verify.sh) (自動検証側)
+
+---
+
+## IV-8: tablet-tool pen (対象外宣言)
+
+tablet-tool pen events は **対象外**。実装・広告しておらず、本手順でも
+検証しない。absolute device として pen を扱う要件は將来的な課題であり、
+現時点のロードマップにも含めない (F1/F3 対象外)。
+
+---
+
+## 判定表
+
+| ID | 項目 | 期待 | 状態 |
+|---|---|---|---|
+| IV-1 | absolute device → connector関連付け | 関連付くconnectorと一致・カーソル位置一致 | 未実施 (device無しの場合「対象外deviceなし」と記録) |
+| IV-2 | 複数absolute device | device별履歴分離・初回delta 0 | 未実施 (device2つ以上必要) |
+| IV-3 | pointer-constraints × absolute | motion抑止・relative維持・解除後復帰 | 未実施 |
+| IV-4 | click grab × client DnD | 開始surface別cleanupでgrab維持/解除 | 未実施 |
+| IV-5 | XDG popup 親子menu | 子が親より前面・入力が子へ届く | 未実施 |
+| IV-6 | layer-shell 出力別配置 | anchor配置・座標一致・z-order | 未実施 |
+| IV-7 | IME 候補窓 追従 | キャレット位置へ表示・確定後消える | 未実施 (release build) |
+| IV-8 | tablet-tool pen | 対象外 (対象外宣言) | 対象外 |
+
+項目ごとの実施日・実機・connector・所見を追記して更新する。
