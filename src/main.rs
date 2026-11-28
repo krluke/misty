@@ -1487,6 +1487,10 @@ fn state_status_json(
             (state.active_window.as_ref().and_then(window_wl_surface).as_ref() == Some(s)).then_some(*id)
         }),
         "uiScenes": ui_scenes,
+        "overlaySources": {
+            "global": state.overlay.custom.is_some(),
+            "perOutput": state.overlay.per_output_names(),
+        },
         "overlayIme": {
             "active": state.overlay_ime_active,
             "target": overlay_ime_target,

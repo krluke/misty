@@ -662,6 +662,17 @@ impl NexusState {
     /// documentは破棄され、focused scene のglobal focusとIMEも解除される。
     pub(crate) fn prepare_ui_scenes(&mut self) {
         let outputs: Vec<Output> = self.space.outputs().cloned().collect();
+        // 出力集合の変化を overlay source policy へ通知する。detach済み出力の
+        // per-output sourceは保持し、replugで同じ出力名へ戻ったときに再適用
+        // する (scene/DOM/textureの破棄はregistryが担当)。
+        let live_names: Vec<String> = outputs.iter().map(|o| o.name()).collect();
+        let retained_sources = self.overlay.on_outputs_changed(&live_names);
+        if !retained_sources.is_empty() {
+            tracing::debug!(
+                "overlay source policy: retaining per-output sources for detached outputs: {}",
+                retained_sources.join(", ")
+            );
+        }
         let had_focus = self.ui_scenes.focused_id();
         let scene_count = self.ui_scenes.scene_count();
         let detached = self.ui_scenes.sync_outputs(&outputs);

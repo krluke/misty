@@ -4286,6 +4286,9 @@ globalThis.__nexus_on_element = (ev) => {
 const sceneStyle = '<style>html,body{margin:0;width:100%;height:100%}#only-a,#only-b{position:absolute;left:10px;top:10px;width:180px;height:30px}#q{position:absolute;left:10px;top:60px;width:180px;height:30px}</style>';
 Nexus.setOverlayFor("nexus-headless-0", sceneStyle + '<div id="only-a" data-nexus="a">A</div><div id="literal-host"><span id="literal">old</span></div><div id="field-host"><input id="q" data-nexus="q"></div>');
 Nexus.setOverlayFor("nexus-headless-1", sceneStyle + '<div id="only-b" data-nexus="b">B</div><div id="literal-host"><span id="literal">old</span></div><div id="field-host"><input id="q" data-nexus="q"></div>');
+// 未接続の出力名へ設定した専用overlayも、出力集合の変化で捨てない。
+// replugで出力 nexus-headless-2 が増えたとき、このsource reapplies される。
+Nexus.setOverlayFor("nexus-headless-2", sceneStyle + '<div id="only-c" data-nexus="c">C</div><div id="literal-host"><span id="literal">old</span></div><div id="field-host"><input id="q" data-nexus="q"></div>');
 JS
 scene_get() {
     command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
@@ -4747,6 +4750,30 @@ if [ "${SCENE_NEW_ID:-0}" -gt 0 ] 2>/dev/null && [ "${SCENE_NEW_ID:-0}" != "${SC
     pass "UiScene: replug creates a new scene ID"
 else
     fail "UiScene: replug creates a new scene ID (old=$SCENE_ID1 new=$SCENE_NEW_ID)"
+fi
+
+# replugで増えた出力には、未接続時に設定した per-output source reapplies される。
+# detachでsource policyを消さないため、専用overlayのdocumentが準備される。
+cat >"$SCENE_PROBE" <<'JS'
+(async () => {
+  globalThis.__sceneReplugSource = {
+    c: await Nexus.dom.setText("#only-c", "C2", "nexus-headless-2"),
+    other: await Nexus.dom.setText("#only-c", "wrong", "nexus-headless-0"),
+  };
+})()
+JS
+scene_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.read()}))' <"$SCENE_PROBE")
+scene_post -d "$scene_payload" "$SCENE_BASE/api/eval" >/dev/null
+scene_probe=""
+for _ in $(seq 1 60); do
+    scene_probe=$(scene_post -d '{"code":"globalThis.__sceneReplugSource ?? null"}' "$SCENE_BASE/api/eval")
+    case "$scene_probe" in *'"other"'*) break ;; esac
+    sleep 0.1
+done
+if echo "$scene_probe" | python3 -c 'import json,sys; r=(json.load(sys.stdin).get("result") or {}); sys.exit(0 if r.get("c") is True and r.get("other") is False else 1)' 2>/dev/null; then
+    pass "UiScene: replug applies the retained per-output source"
+else
+    fail "UiScene: replug applies the retained per-output source ($scene_probe)"
 fi
 
 # focused sceneがない場合のNexus.dom既定先はactive output。
@@ -5570,6 +5597,26 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_BIN" ]; then
 fi
 
 if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_OUTPUT_MGMT_BIN" ]; then
+    # per-output overlay source policyは出力集合の変化で消さない。未接続の
+    # 出力名へ設定した専用overlayも保持される (detach済み出力のsceneは
+    # registryが破棄するが、source policyは残す)。
+    P0_FUTURE_OUTPUT="nexus-headless-future"
+    p0_overlay_payload=$(python3 -c 'import json,sys; print(json.dumps({"output":sys.argv[1],"html":"<div id=\"only-z\">Z</div>"}))' "$P0_FUTURE_OUTPUT")
+    command curl -sf -X POST -H 'Content-Type: application/json' \
+        -d "$p0_overlay_payload" "$P0_BASE/api/overlay-for" >/dev/null 2>&1
+    p0_source_list=""
+    for _ in $(seq 1 40); do
+        p0_state=$(command curl -sf --max-time 2 "$P0_BASE/api/state" 2>/dev/null)
+        p0_source_list=$(echo "$p0_state" | python3 -c 'import json,sys; print(",".join(json.load(sys.stdin).get("overlaySources",{}).get("perOutput",[])))' 2>/dev/null)
+        case ",$p0_source_list," in *",$P0_FUTURE_OUTPUT,"*) break ;; esac
+        sleep 0.1
+    done
+    if case ",$p0_source_list," in *",$P0_FUTURE_OUTPUT,"*) true ;; *) false ;; esac; then
+        pass "P0 overlay source policy: per-output source is registered"
+    else
+        fail "P0 overlay source policy: per-output source is registered ($p0_source_list)"
+    fi
+
     # headless test controlでoutputを追加・削除し、bound managerへ
     # head add/finishedと新しいmanager.doneが届くこと、古いserialの
     # configurationがcancelledになることを確認する。
@@ -5616,6 +5663,21 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_OUTPUT_MGMT_BIN" ]; then
         fail "P0 output-management lifecycle"
         cat "$P0_OUTPUT_STATE" 2>/dev/null || true
         cat "$P0_OUTPUT_LOG" 2>/dev/null || true
+    fi
+
+    # output-managementのapply (出力集合の変化) を経ても per-output source
+    # policyは保持される。detach済みの出力名への設定も捨てない。
+    p0_source_list=""
+    for _ in $(seq 1 40); do
+        p0_state=$(command curl -sf --max-time 2 "$P0_BASE/api/state" 2>/dev/null)
+        p0_source_list=$(echo "$p0_state" | python3 -c 'import json,sys; print(",".join(json.load(sys.stdin).get("overlaySources",{}).get("perOutput",[])))' 2>/dev/null)
+        case ",$p0_source_list," in *",$P0_FUTURE_OUTPUT,"*) break ;; esac
+        sleep 0.1
+    done
+    if case ",$p0_source_list," in *",$P0_FUTURE_OUTPUT,"*) true ;; *) false ;; esac; then
+        pass "P0 overlay source policy: per-output source survives output set change"
+    else
+        fail "P0 overlay source policy: per-output source survives output set change ($p0_source_list)"
     fi
 
     rm -f "$P0_OUTPUT_STATE"

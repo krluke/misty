@@ -357,9 +357,9 @@ impl DrmBackend {
             output_set_changed = true;
             state.layout_dirty = true;
             state.redraw_dirty = true;
-            // 消えた出力のオーバーレイ状態 (テクスチャ) も捨てる。
-            let live: Vec<String> = self.outputs.iter().map(|o| o.output.name()).collect();
-            state.overlay.prune(&live);
+            // 消えた出力のscene/DOM/textureは `prepare_ui_scenes` の
+            // registry同期で破棄する。per-output source policyは保持し、
+            // replugで同じ出力名へ戻ったときに再適用する。
         }
 
         let resources = match self.drm_device.resource_handles() {

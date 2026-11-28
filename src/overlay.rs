@@ -58,10 +58,24 @@ impl OverlayState {
         self.per_output.clear();
     }
 
-    /// 存在しなくなった出力の source override を捨てる。
-    pub(crate) fn prune(&mut self, live: &[String]) {
+    /// 存在しなくなった出力の source override は**捨てない**。
+    ///
+    /// unplug/replugで同じ出力名へ戻ったときに、以前の専用overlayを同じ
+    /// sceneへ再適用するため。detachされた出力のscene/DOM/textureの破棄は
+    /// [`crate::ui::scene::UiSceneRegistry::sync_outputs`] が担当する。
+    ///
+    /// 戻り値は detach済み出力に残っている per-output source の出力名一覧
+    /// (診断用)。
+    ///
+    /// 呼び出しは [`crate::state::NexusState::prepare_ui_scenes`] のみ。
+    /// 出力集合変化の共有chokepointにすることで、headless backendでも
+    /// 同じ経路を通り、headless E2Eで回帰を検出できる。
+    pub(crate) fn on_outputs_changed(&mut self, live: &[String]) -> Vec<String> {
         self.per_output
-            .retain(|name, _| live.iter().any(|live| live == name));
+            .keys()
+            .filter(|name| !live.iter().any(|live| live == *name))
+            .cloned()
+            .collect()
     }
 
     /// 指定出力へ適用する source。出力専用 → 全出力共通の順。
@@ -70,6 +84,15 @@ impl OverlayState {
             .get(output)
             .map(String::as_str)
             .or(self.custom.as_deref())
+    }
+
+    /// per-output source policyを持つ出力名 (観測用)。
+    ///
+    /// detach済み出力のentryも含む。source policyは出力のdetachで消さない。
+    pub(crate) fn per_output_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.per_output.keys().cloned().collect();
+        names.sort();
+        names
     }
 }
 
@@ -102,12 +125,20 @@ mod tests {
     }
 
     #[test]
-    fn prune_drops_removed_output_override() {
+    fn output_set_change_keeps_per_output_sources() {
+        // unplug/replugで同じ出力名へ戻ったときに、以前の専用overlayを
+        // 再適用できる。detachされた出力のsource policyは消さない。
         let mut st = OverlayState::default();
         st.set_for_output("A", Some("<span>A</span>".into()));
         st.set_for_output("B", Some("<span>B</span>".into()));
-        st.prune(&["A".to_string()]);
-        assert!(st.per_output.contains_key("A"));
-        assert!(!st.per_output.contains_key("B"));
+        // Bは未接続の出力名。設定時点で存在しなくても保持する。
+        let retained = st.on_outputs_changed(&["A".to_string()]);
+        assert_eq!(retained, vec!["B".to_string()]);
+        assert_eq!(st.source_for_output("A"), Some("<span>A</span>"));
+        assert_eq!(st.source_for_output("B"), Some("<span>B</span>"));
+        // Bが再接続したら、専用overlayがそのまま適用される。
+        let retained = st.on_outputs_changed(&["A".to_string(), "B".to_string()]);
+        assert!(retained.is_empty());
+        assert_eq!(st.source_for_output("B"), Some("<span>B</span>"));
     }
 }

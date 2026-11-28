@@ -475,6 +475,12 @@ Nexus.setOverlayFor(outs[1].name, "<span>RIGHT</span>");
   場合は、その出力だけが再描画されます。
 - 出力ごとの現在状態は `GET /api/debug` の `overlays[]` で確認できます
   (`output`/`hash`/`tex`/`animating`/`frames`)。
+- **出力のdetachで専用オーバーレイは消えません**。HDMI等の出力を抜いても
+  source policyは保持され、同じ出力名へ replug すると専用オーバーレイが
+  そのまま再適用されます (出力のscene/DOM/textureは破棄され、replug時は
+  新しい `sceneId` のsceneが作られます)。未接続の出力名へ
+  `Nexus.setOverlayFor` を呼んでおくこともできます。現在のsource policyは
+  `GET /api/state` の `overlaySources.perOutput` で確認できます。
 
 ## Nexus.setOverlay(html)
 
@@ -1173,7 +1179,7 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 | GET | `/api/output` | `Nexus.output()` と同内容 |
 | GET | `/api/outputs` | `Nexus.outputs()` と同内容 |
 | GET | `/api/version` | `{api, compositor}` |
-| GET | `/api/state` | 状態スナップショット `{appliedSeq,js,configPath,configWatch,workspace,windows,hiddenWindows,keybinds,keyboard,activeWindow,uiScenes,overlayIme}` |
+| GET | `/api/state` | 状態スナップショット `{appliedSeq,js,configPath,configWatch,workspace,windows,hiddenWindows,keybinds,keyboard,activeWindow,uiScenes,overlaySources,overlayIme}` |
 | GET | `/api/config` | 現在の設定スナップショット (`render/grid/layout/window/input/wm/keybinds/windowRules`。ルールは件数のみ) |
 | GET | `/api/xwayland` | XWayland状態 (`{running,display,displayString,xauthority}`)。外部ランチャーが `DISPLAY`/`XAUTHORITY` を再利用できる |
 | GET | `/api/errors` | JS例外リングバッファ (`{errors:[{ts,message}],count,current:[{ts,message}]}`)。`current` は現在の設定エラー |
@@ -1226,6 +1232,9 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 - `overlayIme.server`: server-side text-input focusの
   `focus` (`none`/`overlay`/`other`)とactive text-input objectの
   `activeTextInput` (`none`/`overlay`/`other`)。
+- `overlaySources`: overlayのsource policy。`global` は全出力共通HTMLの有無、
+  `perOutput` は出力名ごとの専用HTMLを持つ出力名一覧 (detach済み出力の
+  entryも残ります)。
 
 focused inputの削除・disable、overlay disable、source/viewport差し替え、
 unplugのcleanupをAPIから確認できます。

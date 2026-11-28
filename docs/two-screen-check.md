@@ -387,6 +387,14 @@ DRM/headless backendはhotplug・resizeを後続input dispatchより先に反映
 - viewport/sourceのdocument差し替えでscene-local DOM stateは破棄されます。
   そのsceneがglobal focus所持中ならglobal focus/IMEも解除されます。focused inputの
   値はdocumentごと破棄されます。
+- unplugで破棄するのはscene/DOM/textureだけです。**出力別のoverlay source
+  policy (`Nexus.setOverlayFor`) は保持**され、同じ出力名へ replug すると
+  専用overlayが再適用されます。policyの破棄は出力集合変化の共有path
+  (`prepare_ui_scenes`) が一括で扱い、DRM backendとheadless backendで同じ
+  経路を通ります。確認項目は、HDMIへ設定した専用overlayを抜いても
+  内蔵既定overlay (赤い `config error` バナー) に落ちず、replug後に専用
+  overlayが戻ることと、`GET /api/state` の `overlaySources.perOutput` に
+  entryが残っていることです。
 
 headlessのhotplug/resize controlはorderingの自動回帰専用hookです。実機の
 physical hotplug操作を完了した証拠にはせず、physical connectorの挿抜、

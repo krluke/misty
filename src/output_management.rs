@@ -1070,8 +1070,8 @@ fn apply_configuration(
         crate::layer_shell::arrange_output(&output);
     }
     // 無効化は未実装のためvalidateでrejectしている。这里ではheadを消さない。
-    let live: Vec<String> = state.space.outputs().map(|o| o.name()).collect();
-    state.overlay.prune(&live);
+    // per-output source policyはdetachで消さない (出力集合変化の処理は
+    // `prepare_ui_scenes` の共有chokepointに集約する)。
     state.layout_dirty = true;
     state.redraw_dirty = true;
     config.succeeded();
