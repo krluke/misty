@@ -9,7 +9,8 @@
 //! 再現する。control fileには1行のJSON objectを書き込み、`id`を増加させる。
 //! 対応commandは `mode` (english/japanese), `virtual-a`, `virtual-release-a`,
 //! `shift-a`, `virtual-a-burst`, `virtual-a-multiple-release`,
-//! `virtual-a-repeat`, `japanese-commit`。
+//! `virtual-a-repeat`, `virtual-a-fcitx-repeat`, `virtual-a-ime-consumed`,
+//! `japanese-commit`。
 //!
 //! 使い方:
 //!   WAYLAND_DISPLAY=wayland-nexus-0 cargo run --example fake-ime
@@ -345,6 +346,31 @@ impl State {
                     (EVDEV_KEY_A, 1, base + 1),
                     (EVDEV_KEY_A, 1, base + 2),
                     (EVDEV_KEY_A, 0, base + 3),
+                ]);
+            }
+            "virtual-a-fcitx-repeat" => {
+                // Fcitx 5.1.23のauto-repeat実装をそのまま再現する。
+                // 最初のpressのtimestampをrepeat tickが使い回し、
+                // tick毎に release(t) -> press(t) の対を送り、最後に
+                // 物理releaseを別timestampで送る。
+                let base = self.reserve_virtual_time(2);
+                let mut sequence = vec![(EVDEV_KEY_A, 1, base)];
+                for _ in 0..3 {
+                    sequence.push((EVDEV_KEY_A, 0, base));
+                    sequence.push((EVDEV_KEY_A, 1, base));
+                }
+                sequence.push((EVDEV_KEY_A, 0, base + 1));
+                self.send_virtual_sequence_at(&sequence);
+            }
+            "virtual-a-ime-consumed" => {
+                // IMEがkeyを消費した経路 (日本語preedit中のrepeat)。
+                // Fcitx 5.1.23はrepeat tickで releaseだけを送り、pressは
+                // 送らない。このreleaseがapplicationへ漏らさないことを確認する。
+                let base = self.reserve_virtual_time(3);
+                self.send_virtual_sequence_at(&[
+                    (EVDEV_KEY_A, 0, base),
+                    (EVDEV_KEY_A, 0, base),
+                    (EVDEV_KEY_A, 0, base),
                 ]);
             }
             "shift-a" => {

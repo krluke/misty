@@ -1063,23 +1063,36 @@ enum VirtualKeyboardReleaseAction {
 }
 
 /// raw keycodeごとのvirtual-keyboard logical input state。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct VirtualKeyboardKeyRoute {
-    /// このlogical inputのprotocol timestamp。
+    /// 進行中のlogical input (press済み・release未) の配送先。
+    /// `None`ならlogical inputはclosed。
+    open: Option<VirtualKeyboardRouteTarget>,
+    /// 進行中のlogical inputのprotocol timestamp。
     timestamp: u32,
-    /// pressの配送先。
-    target: VirtualKeyboardRouteTarget,
-    /// 異なるtimestampのfinal releaseを既に見たか。
-    final_release_seen: bool,
 }
 
-/// virtual-keyboardのlogical input burstをroute stateとして保持する。
+/// virtual-keyboardのlogical inputをroute stateとして保持する。
 ///
-/// `zwp_virtual_keyboard_v1`にはauto-repeat状態がない。Fcitx 5.1.23は
-/// auto-repeatをrelease/pressの対で表現し、同一physical pressのtimestampを
-/// 使い回す。そのため、raw keycodeとprotocol timestampが同じpressは同一
-/// logical inputの重複として扱う。timestampが異なるpressは別のlogical input
-/// なので、keyboard auto-repeat相当の複数入力も維持される。
+/// `zwp_virtual_keyboard_v1`にはauto-repeat状態がない。Fcitx 5.1.23の実装は
+/// 次の通り:
+///
+/// - 1入力 (通常tap): `press(t)` → `release(t')`。
+/// - auto-repeat: 最初の `press(t)` の後、repeat tick毎に
+///   `release(t)` → `press(t)` を送る。repeat tickは同じphysical pressの
+///   timestamp `t` を使い回す。
+/// - IMEがkeyを消費した経路 (日本語preedit中): virtual keyboardへは
+///   `release(t)` だけを送り、pressは送らない。
+///
+/// そのためprotocol timestampだけでは「1入力」と「auto-repeat」を区別できず、
+/// timestampが同じpressを1 logical inputへまとめるとauto-repeatが失われる。
+/// logical inputの境界はpress/releaseの対で判定する:
+///
+/// - 進行中のlogical inputと同じtimestampのpressは重複として抑制する。
+/// - releaseでlogical inputを閉じる。次のpressは新しいlogical input
+///   (auto-repeat) として扱い、scene/applicationへ配送する。
+/// - 対応するpressが無いrelease (IME消費経路のrepeat release等) は
+///   applicationへ漏らさない。
 #[derive(Default)]
 pub(crate) struct VirtualKeyboardRouteState {
     keys: HashMap<u32, VirtualKeyboardKeyRoute>,
@@ -1090,7 +1103,7 @@ impl VirtualKeyboardRouteState {
     fn is_duplicate_press(&self, raw_keycode: u32, timestamp: u32) -> bool {
         self.keys
             .get(&raw_keycode)
-            .is_some_and(|route| route.timestamp == timestamp)
+            .is_some_and(|route| route.open.is_some() && route.timestamp == timestamp)
     }
 
     /// 新しいlogical pressのrouteを記録する。
@@ -1103,33 +1116,25 @@ impl VirtualKeyboardRouteState {
         self.keys.insert(
             raw_keycode,
             VirtualKeyboardKeyRoute {
+                open: Some(target),
                 timestamp,
-                target,
-                final_release_seen: false,
             },
         );
     }
 
     /// releaseをscene消費として抑制するか、applicationへ配送するか。
-    fn release_action(&mut self, raw_keycode: u32, timestamp: u32) -> VirtualKeyboardReleaseAction {
+    fn release_action(&mut self, raw_keycode: u32) -> VirtualKeyboardReleaseAction {
         let Some(route) = self.keys.get_mut(&raw_keycode) else {
-            // 対応するpressがないreleaseは通常のapplication pathへ戻す。
-            return VirtualKeyboardReleaseAction::DeliverToApplication;
+            // 対応するpressが無いreleaseはapplicationへ漏らさない。
+            return VirtualKeyboardReleaseAction::Suppress;
         };
-        if route.timestamp == timestamp {
-            // 同一logical input内のrelease/press burst。final releaseではない。
-            return VirtualKeyboardReleaseAction::Suppress;
-        }
-        if route.final_release_seen {
-            // final release後に届いた重複releaseも抑制する。
-            return VirtualKeyboardReleaseAction::Suppress;
-        }
-        route.final_release_seen = true;
-        match route.target {
-            VirtualKeyboardRouteTarget::Scene => VirtualKeyboardReleaseAction::Suppress,
-            VirtualKeyboardRouteTarget::Application => {
+        match route.open.take() {
+            Some(VirtualKeyboardRouteTarget::Scene) => VirtualKeyboardReleaseAction::Suppress,
+            Some(VirtualKeyboardRouteTarget::Application) => {
                 VirtualKeyboardReleaseAction::DeliverToApplication
             }
+            // 既にclosed (余分なrelease) もapplicationへ漏らさない。
+            None => VirtualKeyboardReleaseAction::Suppress,
         }
     }
 }
@@ -1140,10 +1145,10 @@ impl VirtualKeyboardRouteState {
 /// releaseもconsumeする。sceneで処理できないkeyはfalseを返し、Smithayの
 /// default pathで通常のapplication keyboard focusへfallbackさせる。
 ///
-/// protocol timestampが同じraw keycodeのpress/releaseは1つのlogical input
-/// burstとして扱う。最初のpressだけをscene/applicationへ渡し、burst内の
-/// releaseと重複pressは抑制する。timestampが異なる最初のreleaseだけを
-/// application fallbackのfinal releaseとして配送する。
+/// logical inputの境界はpress/releaseの対で判定する。進行中のlogical inputと
+/// 同じtimestampのpressは重複として抑制し、releaseでlogical inputを閉じる。
+/// 閉じた後のpressは新しいlogical input (auto-repeat) としてscene/application
+/// へ配送する。対応するpressが無いreleaseはapplicationへ漏らさない。
 pub(crate) fn route_virtual_keyboard_key(
     state: &mut NexusState,
     event: &VirtualKeyboardKeyEvent,
@@ -1210,7 +1215,7 @@ pub(crate) fn route_virtual_keyboard_key(
         smithay::backend::input::KeyState::Released => {
             let action = state
                 .virtual_keyboard_routes
-                .release_action(event.raw_keycode, timestamp);
+                .release_action(event.raw_keycode);
             match action {
                 VirtualKeyboardReleaseAction::Suppress => {
                     tracing::debug!(
@@ -2141,7 +2146,7 @@ mod virtual_keyboard_route_tests {
     };
 
     #[test]
-    fn same_timestamp_press_is_one_logical_input() {
+    fn same_timestamp_press_while_open_is_one_logical_input() {
         let mut routes = VirtualKeyboardRouteState::default();
         assert!(!routes.is_duplicate_press(30, 100));
         routes.begin_press(30, 100, VirtualKeyboardRouteTarget::Scene);
@@ -2151,37 +2156,62 @@ mod virtual_keyboard_route_tests {
     }
 
     #[test]
-    fn scene_burst_suppresses_intermediate_and_extra_releases() {
+    fn scene_release_closes_logical_input_and_extra_releases_are_suppressed() {
         let mut routes = VirtualKeyboardRouteState::default();
         routes.begin_press(30, 100, VirtualKeyboardRouteTarget::Scene);
         assert_eq!(
-            routes.release_action(30, 100),
+            routes.release_action(30),
             VirtualKeyboardReleaseAction::Suppress
         );
         assert_eq!(
-            routes.release_action(30, 101),
+            routes.release_action(30),
             VirtualKeyboardReleaseAction::Suppress
         );
         assert_eq!(
-            routes.release_action(30, 102),
+            routes.release_action(30),
             VirtualKeyboardReleaseAction::Suppress
         );
     }
 
     #[test]
-    fn application_burst_delivers_only_one_final_release() {
+    fn application_release_is_delivered_once() {
         let mut routes = VirtualKeyboardRouteState::default();
         routes.begin_press(30, 100, VirtualKeyboardRouteTarget::Application);
         assert_eq!(
-            routes.release_action(30, 100),
-            VirtualKeyboardReleaseAction::Suppress
-        );
-        assert_eq!(
-            routes.release_action(30, 101),
+            routes.release_action(30),
             VirtualKeyboardReleaseAction::DeliverToApplication
         );
         assert_eq!(
-            routes.release_action(30, 102),
+            routes.release_action(30),
+            VirtualKeyboardReleaseAction::Suppress
+        );
+    }
+
+    #[test]
+    fn release_without_press_never_leaks_to_application() {
+        // IMEがkeyを消費した経路 (日本語preedit中のrepeat) はpress無く
+        // releaseだけを送る。そのreleaseをapplicationへ漏らさない。
+        let mut routes = VirtualKeyboardRouteState::default();
+        assert_eq!(
+            routes.release_action(30),
+            VirtualKeyboardReleaseAction::Suppress
+        );
+    }
+
+    #[test]
+    fn press_after_release_starts_a_new_logical_input() {
+        // Fcitx 5.1.23のauto-repeatは release(t) -> press(t) の対で送られる。
+        // releaseでlogical inputを閉じた後のpressは新しいlogical input。
+        let mut routes = VirtualKeyboardRouteState::default();
+        routes.begin_press(30, 100, VirtualKeyboardRouteTarget::Scene);
+        assert_eq!(
+            routes.release_action(30),
+            VirtualKeyboardReleaseAction::Suppress
+        );
+        assert!(!routes.is_duplicate_press(30, 100));
+        routes.begin_press(30, 100, VirtualKeyboardRouteTarget::Scene);
+        assert_eq!(
+            routes.release_action(30),
             VirtualKeyboardReleaseAction::Suppress
         );
     }
@@ -2193,7 +2223,7 @@ mod virtual_keyboard_route_tests {
         assert!(!routes.is_duplicate_press(30, 101));
         routes.begin_press(30, 101, VirtualKeyboardRouteTarget::Scene);
         assert_eq!(
-            routes.release_action(30, 102),
+            routes.release_action(30),
             VirtualKeyboardReleaseAction::Suppress
         );
     }
