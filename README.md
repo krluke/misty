@@ -208,7 +208,9 @@ commit、ライセンス、同梱範囲、local差分は
   (`evdev + 8`)、keymap更新後に解決したkeysym/modifier、press/releaseを
   `SeatHandler::handle_virtual_keyboard_key`へ渡します。既存利用者 için
   default methodで追加し、hookが`true`を返すと通常のapplication
-  `wl_keyboard`配送を抑止します。
+  `wl_keyboard`配送を抑止します。protocol timestamp付きの
+  `handle_virtual_keyboard_key_with_timestamp`もdefault methodで追加し、
+  defaultは既存hookへ委譲するためsource compatibilityを維持します。
 - このfocus transitionはatomicではなく、順序付きprotocol transitionです。
   keyboard focusとは独立したcontractです。
 - これらのpatchはF5の`LayerMap`丸め順を修正しません。F5は最大1pxの既知制限の
@@ -262,8 +264,11 @@ commit、ライセンス、同梱範囲、local差分は
   sceneは未実装です。
 - external IMEのvirtual-keyboard keyは、focused sceneのtext inputが受け付けた
   場合だけ排他的にsceneへ配送し、対応releaseもapplicationへ漏らしません。
-  sceneが処理しないkeyまたはfocused sceneがないvirtual keyは通常のapplication
-  keyboard focusへfallbackし、press/releaseを各1回だけ配送します。
+  同じraw keycode・同じprotocol timestampのrelease/press burstは1 logical
+  inputとしてまとめ、1文字だけ挿入します。timestampが異なるrepeat pressは
+  別のlogical inputとして維持します。sceneが処理しないkeyまたはfocused sceneが
+  ないvirtual keyは通常のapplication keyboard focusへfallbackし、press/releaseを
+  各1回だけ配送します。
 - DRM present判定はqueue受理ではなく`DrmCompositor::frame_submitted()`のvblank完了を
   境界にします。window/layerのframe callbackとpresentation feedbackもvblank完了
   まで保留し、queue失敗時はcallback復元・feedback discardとします。実機2画面の
@@ -954,11 +959,11 @@ e2e は compositor を起動し、HTTPブリッジ経由で起動・spawn・装�
 session-lock)・フレーム統計・生入力/ヒットテスト・UI PNG・Atlasタイル/航行/
 カメラアニメ・ウィンドウルール・レイアウト契約v2・セッション復元 (argv含む)・
 XWayland (X11窓のマップ/close)・ログ衛生・golden画像一致 (CPU描画と実フレーム)
-を検証します。自動回帰の現時点のbaselineは構造的な **unit 302件**、
-DRM feature込みの **unit 318件**、実compositor/pixelを含む
-**integration E2E 329項目**と、実DRM session-lock screencopyの **1項目**です。
-default unitは302 passed / 0 failed、DRM unitは318 passed / 0 failed、
-full E2Eは329 passed / 0 failed、対象UiScene E2Eは26 passed / 0 failedを
+を検証します。自動回帰の現時点のbaselineは構造的な **unit 306件**、
+DRM feature込みの **unit 322件**、実compositor/pixelを含む
+**integration E2E 332項目**と、実DRM session-lock screencopyの **1項目**です。
+default unitは306 passed / 0 failed、DRM unitは322 passed / 0 failed、
+full E2Eは332 passed / 0 failed、対象UiScene E2Eは26 passed / 0 failedを
 確認済みです。default/DRM release buildも成功済みです。CIは
 `.github/workflows/ci.yml` (fmt/clippy/test/e2e、`--features drm` のテスト含む)。
 Cargo registryと `target/` は依存lock/rustc/nixpkgsをキーにした `actions/cache` で
@@ -1019,7 +1024,7 @@ swapが暗黙同期を提供)。
   (ドラッグ移動/右ドラッグリサイズを保持)/最小化/常に前面/所属ワークスペースを指定でき、
   `Nexus.setWorkspace` で表示集合を切り替える。
 
-## 現状評価 (2026-11-27)
+## 現状評価 (2026-11-28)
 
 実測 (コード量・プロトコル面・テスト・実行ログ) とコード/設定レビューに基づく自己評価。
 **位置づけ: Beta相当。Phase 2/5 完了、Phase 3 は HWカーソルまで、Phase 4 は
@@ -1039,7 +1044,7 @@ hotplug、DRM hardware mode切替、physical output disable、実monitorのtrans
 | 入力 | ○ | 生入力フック・IME・拘束/抑止/ロック・touch・疑似ジェスチャAPI対応。**XKBレイアウト/リピートを実行時設定可 (`Nexus.configure({keyboard})`)、libinputデバイス設定 (タップ/自然スクロール/加速/左右入替) 対応**。実ジェスチャ未配線・tablet protocol/eventは未実装・未広告 |
 | 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。xwayland の潜在panicも修正済み |
 | セキュリティ | ○ | ブリッジは unix socket＋トークン+Origin検査で堅牢。`/api/eval` は既定無効 (`NEXUS_ALLOW_EVAL=1`)、設定JSの読込は所有権検査 (本人/root所有かつgroup/other書込不可)、CWD設定は `NEXUS_TRUST_CWD=1` 限定、privileged globalは canonical path + device/inode + metadata許可リスト、未設定なら **広告しない** (fail-closed)、screencopy保留は64件上限、接続処理は固定ワーカープool。残: `spawn`とLD_PRELOAD耐性を持つhelper token方式 |
-| テスト | ○ | baselineは構造的unit 302 (golden/Blitz描画含む)/DRM feature込みunit 318＋実compositor/pixel integration E2E 329項目＋実DRM session-lock screencopy 1項目。default unit 302、DRM unit 318、full E2E 329はいずれもpassed / 0 failedを確認済み。default/DRM release buildも成功済み。CI (fmt/clippy/test/e2e、`--features drm` 含む) |
+| テスト | ○ | baselineは構造的unit 306 (golden/Blitz描画含む)/DRM feature込みunit 322＋実compositor/pixel integration E2E 332項目＋実DRM session-lock screencopy 1項目。default unit 306、DRM unit 322、full E2E 332はいずれもpassed / 0 failedを確認済み。default/DRM release buildも成功済み。CI (fmt/clippy/test/e2e、`--features drm` 含む) |
 | 構造 | ○− | `main.rs` 2.4k行。共通コアループ (`backend::run_loop`)・描画要素 (`render`)・CLI (`cli`)・ポインタ/ヒットテスト (`pointer`)・全ハンドラ群 (`handlers`)・`NexusState` メソッド (`state`)・キーバインド型 (`keybinds`) は抽出済み。残るは `NexusState` struct 定義とプロトコル global 初期化 |
 
 詳細な課題・セキュリティ所見・改善計画は「[総合レビューと改善計画](#総合レビューと改善計画-2026-10)」を参照。
@@ -1163,9 +1168,9 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | **3. 描画性能** | 大部分完了 (DPMS・部分再描画・HWカーソル・dmabuf feedback) | 体感品質 | 部分再描画、HWカーソル(DRM)、direct scanout、explicit-sync、GPUテキスト | アイドル低負荷・スクロール滑らか |
 | **4. マルチ出力/ホットプラグ** | 一部 | daily driverの必須要件 | 複数connector/CRTC同時駆動、udevイベント＋2秒ポーリングで挿抜追従、`NEXUS_OUTPUT`、`wlr-output-management-v1` (読み出し＋apply/test＋apply後/hotplug時のmanager通知)。出力別オーバーレイ (`Nexus.setOverlayFor`) も実装。基本的な2画面描画とuser実施のprotocol/page-flipチェックは完了。残: physical connector hotplug、DRM hardware mode切替、physical output disable、実monitor transform変更 | 抜き差し・2画面が安定 |
 | **5. セッション/運用** | 概ね完了 | 実運用 | NixOS module (`programs.nexus`)・flake app/package・自動再起動・CLI。残: DRM lease、`wp-security-context` | display-manager から起動可 |
-| **6. 自動テスト/リリース** | 一部 (baseline: default unit 302 / DRM feature込みunit 318 / 実compositor・実ピクセルE2E 329項目 / 実DRM session-lock screencopy 1項目、flake app/package あり。default/DRM unitとfull E2Eはpassed / 0 failed、default/DRM release buildも確認済み) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
+| **6. 自動テスト/リリース** | 一部 (baseline: default unit 306 / DRM feature込みunit 322 / 実compositor・実ピクセルE2E 332項目 / 実DRM session-lock screencopy 1項目、flake app/package あり。default/DRM unitとfull E2Eはpassed / 0 failed、default/DRM release buildも確認済み) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
 
-> 現況 (2026-11-27): Phase 1・2 完了。Phase 3 は DPMS・部分再描画・
+> 現況 (2026-11-28): Phase 1・2 完了。Phase 3 は DPMS・部分再描画・
 > HWカーソル・linux-dmabuf v4 feedback を実機 (i915) 確認済み。Phase 4 は
 > マルチ出力＋udevホットプラグまで。基本的な2画面描画とuser実施の
 > protocol/page-flipチェックは完了しましたが、physical connector hotplug、

@@ -192,16 +192,32 @@ inherited fd/tokenを引き継ぐ方式を検討する。
 `zwp_virtual_keyboard_v1.key` は Linux evdev keycode (Aなら30) を渡します。
 同梱Smithayのvirtual-keyboard handlerは、keymap stateを更新したうえで
 XKB keycode (`evdev + 8`)、解決済みkeysym、modifier state、press/releaseを
-`SeatHandler::handle_virtual_keyboard_key`へ渡します。このhookはdefault method
+`SeatHandler::handle_virtual_keyboard_key`へ渡します。既存hookはdefault method
 なので、既存Smithay利用者は変更なしで利用できます。
+
+さらに、protocolのtimestampを返す
+`SeatHandler::handle_virtual_keyboard_key_with_timestamp`をdefault methodとして
+追加しています。timestamp付きhookのdefault実装は既存hookへ委譲するため、
+既存実装のsource compatibilityと「既存hookが引き続きイベントを受け取る」
+というbehaviourを維持します。Nexusはtimestamp付きhookを実装します。
 
 Nexusのroutingは次のcontractです。
 
+- route stateはraw evdev keycodeごとに、logical inputのprotocol timestampと
+  配送先 (focused scene / application fallback) を保持します。
+- 同じraw keycode・同じtimestampのpress/releaseは、1つのlogical input burst
+  として扱います。最初のpressだけをscene/applicationへ渡し、burst内の重複press
+  とreleaseは抑制します。
+- burst後の、timestampが異なる最初のreleaseだけをfinal releaseとして扱います。
+  focused sceneがpressを消費していたcaseではfinal releaseもapplicationへ
+  漏らしません。application fallbackでは、このfinal releaseを1回だけ配送し、
+  その後の余分なreleaseも抑制します。
+- timestampが異なるpressは別のlogical inputとして扱い、keyboard auto-repeat
+  相当の複数入力を抑制しません。
 - focused sceneのtext inputがvirtual pressを受け付けた場合、そのpressは
-  application `wl_keyboard`へ配送しません。scene側へ渡したkeycodeを保持し、
-  対応するreleaseもapplicationへ漏らしません。
-- focused sceneがvirtual pressを処理しなかった場合、またはscene focusが
-  ない場合は通常のapplication keyboard focusへfallbackします。
+  application `wl_keyboard`へ配送しません。scene focusが外れた後や、
+  focused sceneがpressを処理しなかった場合にも、論理入力のpress/releaseは
+  通常のapplication keyboard focusへ各1回だけfallbackします。
 - hookの戻り値が`false`なら、Smithayは通常のapplication `wl_keyboard`配送へ
   進みます。Nexusはこのfallbackとsceneの排他routeを両立します。
 - input-methodのkeyboard grabが受け取ったphysical keyをvirtual keyboardへ
@@ -209,6 +225,24 @@ Nexusのroutingは次のcontractです。
   resourceとして扱います。
 - keymapとmodifierはphysical keyboardと同じ解決順で更新するため、Shift等の
   modifier付きvirtual keyも解決済みkeysymとしてsceneへ渡されます。
+
+#### Fcitx 5.1.23のauto-repeat根拠
+
+fcitx5 5.1.23の`src/frontend/waylandim/waylandimserverv2.cpp`では、physical
+key pressのcallbackで`repeatTime_ = time`を保存します。auto-repeat時の
+`repeat()`は、元のphysical press時刻である`repeatTime_`を使って、virtual
+keyboardへrelease → pressの対を送ります。physical keyの最終releaseは、その
+release eventの時刻を使います。
+
+このため、release/pressの対は同じraw keycode・同じtimestampで届きます。
+timestamp単独のrelease/press列を別入力として扱うと、1回のphysical key入力
+で複数文字が挿入され、releaseがapplication listenerへ漏れます。上のlogical
+input contractは、このFcitx 5.1.23の並びを1入力へ正規化します。
+
+なお、同じtimestampのreleaseはburst内として扱うため、final releaseもpressと
+同じtimestampになるvirtual-keyboard clientでは、そのreleaseは省略されます。
+Fcitx 5.1.23のphysical final releaseは現在の時刻を使うため、この制限には
+該当しません。
 
 このrouteによって、English入力はoverlay editorへ一度だけ入り、application
 windowへ重複しません。IME mode切替後やJapanese commitでも同じ排他性を保ちます。
@@ -274,7 +308,9 @@ ICU4X の同梱辞書 (`compiled_data`) で日本語・中国語の単語分割/
   `activate`→`done` で確定文字列 (`FAKE_IME_COMMIT`、既定 `テスト`) を commit する。
   第2IMEの`unavailable`/inert grab isolationも検証します。virtual-keyboard modeでは
   input-method keyboard grab、runtime US keymap、English/Japanese mode、virtual
-  press/release/commitも観測できます。
+  press/release/commitも観測できます。`virtual-a-burst`はFcitx 5.1.23と同じ
+  timestampのrelease/press burst、`virtual-a-multiple-release`は余分なrelease、
+  `virtual-a-repeat`はtimestampが異なるrepeat pressを再現します。
 - `examples/fake-keyboard-listener.rs`: XDG toplevelを作り、application
   `wl_keyboard`のenter/leaveとkey press/releaseを記録する回帰clientです。
 - `examples/fake-text-input-lifecycle.rs`: 同一接続に2つのtext-input objectと
@@ -289,12 +325,15 @@ ICU4X の同梱辞書 (`compiled_data`) で日本語・中国語の単語分割/
 - `tests/e2e.sh` の "virtual keyboard routing" セクションが、English physical
   key、Shift modifier、Japanese commit/release、scene focus解除後のapplication
   fallbackを、external IMEの`surrounding_text`と`wl_keyboard`記録で検証します。
-  focused sceneはvirtual keyを排他的に消費し、unfocused時はapplicationへ
-  press/releaseを各1回だけfallbackします。
+  timestamp付きlogical input burstは1文字だけ挿入し、releaseは漏らしません。
+  timestampが異なるrepeat pressは複数文字を維持し、余分なreleaseもapplicationへ
+  漏らしません。focused sceneはvirtual keyを排他的に消費し、unfocused時は
+  applicationへpress/releaseを各1回だけfallbackします。
 - `tests/e2e.sh` の "UiScene (headless, 2 outputs)" セクションは、startup scene ID、
   scene-local DOM、global focus/IME切替、focused input削除・disable、overlay disable、
   hotplug/resize orderingを検証する。対象E2Eは **26 passed / 0 failed** を確認済み。
-  full E2Eのbaseline合計は **329項目**（329 passed / 0 failed）です。
+  2026-11-28のbaselineはdefault unit **306 passed / 0 failed**、DRM feature込みunit
+  **322 passed / 0 failed**、full E2E **332 passed / 0 failed**です。
 - `/api/input` の合成キーに `"forward": true` を付けると、実キーボードと
   同じ `KeyboardHandle::input` 経路へ流れる (`src/input.rs::synthetic_key`)。
   `"code"` は xkb/X keycode (evdev + 8)。これで fcitx5 を実キー無しで駆動できる。
