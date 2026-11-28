@@ -20,6 +20,10 @@ FAIL=0
 
 pass() { PASS=$((PASS + 1)); echo "PASS: $1"; }
 fail() { FAIL=$((FAIL + 1)); echo "FAIL: $1"; }
+# /api/output の寸法が確定しているか判定する。
+output_ready() {
+    echo "$1" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("w",0)>0 and d.get("h",0)>0 else 1)' 2>/dev/null
+}
 # /api/* はトークン必須。スモークの全curlへ付与する。
 curl() { command curl -H "X-Nexus-Token: $NEXUS_BRIDGE_TOKEN" "$@"; }
 cleanup() {
@@ -55,8 +59,18 @@ for _ in $(seq 1 50); do
 done
 if [ "$up" = "1" ]; then pass "bridge up"; else fail "bridge up"; fi
 
-out=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null)
-if echo "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("w",0)>0 and d.get("h",0)>0 else 1)' 2>/dev/null; then
+# 仮想outputはバックエンド初期化時に作られる。bridgeの応答とoutputの生成は
+# 別のタイミングなので、寸法が確定するまでポーリングする (即時取得だと
+# 起動順に依存して {"w":0,"h":0} を取りこぼす)。
+out=""
+for _ in $(seq 1 50); do
+    out=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null)
+    if output_ready "$out"; then
+        break
+    fi
+    sleep 0.1
+done
+if output_ready "$out"; then
     pass "virtual output ($out)"
 else
     fail "virtual output ($out)"
