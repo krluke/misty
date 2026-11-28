@@ -226,6 +226,20 @@ Nexusのroutingは次のcontractです。
 - keymapとmodifierはphysical keyboardと同じ解決順で更新するため、Shift等の
   modifier付きvirtual keyも解決済みkeysymとしてsceneへ渡されます。
 
+#### scene focusとapplication keyboard focusの分離
+
+fallback先を保つため、sceneのinputにfocusっている間もapplication surfaceの
+keyboard focusは保持します。scene focusはglobal keyboard/IME focusであり、
+applicationの`wl_keyboard` focusとは別軸です。
+
+- sceneの`data-nexus`要素 (interactive要素) へのpointer clickはdesktopの背景
+  clickではありません。`blurOnBackgroundClick`が有効でもapplication windowを
+  blurしないので、fallback先のkeyboard focusが残ります。
+- 実機の2画面構成では、windowが存在しない出力のoverlay clickがbackground
+  clickになるため、この区別が重要です。
+- scene focusの解除はoverlay source差替で行います。background clickで解除すると
+  application windowまでblurされ、fallback先が消えます。
+
 #### Fcitx 5.1.23のauto-repeat根拠
 
 fcitx5 5.1.23の`src/frontend/waylandim/waylandimserverv2.cpp`では、physical
@@ -328,12 +342,14 @@ ICU4X の同梱辞書 (`compiled_data`) で日本語・中国語の単語分割/
   timestamp付きlogical input burstは1文字だけ挿入し、releaseは漏らしません。
   timestampが異なるrepeat pressは複数文字を維持し、余分なreleaseもapplicationへ
   漏らしません。focused sceneはvirtual keyを排他的に消費し、unfocused時は
-  applicationへpress/releaseを各1回だけfallbackします。
+  applicationへpress/releaseを各1回だけfallbackします。scene UI (interactive要素)
+  のclickはbackground clickとしてwindowをblurせず、application keyboard focusを
+  保持することも検証します。
 - `tests/e2e.sh` の "UiScene (headless, 2 outputs)" セクションは、startup scene ID、
   scene-local DOM、global focus/IME切替、focused input削除・disable、overlay disable、
   hotplug/resize orderingを検証する。対象E2Eは **26 passed / 0 failed** を確認済み。
   2026-11-28のbaselineはdefault unit **306 passed / 0 failed**、DRM feature込みunit
-  **322 passed / 0 failed**、full E2E **332 passed / 0 failed**です。
+  **322 passed / 0 failed**、full E2E **333 passed / 0 failed**です。
 - `/api/input` の合成キーに `"forward": true` を付けると、実キーボードと
   同じ `KeyboardHandle::input` 経路へ流れる (`src/input.rs::synthetic_key`)。
   `"code"` は xkb/X keycode (evdev + 8)。これで fcitx5 を実キー無しで駆動できる。

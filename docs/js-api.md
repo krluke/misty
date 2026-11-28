@@ -745,6 +745,8 @@ Nexus.setInputPolicy({
   clickToFocus: true,          // クリックでフォーカスを移す (既定 true)
   raiseOnClick: true,          // クリックした窓を最前面へ (既定 true)
   blurOnBackgroundClick: true, // 背景クリックで全窓のフォーカスを外す (既定 true)
+                                 // sceneのinteractive要素 (data-nexus) へのクリックは
+                                 // 背景クリックではないのでwindowをblurしない
   focusNewWindows: true,       // 新規窓に自動フォーカス (既定 true)
   dragButton: "left",          // "left"|"middle"|"right" またはボタン番号 (既定 "left")
   dragMods: ["ctrl", "alt"],   // 移動ドラッグに必要な修飾キー (既定 ["ctrl","alt"])
