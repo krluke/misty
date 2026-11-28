@@ -185,9 +185,26 @@ XDG popup親子menu、layer-shell/IME popupの実操作も別途未検証とし�
 - application listener (`fake-keyboard-listener`) は keyPresses=0 / keyReleases=0。
 - 自動検証 (`scripts/ime-verify.sh`) は **3 passed / 0 failed**
   (English tap +1文字、長押し1.2秒で27文字、Japanese tap +3 bytes)。
-- 未実施: **HDMI unplug/replug の実操作**。watcherログにconnector状態変化の
-  記録が無く、compositor logにも `ui scene detached` が発生していないため、
-  hotplug経路は実操作未検証として残します。
+- HDMI unplug/replug の実操作は 2026-11-28 に完了しました (下の節)。
+
+### ユーザー実操作結果 (2026-11-28, HDMI unplug/replug)
+
+ユーザーが実機でHDMIケーブルを抜き (約10秒) 、差し直しました。**修正前の
+「 replug 後に赤い `config error` バナーが出る」現象は再現しません**。
+
+| 実操作 | 結果 |
+|---|---|
+| HDMI unplug | `ui scene detached: output=nexus-drm-HDMIA-1 scene=3`。ERROR/panic 0件 |
+| unplug中のsource policy | `overlay source policy: retaining per-output sources for detached outputs: nexus-drm-HDMIA-1` (専用overlayのsourceは消えない) |
+| HDMI replug | 新しい `wl_output` を作り、scene IDは 3 → 4 へ再採番 |
+| replug後の画面 | HDMI画面は専用overlay (`PANEL 2 · nexus-drm-HDMIA-1`) のまま。`config error` バナーなし |
+| 設定エラー状態 | `GET /api/errors` は count=0 / current=0 |
+
+- 原因: (1) 設定エラーが履歴リングのみで保持され、再読込成功後も既定overlayの
+  `config error` バナーに残っていた (2) connector切断時にper-outputのoverlay
+  source policyを捨て、replug後に既定overlayへfallbackしていた。
+- 修正: `82a429b` (現在の設定エラーだけをバナー表示) と `55124ab` (detachでも
+  per-output source policyを保持)。自動回帰は unit 3件 + E2E 5件、CIもgreen。
 
 実機debug buildログのRust warning summaryはdefault 5件、DRM 7件で、**すべて同梱
 `third_party/smithay` 0.7.0由来**です（unused import、function item cast）。

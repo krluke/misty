@@ -717,10 +717,28 @@ full integration E2E **335**です。実機の画面・vblank/page-flipは下の
   sceneが消費したkeyのreleaseがapplicationへ漏れていません。
 - 自動検証 (`scripts/ime-verify.sh`) は **3 passed / 0 failed**
   (English tap +1文字、長押し1.2秒で27文字、Japanese tap +3 bytes)。
-- 未実施: **HDMI unplug/replug の実操作**。watcherログにconnector状態変化の
-  記録が無く、compositor logにも `ui scene detached` が発生していないため、
-  hotplug経路は実操作未検証として残します (headless E2Eのhotplug/resize
-  orderingとscene ID再採番は PASS)。
+- HDMI unplug/replug の実操作は 2026-11-28 に完了しました (下の節)。
+
+### ユーザー実操作確認 (2026-11-28, HDMI unplug/replug)
+
+ユーザーが実機でHDMIケーブルを抜き (約10秒) 、差し直しました。修正前の
+「 replug 後に赤い `config error` バナーが出る」現象は再現しません。
+
+| 実操作 | 判定 | 確認内容 |
+|---|---|---|
+| HDMI unplug | PASS | `DRM: output nexus-drm-HDMIA-1 disconnected` → `ui scene detached: output=nexus-drm-HDMIA-1 scene=3`。ERROR/panic 0件 |
+| unplug中のsource policy | PASS | `overlay source policy: retaining per-output sources for detached outputs: nexus-drm-HDMIA-1`。専用overlayのsourceは消えない |
+| HDMI replug | PASS | 新しい `wl_output` を作り、scene IDは 3 → **4** へ再採番 (古いID/documentは復元しない) |
+| replug後の画面 | PASS | HDMI画面は専用overlay (`PANEL 2 · nexus-drm-HDMIA-1`) のまま。`config error` バナーは出ない |
+| 設定エラー状態 | PASS | `GET /api/errors` は count=0 / current=0。`overlaySources.perOutput` に両出力のentryが残る |
+
+- 原因: (1) 設定エラーが「履歴リング」のみで保持され、再読込成功後も既定
+  overlayの `config error` バナーに残っていた (2) connector切断時にper-output
+  のoverlay source policyを捨てており、replug後に既定overlayへfallbackして
+  古いエラーバナーが見えていた。
+- 修正: `82a429b` (現在の設定エラーだけをバナー表示) と `55124ab`
+  (detachでもper-output source policyを保持) で対応。自動回帰は unit 3件 +
+  E2E 5件、CIもgreen。
 
 ### 実DRM output-management lifecycle (2026-11-23)
 
