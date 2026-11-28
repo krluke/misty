@@ -291,6 +291,10 @@ debug buildで「1入力が複数文字になる」「auto-repeatが効かない
   使います。
 - release buildでも CPU scene renderのコストは残るので、検証panelは
   1920x1080のstatic HTMLに固定します。
+- 実機 (release build) での自動検証スクリプトは `scripts/ime-verify.sh` です。
+  English 1入力=1文字、長押し=複数文字、Japanese 1入力=1文字を合成キーで
+  判定します。詳細は [`two-screen-check.md`](two-screen-check.md)の
+  「実機IMEの自動検証」を参照してください。
 
 ### カーソル位置と候補ウィンドウ
 

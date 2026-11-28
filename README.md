@@ -275,7 +275,9 @@ commit、ライセンス、同梱範囲、local差分は
   ください。debug buildのCPU scene render (1920x1080で110-144ms) により
   physical keyのreleaseがfcitx5へ約616ms遅延し、IME内部auto-repeatが11回
   発火して「1入力が複数文字」と誤診します。自動回帰 (unit/E2E) はdebug buildの
-  ままで問題ありません。
+  ままで問題ありません。実機 (release build) 用の自動検証スクリプトは
+  [`scripts/ime-verify.sh`](scripts/ime-verify.sh) です
+  (English 1入力=1文字、長押し=複数文字、Japanese 1入力=1文字)。
 - sceneの`data-nexus`要素 (interactive要素) へのclickはdesktopの背景clickでは
   ありません。`blurOnBackgroundClick`が有効でもapplication windowをblurしない
   ため、scene focusとapplication keyboard focusは独立に保たれ、focus解除後の

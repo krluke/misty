@@ -246,6 +246,38 @@ fcitx5へ約616ms遅延し、IME内部auto-repeatが11回発火して「1入力�
 に見えるためです。debug buildのまま実機IMEを確認すると、routingの不具合と
 誤診します。
 
+### 実機IMEの自動検証 (`scripts/ime-verify.sh`)
+
+release buildのcompositorとfcitx5が起動済みの実機で、合成キー入力を使って
+次の3項目を自動判定します。
+
+1. English: 1入力 = 1文字
+2. English: 長押し (1.2秒保持) = 複数文字 (auto-repeatが効く)
+3. Japanese: 1入力 = 1文字 (debug buildの入力遅延で「13文字」になる現象の回帰)
+
+```bash
+# 実機 (release buildのcompositorとfcitx5が起動済みの状態で)
+cd ~/Compositor
+NEXUS_TOKEN=nexus-ime-test-87efd17 \
+NEXUS_BASE=http://127.0.0.1:3940 \
+NEXUS_CONFIG=/tmp/nexus-ime-two-screen-test.js \
+  ./scripts/ime-verify.sh
+```
+
+- 合成キーは `/api/input` の `forward:true` を通すので、実キーボードと同じ
+  「physical key → IME grab → virtual keyboard → scene」の経路を検証します。
+- `NEXUS_CONFIG` のpanelに `<input id="ime-left" data-nexus="ime-left">` が
+  必要です。スクリプトは実行中だけ設定ファイルへ global focus 用の
+  `Nexus.setInterval` ブロックを追加し、終了時に元へ戻します。
+- key payloadはスクリプト内で固定値です。実行のたびに `python3` を起動すると
+  press→releaseが数十ms伸び、fcitx5のauto-repeat (delay 200ms) が誤発火して
+  「tapでも2文字」になります。
+- 判定は `/api/state` の `focusedTextLen` (UTF-8のbyte数) を使います。
+  「あ」= 3 bytes なので、Japanese 1入力は `+3`、13文字なら `+39` です。
+- 2026-11-28のrelease build実機確認: **3 passed / 0 failed**
+  (English tap +1文字、長押し1.2秒で27文字、Japanese tap +3 bytes)。
+  application listenerのkey press/releaseは **0 / 0** で、releaseの漏出なし。
+
 IME transactionは`(sceneId, generation)`をtargetとしてfenceします。同一scene内で
 inputを切り替えた後の古いcommitはdeliveryされません。payload receipt targetと
 現在targetの一致は必須で、`done.serial`が既知epochならそのepoch targetも
