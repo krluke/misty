@@ -15,7 +15,8 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
-      - uses: actions/checkout@v4
+      # v5以降は node24 ランタイム (node20 は deprecated)。
+      - uses: actions/checkout@v5
       - name: free disk space
         # 事前にランナーの不要な大物を消して空きを作る。
         run: |
@@ -25,6 +26,12 @@ jobs:
           df -h /
       - uses: DeterminateSystems/nix-installer-action@main
       - uses: DeterminateSystems/magic-nix-cache-action@main
+        with:
+          # FlakeHub Cache は OIDC 認証 (`id-token: write`) を要求し、未設定の
+          # workflowでは "Unable to authenticate to FlakeHub" でエラーになる。
+          # nix storeのキャッシュは cache.nixos.org と下記の GitHub Actions
+          # cache (target/) で足りるので、FlakeHub Cache は明示的に無効化する。
+          use-flakehub: false
 
       - name: cargo cache key
         id: cargo-cache
@@ -38,7 +45,7 @@ jobs:
           mkdir -p target ~/.cargo/registry ~/.cargo/git
 
       - name: restore cargo cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             target
