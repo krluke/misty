@@ -5016,16 +5016,18 @@ else
     fail "layer: per-output layer receives input only on its output ($layer_state)"
 fi
 # layerが無い出力の同じ位置はfocusを受けない。
+# (interactive要素でない場所へのクリックは global focus を解除する契約なので、
+#  「output 1のlayerがfocusを奪わない」ことだけを確認する)
 layer_post -d '{"type":"pointer-motion","x":30,"y":580}' "$LAYER_BASE/api/input" >/dev/null
 layer_post -d '{"type":"pointer-button","button":272,"pressed":true,"x":30,"y":580}' "$LAYER_BASE/api/input" >/dev/null
 for _ in $(seq 1 40); do
     layer_state=$(layer_get "$LAYER_BASE/api/state")
-    if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="nexus-headless-1" and f[0].get("layer")=="dock"); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("focused") is True]; ok=(not any(x.get("output")=="nexus-headless-0" for x in f)); sys.exit(0 if ok else 1)' 2>/dev/null; then
         break
     fi
     sleep 0.1
 done
-if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="nexus-headless-1" and f[0].get("layer")=="dock"); sys.exit(0 if ok else 1)' 2>/dev/null; then
+if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("focused") is True]; ok=(not any(x.get("output")=="nexus-headless-0" for x in f)); sys.exit(0 if ok else 1)' 2>/dev/null; then
     pass "layer: output without the per-output layer does not steal focus"
 else
     fail "layer: output without the per-output layer does not steal focus ($layer_state)"
