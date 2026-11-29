@@ -214,6 +214,12 @@ impl NexusState {
             self.windows.hidden_windows.remove(&id);
             self.windows.hidden_by_wm.remove(&id);
             self.windows.window_styles.remove(&id);
+            // 閉じた窓の装飾 scene (DOM / texture / focus / hover) は破棄する。
+            self.windows.window_decorations.remove(&id);
+            self.ui_scenes.detach_window_decorations(id);
+            if self.hovered_window == Some(id) {
+                self.hovered_window = None;
+            }
             self.anim.remove(id);
             self.wm.forget(id);
             if let Some(handle) = self.protocols.foreign_handles.remove(&id) {
@@ -223,6 +229,7 @@ impl NexusState {
             }
             js::emit_window_closed(id);
             self.session_dirty = true;
+            self.decoration_dirty = true;
         }
         self.windows.window_sizes.remove(&surface);
         self.windows.window_display.remove(&surface);
@@ -640,6 +647,8 @@ impl NexusState {
             absolute_input_devices: std::collections::HashSet::new(),
             pending_inputs: std::collections::VecDeque::new(),
             style_dirty: true,
+            decoration_dirty: true,
+            hovered_window: None,
             marks: Vec::new(),
             grid_config: GridConfig::default(),
             running: Arc::new(AtomicBool::new(true)),
@@ -762,10 +771,11 @@ impl NexusState {
         }
         for result in detached {
             tracing::info!(
-                "ui scene detached: output={} scene={} layer={:?} focused={} hovered={}",
+                "ui scene detached: output={} scene={} layer={:?} decoration={:?} focused={} hovered={}",
                 result.output_name,
                 result.scene_id.value(),
                 result.layer,
+                result.decoration,
                 result.was_focused,
                 result.was_hovered
             );

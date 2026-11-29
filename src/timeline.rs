@@ -39,6 +39,8 @@ pub struct StyleTarget {
     pub output: Option<String>,
     /// 対象layer ID。未指定なら overlay scene。
     pub layer: Option<String>,
+    /// 対象窓装飾の window ID。未指定なら overlay / layer scene。
+    pub decoration: Option<u32>,
     /// CSSセレクタ。
     pub selector: String,
 }
@@ -48,6 +50,7 @@ pub struct StyleTarget {
 pub struct StyleUpdate {
     pub output: Option<String>,
     pub layer: Option<String>,
+    pub decoration: Option<u32>,
     pub selector: String,
     pub prop: String,
     pub value: String,
@@ -87,6 +90,7 @@ impl TimelineTrack {
             target: StyleTarget {
                 output: spec.output.clone().filter(|s| !s.trim().is_empty()),
                 layer: spec.layer.clone().filter(|s| !s.trim().is_empty()),
+                decoration: spec.decoration,
                 selector: selector.to_string(),
             },
             prop: prop.to_string(),
@@ -119,6 +123,7 @@ impl TimelineTrack {
         StyleUpdate {
             output: self.target.output.clone(),
             layer: self.target.layer.clone(),
+            decoration: self.target.decoration,
             selector: self.target.selector.clone(),
             prop: self.prop.clone(),
             value: format_value(value, &self.unit),
@@ -156,6 +161,9 @@ pub struct TrackSpec {
     pub output: Option<String>,
     #[serde(default)]
     pub layer: Option<String>,
+    /// 対象窓装飾の window ID。
+    #[serde(default)]
+    pub decoration: Option<u32>,
     #[serde(default)]
     pub selector: String,
     #[serde(default)]
@@ -633,6 +641,39 @@ mod tests {
         assert_eq!(format_value(2.0, ""), "2");
         assert_eq!(format_value(-0.0001, "deg"), "0deg");
         assert_eq!(format_value(12.5, "%"), "12.5%");
+    }
+
+    #[test]
+    fn decoration_track_carries_the_window_id_to_the_update() {
+        let spec = TrackSpec {
+            decoration: Some(7),
+            selector: ".frame".to_string(),
+            prop: "opacity".to_string(),
+            from: 0.0,
+            to: 1.0,
+            duration_ms: Some(100),
+            ..TrackSpec::default()
+        };
+        let tr = spec.to_track(Easing::Linear).expect("track");
+        assert_eq!(tr.target.decoration, Some(7));
+        assert_eq!(tr.target.layer, None);
+        let update = tr.final_update();
+        assert_eq!(update.decoration, Some(7));
+        assert_eq!(update.layer, None);
+        assert_eq!(update.selector, ".frame");
+        assert_eq!(update.value, "1");
+    }
+
+    #[test]
+    fn layer_and_decoration_targets_are_mutually_exclusive_in_json() {
+        // JSONデコードで `decoration` を window id として読む。
+        let spec: TrackSpec = serde_json::from_str(
+            r#"{"decoration":7,"selector":".frame","prop":"opacity","from":0,"to":1}"#,
+        )
+        .expect("spec");
+        assert_eq!(spec.decoration, Some(7));
+        let tr = spec.to_track(Easing::Linear).expect("track");
+        assert_eq!(tr.target.decoration, Some(7));
     }
 
     #[test]

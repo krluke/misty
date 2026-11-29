@@ -8,6 +8,7 @@ pub(crate) fn apply_render_config(state: &mut NexusState, json: &str) {
     state.redraw_dirty = true;
     // 全体設定が変わると per-window スタイルの既定も変わるため再解決する
     state.style_dirty = true;
+    state.decoration_dirty = true;
     match serde_json::from_str::<RenderConfigJson>(json) {
         Ok(cfg) => {
             if let Some(draw_cursor) = cfg.cursor {

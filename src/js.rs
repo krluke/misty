@@ -3096,6 +3096,13 @@ impl NexusJs {
         self.call_hook("style", win_json)
     }
 
+    /// per-window装飾 (`__nexus_on_decoration`) に問い合わせる。
+    /// 窓のJSON (`{id,title,appId,active,hovered,maximized,fullscreen,...}`) を
+    /// 渡し、`{html,inset,input}` を返す。
+    pub fn request_decoration(&mut self, win_json: &str) -> Option<String> {
+        self.call_hook("decoration", win_json)
+    }
+
     /// 生入力フック (`__nexus_on_input`) に問い合わせる。
     /// イベントJSONを渡し、`{handled?,pass?}` を返す。
     pub fn request_input(&mut self, ev_json: &str) -> Option<String> {

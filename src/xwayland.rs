@@ -521,6 +521,7 @@ impl XwmHandler for NexusState {
                 js::emit_window_updated(id, &title, &app_id, maximized, fullscreen);
                 self.apply_window_rules(&surface);
                 self.style_dirty = true;
+                self.decoration_dirty = true;
                 self.redraw_dirty = true;
                 self.session_dirty = true;
             }

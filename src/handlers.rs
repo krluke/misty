@@ -481,6 +481,7 @@ impl XdgShellHandler for NexusState {
             .new_toplevel::<NexusState>("", "");
         self.protocols.foreign_handles.insert(wid, handle);
         self.style_dirty = true;
+        self.decoration_dirty = true;
     }
     fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
         surface.with_pending_state(|state| {
@@ -658,6 +659,12 @@ impl XdgShellHandler for NexusState {
                 self.windows.hidden_windows.remove(&wid);
                 self.windows.hidden_by_wm.remove(&wid);
                 self.windows.window_styles.remove(&wid);
+                // 閉じた窓の装飾 scene (DOM / texture / focus / hover) は破棄する。
+                self.windows.window_decorations.remove(&wid);
+                self.ui_scenes.detach_window_decorations(wid);
+                if self.hovered_window == Some(wid) {
+                    self.hovered_window = None;
+                }
                 self.wm.forget(wid);
                 if let Some(handle) = self.protocols.foreign_handles.remove(&wid) {
                     self.protocols
@@ -718,6 +725,7 @@ impl XdgShellHandler for NexusState {
             }
         }
         self.layout_dirty = true;
+        self.decoration_dirty = true;
         self.ui_scenes.mark_dirty();
     }
 

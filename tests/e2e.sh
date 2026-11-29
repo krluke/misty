@@ -5107,6 +5107,204 @@ fi
 rm -f "$RUNTIME_DIR/$LAYER_SOCK" "$RUNTIME_DIR/$LAYER_SOCK.lock" "$LAYER_BRIDGE_SOCK"
 rm -f "$LAYER_CONTROL" "$LAYER_CONFIG" "$LAYER_PROBE" "$LAYER_LOG"
 
+echo "== window decoration scenes (headless) =="
+# 窓ごとの decoration HTML (`__nexus_on_decoration`) の解決、scene生成、
+# focus/hover 連動、closure 時破棄を headless で検証する。
+DECOR_SOCK="wayland-nexus-decor-$$-$RANDOM"
+DECOR_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+DECOR_BASE="http://127.0.0.1:$DECOR_PORT"
+DECOR_CONFIG=$(mktemp /tmp/nexus-decor-config-XXXXXX.js)
+DECOR_LOG=$(mktemp /tmp/nexus-decor-XXXXXX.log)
+DECOR_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-decor-$$-$RANDOM.sock"
+cat >"$DECOR_CONFIG" <<'JS'
+globalThis.__decorCalls = [];
+globalThis.__decorTl = "pending";
+globalThis.__nexus_on_decoration = (win) => {
+  globalThis.__decorCalls.push(win);
+  const color = win.active ? "#ff8800" : "#4488ff";
+  return {
+    html: `<style>html,body{margin:0;background:transparent}
+      .frame{position:absolute;inset:0;border:6px solid ${color};border-radius:8px}
+      input{position:absolute;left:0;top:0;width:60px;height:16px}</style>
+      <div class="frame"></div>
+      <input id="decor-input" data-nexus="decor-input">`,
+    inset: 6,
+    input: true,
+  };
+};
+JS
+decor_get() {
+    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+}
+decor_post() {
+    command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+}
+NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
+    NEXUS_CONFIG="$DECOR_CONFIG" \
+    NEXUS_SOCKET="$DECOR_SOCK" NEXUS_BRIDGE_PORT="$DECOR_PORT" \
+    NEXUS_BRIDGE_SOCK="$DECOR_BRIDGE_SOCK" \
+    "$BIN" >"$DECOR_LOG" 2>&1 &
+DECOR_PID=$!
+decor_booted=0
+for _ in $(seq 1 100); do
+    if decor_get "$DECOR_BASE/api/outputs" >/dev/null 2>&1; then
+        decor_booted=1
+        break
+    fi
+    if ! kill -0 "$DECOR_PID" 2>/dev/null; then break; fi
+    sleep 0.1
+done
+if [ "$decor_booted" = 1 ]; then pass "decoration: headless boot"; else fail "decoration: headless boot"; fi
+
+decor_post -d '{"cmd":"foot"}' "$DECOR_BASE/api/spawn" >/dev/null
+decor_count=""
+for _ in $(seq 1 100); do
+    decor_count=$(decor_get "$DECOR_BASE/api/windows" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
+    if [ "$decor_count" = "1" ]; then break; fi
+    sleep 0.2
+done
+if [ "$decor_count" = "1" ]; then pass "decoration: window spawned"; else fail "decoration: window spawned (count=$decor_count)"; fi
+
+# 窓のサイズ (レイアウト確定後) を取得する。
+decor_geo=""
+for _ in $(seq 1 60); do
+    decor_geo=$(decor_get "$DECOR_BASE/api/windows" | python3 -c 'import json,sys; d=json.load(sys.stdin); w=d[0]; print(w["id"],w["x"],w["y"],w["w"],w["h"])' 2>/dev/null)
+    set -- $decor_geo
+    if [ "${4:-0}" -gt 0 ] 2>/dev/null && [ "${5:-0}" -gt 0 ] 2>/dev/null; then break; fi
+    sleep 0.2
+done
+set -- $decor_geo
+decor_wid=${1:-0}
+decor_wx=${2:-0}
+decor_wy=${3:-0}
+decor_ww=${4:-0}
+decor_wh=${5:-0}
+
+# 窓ごとに decoration scene が作られる (overlay scene とは別 scene)。
+decor_state=""
+for _ in $(seq 1 80); do
+    decor_state=$(decor_get "$DECOR_BASE/api/state")
+    if echo "$decor_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; sys.exit(0 if any(x.get("decoration") is not None and x.get("hasDocument") for x in s) else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$decor_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; d=[x for x in s if x.get("decoration") is not None]; ok=(len(d)==1 and d[0].get("decoration")=='"$decor_wid"' and d[0].get("hasDocument") is True and d[0].get("layer") is None); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "decoration: per-window decoration scene is created"
+else
+    fail "decoration: per-window decoration scene is created ($decor_state)"
+fi
+# 装飾 scene の viewport は window + inset*2。
+if echo "$decor_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; d=[x for x in s if x.get("decoration") is not None]; v=(d[0].get("viewport") or {}) if d else {}; ok=(v.get("width")=='"$decor_ww"'+12 and v.get("height")=='"$decor_wh"'+12); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "decoration: scene viewport covers the window plus the inset"
+else
+    fail "decoration: scene viewport covers the window plus the inset ($decor_state)"
+fi
+# 解決済み定義は /api/state から観測できる。
+if echo "$decor_state" | python3 -c 'import json,sys; d=json.load(sys.stdin).get("decorations") or []; ok=(len(d)==1 and d[0].get("window")=='"$decor_wid"' and d[0].get("inset")==6 and d[0].get("input") is True); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "decoration: state exposes the resolved decoration spec"
+else
+    fail "decoration: state exposes the resolved decoration spec ($decor_state)"
+fi
+# フックは active / hovered を受け取る。
+decor_calls=$(decor_post -d '{"code":"globalThis.__decorCalls ?? []"}' "$DECOR_BASE/api/eval")
+if echo "$decor_calls" | python3 -c 'import json,sys; c=json.load(sys.stdin).get("result") or []; ok=(len(c)>0 and "active" in c[-1] and "hovered" in c[-1] and c[-1].get("id")=='"$decor_wid"'); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "decoration: hook receives active and hovered flags"
+else
+    fail "decoration: hook receives active and hovered flags ($decor_calls)"
+fi
+# ポインタが窓へ入ると hovered=true で再解決される。
+decor_cx=$((decor_wx + decor_ww / 2))
+decor_cy=$((decor_wy + decor_wh / 2))
+decor_post -d "{\"type\":\"pointer-motion\",\"x\":$decor_cx,\"y\":$decor_cy,\"forward\":true}" "$DECOR_BASE/api/input" >/dev/null
+decor_hovered=0
+for _ in $(seq 1 60); do
+    decor_calls=$(decor_post -d '{"code":"globalThis.__decorCalls ?? []"}' "$DECOR_BASE/api/eval")
+    if echo "$decor_calls" | python3 -c 'import json,sys; c=json.load(sys.stdin).get("result") or []; sys.exit(0 if any(x.get("hovered") is True for x in c) else 1)' 2>/dev/null; then
+        decor_hovered=1
+        break
+    fi
+    sleep 0.1
+done
+if [ "$decor_hovered" = 1 ]; then
+    pass "decoration: pointer hover re-resolves the decoration hook"
+else
+    fail "decoration: pointer hover re-resolves the decoration hook ($decor_calls)"
+fi
+
+# `Nexus.dom` の decoration 指定: 装飾 scene の DOM を直接操作できる。
+decor_post -d "{\"code\":\"Nexus.dom.request({op:'focus', selector:'#decor-input', decoration:$decor_wid})\"}" "$DECOR_BASE/api/eval" >/dev/null
+decor_focused=0
+for _ in $(seq 1 60); do
+    decor_state=$(decor_get "$DECOR_BASE/api/state")
+    if echo "$decor_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; d=[x for x in s if x.get("decoration") is not None]; ok=(len(d)==1 and d[0].get("focused") is True and d[0].get("wantsKeyboard") is True); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        decor_focused=1
+        break
+    fi
+    sleep 0.1
+done
+if [ "$decor_focused" = 1 ]; then
+    pass "decoration: Nexus.dom focus targets the decoration scene"
+else
+    fail "decoration: Nexus.dom focus targets the decoration scene ($decor_state)"
+fi
+# 装飾 scene が global focus を持つので keyboard input も届く。
+decor_post -d '{"type":"key","code":30,"pressed":true,"forward":true}' "$DECOR_BASE/api/input" >/dev/null
+decor_post -d '{"type":"key","code":30,"pressed":false,"forward":true}' "$DECOR_BASE/api/input" >/dev/null
+decor_textlen=0
+for _ in $(seq 1 60); do
+    decor_state=$(decor_get "$DECOR_BASE/api/state")
+    decor_textlen=$(echo "$decor_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; d=[x for x in s if x.get("decoration") is not None]; print((d[0].get("focusedTextLen") or 0) if d else 0)' 2>/dev/null)
+    [ "${decor_textlen:-0}" -gt 0 ] 2>/dev/null && break
+    sleep 0.1
+done
+if [ "${decor_textlen:-0}" -gt 0 ] 2>/dev/null; then
+    pass "decoration: keyboard input reaches the focused decoration scene"
+else
+    fail "decoration: keyboard input reaches the focused decoration scene ($decor_state)"
+fi
+# timeline の decoration トラック: 窓装飾 scene へ style を適用して完走する。
+decor_post -d "{\"code\":\"globalThis.__decorTl='pending'; Nexus.timeline({id:'decor-tl', tracks:[{decoration:$decor_wid, selector:'#decor-input', prop:'opacity', from:0, to:1, duration:120}]}).then(()=>{globalThis.__decorTl='done';}).catch(()=>{globalThis.__decorTl='error';})\"}" "$DECOR_BASE/api/eval" >/dev/null
+decor_tl="pending"
+for _ in $(seq 1 80); do
+    decor_tl=$(decor_post -d '{"code":"globalThis.__decorTl"}' "$DECOR_BASE/api/eval" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("result") or "")' 2>/dev/null)
+    [ "$decor_tl" = "done" ] && break
+    [ "$decor_tl" = "error" ] && break
+    sleep 0.1
+done
+if [ "$decor_tl" = "done" ]; then
+    pass "decoration: timeline with a decoration track completes"
+else
+    fail "decoration: timeline with a decoration track completes ($decor_tl)"
+fi
+
+# 窓を閉じると decoration scene も破棄される。
+decor_post -d "{\"id\":$decor_wid}" "$DECOR_BASE/api/close" >/dev/null
+decor_closed=0
+for _ in $(seq 1 80); do
+    decor_state=$(decor_get "$DECOR_BASE/api/state")
+    if echo "$decor_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("uiScenes") or []; ok=(not any(x.get("decoration") is not None for x in s) and not (d.get("decorations") or [])); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        decor_closed=1
+        break
+    fi
+    sleep 0.1
+done
+if [ "$decor_closed" = 1 ]; then
+    pass "decoration: closing the window destroys the decoration scene"
+else
+    fail "decoration: closing the window destroys the decoration scene ($decor_state)"
+fi
+
+kill "$DECOR_PID" 2>/dev/null || true
+wait "$DECOR_PID" 2>/dev/null || true
+DECOR_PID=""
+if [ -s "$DECOR_LOG" ]; then
+    cp "$DECOR_LOG" /tmp/nexus-decoration-last.log
+fi
+rm -f "$RUNTIME_DIR/$DECOR_SOCK" "$RUNTIME_DIR/$DECOR_SOCK.lock" "$DECOR_BRIDGE_SOCK"
+rm -f "$DECOR_CONFIG" "$DECOR_LOG"
+
 echo "== ui image assets (headless) =="
 # `<img>` / `background-image` / `/ui/` アセットの読み込み、プロセス共有LRU
 # キャッシュ、サイズ上限、壊れた画像で scene が落ちないことを検証する。

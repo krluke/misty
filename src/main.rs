@@ -48,6 +48,7 @@ mod caches;
 mod cli;
 mod config;
 mod cursor;
+mod decoration;
 mod effects;
 mod handlers;
 mod ime;
@@ -1018,6 +1019,12 @@ struct NexusState {
     pending_inputs: std::collections::VecDeque<String>,
     /// per-windowスタイルを再解決すべきか (焦点/タイトル/レイアウト変化で立てる)
     style_dirty: bool,
+    /// per-window装飾 (`__nexus_on_decoration`) を再解決すべきか。
+    ///
+    /// focus / hover / レイアウト変化で立てる。
+    decoration_dirty: bool,
+    /// 現在 pointer が hovering している窓の ID (装飾の hover 連動用)。
+    hovered_window: Option<u32>,
     /// 画面注釈/ホットスポット (`Nexus.setMarks`)
     marks: Vec<Mark>,
     /// 方眼グリッド設定 (`Nexus.configure({grid})`)
@@ -1477,39 +1484,44 @@ fn state_status_json(
     config_path: Option<String>,
 ) -> String {
     // sceneごとの画像資源 (DOM走査なので `/api/state` の応答時だけ計算する)。
-    let scene_images: std::collections::HashMap<(String, Option<String>), Vec<serde_json::Value>> =
-        state
-            .ui_scenes
-            .scene_images()
-            .into_iter()
-            .map(|(output, layer, images)| {
-                let images: Vec<serde_json::Value> = images
-                    .iter()
-                    .map(|image| {
-                        serde_json::json!({
-                            "url": image.url,
-                            "kind": image.kind,
-                            "width": image.width,
-                            "height": image.height,
-                        })
+    let scene_images: std::collections::HashMap<
+        crate::ui::scene::SceneRef,
+        Vec<serde_json::Value>,
+    > = state
+        .ui_scenes
+        .scene_images()
+        .into_iter()
+        .map(|(scene_ref, images)| {
+            let images: Vec<serde_json::Value> = images
+                .iter()
+                .map(|image| {
+                    serde_json::json!({
+                        "url": image.url,
+                        "kind": image.kind,
+                        "width": image.width,
+                        "height": image.height,
                     })
-                    .collect();
-                ((output, layer), images)
-            })
-            .collect();
+                })
+                .collect();
+            (scene_ref, images)
+        })
+        .collect();
     let ui_scenes: Vec<serde_json::Value> = state
         .ui_scenes
         .debug_scenes()
         .into_iter()
         .map(|scene| {
-            let images = scene_images
-                .get(&(scene.output.clone(), scene.layer.clone()))
-                .cloned()
-                .unwrap_or_default();
+            let scene_ref = crate::ui::scene::SceneRef {
+                output: scene.output.clone(),
+                layer: scene.layer.clone(),
+                decoration: scene.decoration,
+            };
+            let images = scene_images.get(&scene_ref).cloned().unwrap_or_default();
             serde_json::json!({
                 "output": scene.output,
                 "sceneId": scene.scene_id,
                 "layer": scene.layer,
+                "decoration": scene.decoration,
                 "focused": scene.focused,
                 "hovered": scene.hovered,
                 "wantsKeyboard": scene.wants_keyboard,
@@ -1639,6 +1651,21 @@ fn state_status_json(
     };
     let asset_cache = ui::assets::cache_stats();
     let animation = state.animation_stats_json();
+    // 窓ごとの装飾定義 (解決済みの `__nexus_on_decoration` 戻り値)。
+    let mut decorations: Vec<serde_json::Value> = state
+        .windows
+        .window_decorations
+        .iter()
+        .map(|(id, spec)| {
+            serde_json::json!({
+                "window": id,
+                "inset": spec.inset,
+                "input": spec.input,
+                "htmlLength": spec.html.len(),
+            })
+        })
+        .collect();
+    decorations.sort_by_key(|value| value["window"].as_u64().unwrap_or_default());
     serde_json::json!({
         "appliedSeq": state.applied_seq,
         "js": js::js_runtime_ok(),
@@ -1659,6 +1686,7 @@ fn state_status_json(
             (state.active_window.as_ref().and_then(window_wl_surface).as_ref() == Some(s)).then_some(*id)
         }),
         "uiScenes": ui_scenes,
+        "decorations": decorations,
         "overlaySources": {
             "global": state.overlay.custom.is_some(),
             "perOutput": state.overlay.per_output_names(),
@@ -1884,6 +1912,7 @@ fn ime_global_filter(
 /// focusを変えずisolate/restoreできる内部helperを分離する。
 pub(crate) fn set_keyboard_focus_only(state: &mut NexusState, focus: Option<WlSurface>) {
     state.style_dirty = true;
+    state.decoration_dirty = true;
     let serial = SERIAL_COUNTER.next_serial();
     if let Some(kb) = state.seat.get_keyboard() {
         kb.set_focus(state, focus.clone(), serial);
@@ -2408,9 +2437,10 @@ impl CoreLoop {
             input::handle_synthetic_input(state, js, &raw);
         }
 
-        // レイアウト (JSまたは内蔵グリッド) とper-windowスタイルを必要な時だけ解決する。
+        // レイアウト (JSまたは内蔵グリッド) とper-windowスタイル/装飾を必要な時だけ解決する。
         layout_step(state, js);
         style_step(state, js);
+        decoration::decoration_step(state, js);
 
         if applied_this_iter {
             state.applied_seq = state.applied_seq.wrapping_add(1);
@@ -2480,12 +2510,29 @@ pub(crate) fn load_template_ui(state: &mut NexusState) {
     }
 }
 
+/// 窓装飾 scene が載っている出力を返す。
+///
+/// 装飾 scene は窓の出力に居住するため、明示outputが無い DOM / timeline
+/// request では窓の位置から出力を解決する。
+fn decoration_output(state: &NexusState, window_id: u32) -> Option<Output> {
+    let (win, _) = crate::layout::window_by_id(state, window_id)?;
+    state.space.outputs_for_element(&win).into_iter().next()
+}
+
 /// `Nexus.dom.*` の対象sceneを選ぶ。
 ///
-/// 明示outputがあればそのscene、未指定なら focused scene → active output の順。
-fn dom_target_output(state: &NexusState, request: &serde_json::Value) -> Option<Output> {
+/// 明示outputがあればそのscene、窓装飾を指定するならその窓の出力、
+/// 未指定なら focused scene → active output の順。
+fn dom_target_output(
+    state: &NexusState,
+    request: &serde_json::Value,
+    decoration: Option<u32>,
+) -> Option<Output> {
     if let Some(name) = request.get("output").and_then(|value| value.as_str()) {
         return state.ui_scenes.output_by_name(name);
+    }
+    if let Some(window_id) = decoration {
+        return decoration_output(state, window_id);
     }
     state
         .ui_scenes
@@ -2493,12 +2540,30 @@ fn dom_target_output(state: &NexusState, request: &serde_json::Value) -> Option<
         .or_else(|| crate::outputs::focused(state))
 }
 
+/// style update (timeline / DOM) の対象scene種別を解決する。
+///
+/// `decoration` (window id) が最優先で、次に `layer`、無ければ overlay。
+fn style_update_target(
+    decoration: Option<u32>,
+    layer: Option<&str>,
+) -> crate::ui::scene::SceneTarget<'_> {
+    match (decoration, layer) {
+        (Some(window_id), _) => crate::ui::scene::SceneTarget::Decoration(window_id),
+        (None, Some(layer)) => crate::ui::scene::SceneTarget::Layer(layer),
+        (None, None) => crate::ui::scene::SceneTarget::Overlay,
+    }
+}
+
 /// timeline の style 更新対象sceneを選ぶ。
 ///
-/// 明示outputがあればそのscene、未指定なら focused scene → active output の順。
+/// 明示outputがあればそのscene、窓装飾を指定するならその窓の出力、
+/// 未指定なら focused scene → active output の順。
 fn timeline_target_output(state: &NexusState, update: &timeline::StyleUpdate) -> Option<Output> {
     if let Some(name) = update.output.as_deref() {
         return state.ui_scenes.output_by_name(name);
+    }
+    if let Some(window_id) = update.decoration {
+        return decoration_output(state, window_id);
     }
     state
         .ui_scenes
@@ -2511,12 +2576,12 @@ fn apply_timeline_update(state: &mut NexusState, update: &timeline::StyleUpdate)
     let Some(output) = timeline_target_output(state, update) else {
         return false;
     };
-    let changed =
-        state
-            .ui_scenes
-            .apply_dom_mutation_at(&output, update.layer.as_deref(), |engine| {
-                engine.dom_set_style(&update.selector, &update.prop, &update.value)
-            });
+    let target = style_update_target(update.decoration, update.layer.as_deref());
+    let changed = state
+        .ui_scenes
+        .apply_dom_mutation_target(&output, target, |engine| {
+            engine.dom_set_style(&update.selector, &update.prop, &update.value)
+        });
     if changed {
         state.redraw_dirty = true;
     }
@@ -2577,18 +2642,27 @@ fn apply_dom(state: &mut NexusState, json: &str) -> bool {
     };
     let op = v.get("op").and_then(|s| s.as_str()).unwrap_or("");
     let sel = v.get("selector").and_then(|s| s.as_str()).unwrap_or("");
-    let Some(output) = dom_target_output(state, &v) else {
+    // 窓装飾 scene を対象にする場合は decoration (window id) を指定する。
+    let decoration = v
+        .get("decoration")
+        .and_then(|n| n.as_u64())
+        .map(|n| n as u32);
+    let Some(output) = dom_target_output(state, &v, decoration) else {
         return false;
     };
     // source変更直後のDOM requestでも対象sceneの現行documentへ適用する。
     let had_focus = state.ui_scenes.focused_id();
-    state.ensure_ui_scene_document(&output);
+    if decoration.is_none() {
+        state.ensure_ui_scene_document(&output);
+    }
     if had_focus.is_some() && state.ui_scenes.focused_id().is_none() {
         state.sync_overlay_ime();
     }
 
+    let target = style_update_target(decoration, None);
+
     if op == "focus" {
-        let result = state.ui_scenes.dom_focus(&output, sel);
+        let result = state.ui_scenes.dom_focus_target(&output, target, sel);
         if result.changed {
             if let Some(scene) = state.ui_scenes.scene_mut(&output) {
                 scene.render.dirty = true;
@@ -2601,7 +2675,7 @@ fn apply_dom(state: &mut NexusState, json: &str) -> bool {
 
     let changed = state
         .ui_scenes
-        .apply_dom_mutation(&output, |engine| match op {
+        .apply_dom_mutation_target(&output, target, |engine| match op {
             "setStyle" => {
                 let prop = v.get("prop").and_then(|s| s.as_str()).unwrap_or("");
                 let value = v.get("value").and_then(|s| s.as_str()).unwrap_or("");
@@ -2926,6 +3000,40 @@ mod layer_spec_tests {
             .unwrap()
             .expect("spec");
         assert_eq!(spec.size, 512);
+    }
+}
+
+#[cfg(test)]
+mod scene_target_tests {
+    use super::style_update_target;
+    use crate::ui::scene::SceneTarget;
+
+    #[test]
+    fn decoration_target_wins_over_layer_and_overlay() {
+        assert!(matches!(
+            style_update_target(Some(7), None),
+            SceneTarget::Decoration(7)
+        ));
+        assert!(matches!(
+            style_update_target(Some(7), Some("bar")),
+            SceneTarget::Decoration(7)
+        ));
+    }
+
+    #[test]
+    fn layer_target_is_used_without_decoration() {
+        assert!(matches!(
+            style_update_target(None, Some("bar")),
+            SceneTarget::Layer("bar")
+        ));
+    }
+
+    #[test]
+    fn overlay_is_the_default_target() {
+        assert!(matches!(
+            style_update_target(None, None),
+            SceneTarget::Overlay
+        ));
     }
 }
 

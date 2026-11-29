@@ -84,6 +84,18 @@ pub(crate) struct FocusedSceneInfo {
     pub(crate) surrounding: Option<(String, usize, usize)>,
 }
 
+/// scene の識別子 (debug / 画像サマリ用)。
+///
+/// overlay / layer / 窓装飾を同じ key 構造で表す。`layer` と `decoration` は
+/// 排他 (どちらも None なら overlay)。
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub(crate) struct SceneRef {
+    pub(crate) output: String,
+    pub(crate) layer: Option<String>,
+    /// 窓装飾 scene の対象 window id。
+    pub(crate) decoration: Option<u32>,
+}
+
 /// output detach の結果。
 #[derive(Debug)]
 pub(crate) struct DetachResult {
@@ -91,8 +103,27 @@ pub(crate) struct DetachResult {
     pub(crate) output_name: String,
     /// 破棄されたlayerの id。overlay なら None。
     pub(crate) layer: Option<String>,
+    /// 破棄された窓装飾 scene の window id。其它なら None。
+    pub(crate) decoration: Option<u32>,
     pub(crate) was_focused: bool,
     pub(crate) was_hovered: bool,
+}
+
+/// 窓装飾 scene の描画/入力設定。
+///
+/// [`UiSceneRegistry::ensure_decoration_document`] へ渡す。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DecorationSceneSpec<'a> {
+    /// 装飾 HTML。
+    pub(crate) html: &'a str,
+    /// 装飾 viewport (出力local物理px)。窓 + inset*2。
+    pub(crate) rect: Rectangle<i32, Physical>,
+    /// client が所有する領域 (窓本体)。この領域の pointer は client へ素通し。
+    pub(crate) inner: Option<Rectangle<i32, Physical>>,
+    /// output scale。
+    pub(crate) scale: f64,
+    /// pointer 入力を受け付けるか。
+    pub(crate) accepts_input: bool,
 }
 
 /// hit test 結果と scene context。
@@ -103,6 +134,17 @@ pub(crate) struct UiSceneHit {
     pub(crate) hit: UiHit,
 }
 
+/// DOM mutation / timeline の対象 scene。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SceneTarget<'a> {
+    /// 出力全体の overlay scene。
+    Overlay,
+    /// 出力別 layer scene (id)。
+    Layer(&'a str),
+    /// 窓装飾 scene (window id)。
+    Decoration(u32),
+}
+
 /// `/api/debug` へ公開する scene summary。
 #[derive(Debug)]
 pub(crate) struct UiSceneDebug {
@@ -110,6 +152,8 @@ pub(crate) struct UiSceneDebug {
     pub(crate) scene_id: u64,
     /// layer の id。overlay なら None。
     pub(crate) layer: Option<String>,
+    /// 窓装飾 scene の対象 window id。其它なら None。
+    pub(crate) decoration: Option<u32>,
     pub(crate) html_hash: u64,
     pub(crate) has_texture: bool,
     pub(crate) animating: bool,
@@ -126,24 +170,46 @@ pub(crate) struct UiSceneDebug {
     pub(crate) focused_text_len: Option<usize>,
 }
 
-/// scene の種別。出力ごとに overlay は1つ、layer は複数。
+/// scene の種別。出力ごとに overlay は1つ、layer は複数、窓装飾は窓ごと。
 ///
 /// overlay は出力全体を覆う (z-order: 最前面)。layer は出力の端に固定した
 /// 帯/パネルで、overlay より背面 (`background → window → layer → overlay`)。
+/// 窓装飾は窓の周囲に敷く frame で、窓より背面
+/// (`background → decoration → window → layer → overlay`)。
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(crate) enum SceneSlot {
     /// 出力全体のオーバーレイ。
     Overlay,
     /// 出力に固定されたlayer (id で識別)。
     Layer(String),
+    /// 窓ごとの装飾 scene (window id で識別)。
+    Decoration(u32),
 }
 
 impl SceneSlot {
-    /// layer の id。overlay なら None。
+    /// layer の id。overlay / 窓装飾なら None。
     pub(crate) fn layer_id(&self) -> Option<&str> {
         match self {
             SceneSlot::Overlay => None,
             SceneSlot::Layer(id) => Some(id),
+            SceneSlot::Decoration(_) => None,
+        }
+    }
+
+    /// 窓装飾 scene の window id。其它なら None。
+    pub(crate) fn decoration_window(&self) -> Option<u32> {
+        match self {
+            SceneSlot::Decoration(id) => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// scene の識別子 (debug / 画像サマリ用)。
+    fn scene_ref(&self, output: &str) -> SceneRef {
+        SceneRef {
+            output: output.to_string(),
+            layer: self.layer_id().map(str::to_string),
+            decoration: self.decoration_window(),
         }
     }
 }
@@ -166,6 +232,12 @@ pub(crate) struct UiScene {
     pub(crate) seq: u64,
     /// scene の描画領域 (transform前のsource physical px)。
     pub(crate) rect: Rectangle<i32, Physical>,
+    /// client が所有する領域 (出力local physical px)。
+    ///
+    /// 窓装飾 scene では「窓本体」の矩形。装飾は窓より背面に描画される
+    /// ため、この領域の pointer は client へ素通しする (装飾は枠の
+    /// inset 領域だけ input を受け付ける)。
+    pub(crate) inner: Option<Rectangle<i32, Physical>>,
     /// pointer / keyboard 入力を受け付けるか。
     ///
     /// overlay は常に true。layer は `input:false` のとき入力を受け付けない
@@ -180,7 +252,8 @@ pub(crate) struct UiScene {
 impl UiScene {
     /// output-local な物理pxを scene-local な物理pxへ変換する。
     ///
-    /// overlay は出力全体なので変換不要。layer は自分の領域外なら None。
+    /// overlay は出力全体なので変換不要。layer / 窓装飾は自分の領域外なら
+    /// None。窓装飾は client 所有領域 (窓本体) を除外する。
     fn to_local(&self, px: f32, py: f32) -> Option<(f32, f32)> {
         if self.slot == SceneSlot::Overlay {
             return Some((px, py));
@@ -189,6 +262,14 @@ impl UiScene {
         let y = py - self.rect.loc.y as f32;
         if x < 0.0 || y < 0.0 || x >= self.rect.size.w as f32 || y >= self.rect.size.h as f32 {
             return None;
+        }
+        // client が所有する領域は装飾 scene の input 対象から外す。
+        if let Some(inner) = self.inner.as_ref() {
+            let ix = px - inner.loc.x as f32;
+            let iy = py - inner.loc.y as f32;
+            if ix >= 0.0 && iy >= 0.0 && ix < inner.size.w as f32 && iy < inner.size.h as f32 {
+                return None;
+            }
         }
         Some((x, y))
     }
@@ -222,6 +303,11 @@ impl UiSceneRegistry {
         self.attach_slot(output, SceneSlot::Layer(layer_id.to_string()))
     }
 
+    /// 出力へ窓装飾 scene を追加する。同じ (出力, window id) は idempotent。
+    pub(crate) fn attach_decoration(&mut self, output: &Output, window_id: u32) -> SceneId {
+        self.attach_slot(output, SceneSlot::Decoration(window_id))
+    }
+
     fn attach_slot(&mut self, output: &Output, slot: SceneSlot) -> SceneId {
         let weak = output.downgrade();
         let key = SceneKey {
@@ -247,6 +333,7 @@ impl UiSceneRegistry {
                 slot,
                 seq,
                 rect: Rectangle::new((0, 0).into(), (0, 0).into()),
+                inner: None,
                 accepts_input: true,
                 engine,
                 render: OutputOverlay::default(),
@@ -270,6 +357,50 @@ impl UiSceneRegistry {
             self.hovered = None;
         }
         Some(scene.id)
+    }
+
+    /// 窓装飾 scene を破棄する (指定出力分)。
+    pub(crate) fn detach_decoration(&mut self, output: &Output, window_id: u32) -> Option<SceneId> {
+        let key = SceneKey {
+            output: output.downgrade(),
+            slot: SceneSlot::Decoration(window_id),
+        };
+        let scene = self.scenes.remove(&key)?;
+        if self.focused.as_ref() == Some(&key) {
+            self.focused = None;
+            self.bump_focus_generation();
+        }
+        if self.hovered.as_ref() == Some(&key) {
+            self.hovered = None;
+        }
+        Some(scene.id)
+    }
+
+    /// 窓装飾 scene を全出力から破棄する (窓が閉じた時)。
+    ///
+    /// 戻り値は破棄された scene の ID 一覧。
+    pub(crate) fn detach_window_decorations(&mut self, window_id: u32) -> Vec<SceneId> {
+        let stale: Vec<SceneKey> = self
+            .scenes
+            .keys()
+            .filter(|key| key.slot.decoration_window() == Some(window_id))
+            .cloned()
+            .collect();
+        let mut removed = Vec::with_capacity(stale.len());
+        for key in stale {
+            let Some(scene) = self.scenes.remove(&key) else {
+                continue;
+            };
+            if self.focused.as_ref() == Some(&key) {
+                self.focused = None;
+                self.bump_focus_generation();
+            }
+            if self.hovered.as_ref() == Some(&key) {
+                self.hovered = None;
+            }
+            removed.push(scene.id);
+        }
+        removed
     }
 
     /// Space上のlive出力と registry を同期する。
@@ -298,8 +429,9 @@ impl UiSceneRegistry {
                 }
                 detached.push(DetachResult {
                     scene_id: scene.id,
-                    output_name: scene.output_name,
+                    output_name: scene.output_name.clone(),
                     layer: scene.slot.layer_id().map(str::to_string),
+                    decoration: scene.slot.decoration_window(),
                     was_focused,
                     was_hovered,
                 });
@@ -332,6 +464,7 @@ impl UiSceneRegistry {
             scene_id: scene.id,
             output_name: scene.output_name,
             layer: None,
+            decoration: None,
             was_focused,
             was_hovered,
         })
@@ -390,6 +523,19 @@ impl UiSceneRegistry {
             .collect();
         layers.sort_by_key(|(_, scene)| scene.seq);
         layers
+    }
+
+    /// 指定出力の窓装飾 scene 一覧 (window id 順)。
+    pub(crate) fn decoration_scenes(&self, output: &Output) -> Vec<(u32, &UiScene)> {
+        let weak = output.downgrade();
+        let mut scenes: Vec<(u32, &UiScene)> = self
+            .scenes
+            .iter()
+            .filter(|(key, _)| key.output == weak)
+            .filter_map(|(_, scene)| scene.slot.decoration_window().map(|id| (id, scene)))
+            .collect();
+        scenes.sort_by_key(|(id, _)| *id);
+        scenes
     }
 
     /// 出力名から一意な live output を返す。
@@ -607,7 +753,7 @@ impl UiSceneRegistry {
     /// z-order で最初に見つかった interactive 要素の scene を返す。
     ///
     /// overlay が最前面のため overlay を先に判定し、interactive 要素が無ければ
-    /// layer (前面→背面) を順に試す。
+    /// layer (前面→背面) → 窓装飾 (前面→背面) の順に試す。
     fn interactive_scene_at(&self, output: &Output, px: f32, py: f32) -> Option<SceneKey> {
         let overlay_key = Self::overlay_key(output);
         if let Some(scene) = self.scenes.get(&overlay_key) {
@@ -637,6 +783,25 @@ impl UiSceneRegistry {
                 return Some(SceneKey {
                     output: output.downgrade(),
                     slot: SceneSlot::Layer(id.to_string()),
+                });
+            }
+        }
+        for (window_id, scene) in self.decoration_scenes(output).into_iter().rev() {
+            if !scene.accepts_input {
+                continue;
+            }
+            let Some((lx, ly)) = scene.to_local(px, py) else {
+                continue;
+            };
+            if scene
+                .engine
+                .hit(lx, ly)
+                .map(|hit| hit.interactive)
+                .unwrap_or(false)
+            {
+                return Some(SceneKey {
+                    output: output.downgrade(),
+                    slot: SceneSlot::Decoration(window_id),
                 });
             }
         }
@@ -723,9 +888,24 @@ impl UiSceneRegistry {
         events
     }
 
-    /// `Nexus.dom.focus()` を scene-local に適用する。
-    pub(crate) fn dom_focus(&mut self, output: &Output, selector: &str) -> UiSceneDomFocus {
-        let target_key = Self::overlay_key(output);
+    /// `Nexus.dom.focus()` を overlay / layer / 窓装飾のいずれへ適用する。
+    pub(crate) fn dom_focus_target(
+        &mut self,
+        output: &Output,
+        target: SceneTarget<'_>,
+        selector: &str,
+    ) -> UiSceneDomFocus {
+        let target_key = match target {
+            SceneTarget::Overlay => Self::overlay_key(output),
+            SceneTarget::Layer(id) => SceneKey {
+                output: output.downgrade(),
+                slot: SceneSlot::Layer(id.to_string()),
+            },
+            SceneTarget::Decoration(window_id) => SceneKey {
+                output: output.downgrade(),
+                slot: SceneSlot::Decoration(window_id),
+            },
+        };
         let changed = {
             let Some(target) = self.scenes.get_mut(&target_key) else {
                 return UiSceneDomFocus::default();
@@ -766,7 +946,7 @@ impl UiSceneRegistry {
 
     /// output-local 座標の hit test と scene context。
     ///
-    /// z-order (overlay → layer) で最初に見つかった interactive 要素を返す。
+    /// z-order (overlay → layer → 窓装飾) で最初に見つかった interactive 要素を返す。
     pub(crate) fn hit_context(&self, output: &Output, px: f32, py: f32) -> Option<UiSceneHit> {
         let overlay_key = Self::overlay_key(output);
         if let Some(scene) = self.scenes.get(&overlay_key) {
@@ -783,6 +963,25 @@ impl UiSceneRegistry {
             }
         }
         for (_id, scene) in self.layer_scenes(output).into_iter().rev() {
+            if !scene.accepts_input {
+                continue;
+            }
+            let Some((lx, ly)) = scene.to_local(px, py) else {
+                continue;
+            };
+            let Some(hit) = scene.engine.hit(lx, ly) else {
+                continue;
+            };
+            if !hit.interactive {
+                continue;
+            }
+            return Some(UiSceneHit {
+                output: scene.output_name.clone(),
+                scene_id: scene.id,
+                hit,
+            });
+        }
+        for (_window_id, scene) in self.decoration_scenes(output).into_iter().rev() {
             if !scene.accepts_input {
                 continue;
             }
@@ -889,6 +1088,25 @@ impl UiSceneRegistry {
                 });
             }
         }
+        for (window_id, scene) in self.decoration_scenes(output).into_iter().rev() {
+            if !scene.accepts_input {
+                continue;
+            }
+            let Some((lx, ly)) = scene.to_local(px, py) else {
+                continue;
+            };
+            if scene
+                .engine
+                .hit(lx, ly)
+                .map(|hit| hit.interactive)
+                .unwrap_or(false)
+            {
+                return Some(SceneKey {
+                    output: output.downgrade(),
+                    slot: SceneSlot::Decoration(window_id),
+                });
+            }
+        }
         // interactive要素が無ければ overlay scene を hover 対象にする。
         self.scenes
             .contains_key(&overlay_key)
@@ -969,12 +1187,32 @@ impl UiSceneRegistry {
         layer: Option<&str>,
         mutate: impl FnOnce(&mut BlitzEngine) -> bool,
     ) -> bool {
-        let key = match layer {
-            Some(id) => SceneKey {
+        let target = match layer {
+            Some(id) => SceneTarget::Layer(id),
+            None => SceneTarget::Overlay,
+        };
+        self.apply_dom_mutation_target(output, target, mutate)
+    }
+
+    /// DOM mutationを対象 scene へ適用する。
+    ///
+    /// overlay / layer / 窓装飾のどれでも同じ pipeline を通す。
+    pub(crate) fn apply_dom_mutation_target(
+        &mut self,
+        output: &Output,
+        target: SceneTarget<'_>,
+        mutate: impl FnOnce(&mut BlitzEngine) -> bool,
+    ) -> bool {
+        let key = match target {
+            SceneTarget::Overlay => Self::overlay_key(output),
+            SceneTarget::Layer(id) => SceneKey {
                 output: output.downgrade(),
                 slot: SceneSlot::Layer(id.to_string()),
             },
-            None => Self::overlay_key(output),
+            SceneTarget::Decoration(window_id) => SceneKey {
+                output: output.downgrade(),
+                slot: SceneSlot::Decoration(window_id),
+            },
         };
         let was_focused = self.focused.as_ref() == Some(&key);
         let (before_focus, after_focus, changed, panicked) = {
@@ -1037,7 +1275,7 @@ impl UiSceneRegistry {
     ) -> bool {
         let key = Self::overlay_key(output);
         let rect = Rectangle::new((0, 0).into(), (width as i32, height as i32).into());
-        self.ensure_scene_document(&key, html, rect, scale, true)
+        self.ensure_scene_document(&key, html, rect, None, scale, true)
     }
 
     /// layer scene の document を必要時だけ生成・更新する。
@@ -1060,7 +1298,37 @@ impl UiSceneRegistry {
         if !self.scenes.contains_key(&key) {
             self.attach_layer(output, layer_id);
         }
-        self.ensure_scene_document(&key, html, rect, scale, accepts_input)
+        self.ensure_scene_document(&key, html, rect, None, scale, accepts_input)
+    }
+
+    /// 窓装飾 scene の document を必要時だけ生成・更新する。
+    ///
+    /// viewport は装飾の描画領域 (source physical px)。document が差し替え
+    /// られると scene-local DOM state は破棄される。
+    ///
+    /// `inner` は client が所有する領域 (窓本体)。この領域の pointer は
+    /// client へ素通しする。
+    pub(crate) fn ensure_decoration_document(
+        &mut self,
+        output: &Output,
+        window_id: u32,
+        spec: &DecorationSceneSpec<'_>,
+    ) -> bool {
+        let key = SceneKey {
+            output: output.downgrade(),
+            slot: SceneSlot::Decoration(window_id),
+        };
+        if !self.scenes.contains_key(&key) {
+            self.attach_decoration(output, window_id);
+        }
+        self.ensure_scene_document(
+            &key,
+            spec.html,
+            spec.rect,
+            spec.inner,
+            spec.scale,
+            spec.accepts_input,
+        )
     }
 
     fn ensure_scene_document(
@@ -1068,6 +1336,7 @@ impl UiSceneRegistry {
         key: &SceneKey,
         html: &str,
         rect: Rectangle<i32, Physical>,
+        inner: Option<Rectangle<i32, Physical>>,
         scale: f64,
         accepts_input: bool,
     ) -> bool {
@@ -1076,6 +1345,7 @@ impl UiSceneRegistry {
                 return false;
             };
             scene.rect = rect;
+            scene.inner = inner;
             scene.accepts_input = accepts_input;
             let changed = scene
                 .engine
@@ -1133,6 +1403,13 @@ impl UiSceneRegistry {
     /// 指定出力のlayer scene が1つでも document を持つか。
     pub(crate) fn has_layer_document(&self, output: &Output) -> bool {
         self.layer_scenes(output)
+            .into_iter()
+            .any(|(_, scene)| scene.engine.has_document())
+    }
+
+    /// 指定出力の窓装飾 scene が1つでも document を持つか。
+    pub(crate) fn has_decoration_document(&self, output: &Output) -> bool {
+        self.decoration_scenes(output)
             .into_iter()
             .any(|(_, scene)| scene.engine.has_document())
     }
@@ -1241,6 +1518,29 @@ impl UiSceneRegistry {
         );
     }
 
+    /// render 中に registry から窓装飾 scene を取り出す。
+    pub(crate) fn take_decoration_scene(
+        &mut self,
+        output: &Output,
+        window_id: u32,
+    ) -> Option<UiScene> {
+        self.scenes.remove(&SceneKey {
+            output: output.downgrade(),
+            slot: SceneSlot::Decoration(window_id),
+        })
+    }
+
+    /// render 後に窓装飾 scene を registry へ戻す。
+    pub(crate) fn put_decoration_scene(&mut self, scene: UiScene) {
+        self.scenes.insert(
+            SceneKey {
+                output: scene.output.clone(),
+                slot: scene.slot.clone(),
+            },
+            scene,
+        );
+    }
+
     /// 診断用 scene summary。
     pub(crate) fn debug_scenes(&self) -> Vec<UiSceneDebug> {
         let mut scenes: Vec<_> =
@@ -1252,6 +1552,7 @@ impl UiSceneRegistry {
                         output: scene.output_name.clone(),
                         scene_id: scene.id.value(),
                         layer: scene.slot.layer_id().map(str::to_string),
+                        decoration: scene.slot.decoration_window(),
                         html_hash: scene.render.html_hash,
                         has_texture: scene.render.tex.is_some(),
                         animating: scene.render.animating,
@@ -1271,7 +1572,12 @@ impl UiSceneRegistry {
                     }
                 })
                 .collect();
-        scenes.sort_by(|a, b| a.output.cmp(&b.output).then_with(|| a.layer.cmp(&b.layer)));
+        scenes.sort_by(|a, b| {
+            a.output
+                .cmp(&b.output)
+                .then_with(|| a.layer.cmp(&b.layer))
+                .then_with(|| a.decoration.cmp(&b.decoration))
+        });
         scenes
     }
 
@@ -1279,13 +1585,12 @@ impl UiSceneRegistry {
     ///
     /// DOMを走査するため毎フレームのdebug signature計算からは外し、
     /// `/api/state` の応答時だけ呼ぶ。
-    pub(crate) fn scene_images(&self) -> Vec<(String, Option<String>, Vec<UiImageInfo>)> {
+    pub(crate) fn scene_images(&self) -> Vec<(SceneRef, Vec<UiImageInfo>)> {
         self.scenes
             .values()
             .map(|scene| {
                 (
-                    scene.output_name.clone(),
-                    scene.slot.layer_id().map(str::to_string),
+                    scene.slot.scene_ref(&scene.output_name),
                     scene.engine.image_summary(),
                 )
             })
@@ -1349,8 +1654,16 @@ mod tests {
         );
 
         // B 側の document を A と共有していないため、selector も独立。
-        assert!(scenes.dom_focus(&b, "#b").changed);
-        assert!(!scenes.dom_focus(&a, "#b").changed);
+        assert!(
+            scenes
+                .dom_focus_target(&b, SceneTarget::Overlay, "#b")
+                .changed
+        );
+        assert!(
+            !scenes
+                .dom_focus_target(&a, SceneTarget::Overlay, "#b")
+                .changed
+        );
     }
 
     #[test]
@@ -1397,11 +1710,19 @@ mod tests {
         scenes.ensure_document(&a, &input_html("a"), 100, 40, 1.0);
         scenes.ensure_document(&b, &input_html("b"), 100, 40, 1.0);
 
-        assert!(scenes.dom_focus(&a, "#a").changed);
+        assert!(
+            scenes
+                .dom_focus_target(&a, SceneTarget::Overlay, "#a")
+                .changed
+        );
         scenes.scene_mut_for_test(&a).render.dirty = false;
         scenes.scene_mut_for_test(&b).render.dirty = false;
 
-        assert!(scenes.dom_focus(&b, "#b").changed);
+        assert!(
+            scenes
+                .dom_focus_target(&b, SceneTarget::Overlay, "#b")
+                .changed
+        );
 
         assert!(
             scenes.scene_for_test(&a).render.dirty,
@@ -2067,6 +2388,291 @@ mod tests {
         assert_eq!(ids, vec!["back", "front"]);
     }
 
+    const DECORATION_BUTTON: &str = r#"<style>body{margin:0}button{width:40px;height:20px}</style>
+           <button id="decoration-button" data-nexus="decoration-button"></button>"#;
+
+    #[test]
+    fn decoration_scene_is_separate_from_overlay_and_layer() {
+        let out = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        let overlay_id = scenes.attach(&out);
+        let decoration_id = scenes.attach_decoration(&out, 7);
+        assert_ne!(overlay_id, decoration_id);
+        // 同じ (出力, window id) は idempotent。
+        assert_eq!(scenes.attach_decoration(&out, 7), decoration_id);
+
+        scenes.ensure_decoration_document(
+            &out,
+            7,
+            &DecorationSceneSpec {
+                html: DECORATION_BUTTON,
+                rect: Rectangle::new((-6, -6).into(), (212, 112).into()),
+                inner: None,
+                scale: 1.0,
+                accepts_input: false,
+            },
+        );
+        let ids: Vec<u32> = scenes
+            .decoration_scenes(&out)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(ids, vec![7]);
+        assert_eq!(
+            scenes.decoration_scene_for_test(&out, 7).rect.size,
+            (212, 112).into()
+        );
+        // layer scene とは別物。
+        assert!(scenes.layer_scenes(&out).is_empty());
+    }
+
+    #[test]
+    fn decoration_scene_hit_test_uses_scene_local_origin() {
+        let out = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        // 窓 (100,100)-(200,200) の周囲 6px の装飾。
+        scenes.ensure_decoration_document(
+            &out,
+            7,
+            &DecorationSceneSpec {
+                html: DECORATION_BUTTON,
+                rect: Rectangle::new((94, 94).into(), (212, 112).into()),
+                inner: None,
+                scale: 1.0,
+                accepts_input: true,
+            },
+        );
+        // scene-local (10,10) は出力ローカル (104,104)。
+        let hit = scenes
+            .hit_context(&out, 104.0, 104.0)
+            .expect("hit inside decoration");
+        assert!(hit.hit.interactive);
+        assert_eq!(hit.hit.id.as_deref(), Some("decoration-button"));
+        // 領域外は hit しない。
+        assert!(scenes.hit_context(&out, 10.0, 10.0).is_none());
+    }
+
+    #[test]
+    fn decoration_input_stops_at_the_client_owned_window_area() {
+        let out = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        // 装飾 viewport = (94,94)-(306,206)。client 所有領域 = 窓 (100,100)-(200,200)。
+        scenes.ensure_decoration_document(
+            &out,
+            7,
+            &DecorationSceneSpec {
+                html: DECORATION_BUTTON,
+                rect: Rectangle::new((94, 94).into(), (212, 112).into()),
+                inner: Some(Rectangle::new((100, 100).into(), (100, 100).into())),
+                scale: 1.0,
+                accepts_input: true,
+            },
+        );
+        // 枠 (inset) 領域は decoration が受け取る。
+        let hit = scenes
+            .hit_context(&out, 96.0, 96.0)
+            .expect("hit in the inset area");
+        assert_eq!(hit.hit.id.as_deref(), Some("decoration-button"));
+        // 窓本体は client 所有 → decoration は hit しない。
+        assert!(scenes.hit_context(&out, 150.0, 150.0).is_none());
+        // 枠の内外どちらでも client 側の矩形は占有しない。
+        assert!(scenes.hit_context(&out, 400.0, 400.0).is_none());
+    }
+
+    #[test]
+    fn decoration_without_input_does_not_receive_pointer() {
+        let out = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        scenes.ensure_decoration_document(
+            &out,
+            7,
+            &DecorationSceneSpec {
+                html: DECORATION_BUTTON,
+                rect: Rectangle::new((0, 0).into(), (212, 112).into()),
+                inner: None,
+                scale: 1.0,
+                accepts_input: false,
+            },
+        );
+        assert!(scenes.hit_context(&out, 10.0, 10.0).is_none());
+        let focus = scenes.focus_at(&out, 10.0, 10.0);
+        assert!(!focus.wants_keyboard);
+        assert_eq!(scenes.focused_id(), None);
+    }
+
+    #[test]
+    fn layer_wins_over_decoration_in_z_order() {
+        let out = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        scenes.ensure_layer_document(
+            &out,
+            "bar",
+            LAYER_BUTTON,
+            Rectangle::new((0, 0).into(), (200, 40).into()),
+            1.0,
+            true,
+        );
+        scenes.ensure_decoration_document(
+            &out,
+            7,
+            &DecorationSceneSpec {
+                html: DECORATION_BUTTON,
+                rect: Rectangle::new((0, 0).into(), (212, 112).into()),
+                inner: None,
+                scale: 1.0,
+                accepts_input: true,
+            },
+        );
+        let hit = scenes.hit_context(&out, 10.0, 10.0).expect("hit");
+        assert_eq!(hit.hit.id.as_deref(), Some("layer-button"));
+    }
+
+    #[test]
+    fn dom_mutation_targets_the_decoration_scene() {
+        let out = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        scenes.ensure_decoration_document(
+            &out,
+            7,
+            &DecorationSceneSpec {
+                html: DECORATION_BUTTON,
+                rect: Rectangle::new((0, 0).into(), (212, 112).into()),
+                inner: None,
+                scale: 1.0,
+                accepts_input: true,
+            },
+        );
+        let changed =
+            scenes.apply_dom_mutation_target(&out, SceneTarget::Decoration(7), |engine| {
+                engine.dom_set_text("#decoration-button", "hi")
+            });
+        assert!(changed);
+        // 対象 scene の DOM が更新されている。
+        let scene = scenes.decoration_scene_for_test(&out, 7);
+        assert_eq!(
+            scene.engine.dom_text("#decoration-button"),
+            Some("hi".into())
+        );
+        // overlay scene には影響しない。
+        let overlay = scenes.scene_for_test(&out);
+        assert_eq!(overlay.engine.dom_text("#decoration-button"), None);
+    }
+
+    #[test]
+    fn dom_focus_targets_the_decoration_scene() {
+        let out = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        scenes.ensure_decoration_document(
+            &out,
+            7,
+            &DecorationSceneSpec {
+                html: DECORATION_BUTTON,
+                rect: Rectangle::new((0, 0).into(), (212, 112).into()),
+                inner: None,
+                scale: 1.0,
+                accepts_input: true,
+            },
+        );
+        let result =
+            scenes.dom_focus_target(&out, SceneTarget::Decoration(7), "#decoration-button");
+        assert!(result.changed);
+        assert!(scenes.focused_id().is_some());
+        // global focus は装飾 scene が保持する。
+        assert!(scenes
+            .decoration_scene_for_test(&out, 7)
+            .engine
+            .focused_node_id()
+            .is_some());
+        // overlay scene の focus は取らない。
+        assert_eq!(scenes.scene_for_test(&out).engine.focused_node_id(), None);
+    }
+
+    #[test]
+    fn dom_mutation_for_a_missing_decoration_scene_is_a_noop() {
+        let out = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        let changed =
+            scenes.apply_dom_mutation_target(&out, SceneTarget::Decoration(99), |engine| {
+                engine.dom_set_text("#decoration-button", "hi")
+            });
+        assert!(!changed);
+        assert!(scenes.decoration_scenes(&out).is_empty());
+    }
+
+    #[test]
+    fn detaching_window_decorations_clears_scene_and_focus() {
+        let out = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        scenes.ensure_decoration_document(
+            &out,
+            7,
+            &DecorationSceneSpec {
+                html: DECORATION_BUTTON,
+                rect: Rectangle::new((0, 0).into(), (212, 112).into()),
+                inner: None,
+                scale: 1.0,
+                accepts_input: true,
+            },
+        );
+        scenes.focus_at(&out, 10.0, 10.0);
+        scenes.hover_to(Some(&out), 10.0, 10.0);
+        assert!(scenes.focused_id().is_some());
+
+        let removed = scenes.detach_window_decorations(7);
+        assert_eq!(removed.len(), 1);
+        assert_eq!(scenes.focused_id(), None);
+        assert_eq!(scenes.focused_ime_target(), None);
+        assert!(scenes.decoration_scenes(&out).is_empty());
+        // 他の窓の装飾は残る。
+        scenes.ensure_decoration_document(
+            &out,
+            8,
+            &DecorationSceneSpec {
+                html: DECORATION_BUTTON,
+                rect: Rectangle::new((0, 0).into(), (212, 112).into()),
+                inner: None,
+                scale: 1.0,
+                accepts_input: true,
+            },
+        );
+        assert_eq!(scenes.detach_window_decorations(7).len(), 0);
+        assert_eq!(scenes.decoration_scenes(&out).len(), 1);
+    }
+
+    #[test]
+    fn sync_outputs_removes_decoration_scenes_with_the_output() {
+        let out = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        scenes.ensure_decoration_document(
+            &out,
+            7,
+            &DecorationSceneSpec {
+                html: DECORATION_BUTTON,
+                rect: Rectangle::new((0, 0).into(), (212, 112).into()),
+                inner: None,
+                scale: 1.0,
+                accepts_input: true,
+            },
+        );
+        let decoration_scene_id = scenes.decoration_scene_for_test(&out, 7).id;
+
+        let detached = scenes.sync_outputs(&[]);
+        assert_eq!(detached.len(), 2);
+        assert!(detached
+            .iter()
+            .any(|d| d.decoration == Some(7) && d.scene_id == decoration_scene_id));
+        assert!(scenes.decoration_scenes(&out).is_empty());
+    }
+
     impl UiSceneRegistry {
         fn scene_for_test(&self, output: &Output) -> &UiScene {
             self.scene(output).expect("scene")
@@ -2078,6 +2684,15 @@ mod tests {
 
         fn layer_scene_for_test(&self, output: &Output, layer_id: &str) -> &UiScene {
             self.layer_scene(output, layer_id).expect("layer scene")
+        }
+
+        fn decoration_scene_for_test(&self, output: &Output, window_id: u32) -> &UiScene {
+            self.scenes
+                .get(&SceneKey {
+                    output: output.downgrade(),
+                    slot: SceneSlot::Decoration(window_id),
+                })
+                .expect("decoration scene")
         }
     }
 }

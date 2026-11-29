@@ -21,6 +21,8 @@ pub(crate) fn activate_window_without_raise(state: &mut NexusState, window: &Win
         }
     }
     state.active_window = Some(window.clone());
+    // active が変わると装飾 (`__nexus_on_decoration`) の条件も変わる。
+    state.decoration_dirty = true;
     // `/api/windows` の active snapshot をactivation直後へ反映する。
     // layout再実行はJSのz指定でraiseをやり直してactivation順序を壊すため、
     // 配置を変えないsnapshot更新だけを行う。
@@ -453,6 +455,7 @@ fn refresh_snapshot(state: &mut NexusState) {
                 state.redraw_dirty = true;
                 // タイトル/状態が変わるとスタイル条件 (例: titleに含む文字) も変わる
                 state.style_dirty = true;
+                state.decoration_dirty = true;
             }
         }
     }
@@ -804,6 +807,7 @@ pub(crate) fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
     state.layout_dirty = false;
     // 幾何が変わると active 判定や見た目の条件も変わり得る
     state.style_dirty = true;
+    state.decoration_dirty = true;
     if state.space.elements().count() == 0 && state.windows.hidden_windows.is_empty() {
         // 窓が無くても出力サイズは追従させる (JSの初期配置・Marks計算用)
         let out_wh = active_output(state)

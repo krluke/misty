@@ -398,6 +398,83 @@ fn draw_main_scene(
     Ok(())
 }
 
+/// 窓装飾 scene をテクスチャ化する。
+///
+/// scene-local DOM を現在の viewport で描画し、GPU texture として返す。
+/// 戻り値は (texture, 物理pxサイズ)。
+fn render_decoration_texture(
+    state: &mut NexusState,
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    window_id: u32,
+    html: &str,
+    scale: Scale<f64>,
+) -> Option<(GlesTexture, Size<i32, Physical>)> {
+    let mut scene = match state.ui_scenes.take_decoration_scene(output, window_id) {
+        Some(scene) => scene,
+        None => {
+            state.ui_scenes.attach_decoration(output, window_id);
+            state.ui_scenes.take_decoration_scene(output, window_id)?
+        }
+    };
+    let mut ov = std::mem::take(&mut scene.render);
+    ov.frame += 1;
+    let rect = scene.rect;
+    let size = Size::<i32, Physical>::from((rect.size.w.max(1), rect.size.h.max(1)));
+    let periodic = ov.frame.is_multiple_of(60);
+    let new_pixmap = update_output_overlay(
+        &mut ov,
+        &mut scene.engine,
+        html,
+        size,
+        scale.x,
+        periodic,
+        false,
+    );
+    if let Some(pixmap) = new_pixmap {
+        let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
+        match renderer.import_memory(pixmap.data(), Fourcc::Abgr8888, (pw, ph).into(), false) {
+            Ok(tex) => {
+                ov.tex = Some(tex);
+                state.stats.overlay_ms += scene.engine.last_render_ms();
+                state.stats.overlay_renders += 1;
+            }
+            Err(e) => tracing::warn!("decoration texture import failed: {e:?}"),
+        }
+    }
+    let result = ov
+        .tex
+        .clone()
+        .map(|tex| (tex, Size::<i32, Physical>::from((size.w, size.h))));
+    scene.render = ov;
+    state.ui_scenes.put_decoration_scene(scene);
+    result
+}
+
+/// 物理pxサイズのテクスチャを 1:1 で描画する要素を作る。
+///
+/// `scene_element_layout` と同じく「論理サイズ = 物理px / scale」「src は
+/// テクスチャ全体」とすることで、fractional scale でも拡大縮小しない。
+fn physical_texture_element(
+    renderer: &mut GlesRenderer,
+    texture: GlesTexture,
+    size: Size<i32, Physical>,
+    position: Point<i32, Physical>,
+    scale: Scale<f64>,
+    alpha: f32,
+) -> TextureRenderElement<GlesTexture> {
+    let (logical, src) = scene_element_layout(size, scale.x);
+    let buffer = TextureBuffer::from_texture(renderer, texture, 1, Transform::Normal, None);
+    TextureRenderElement::from_texture_buffer(
+        position.to_f64(),
+        &buffer,
+        Some(alpha),
+        Some(src),
+        Some(logical),
+        Kind::Unspecified,
+    )
+}
+
 /// 1フレームぶんの描画データ (フレームバッファに依存しない)。
 /// winit と DRM の両バックエンドが `draw_main_scene` で共有する。
 struct Prepared {
@@ -918,6 +995,13 @@ fn prepare_scene(
                 )
             };
             let scaled = (fx - 1.0).abs() > 0.001 || (fy - 1.0).abs() > 0.001;
+            // 窓装飾 scene (HTML/CSS frame)。window より背面へ描画する
+            // (z-order: background → decoration → window → layer → overlay)。
+            //
+            // 装飾 scene を持つ窓では server-side の dim / titlebar / border を
+            // 無効化する (shadow は従来どおり server-side が残す)。
+            let decoration = wid.and_then(|id| state.windows.window_decorations.get(&id).cloned());
+            let has_decoration = decoration.as_ref().is_some_and(|spec| spec.enabled());
             // シャドウ (窓の背後。色・ブラー・オフセットはJS設定可)
             //
             // 動的品質: アニメーション中はshadowを簡略化する (描画負荷を
@@ -945,6 +1029,23 @@ fn prepare_scene(
                     ));
                 }
             }
+            // 窓装飾 scene (window の背後。shadow の前面・window の背面)。
+            if let (Some(spec), Some(window_id)) = (decoration.as_ref(), wid) {
+                if spec.enabled() && gw > 0 && gh > 0 {
+                    let inset_phys = ((spec.inset as f64) * scale.x).round() as i32;
+                    let dec_pos = Point::<i32, Physical>::from((
+                        display_phys.x - inset_phys,
+                        display_phys.y - inset_phys,
+                    ));
+                    if let Some((tex, size)) = render_decoration_texture(
+                        state, renderer, output, window_id, &spec.html, scale,
+                    ) {
+                        elements.push(NexusRenderElement::Cursor(physical_texture_element(
+                            renderer, tex, size, dec_pos, scale, alpha,
+                        )));
+                    }
+                }
+            }
             if scaled {
                 // 光学ズーム: 各要素をunderlying surface原点基準で表示サイズへ
                 // スケールする。
@@ -964,7 +1065,7 @@ fn prepare_scene(
                 );
             }
             // ディム (非アクティブ窓の前面)
-            if wcfg.effects.dim_active() && !is_active && gw > 0 && gh > 0 {
+            if !has_decoration && wcfg.effects.dim_active() && !is_active && gw > 0 && gh > 0 {
                 // 角丸でクリップするため、1x1伸長ではなく窓と同形の黒塗りを使う
                 let cfg = wcfg.effects;
                 state
@@ -987,7 +1088,7 @@ fn prepare_scene(
                 }
             }
             // タイトルバー (窓上部の名前欄。既定OFF。領域確保はしない)
-            if wcfg.titlebar && gw > 0 {
+            if !has_decoration && wcfg.titlebar && gw > 0 {
                 let (t, a) = crate::windows::window_title_appid(window);
                 let title = if t.is_empty() { a } else { t };
                 let key = (gw, title.clone());
@@ -1031,7 +1132,7 @@ fn prepare_scene(
                 }
             }
             // アクティブ縁 (選択窓の周囲。幅・色はJS設定可)
-            if wcfg.effects.border_active() && is_active && gw > 0 && gh > 0 {
+            if !has_decoration && wcfg.effects.border_active() && is_active && gw > 0 && gh > 0 {
                 let cfg = wcfg.effects;
                 if let Some(buf) = state.effects.border_for(renderer, gw, gh, &cfg) {
                     let bw = cfg.border_width;
@@ -1757,7 +1858,6 @@ impl DrmScene {
 
 /// 物理pxサイズのシーンを `logical * scale = 物理px` で 1:1 描画するための
 /// 要素レイアウト (論理サイズと src) を計算する。
-#[cfg(feature = "drm")]
 fn scene_element_layout(
     size: smithay::utils::Size<i32, smithay::utils::Physical>,
     scale: f64,

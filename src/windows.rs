@@ -327,6 +327,26 @@ impl ClosingFade {
     }
 }
 
+/// 窓ごとの装飾定義 (`__nexus_on_decoration` の解決結果)。
+///
+/// HTML は窓の周囲 (inset) に敷く frame で、window より背面へ描画する。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DecorationSpec {
+    /// 装飾 HTML。空文字なら装飾しない。
+    pub(crate) html: String,
+    /// 窓の周囲へ出す余白 (logical px)。
+    pub(crate) inset: i32,
+    /// pointer 入力を受け付けるか (既定 false = client へ素通し)。
+    pub(crate) input: bool,
+}
+
+impl DecorationSpec {
+    /// 装飾として有効か (HTML が空でない)。
+    pub(crate) fn enabled(&self) -> bool {
+        !self.html.trim().is_empty()
+    }
+}
+
 /// ウィンドウの識別・サイズ・状態・スタイル・隠蔽/破棄フェードをまとめる。
 #[derive(Default)]
 pub(crate) struct WindowRegistry {
@@ -345,6 +365,8 @@ pub(crate) struct WindowRegistry {
     /// ネイティブ指定 (最小化/別WS) で隠したID (JS由来のhiddenと区別する)
     pub(crate) hidden_by_wm: std::collections::HashSet<u32>,
     pub(crate) window_styles: HashMap<u32, WindowStyle>,
+    /// 窓ごとの装飾 scene 定義 (`__nexus_on_decoration` の解決結果)。
+    pub(crate) window_decorations: HashMap<u32, DecorationSpec>,
     pub(crate) closing: Vec<ClosingWindow>,
     pub(crate) window_states: HashMap<WlSurface, (bool, bool)>,
     /// 次に採番するSpace stack serial。

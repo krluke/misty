@@ -30,7 +30,9 @@ pub(crate) fn reset_applied_state(state: &mut NexusState) {
     state.pending_inputs.clear();
     js::set_hit_scene(String::new());
     state.windows.window_styles.clear();
+    state.windows.window_decorations.clear();
     state.style_dirty = true;
+    state.decoration_dirty = true;
     state.anim_config = anim::AnimConfig::default();
     state.layout_dirty = true;
     js::set_marks_snapshot("[]".into());

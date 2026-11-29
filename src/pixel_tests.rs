@@ -110,6 +110,71 @@ fn golden_pixel(pm: &tiny_skia::Pixmap, x: u32, y: u32) -> [u8; 4] {
     [data[idx], data[idx + 1], data[idx + 2], data[idx + 3]]
 }
 
+/// 窓装飾 scene の frame HTML。
+const DECORATION_FRAME_HTML: &str = r#"<style>html,body{margin:0;background:transparent}
+    .frame{position:absolute;inset:0;border:6px solid #ff8800;border-radius:8px}</style>
+    <div class="frame"></div>"#;
+
+#[test]
+fn golden_decoration_frame() {
+    // 窓装飾 scene は window の周囲 (inset) へ frame を敷く。
+    // window 100x60 の周囲 6px → viewport 112x72。
+    let mut eng = ui::blitz::BlitzEngine::new();
+    let pm = eng
+        .render_html(DECORATION_FRAME_HTML, 112, 72, 1.0)
+        .expect("blitz render");
+    assert_eq!((pm.width(), pm.height()), (112, 72));
+    // 縁は描かれる。
+    assert_eq!(golden_pixel(&pm, 56, 2), [255, 136, 0, 255]);
+    // window の領域は透明 (窓が透ける)。
+    assert_eq!(golden_pixel(&pm, 56, 36), [0, 0, 0, 0]);
+    check_golden("decoration_frame_112x72.rgba", &pm);
+}
+
+#[test]
+fn decoration_scene_renders_a_frame_around_the_window() {
+    // decoration scene (SceneSlot::Decoration) が scene-local DOM として
+    // 描画され、window の内側を覆わないことを確認する。
+    use crate::ui::scene::UiSceneRegistry;
+    use smithay::output::{Output, PhysicalProperties, Subpixel};
+
+    let out = Output::new(
+        "decoration-test".to_string(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Nexus".into(),
+            model: "Test".into(),
+        },
+    );
+    let mut scenes = UiSceneRegistry::default();
+    scenes.attach(&out);
+    let rect = smithay::utils::Rectangle::new((-6, -6).into(), (112, 72).into());
+    scenes.ensure_decoration_document(
+        &out,
+        7,
+        &crate::ui::scene::DecorationSceneSpec {
+            html: DECORATION_FRAME_HTML,
+            rect,
+            inner: None,
+            scale: 1.0,
+            accepts_input: false,
+        },
+    );
+    let mut scene = scenes
+        .take_decoration_scene(&out, 7)
+        .expect("decoration scene");
+    let pm = scene.engine.render_current().expect("decoration render");
+    assert_eq!((pm.width(), pm.height()), (112, 72));
+    // 縁 (scene-local 上端) は描かれる。
+    assert_eq!(golden_pixel(&pm, 56, 2), [255, 136, 0, 255]);
+    // window 相当の中央は透明。
+    assert_eq!(golden_pixel(&pm, 56, 36), [0, 0, 0, 0]);
+    scenes.put_decoration_scene(scene);
+    // scene は registry に戻っている (texture と DOM state を保持)。
+    assert_eq!(scenes.decoration_scenes(&out).len(), 1);
+}
+
 #[test]
 fn timeline_style_update_reaches_the_scene() {
     // timeline の style 更新が scene の document へ反映され、描画結果に

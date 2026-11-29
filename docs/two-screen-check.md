@@ -388,6 +388,55 @@ curl -s -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: text/plain' \
 8. `NEXUS_REDUCE_MOTION=1` で起動した場合、補間せず **最終値が即時** 反映
    され、完了扱いになること (`animation.reduceMotion` が `true`)。
 
+### 5g. 窓装飾 (window decoration) scene の実操作確認
+
+`__nexus_on_decoration(win)` が返す HTML/CSS frame が、実機でも窓の周囲に
+描画されることを確認します (自動回帰はheadlessで同じcontractを検証します)。
+server-side の固定装飾 (dim / titlebar / border) は、装飾 scene を持つ窓では
+無効化されます (shadow は server-side が残ります)。
+
+設定例 (config JS):
+
+```js
+globalThis.__nexus_on_decoration = (win) => {
+  const color = win.active ? "#ff8a3d" : "#3a5a8a";
+  return {
+    html: `<style>html,body{margin:0;background:transparent}
+      .frame{position:absolute;inset:0;border:8px solid ${color};border-radius:12px}
+      .close{position:absolute;right:4px;top:4px;width:20px;height:20px}
+      </style>
+      <div class="frame"></div>
+      <button class="close" data-nexus="close"></button>`,
+    inset: 8,
+    input: true,
+  };
+};
+```
+
+確認項目:
+
+1. 窓の周囲 (inset) にframeが描画されること。frameの内側 (窓の上) は
+   透けており、窓の絵が隠れないこと。
+2. フォーカスしている窓としていない窓で、frameの色 (focus連動) が変わること。
+   `__nexus_on_decoration` には `active` と `hovered` が渡っている。
+3. ポインタを窓へ入れると `hovered:true` で再解決され、色が変わること。
+4. 装飾を持つ窓では、server-side の dim / titlebar / border が **出ない** こと
+   (shadow は出ること)。
+5. `input:false` の場合、装飾のボタンにアクセスしても窓のclientが反応する
+   こと (装飾は client へ素通し)。`input:true` の場合、inset の枠部分的ボタン
+   だけが装飾側で反応し、**窓本体 (client所有領域) のクリックは client へ
+   届く** こと。
+6. `/api/state` の `uiScenes[]` に `decoration: <window id>` のentryがあり、
+   `viewport` が「窓 + inset*2」になっていること。`decorations[]` に
+   `window`/`inset`/`input`/`htmlLength` が公開されていること。
+7. `Nexus.dom.request({op:"setText", selector:..., text:..., decoration:<id>})`
+   で装飾 scene のDOMだけを書き換えられること (overlay scene には影響しない)。
+8. `Nexus.timeline({tracks:[{decoration:<id>, selector:..., prop:"opacity", ...}]})`
+   で窓装飾 scene へ補間が適用され、完了通知 (`timeline-done` / Promise解決) が
+   届くこと。
+9. 窓を閉じると装飾 frameが消え、`/api/state` の `uiScenes[].decoration` と
+   `decorations[]` のentryも消えること (再オープンで新しいsceneとして生成)。
+
 ### 実機IMEの自動検証 (`scripts/ime-verify.sh`)
 
 release buildのcompositorとfcitx5が起動済みの実機で、合成キー入力を使って

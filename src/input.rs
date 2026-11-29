@@ -1255,7 +1255,8 @@ fn overlay_active(state: &NexusState, output: &Output) -> bool {
             .map(|scene| scene.render.tex.is_some())
             .unwrap_or(false)
             || state.ui_scenes.has_document(output)
-            || state.ui_scenes.has_layer_document(output))
+            || state.ui_scenes.has_layer_document(output)
+            || state.ui_scenes.has_decoration_document(output))
 }
 
 /// 論理座標をオーバーレイ用の物理pxへ変換する。
@@ -1534,6 +1535,16 @@ fn pointer_motion_at(
     // カーソル下のsurfaceにpointer enter/leaveを流す
     // (closing中・光学ズーム時の逆スケールはpointer_targetが処理)
     let target = pointer_target(state, location);
+    // カーソル下の窓 (hovered) を追跡する。装飾 scene の hover 連動に使う。
+    let hovered_window = target.as_ref().and_then(|target| {
+        let window = target.window()?;
+        let surface = crate::windows::window_wl_surface(window)?;
+        state.windows.window_ids.get(&surface).copied()
+    });
+    if hovered_window != state.hovered_window {
+        state.hovered_window = hovered_window;
+        state.decoration_dirty = true;
+    }
     let relative_scale = constrained_focus
         .as_ref()
         .map(|(_, geometry)| geometry.scale())

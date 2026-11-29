@@ -242,6 +242,8 @@ await Nexus.timeline({
     { output: "HDMI-1", selector: "#card", prop: "opacity", from: 0, to: 1, duration: 300 },
     // layer scene
     { output: "HDMI-1", layer: "dock", selector: "#icon", prop: "opacity", from: 0, to: 1, duration: 300 },
+    // 窓装飾 scene (window id)。output を省略すると窓の出力が使われる。
+    { decoration: 3, selector: ".frame", prop: "opacity", from: 0, to: 1, duration: 300 },
   ],
 });
 ```
@@ -259,6 +261,7 @@ await Nexus.timeline({
 | --- | --- | --- | --- |
 | `output` | string? | focused scene → active output | 対象出力名 |
 | `layer` | string? | `null` (overlay scene) | 対象layer ID (`Nexus.setLayer` の id) |
+| `decoration` | number? | `null` | 対象窓装飾の window ID (`__nexus_on_decoration` の窓) |
 | `selector` | string | 必須 | CSSセレクタ |
 | `prop` | string | 必須 | CSS property 名 |
 | `from` / `to` | number | `0` | 補間の始点・終点 |
@@ -268,8 +271,10 @@ await Nexus.timeline({
 | `easing` | string? | 全体の設定 (`cubic-out`) | トラック単位のeasing |
 
 - `selector` か `prop` が無いトラックは丢弃される。
-- 1つのtimelineは **overlay scene / layer scene / 異なる出力のscene** を横断できる。
+- 1つのtimelineは **overlay scene / layer scene / 窓装飾 scene / 異なる出力のscene** を横断できる。
 - `output` を省略した track は、適用時の focused scene → active output の順で解決する。
+  `decoration` を指定した track は、その窓が載っている出力へ適用する。
+- `decoration` と `layer` を同時に指定した場合は `decoration` が優先される。
 
 ### 完了通知
 
@@ -650,6 +655,7 @@ Nexus.setLayerFor("HDMI-1", "dock", null);
 - `GET /api/state` の `uiScenes[]` には overlay scene と layer scene が
   混在して並ぶ。`layer` フィールドが `null` なら overlay scene、
   文字列ならその layer の scene (`sceneId` も layer ごとに独立)。
+  窓装飾 scene も同じ配列に混在し、`decoration` フィールドで区別する。
 - 既存の **layer-shell protocol** (`zwlr_layer_shell_v1`) とは別物。
   layer-shellは外部clientのsurface、本APIは内蔵HTMLの帯。
 
@@ -775,6 +781,16 @@ await Nexus.dom.scrollBy("#list", 0, 64); // CSS px。正の dy で下方向
 // 出力名を指定 (どのメソッドでも最後のoptional引数)。
 await Nexus.dom.setText("#clock", "12:34", "eDP-1");
 await Nexus.dom.focus("#search", "HDMI-A-1");
+
+// 窓装飾 scene を対象にする場合は payload に decoration (window id) を書く。
+// output を省略すると、その窓が載っている出力が自動的に選ばれる。
+await Nexus.dom.request({
+  op: "setText",
+  selector: "#close",
+  text: "×",
+  decoration: 3,
+});
+await Nexus.dom.request({ op: "focus", selector: "#search", decoration: 3 });
 ```
 
 - `setText(selector, value)`は`value`を**literal text**として扱い、単一text nodeは
@@ -797,6 +813,9 @@ await Nexus.dom.focus("#search", "HDMI-A-1");
   global focus所持中ならglobal focusとIMEも解除されます。一方、既定オーバーレイの
   窓数と時計はdocument内のtextをin-place更新するため、時刻変化だけでDOM stateを
   破棄しません。
+- `decoration` (window id) を指定すると、対象は**窓装飾 scene**になる。
+  overlay / layer scene とは別 document なので、同じセレクタでも干渉しない。
+  対象sceneが無い場合は `false` (no-op) を返す。
 
 ## __nexus_on_element(ev) -> {handled?} | null
 
@@ -989,6 +1008,52 @@ globalThis.__nexus_on_style = (win) => {
   `borderWidth` / `borderColor`)。
 - `window.titlebar`: その窓だけタイトルバー表示を上書きする
   (省略時は `Nexus.configure({window:{titlebar}})`)。
+
+## __nexus_on_decoration(win) -> {html?, inset?, input?} | null
+
+窓ごとの装飾 (window decoration) scene を返すフック。`win` は
+`{id,title,appId,active,hovered,maximized,fullscreen}`。
+
+- `html`: 窓の周囲に敷く HTML/CSS frame。空文字 / 未指定 / null なら装飾なし
+  (server-side の固定装飾がそのまま有効)。
+- `inset`: 窓の周囲へ出す余白 (logical px)。既定 0、上限 256。装飾 scene の
+  viewport は「窓 + inset*2」になる。
+- `input`: 装飾 scene が pointer / keyboard 入力を受け取るか。既定 `false`
+  (client へ素通し)。`true` のときだけ pointer routing へ参加する。
+
+フォーカス・hover・タイトル/状態・レイアウトの変化時にだけ呼ばれ、結果は
+窓IDごとにキャッシュされる (毎フレームではない)。未定義・null・例外時は
+装飾なし。
+
+```js
+globalThis.__nexus_on_decoration = (win) => {
+  const active = win.active;
+  const color = active ? "#ff8a3d" : "#3a5a8a";
+  return {
+    html: `<style>html,body{margin:0;background:transparent}
+      .frame{position:absolute;inset:0;border:8px solid ${color};border-radius:12px}
+      .close{position:absolute;right:4px;top:4px;width:20px;height:20px}
+      </style>
+      <div class="frame"></div>
+      <button class="close" data-nexus="close"></button>`,
+    inset: 8,
+    input: true,
+  };
+};
+```
+
+- 描画順は `background → decoration → window → layer → overlay`。装飾は
+  **窓より背面**に敷かれる (frame の内側は透け、窓が前面)。
+- 装飾 scene を持つ窓では server-side の固定装飾 (dim / titlebar / border) が
+  無効化される。shadow は従来どおり server-side が残す。
+- `input:true` のとき、装飾は pointer routing へ参加する。ただし
+  **窓本体 (client 所有領域) の pointer は client へ素通し**し、装飾は
+  inset の枠部分だけを受け取る。層 (layer) より背面 = 低優先。
+- 窓が閉じた時 (XDG toplevel 破棄 / X11 unregister) には装飾 scene の
+  DOM / texture / focus / hover も破棄される。
+- 装飾 scene にも overlay と同じ global focus 1 つの制約 applies。
+  `Nexus.dom.request({..., decoration: winId})` で装飾 scene を直接操作できる。
+
 
 ## Nexus.setInputPolicy(obj) -> Promise<bool>
 
@@ -1382,7 +1447,8 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
 ## 汎用フック (`__nexus_hook`)
 
 内部では `__nexus_on_<name>(...args)` を汎用に呼ぶ仕組み (`__nexus_hook`) を
-土台として使う。`__nexus_on_style` / `__nexus_on_input` はこの経路で呼ばれる。
+土台として使う。`__nexus_on_style` / `__nexus_on_input` /
+`__nexus_on_decoration` はこの経路で呼ばれる。
 `__nexus_on_layout` / `__nexus_on_transition` は従来の専用経路
 (`__nexus_request_*`) のまま。将来のフックは汎用経路 (`__nexus_hook`) に追加される。
 
@@ -1423,7 +1489,7 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 | GET | `/api/output` | `Nexus.output()` と同内容 |
 | GET | `/api/outputs` | `Nexus.outputs()` と同内容 |
 | GET | `/api/version` | `{api, compositor}` |
-| GET | `/api/state` | 状態スナップショット `{appliedSeq,js,configPath,configWatch,workspace,windows,hiddenWindows,keybinds,keyboard,activeWindow,uiScenes,overlaySources,overlayIme}` |
+| GET | `/api/state` | 状態スナップショット `{appliedSeq,js,configPath,configWatch,workspace,windows,hiddenWindows,keybinds,keyboard,activeWindow,uiScenes,decorations,overlaySources,overlayIme}` |
 | GET | `/api/config` | 現在の設定スナップショット (`render/grid/layout/window/input/wm/keybinds/windowRules`。ルールは件数のみ) |
 | GET | `/api/xwayland` | XWayland状態 (`{running,display,displayString,xauthority}`)。外部ランチャーが `DISPLAY`/`XAUTHORITY` を再利用できる |
 | GET | `/api/errors` | JS例外リングバッファ (`{errors:[{ts,message}],count,current:[{ts,message}]}`)。`current` は現在の設定エラー |
@@ -1463,11 +1529,12 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 `/api/state`のUI診断は、scene-local stateとregistry-wide recipientを分けて
 観測できます。
 
-- `uiScenes[]`: `output`, `sceneId`, `layer`, `focused`, `hovered`, `wantsKeyboard`,
-  `hasDocument`, `animating`, `viewport {width,height,scale}`,
+- `uiScenes[]`: `output`, `sceneId`, `layer`, `decoration`, `focused`, `hovered`,
+  `wantsKeyboard`, `hasDocument`, `animating`, `viewport {width,height,scale}`,
   `focusedTextLen`, `images[]`。`focusedTextLen`は focused textのUTF-8 byte長で、
   入力本文は公開しません。`viewport`はoverlayのcanonical physical viewportと
-  fractional scaleです (layer sceneではlayerの矩形)。
+  fractional scaleです (layer sceneではlayerの矩形、窓装飾sceneでは
+  「窓 + inset*2」の矩形)。
   `images[]` はsceneが読み込んだ画像 (`url`/`kind`/`width`/`height`、
   `kind` は `raster`/`svg`/`error`/`loading`)。
 - `overlayIme.active`: overlay IME recipientがあるかどうか。
@@ -1485,6 +1552,11 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
   `perOutput` は出力名 → 専用layerのid一覧、`outputs[]` は出力ごとの有効layer
   (`id`/`anchor`/`size`/`input`/`z`)。detach済み出力のentryも残ります。
 - `uiScenes[].layer`: overlay sceneなら `null`、layer sceneならそのlayerのid。
+- `uiScenes[].decoration`: overlay / layer sceneなら `null`、窓装飾 sceneなら
+  対象windowのid。
+- `decorations[]`: 解決済みの窓装飾定義 (`window`/`inset`/`input`/`htmlLength`)。
+  `__nexus_on_decoration` の戻り値をキャッシュした状態。窓が無くなれば
+  entryも消える。
 - `assetCache`: プロセス共有の画像アセットLRUキャッシュの統計。
   `entries`/`bytes`/`hits`/`misses`/`evictions`/`rejectedLarge`/`rejectedPixels`
   と、上限値 (`maxBytes`/`maxEntries`/`maxFileBytes`/`maxPixels`)。
