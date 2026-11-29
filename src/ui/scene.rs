@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 use blitz_dom::NodeId;
 use smithay::output::{Output, WeakOutput};
+use smithay::utils::{Physical, Rectangle};
 
 use crate::overlay::OutputOverlay;
 
@@ -88,6 +89,8 @@ pub(crate) struct FocusedSceneInfo {
 pub(crate) struct DetachResult {
     pub(crate) scene_id: SceneId,
     pub(crate) output_name: String,
+    /// 破棄されたlayerの id。overlay なら None。
+    pub(crate) layer: Option<String>,
     pub(crate) was_focused: bool,
     pub(crate) was_hovered: bool,
 }
@@ -105,6 +108,8 @@ pub(crate) struct UiSceneHit {
 pub(crate) struct UiSceneDebug {
     pub(crate) output: String,
     pub(crate) scene_id: u64,
+    /// layer の id。overlay なら None。
+    pub(crate) layer: Option<String>,
     pub(crate) html_hash: u64,
     pub(crate) has_texture: bool,
     pub(crate) animating: bool,
@@ -121,28 +126,87 @@ pub(crate) struct UiSceneDebug {
     pub(crate) focused_text_len: Option<usize>,
 }
 
+/// scene の種別。出力ごとに overlay は1つ、layer は複数。
+///
+/// overlay は出力全体を覆う (z-order: 最前面)。layer は出力の端に固定した
+/// 帯/パネルで、overlay より背面 (`background → window → layer → overlay`)。
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub(crate) enum SceneSlot {
+    /// 出力全体のオーバーレイ。
+    Overlay,
+    /// 出力に固定されたlayer (id で識別)。
+    Layer(String),
+}
+
+impl SceneSlot {
+    /// layer の id。overlay なら None。
+    pub(crate) fn layer_id(&self) -> Option<&str> {
+        match self {
+            SceneSlot::Overlay => None,
+            SceneSlot::Layer(id) => Some(id),
+        }
+    }
+}
+
+/// registry の内部 key。出力 identity と scene 種別の組。
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+struct SceneKey {
+    output: WeakOutput,
+    slot: SceneSlot,
+}
+
 /// 出力 1 つ分の interactive UI scene。
 pub(crate) struct UiScene {
     pub(crate) id: SceneId,
     pub(crate) output: WeakOutput,
     pub(crate) output_name: String,
+    /// scene の種別 (overlay / layer)。
+    pub(crate) slot: SceneSlot,
+    /// scene の作成順。大きいものほど前面 (layer の z-order と描画順に使う)。
+    pub(crate) seq: u64,
+    /// scene の描画領域 (transform前のsource physical px)。
+    pub(crate) rect: Rectangle<i32, Physical>,
+    /// pointer / keyboard 入力を受け付けるか。
+    ///
+    /// overlay は常に true。layer は `input:false` のとき入力を受け付けない
+    /// (装飾だけの帯が配下のクリックを奪わない)。
+    pub(crate) accepts_input: bool,
     /// この出力専用の DOM / hover / focus / scroll / editor state。
     pub(crate) engine: BlitzEngine,
     /// この出力専用の texture / hash / animation state。
     pub(crate) render: OutputOverlay,
 }
 
+impl UiScene {
+    /// output-local な物理pxを scene-local な物理pxへ変換する。
+    ///
+    /// overlay は出力全体なので変換不要。layer は自分の領域外なら None。
+    fn to_local(&self, px: f32, py: f32) -> Option<(f32, f32)> {
+        if self.slot == SceneSlot::Overlay {
+            return Some((px, py));
+        }
+        let x = px - self.rect.loc.x as f32;
+        let y = py - self.rect.loc.y as f32;
+        if x < 0.0 || y < 0.0 || x >= self.rect.size.w as f32 || y >= self.rect.size.h as f32 {
+            return None;
+        }
+        Some((x, y))
+    }
+}
+
 /// 出力別 UI scene registry。
 #[derive(Default)]
 pub(crate) struct UiSceneRegistry {
-    scenes: HashMap<WeakOutput, UiScene>,
+    scenes: HashMap<SceneKey, UiScene>,
     /// キーボードと IME を受け取る唯一の scene。
-    focused: Option<WeakOutput>,
+    focused: Option<SceneKey>,
     /// 現在 pointer が hovering している scene。
-    hovered: Option<WeakOutput>,
+    hovered: Option<SceneKey>,
     /// 新しい scene が使う相対資産の base URI。
     base_url: Option<String>,
     next_id: u64,
+    /// scene の作成順 (前面ほど大きい)。
+    next_seq: u64,
     /// focused DOM要素の世代。IME transactionのstaleness判定に使う。
     focus_generation: u64,
 }
@@ -150,21 +214,40 @@ pub(crate) struct UiSceneRegistry {
 impl UiSceneRegistry {
     /// 出力を scene registry へ追加する。同じ output identity は idempotent。
     pub(crate) fn attach(&mut self, output: &Output) -> SceneId {
+        self.attach_slot(output, SceneSlot::Overlay)
+    }
+
+    /// 出力へ layer scene を追加する。同じ (出力, layer id) は idempotent。
+    pub(crate) fn attach_layer(&mut self, output: &Output, layer_id: &str) -> SceneId {
+        self.attach_slot(output, SceneSlot::Layer(layer_id.to_string()))
+    }
+
+    fn attach_slot(&mut self, output: &Output, slot: SceneSlot) -> SceneId {
         let weak = output.downgrade();
-        if let Some(scene) = self.scenes.get(&weak) {
+        let key = SceneKey {
+            output: weak.clone(),
+            slot: slot.clone(),
+        };
+        if let Some(scene) = self.scenes.get(&key) {
             return scene.id;
         }
 
         self.next_id = self.next_id.saturating_add(1);
         let id = SceneId(self.next_id);
+        self.next_seq = self.next_seq.saturating_add(1);
+        let seq = self.next_seq;
         let mut engine = BlitzEngine::new();
         engine.set_base_url(self.base_url.clone());
         self.scenes.insert(
-            weak.clone(),
+            key,
             UiScene {
                 id,
-                output: weak.clone(),
+                output: weak,
                 output_name: output.name(),
+                slot,
+                seq,
+                rect: Rectangle::new((0, 0).into(), (0, 0).into()),
+                accepts_input: true,
                 engine,
                 render: OutputOverlay::default(),
             },
@@ -172,23 +255,40 @@ impl UiSceneRegistry {
         id
     }
 
+    /// layer scene を破棄する。focus / hover / texture / DOM state も同時に消える。
+    pub(crate) fn detach_layer(&mut self, output: &Output, layer_id: &str) -> Option<SceneId> {
+        let key = SceneKey {
+            output: output.downgrade(),
+            slot: SceneSlot::Layer(layer_id.to_string()),
+        };
+        let scene = self.scenes.remove(&key)?;
+        if self.focused.as_ref() == Some(&key) {
+            self.focused = None;
+            self.bump_focus_generation();
+        }
+        if self.hovered.as_ref() == Some(&key) {
+            self.hovered = None;
+        }
+        Some(scene.id)
+    }
+
     /// Space上のlive出力と registry を同期する。
     ///
-    /// 新規出力には scene を作り、removed/unmapped出力の scene は DOM と
-    /// texture ごと破棄する。返り値は破棄された scene の情報。
+    /// 新規出力には overlay scene を作り、removed/unmapped出力の scene は DOM と
+    /// texture ごと破棄する (layer scene も同様)。返り値は破棄された scene の情報。
     pub(crate) fn sync_outputs(&mut self, outputs: &[Output]) -> Vec<DetachResult> {
         let live: HashSet<WeakOutput> = outputs.iter().map(Output::downgrade).collect();
-        let stale: Vec<WeakOutput> = self
+        let stale: Vec<SceneKey> = self
             .scenes
             .keys()
-            .filter(|weak| !live.contains(*weak))
+            .filter(|key| !live.contains(&key.output))
             .cloned()
             .collect();
         let mut detached = Vec::with_capacity(stale.len());
-        for weak in stale {
-            if let Some(scene) = self.scenes.remove(&weak) {
-                let was_focused = self.focused.as_ref() == Some(&weak);
-                let was_hovered = self.hovered.as_ref() == Some(&weak);
+        for key in stale {
+            if let Some(scene) = self.scenes.remove(&key) {
+                let was_focused = self.focused.as_ref() == Some(&key);
+                let was_hovered = self.hovered.as_ref() == Some(&key);
                 if was_focused {
                     self.focused = None;
                     self.bump_focus_generation();
@@ -199,6 +299,7 @@ impl UiSceneRegistry {
                 detached.push(DetachResult {
                     scene_id: scene.id,
                     output_name: scene.output_name,
+                    layer: scene.slot.layer_id().map(str::to_string),
                     was_focused,
                     was_hovered,
                 });
@@ -213,10 +314,13 @@ impl UiSceneRegistry {
     /// 出力 scene を破棄する。focus / hover / texture / DOM state も同時に消える。
     #[cfg(test)]
     pub(crate) fn detach(&mut self, output: &Output) -> Option<DetachResult> {
-        let weak = output.downgrade();
-        let scene = self.scenes.remove(&weak)?;
-        let was_focused = self.focused.as_ref() == Some(&weak);
-        let was_hovered = self.hovered.as_ref() == Some(&weak);
+        let key = SceneKey {
+            output: output.downgrade(),
+            slot: SceneSlot::Overlay,
+        };
+        let scene = self.scenes.remove(&key)?;
+        let was_focused = self.focused.as_ref() == Some(&key);
+        let was_hovered = self.hovered.as_ref() == Some(&key);
         if was_focused {
             self.focused = None;
             self.bump_focus_generation();
@@ -227,6 +331,7 @@ impl UiSceneRegistry {
         Some(DetachResult {
             scene_id: scene.id,
             output_name: scene.output_name,
+            layer: None,
             was_focused,
             was_hovered,
         })
@@ -240,29 +345,63 @@ impl UiSceneRegistry {
         }
     }
 
-    /// 出力 identity に紐づく scene ID。
+    /// 出力 identity に紐づく overlay scene の key。
+    fn overlay_key(output: &Output) -> SceneKey {
+        SceneKey {
+            output: output.downgrade(),
+            slot: SceneSlot::Overlay,
+        }
+    }
+
+    /// 出力 identity に紐づく overlay scene ID。
     pub(crate) fn scene_id(&self, output: &Output) -> Option<SceneId> {
-        self.scenes.get(&output.downgrade()).map(|scene| scene.id)
+        self.scenes
+            .get(&Self::overlay_key(output))
+            .map(|scene| scene.id)
     }
 
-    /// scene を読み取り参照する。
+    /// overlay scene を読み取り参照する。
     pub(crate) fn scene(&self, output: &Output) -> Option<&UiScene> {
-        self.scenes.get(&output.downgrade())
+        self.scenes.get(&Self::overlay_key(output))
     }
 
-    /// scene を可変参照する。
+    /// overlay scene を可変参照する。
     pub(crate) fn scene_mut(&mut self, output: &Output) -> Option<&mut UiScene> {
-        self.scenes.get_mut(&output.downgrade())
+        self.scenes.get_mut(&Self::overlay_key(output))
+    }
+
+    /// 指定出力の layer scene を読み取り参照する。
+    #[cfg(test)]
+    pub(crate) fn layer_scene(&self, output: &Output, layer_id: &str) -> Option<&UiScene> {
+        self.scenes.get(&SceneKey {
+            output: output.downgrade(),
+            slot: SceneSlot::Layer(layer_id.to_string()),
+        })
+    }
+
+    /// 指定出力の layer scene を描画順 (古い=背面 → 新しい=前面) で返す。
+    pub(crate) fn layer_scenes(&self, output: &Output) -> Vec<(&str, &UiScene)> {
+        let weak = output.downgrade();
+        let mut layers: Vec<(&str, &UiScene)> = self
+            .scenes
+            .iter()
+            .filter(|(key, _)| key.output == weak)
+            .filter_map(|(_, scene)| scene.slot.layer_id().map(|id| (id, scene)))
+            .collect();
+        layers.sort_by_key(|(_, scene)| scene.seq);
+        layers
     }
 
     /// 出力名から一意な live output を返す。
     ///
     /// 同名が複数ある場合は ambiguous として None を返す。
     pub(crate) fn output_by_name(&self, name: &str) -> Option<Output> {
+        let mut seen: HashSet<WeakOutput> = HashSet::new();
         let mut matches = self
             .scenes
             .values()
             .filter(|scene| scene.output_name == name)
+            .filter(|scene| seen.insert(scene.output.clone()))
             .filter_map(|scene| scene.output.upgrade());
         let first = matches.next()?;
         if matches.next().is_some() {
@@ -271,37 +410,40 @@ impl UiSceneRegistry {
         Some(first)
     }
 
-    /// registry内のscene数。
+    /// registry内のscene数 (overlay + layer)。
     pub(crate) fn scene_count(&self) -> usize {
         self.scenes.len()
     }
 
-    /// scene が 1 つだけの場合 その出力。
+    /// overlay scene が 1 つだけの場合 その出力。
     #[cfg(test)]
     pub(crate) fn only_output(&self) -> Option<Output> {
-        if self.scenes.len() != 1 {
+        let mut overlays = self
+            .scenes
+            .values()
+            .filter(|scene| scene.slot == SceneSlot::Overlay);
+        let scene = overlays.next()?;
+        if overlays.next().is_some() {
             return None;
         }
-        self.scenes.values().next()?.output.upgrade()
+        scene.output.upgrade()
     }
 
-    /// 現在の global DOM focus を持つ scene。
+    /// 現在の global DOM focus を持つ scene の出力。
     pub(crate) fn focused_output(&self) -> Option<Output> {
-        self.focused.as_ref()?.upgrade()
+        self.focused.as_ref()?.output.upgrade()
     }
 
     /// 現在の global DOM focus scene ID。
     pub(crate) fn focused_id(&self) -> Option<SceneId> {
-        self.focused
-            .as_ref()
-            .and_then(|weak| self.scenes.get(weak))
-            .map(|scene| scene.id)
+        let key = self.focused.as_ref()?;
+        self.scenes.get(key).map(|scene| scene.id)
     }
 
     /// 現在のfocused DOM要素に対応するIME target。
     pub(crate) fn focused_ime_target(&self) -> Option<UiImeTarget> {
-        let weak = self.focused.as_ref()?;
-        let scene = self.scenes.get(weak)?;
+        let key = self.focused.as_ref()?;
+        let scene = self.scenes.get(key)?;
         if !scene.engine.wants_keyboard() {
             return None;
         }
@@ -319,7 +461,7 @@ impl UiSceneRegistry {
     pub(crate) fn focused_wants_keyboard(&self) -> bool {
         self.focused
             .as_ref()
-            .and_then(|weak| self.scenes.get(weak))
+            .and_then(|key| self.scenes.get(key))
             .map(|scene| scene.engine.wants_keyboard())
             .unwrap_or(false)
     }
@@ -328,17 +470,17 @@ impl UiSceneRegistry {
     pub(crate) fn focused_wants_tab(&self) -> bool {
         self.focused
             .as_ref()
-            .and_then(|weak| self.scenes.get(weak))
+            .and_then(|key| self.scenes.get(key))
             .map(|scene| scene.engine.wants_tab())
             .unwrap_or(false)
     }
 
     /// focused scene だけへ key を配送する。
     pub(crate) fn handle_focused_key(&mut self, key: &UiKey) -> bool {
-        let Some(weak) = self.focused.clone() else {
+        let Some(scene_key) = self.focused.clone() else {
             return false;
         };
-        let Some(scene) = self.scenes.get_mut(&weak) else {
+        let Some(scene) = self.scenes.get_mut(&scene_key) else {
             self.focused = None;
             self.bump_focus_generation();
             return false;
@@ -372,10 +514,10 @@ impl UiSceneRegistry {
         if self.focused_ime_target() != Some(target) {
             return false;
         }
-        let Some(weak) = self.focused.clone() else {
+        let Some(scene_key) = self.focused.clone() else {
             return false;
         };
-        let Some(scene) = self.scenes.get_mut(&weak) else {
+        let Some(scene) = self.scenes.get_mut(&scene_key) else {
             self.focused = None;
             return false;
         };
@@ -386,8 +528,8 @@ impl UiSceneRegistry {
 
     /// focused scene の IME context。
     pub(crate) fn focused_info(&self) -> Option<FocusedSceneInfo> {
-        let weak = self.focused.as_ref()?;
-        let scene = self.scenes.get(weak)?;
+        let key = self.focused.as_ref()?;
+        let scene = self.scenes.get(key)?;
         Some(FocusedSceneInfo {
             target: UiImeTarget {
                 scene_id: scene.id,
@@ -400,64 +542,26 @@ impl UiSceneRegistry {
 
     /// output-local 座標の要素へ focus を移す。
     ///
-    /// 別出力へ移る場合は旧 scene の DOM focus を必ず解除し、global focus は
+    /// z-order (overlay → layer) で最初に見つかった interactive 要素を対象にする。
+    /// 別出力/別sceneへ移る場合は旧 scene の DOM focus を必ず解除し、global focus は
     /// 一つのまま維持する。interactive 要素でない場所へのクリックでは、
     /// focused scene の focus も解除する。
     pub(crate) fn focus_at(&mut self, output: &Output, px: f32, py: f32) -> UiSceneFocus {
-        let target_weak = output.downgrade();
-        let Some(target) = self.scenes.get(&target_weak) else {
+        let Some(target_key) = self.interactive_scene_at(output, px, py) else {
+            return self.clear_focus_at(output);
+        };
+        let Some(target_scene) = self.scenes.get(&target_key) else {
             return UiSceneFocus::default();
         };
-        let target_id = target.id;
-        let target_name = target.output_name.clone();
-        let interactive = target
-            .engine
-            .hit(px, py)
-            .map(|hit| hit.interactive)
-            .unwrap_or(false);
+        let target_id = target_scene.id;
+        let target_name = target_scene.output_name.clone();
         let mut result = UiSceneFocus::default();
 
-        if !interactive {
-            let mut focus_changed = false;
-            // target自身に古いfocusがあれば解除する。
-            if let Some(target) = self.scenes.get_mut(&target_weak) {
-                if let Some(event) = target.engine.clear_focus_ui() {
-                    target.render.dirty = true;
-                    focus_changed = true;
-                    result.events.push(UiSceneEvent {
-                        output: target_name.clone(),
-                        scene_id: target_id,
-                        event,
-                    });
-                }
-            }
-            // global focus が別 scene ならそちらも解除する。
-            if let Some(old_weak) = self.focused.take() {
-                focus_changed = true;
-                if old_weak != target_weak {
-                    if let Some(old) = self.scenes.get_mut(&old_weak) {
-                        if let Some(event) = old.engine.clear_focus_ui() {
-                            old.render.dirty = true;
-                            result.events.push(UiSceneEvent {
-                                output: old.output_name.clone(),
-                                scene_id: old.id,
-                                event,
-                            });
-                        }
-                    }
-                }
-            }
-            if focus_changed {
-                self.bump_focus_generation();
-            }
-            result.wants_keyboard = false;
-            return result;
-        }
-
         let (target_events, target_has_focus, target_focus_changed) = {
-            let target = self.scenes.get_mut(&target_weak).expect("target scene");
+            let target = self.scenes.get_mut(&target_key).expect("target scene");
             let before = target.engine.focused_node_id();
-            let events = target.engine.focus_at(px, py);
+            let (lx, ly) = target.to_local(px, py).unwrap_or((px, py));
+            let events = target.engine.focus_at(lx, ly);
             let has_focus = target.engine.has_focus();
             let focus_changed = before != target.engine.focused_node_id();
             if !events.is_empty() || has_focus {
@@ -468,10 +572,10 @@ impl UiSceneRegistry {
 
         if target_has_focus {
             let mut focus_changed = target_focus_changed;
-            if let Some(old_weak) = self.focused.clone() {
-                if old_weak != target_weak {
+            if let Some(old_key) = self.focused.clone() {
+                if old_key != target_key {
                     focus_changed = true;
-                    if let Some(old) = self.scenes.get_mut(&old_weak) {
+                    if let Some(old) = self.scenes.get_mut(&old_key) {
                         if let Some(event) = old.engine.clear_focus_ui() {
                             old.render.dirty = true;
                             result.events.push(UiSceneEvent {
@@ -483,7 +587,7 @@ impl UiSceneRegistry {
                     }
                 }
             }
-            self.focused = Some(target_weak.clone());
+            self.focused = Some(target_key);
             if focus_changed {
                 self.bump_focus_generation();
             }
@@ -500,12 +604,91 @@ impl UiSceneRegistry {
         result
     }
 
+    /// z-order で最初に見つかった interactive 要素の scene を返す。
+    ///
+    /// overlay が最前面のため overlay を先に判定し、interactive 要素が無ければ
+    /// layer (前面→背面) を順に試す。
+    fn interactive_scene_at(&self, output: &Output, px: f32, py: f32) -> Option<SceneKey> {
+        let overlay_key = Self::overlay_key(output);
+        if let Some(scene) = self.scenes.get(&overlay_key) {
+            if scene.accepts_input
+                && scene
+                    .engine
+                    .hit(px, py)
+                    .map(|hit| hit.interactive)
+                    .unwrap_or(false)
+            {
+                return Some(overlay_key);
+            }
+        }
+        for (id, scene) in self.layer_scenes(output).into_iter().rev() {
+            if !scene.accepts_input {
+                continue;
+            }
+            let Some((lx, ly)) = scene.to_local(px, py) else {
+                continue;
+            };
+            if scene
+                .engine
+                .hit(lx, ly)
+                .map(|hit| hit.interactive)
+                .unwrap_or(false)
+            {
+                return Some(SceneKey {
+                    output: output.downgrade(),
+                    slot: SceneSlot::Layer(id.to_string()),
+                });
+            }
+        }
+        None
+    }
+
+    /// interactive 要素でない場所へのクリック時の focus 解除。
+    fn clear_focus_at(&mut self, output: &Output) -> UiSceneFocus {
+        let target_key = Self::overlay_key(output);
+        let mut result = UiSceneFocus::default();
+        let mut focus_changed = false;
+        // target自身に古いfocusがあれば解除する。
+        if let Some(target) = self.scenes.get_mut(&target_key) {
+            if let Some(event) = target.engine.clear_focus_ui() {
+                target.render.dirty = true;
+                focus_changed = true;
+                result.events.push(UiSceneEvent {
+                    output: target.output_name.clone(),
+                    scene_id: target.id,
+                    event,
+                });
+            }
+        }
+        // global focus が別 scene ならそちらも解除する。
+        if let Some(old_key) = self.focused.take() {
+            focus_changed = true;
+            if old_key != target_key {
+                if let Some(old) = self.scenes.get_mut(&old_key) {
+                    if let Some(event) = old.engine.clear_focus_ui() {
+                        old.render.dirty = true;
+                        result.events.push(UiSceneEvent {
+                            output: old.output_name.clone(),
+                            scene_id: old.id,
+                            event,
+                        });
+                    }
+                }
+            }
+        }
+        if focus_changed {
+            self.bump_focus_generation();
+        }
+        result.wants_keyboard = false;
+        result
+    }
+
     /// global DOM focus を解除する。
     pub(crate) fn clear_focus(&mut self) -> Vec<UiSceneEvent> {
-        let Some(weak) = self.focused.take() else {
+        let Some(scene_key) = self.focused.take() else {
             return Vec::new();
         };
-        let Some(scene) = self.scenes.get_mut(&weak) else {
+        let Some(scene) = self.scenes.get_mut(&scene_key) else {
             return Vec::new();
         };
         let event = scene.engine.clear_focus_ui().map(|event| UiSceneEvent {
@@ -542,9 +725,9 @@ impl UiSceneRegistry {
 
     /// `Nexus.dom.focus()` を scene-local に適用する。
     pub(crate) fn dom_focus(&mut self, output: &Output, selector: &str) -> UiSceneDomFocus {
-        let target_weak = output.downgrade();
+        let target_key = Self::overlay_key(output);
         let changed = {
-            let Some(target) = self.scenes.get_mut(&target_weak) else {
+            let Some(target) = self.scenes.get_mut(&target_key) else {
                 return UiSceneDomFocus::default();
             };
             let changed = target.engine.dom_focus(selector);
@@ -558,9 +741,9 @@ impl UiSceneRegistry {
             ..Default::default()
         };
         if changed {
-            if let Some(old_weak) = self.focused.clone() {
-                if old_weak != target_weak {
-                    if let Some(old) = self.scenes.get_mut(&old_weak) {
+            if let Some(old_key) = self.focused.clone() {
+                if old_key != target_key {
+                    if let Some(old) = self.scenes.get_mut(&old_key) {
                         let event = old.engine.clear_focus_ui();
                         // 旧sceneの`:focus`描画はscene-local textureへcacheされる。
                         // focus解除をdirty化しない限り古いstyleが残る。
@@ -575,40 +758,64 @@ impl UiSceneRegistry {
                     }
                 }
             }
-            self.focused = Some(target_weak);
+            self.focused = Some(target_key);
             self.bump_focus_generation();
         }
         result
     }
 
-    /// output-local 座標の hit test。
-    pub(crate) fn hit(&self, output: &Output, px: f32, py: f32) -> Option<UiHit> {
-        self.scenes
-            .get(&output.downgrade())
-            .and_then(|scene| scene.engine.hit(px, py))
-    }
-
     /// output-local 座標の hit test と scene context。
+    ///
+    /// z-order (overlay → layer) で最初に見つかった interactive 要素を返す。
     pub(crate) fn hit_context(&self, output: &Output, px: f32, py: f32) -> Option<UiSceneHit> {
-        let scene = self.scenes.get(&output.downgrade())?;
-        let hit = scene.engine.hit(px, py)?;
-        Some(UiSceneHit {
-            output: scene.output_name.clone(),
-            scene_id: scene.id,
-            hit,
-        })
+        let overlay_key = Self::overlay_key(output);
+        if let Some(scene) = self.scenes.get(&overlay_key) {
+            if scene.accepts_input {
+                if let Some(hit) = scene.engine.hit(px, py) {
+                    if hit.interactive {
+                        return Some(UiSceneHit {
+                            output: scene.output_name.clone(),
+                            scene_id: scene.id,
+                            hit,
+                        });
+                    }
+                }
+            }
+        }
+        for (_id, scene) in self.layer_scenes(output).into_iter().rev() {
+            if !scene.accepts_input {
+                continue;
+            }
+            let Some((lx, ly)) = scene.to_local(px, py) else {
+                continue;
+            };
+            let Some(hit) = scene.engine.hit(lx, ly) else {
+                continue;
+            };
+            if !hit.interactive {
+                continue;
+            }
+            return Some(UiSceneHit {
+                output: scene.output_name.clone(),
+                scene_id: scene.id,
+                hit,
+            });
+        }
+        None
     }
 
     /// pointer を target scene へ routing し、hover を更新する。
     ///
     /// 出力境界を越えると旧 scene の hover を解除してから新 scene を更新する。
+    /// z-order で最初に見つかった interactive 要素を持つ scene を hover 対象にし、
+    /// どれも無ければ overlay scene を hover 対象とする (従来の挙動を維持)。
     pub(crate) fn hover_to(&mut self, output: Option<&Output>, px: f32, py: f32) -> UiSceneHover {
-        let target_weak = output.map(Output::downgrade);
+        let target_key = output.and_then(|output| self.hover_target(output, px, py));
         let mut result = UiSceneHover::default();
 
-        if let Some(old_weak) = self.hovered.clone() {
-            if target_weak.as_ref() != Some(&old_weak) {
-                if let Some(old) = self.scenes.get_mut(&old_weak) {
+        if let Some(old_key) = self.hovered.clone() {
+            if target_key.as_ref() != Some(&old_key) {
+                if let Some(old) = self.scenes.get_mut(&old_key) {
                     let cleared = old.engine.clear_hover_ui();
                     result.changed |= cleared.changed;
                     if cleared.changed {
@@ -626,13 +833,14 @@ impl UiSceneRegistry {
             }
         }
 
-        let Some(target_weak) = target_weak else {
+        let Some(target_key) = target_key else {
             return result;
         };
-        let Some(target) = self.scenes.get_mut(&target_weak) else {
+        let Some(target) = self.scenes.get_mut(&target_key) else {
             return result;
         };
-        let hovered = target.engine.hover_to(px, py);
+        let (lx, ly) = target.to_local(px, py).unwrap_or((px, py));
+        let hovered = target.engine.hover_to(lx, ly);
         result.changed |= hovered.changed;
         if hovered.changed {
             target.render.dirty = true;
@@ -644,8 +852,47 @@ impl UiSceneRegistry {
                 event,
             });
         }
-        self.hovered = Some(target_weak);
+        self.hovered = Some(target_key);
         result
+    }
+
+    /// hover 対象 scene を z-order で決める。
+    fn hover_target(&self, output: &Output, px: f32, py: f32) -> Option<SceneKey> {
+        let overlay_key = Self::overlay_key(output);
+        if let Some(scene) = self.scenes.get(&overlay_key) {
+            if scene.accepts_input
+                && scene
+                    .engine
+                    .hit(px, py)
+                    .map(|hit| hit.interactive)
+                    .unwrap_or(false)
+            {
+                return Some(overlay_key);
+            }
+        }
+        for (id, scene) in self.layer_scenes(output).into_iter().rev() {
+            if !scene.accepts_input {
+                continue;
+            }
+            let Some((lx, ly)) = scene.to_local(px, py) else {
+                continue;
+            };
+            if scene
+                .engine
+                .hit(lx, ly)
+                .map(|hit| hit.interactive)
+                .unwrap_or(false)
+            {
+                return Some(SceneKey {
+                    output: output.downgrade(),
+                    slot: SceneSlot::Layer(id.to_string()),
+                });
+            }
+        }
+        // interactive要素が無ければ overlay scene を hover 対象にする。
+        self.scenes
+            .contains_key(&overlay_key)
+            .then_some(overlay_key)
     }
 
     /// output-local 座標の scene だけを scroll する。
@@ -657,14 +904,45 @@ impl UiSceneRegistry {
         dx: f64,
         dy: f64,
     ) -> bool {
-        let Some(scene) = self.scenes.get_mut(&output.downgrade()) else {
-            return false;
-        };
-        let changed = scene.engine.scroll_at(px, py, dx, dy);
-        if changed {
-            scene.render.dirty = true;
+        let overlay_key = Self::overlay_key(output);
+        if let Some(scene) = self.scenes.get_mut(&overlay_key) {
+            if scene.accepts_input {
+                let changed = scene.engine.scroll_at(px, py, dx, dy);
+                if changed {
+                    scene.render.dirty = true;
+                }
+                if changed {
+                    return true;
+                }
+            }
         }
-        changed
+        for id in self
+            .layer_scenes(output)
+            .into_iter()
+            .rev()
+            .map(|(id, _)| id.to_string())
+            .collect::<Vec<_>>()
+        {
+            let key = SceneKey {
+                output: output.downgrade(),
+                slot: SceneSlot::Layer(id),
+            };
+            let Some(scene) = self.scenes.get_mut(&key) else {
+                continue;
+            };
+            if !scene.accepts_input {
+                continue;
+            }
+            let Some((lx, ly)) = scene.to_local(px, py) else {
+                continue;
+            };
+            let changed = scene.engine.scroll_at(lx, ly, dx, dy);
+            if changed {
+                scene.render.dirty = true;
+                return true;
+            }
+        }
+        false
     }
 
     /// DOM mutationをsceneへ適用し、focus generationとglobal focusを同期する。
@@ -678,10 +956,10 @@ impl UiSceneRegistry {
         output: &Output,
         mutate: impl FnOnce(&mut BlitzEngine) -> bool,
     ) -> bool {
-        let weak = output.downgrade();
-        let was_focused = self.focused.as_ref() == Some(&weak);
+        let key = Self::overlay_key(output);
+        let was_focused = self.focused.as_ref() == Some(&key);
         let (before_focus, after_focus, changed, panicked) = {
-            let Some(scene) = self.scenes.get_mut(&weak) else {
+            let Some(scene) = self.scenes.get_mut(&key) else {
                 return false;
             };
             let before_focus = was_focused
@@ -738,14 +1016,56 @@ impl UiSceneRegistry {
         height: u32,
         scale: f64,
     ) -> bool {
-        let weak = output.downgrade();
+        let key = Self::overlay_key(output);
+        let rect = Rectangle::new((0, 0).into(), (width as i32, height as i32).into());
+        self.ensure_scene_document(&key, html, rect, scale, true)
+    }
+
+    /// layer scene の document を必要時だけ生成・更新する。
+    ///
+    /// viewport は layer の描画領域 (source physical px)。document が差し替え
+    /// られると scene-local DOM state は破棄される。
+    pub(crate) fn ensure_layer_document(
+        &mut self,
+        output: &Output,
+        layer_id: &str,
+        html: &str,
+        rect: Rectangle<i32, Physical>,
+        scale: f64,
+        accepts_input: bool,
+    ) -> bool {
+        let key = SceneKey {
+            output: output.downgrade(),
+            slot: SceneSlot::Layer(layer_id.to_string()),
+        };
+        if !self.scenes.contains_key(&key) {
+            self.attach_layer(output, layer_id);
+        }
+        self.ensure_scene_document(&key, html, rect, scale, accepts_input)
+    }
+
+    fn ensure_scene_document(
+        &mut self,
+        key: &SceneKey,
+        html: &str,
+        rect: Rectangle<i32, Physical>,
+        scale: f64,
+        accepts_input: bool,
+    ) -> bool {
         let changed = {
-            let Some(scene) = self.scenes.get_mut(&weak) else {
+            let Some(scene) = self.scenes.get_mut(key) else {
                 return false;
             };
+            scene.rect = rect;
+            scene.accepts_input = accepts_input;
             let changed = scene
                 .engine
-                .ensure_html(html, width, height, scale)
+                .ensure_html(
+                    html,
+                    rect.size.w.max(0) as u32,
+                    rect.size.h.max(0) as u32,
+                    scale,
+                )
                 .unwrap_or(false);
             if changed {
                 scene.render.dirty = true;
@@ -753,11 +1073,11 @@ impl UiSceneRegistry {
             changed
         };
         if changed {
-            if self.focused.as_ref() == Some(&weak) {
+            if self.focused.as_ref() == Some(key) {
                 self.focused = None;
                 self.bump_focus_generation();
             }
-            if self.hovered.as_ref() == Some(&weak) {
+            if self.hovered.as_ref() == Some(key) {
                 self.hovered = None;
             }
         }
@@ -786,25 +1106,32 @@ impl UiSceneRegistry {
     /// output scene が document を持つか。
     pub(crate) fn has_document(&self, output: &Output) -> bool {
         self.scenes
-            .get(&output.downgrade())
+            .get(&Self::overlay_key(output))
             .map(|scene| scene.engine.has_document())
             .unwrap_or(false)
     }
 
+    /// 指定出力のlayer scene が1つでも document を持つか。
+    pub(crate) fn has_layer_document(&self, output: &Output) -> bool {
+        self.layer_scenes(output)
+            .into_iter()
+            .any(|(_, scene)| scene.engine.has_document())
+    }
+
     /// focused scene の document が source / size 変更で失われたか確認する。
     pub(crate) fn reconcile_focus(&mut self) -> bool {
-        let Some(weak) = self.focused.clone() else {
+        let Some(key) = self.focused.clone() else {
             return false;
         };
         let valid = self
             .scenes
-            .get(&weak)
+            .get(&key)
             .map(|scene| scene.engine.has_focus())
             .unwrap_or(false);
         if !valid {
             self.focused = None;
             self.bump_focus_generation();
-            if let Some(scene) = self.scenes.get_mut(&weak) {
+            if let Some(scene) = self.scenes.get_mut(&key) {
                 scene.render.dirty = true;
             }
         }
@@ -828,14 +1155,17 @@ impl UiSceneRegistry {
         }
     }
 
-    /// 指定出力だけを再描画対象にする。
+    /// 指定出力だけを再描画対象にする (overlay + layer)。
     pub(crate) fn mark_dirty_output(&mut self, output: &Output) {
-        if let Some(scene) = self.scenes.get_mut(&output.downgrade()) {
-            scene.render.dirty = true;
+        let weak = output.downgrade();
+        for scene in self.scenes.values_mut() {
+            if scene.output == weak {
+                scene.render.dirty = true;
+            }
         }
     }
 
-    /// 指定出力名だけを再描画対象にする。
+    /// 指定出力名だけを再描画対象にする (overlay + layer)。
     pub(crate) fn mark_dirty_output_name(&mut self, name: &str) {
         for scene in self.scenes.values_mut() {
             if scene.output_name == name {
@@ -859,40 +1189,70 @@ impl UiSceneRegistry {
 
     /// render 中に registry から scene を取り出す。
     pub(crate) fn take_scene(&mut self, output: &Output) -> Option<UiScene> {
-        self.scenes.remove(&output.downgrade())
+        self.scenes.remove(&Self::overlay_key(output))
     }
 
     /// render 後に scene を registry へ戻す。
     pub(crate) fn put_scene(&mut self, scene: UiScene) {
-        self.scenes.insert(scene.output.clone(), scene);
+        self.scenes.insert(
+            SceneKey {
+                output: scene.output.clone(),
+                slot: scene.slot.clone(),
+            },
+            scene,
+        );
+    }
+
+    /// render 中に registry から layer scene を取り出す。
+    pub(crate) fn take_layer_scene(&mut self, output: &Output, layer_id: &str) -> Option<UiScene> {
+        self.scenes.remove(&SceneKey {
+            output: output.downgrade(),
+            slot: SceneSlot::Layer(layer_id.to_string()),
+        })
+    }
+
+    /// render 後に layer scene を registry へ戻す。
+    pub(crate) fn put_layer_scene(&mut self, scene: UiScene) {
+        self.scenes.insert(
+            SceneKey {
+                output: scene.output.clone(),
+                slot: scene.slot.clone(),
+            },
+            scene,
+        );
     }
 
     /// 診断用 scene summary。
     pub(crate) fn debug_scenes(&self) -> Vec<UiSceneDebug> {
-        let mut scenes: Vec<_> = self
-            .scenes
-            .values()
-            .map(|scene| {
-                let viewport = scene.engine.viewport();
-                UiSceneDebug {
-                    output: scene.output_name.clone(),
-                    scene_id: scene.id.value(),
-                    html_hash: scene.render.html_hash,
-                    has_texture: scene.render.tex.is_some(),
-                    animating: scene.render.animating,
-                    frames: scene.render.frame,
-                    focused: self.focused.as_ref() == Some(&scene.output),
-                    hovered: self.hovered.as_ref() == Some(&scene.output),
-                    wants_keyboard: scene.engine.wants_keyboard(),
-                    has_document: scene.engine.has_document(),
-                    viewport_width: viewport.0,
-                    viewport_height: viewport.1,
-                    viewport_scale: viewport.2,
-                    focused_text_len: scene.engine.focused_text().map(|text| text.len()),
-                }
-            })
-            .collect();
-        scenes.sort_by(|a, b| a.output.cmp(&b.output));
+        let mut scenes: Vec<_> =
+            self.scenes
+                .values()
+                .map(|scene| {
+                    let viewport = scene.engine.viewport();
+                    UiSceneDebug {
+                        output: scene.output_name.clone(),
+                        scene_id: scene.id.value(),
+                        layer: scene.slot.layer_id().map(str::to_string),
+                        html_hash: scene.render.html_hash,
+                        has_texture: scene.render.tex.is_some(),
+                        animating: scene.render.animating,
+                        frames: scene.render.frame,
+                        focused: self.focused.as_ref().is_some_and(|key| {
+                            key.output == scene.output && key.slot == scene.slot
+                        }),
+                        hovered: self.hovered.as_ref().is_some_and(|key| {
+                            key.output == scene.output && key.slot == scene.slot
+                        }),
+                        wants_keyboard: scene.engine.wants_keyboard(),
+                        has_document: scene.engine.has_document(),
+                        viewport_width: viewport.0,
+                        viewport_height: viewport.1,
+                        viewport_scale: viewport.2,
+                        focused_text_len: scene.engine.focused_text().map(|text| text.len()),
+                    }
+                })
+                .collect();
+        scenes.sort_by(|a, b| a.output.cmp(&b.output).then_with(|| a.layer.cmp(&b.layer)));
         scenes
     }
 }
@@ -1002,16 +1362,16 @@ mod tests {
         scenes.ensure_document(&b, &input_html("b"), 100, 40, 1.0);
 
         assert!(scenes.dom_focus(&a, "#a").changed);
-        scenes.scenes.get_mut(&a.downgrade()).unwrap().render.dirty = false;
-        scenes.scenes.get_mut(&b.downgrade()).unwrap().render.dirty = false;
+        scenes.scene_mut_for_test(&a).render.dirty = false;
+        scenes.scene_mut_for_test(&b).render.dirty = false;
 
         assert!(scenes.dom_focus(&b, "#b").changed);
 
         assert!(
-            scenes.scenes[&a.downgrade()].render.dirty,
+            scenes.scene_for_test(&a).render.dirty,
             "old scene must redraw without :focus"
         );
-        assert!(scenes.scenes[&b.downgrade()].render.dirty);
+        assert!(scenes.scene_for_test(&b).render.dirty);
     }
 
     #[test]
@@ -1213,38 +1573,33 @@ mod tests {
         );
         scenes.ensure_document(&b, &input_html("b"), 100, 40, 1.0);
         for output in [&a, &b] {
-            scenes
-                .scenes
-                .get_mut(&output.downgrade())
-                .unwrap()
-                .render
-                .dirty = false;
+            scenes.scene_mut_for_test(output).render.dirty = false;
         }
 
         let hovered = scenes.hover_to(Some(&a), 10.0, 50.0);
         assert!(hovered.changed);
-        assert!(scenes.scenes[&a.downgrade()].render.dirty);
-        assert!(!scenes.scenes[&b.downgrade()].render.dirty);
+        assert!(scenes.scene_for_test(&a).render.dirty);
+        assert!(!scenes.scene_for_test(&b).render.dirty);
 
-        scenes.scenes.get_mut(&a.downgrade()).unwrap().render.dirty = false;
+        scenes.scene_mut_for_test(&a).render.dirty = false;
         scenes.focus_at(&a, 8.0, 8.0);
-        assert!(scenes.scenes[&a.downgrade()].render.dirty);
-        assert!(!scenes.scenes[&b.downgrade()].render.dirty);
+        assert!(scenes.scene_for_test(&a).render.dirty);
+        assert!(!scenes.scene_for_test(&b).render.dirty);
 
-        scenes.scenes.get_mut(&a.downgrade()).unwrap().render.dirty = false;
+        scenes.scene_mut_for_test(&a).render.dirty = false;
         assert!(scenes.handle_focused_key(&key("x")));
-        assert!(scenes.scenes[&a.downgrade()].render.dirty);
+        assert!(scenes.scene_for_test(&a).render.dirty);
 
-        scenes.scenes.get_mut(&a.downgrade()).unwrap().render.dirty = false;
+        scenes.scene_mut_for_test(&a).render.dirty = false;
         let target = scenes.focused_ime_target().unwrap();
         assert!(scenes.handle_ime(target, UiImeEvent::Commit("あ".into())));
-        assert!(scenes.scenes[&a.downgrade()].render.dirty);
-        assert!(!scenes.scenes[&b.downgrade()].render.dirty);
+        assert!(scenes.scene_for_test(&a).render.dirty);
+        assert!(!scenes.scene_for_test(&b).render.dirty);
 
-        scenes.scenes.get_mut(&a.downgrade()).unwrap().render.dirty = false;
+        scenes.scene_mut_for_test(&a).render.dirty = false;
         assert!(scenes.scroll_at(&a, 60.0, 5.0, 0.0, -40.0));
-        assert!(scenes.scenes[&a.downgrade()].render.dirty);
-        assert!(!scenes.scenes[&b.downgrade()].render.dirty);
+        assert!(scenes.scene_for_test(&a).render.dirty);
+        assert!(!scenes.scene_for_test(&b).render.dirty);
     }
 
     #[test]
@@ -1336,12 +1691,7 @@ mod tests {
         // key処理内でcanonical focusが失われた場合を再現する。Blitz 0.3 betaの
         // 現行key群にはfocusを除去するkeyが無いため、engine stateを直接消して
         // registryの前後同期だけを検証する。
-        scenes
-            .scenes
-            .get_mut(&a.downgrade())
-            .expect("scene")
-            .engine
-            .clear_focus_ui();
+        scenes.scene_mut_for_test(&a).engine.clear_focus_ui();
         scenes.reconcile_focus_after_key(Some(before), None);
         assert_eq!(scenes.focused_id(), None);
         assert_eq!(scenes.focused_ime_target(), None);
@@ -1465,9 +1815,233 @@ mod tests {
         assert_eq!(scenes.output_by_name("same"), None);
     }
 
+    /// layer scene の矩形 (transform前のsource physical px)。
+    fn top_layer_rect(width: i32, height: i32) -> Rectangle<i32, Physical> {
+        Rectangle::new((0, 0).into(), (width, height).into())
+    }
+
+    const LAYER_BUTTON: &str = r#"<style>body{margin:0}button{width:40px;height:20px}</style>
+           <button id="layer-button" data-nexus="layer-button"></button>"#;
+
+    #[test]
+    fn layer_scene_is_separate_from_overlay_scene() {
+        let out = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        let overlay_id = scenes.attach(&out);
+        let layer_id = scenes.attach_layer(&out, "bar");
+        assert_ne!(overlay_id, layer_id);
+        // 同じ (出力, layer id) は idempotent。
+        assert_eq!(scenes.attach_layer(&out, "bar"), layer_id);
+        assert_eq!(scenes.scene_id(&out), Some(overlay_id));
+
+        scenes.ensure_layer_document(
+            &out,
+            "bar",
+            LAYER_BUTTON,
+            top_layer_rect(200, 40),
+            1.0,
+            true,
+        );
+        assert!(scenes.has_layer_document(&out));
+        assert_eq!(
+            scenes.layer_scene_for_test(&out, "bar").rect.size,
+            (200, 40).into()
+        );
+    }
+
+    #[test]
+    fn layer_hit_test_uses_scene_local_origin() {
+        let out = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        // layer は出力上端に固定された 200x40 の帯。
+        scenes.ensure_layer_document(
+            &out,
+            "bar",
+            LAYER_BUTTON,
+            Rectangle::new((0, 60).into(), (200, 40).into()),
+            1.0,
+            true,
+        );
+        // layer のローカル (10,10) は出力ローカル (10,70)。
+        let hit = scenes
+            .hit_context(&out, 10.0, 70.0)
+            .expect("hit inside layer");
+        assert!(hit.hit.interactive);
+        assert_eq!(hit.hit.id.as_deref(), Some("layer-button"));
+        // layer の領域外は hit しない。
+        assert!(scenes.hit_context(&out, 10.0, 10.0).is_none());
+    }
+
+    #[test]
+    fn overlay_wins_over_layer_in_z_order() {
+        let out = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        let overlay_html = r#"<style>body{margin:0}button{width:40px;height:20px}</style>
+               <button id="overlay-button" data-nexus="overlay-button"></button>"#;
+        scenes.ensure_document(&out, overlay_html, 200, 100, 1.0);
+        scenes.ensure_layer_document(
+            &out,
+            "bar",
+            LAYER_BUTTON,
+            Rectangle::new((0, 0).into(), (200, 40).into()),
+            1.0,
+            true,
+        );
+        // 同じ位置に overlay と layer の interactive 要素があるなら overlay が勝つ。
+        let hit = scenes.hit_context(&out, 10.0, 10.0).expect("hit");
+        assert_eq!(hit.hit.id.as_deref(), Some("overlay-button"));
+        assert_eq!(hit.scene_id, scenes.scene_id(&out).unwrap());
+    }
+
+    #[test]
+    fn layer_without_input_does_not_receive_pointer() {
+        let out = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        scenes.ensure_layer_document(
+            &out,
+            "bar",
+            LAYER_BUTTON,
+            Rectangle::new((0, 0).into(), (200, 40).into()),
+            1.0,
+            false,
+        );
+        assert!(scenes.hit_context(&out, 10.0, 10.0).is_none());
+        // focus も移動しない。
+        let focus = scenes.focus_at(&out, 10.0, 10.0);
+        assert!(!focus.wants_keyboard);
+        assert_eq!(scenes.focused_id(), None);
+    }
+
+    #[test]
+    fn layer_and_overlay_share_one_global_focus() {
+        let out = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        // overlay の input は画面下部に置き、layer と位置が重ならないようにする。
+        let overlay_html = r#"<style>body{margin:0}
+            input{font-size:16px;width:80px;height:24px;position:absolute;top:70px;left:0}
+            </style><input id="overlay-field" data-nexus="field-overlay">"#;
+        scenes.ensure_document(&out, overlay_html, 200, 100, 1.0);
+        scenes.ensure_layer_document(
+            &out,
+            "bar",
+            &input_html("layer"),
+            Rectangle::new((0, 0).into(), (200, 40).into()),
+            1.0,
+            true,
+        );
+
+        // layer 側の input へ focus できる。
+        let focus = scenes.focus_at(&out, 8.0, 8.0);
+        assert!(focus.wants_keyboard);
+        let layer_scene_id = scenes.layer_scene_for_test(&out, "bar").id;
+        assert_eq!(scenes.focused_id(), Some(layer_scene_id));
+        assert!(scenes.handle_focused_key(&key("l")));
+        assert_eq!(
+            scenes
+                .layer_scene_for_test(&out, "bar")
+                .engine
+                .focused_text()
+                .as_deref(),
+            Some("l")
+        );
+        // IME target も layer scene を指す。
+        let target = scenes.focused_ime_target().expect("ime target");
+        assert_eq!(target.scene_id, layer_scene_id);
+
+        // overlay 側へ focus を移すと layer の focus は解除される。
+        scenes.focus_at(&out, 8.0, 80.0);
+        assert_eq!(scenes.focused_id(), scenes.scene_id(&out));
+        assert_eq!(
+            scenes
+                .layer_scene_for_test(&out, "bar")
+                .engine
+                .focused_text(),
+            None
+        );
+    }
+
+    #[test]
+    fn detaching_layer_clears_focus_and_hover() {
+        let out = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        scenes.ensure_layer_document(
+            &out,
+            "bar",
+            LAYER_BUTTON,
+            Rectangle::new((0, 0).into(), (200, 40).into()),
+            1.0,
+            true,
+        );
+        scenes.focus_at(&out, 10.0, 10.0);
+        scenes.hover_to(Some(&out), 10.0, 10.0);
+        assert!(scenes.focused_id().is_some());
+
+        assert!(scenes.detach_layer(&out, "bar").is_some());
+        assert_eq!(scenes.focused_id(), None);
+        assert_eq!(scenes.focused_ime_target(), None);
+        assert!(!scenes.has_layer_document(&out));
+        // 同じ id を再attachすると新しい scene として扱われる。
+        let new_id = scenes.attach_layer(&out, "bar");
+        assert_ne!(new_id, scenes.scene_id(&out).unwrap());
+    }
+
+    #[test]
+    fn sync_outputs_removes_layer_scenes_with_the_output() {
+        let out = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        scenes.ensure_layer_document(
+            &out,
+            "bar",
+            LAYER_BUTTON,
+            Rectangle::new((0, 0).into(), (200, 40).into()),
+            1.0,
+            true,
+        );
+        scenes.focus_at(&out, 10.0, 10.0);
+        let layer_scene_id = scenes.layer_scene_for_test(&out, "bar").id;
+
+        let detached = scenes.sync_outputs(&[]);
+        assert_eq!(detached.len(), 2);
+        assert!(detached.iter().any(|d| d.layer.as_deref() == Some("bar")));
+        assert!(detached
+            .iter()
+            .any(|d| d.layer.as_deref() == Some("bar") && d.scene_id == layer_scene_id));
+        assert_eq!(scenes.focused_id(), None);
+        assert!(!scenes.has_layer_document(&out));
+    }
+
+    #[test]
+    fn layer_scenes_are_ordered_back_to_front() {
+        let out = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        scenes.attach_layer(&out, "back");
+        scenes.attach_layer(&out, "front");
+        let ids: Vec<&str> = scenes
+            .layer_scenes(&out)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(ids, vec!["back", "front"]);
+    }
+
     impl UiSceneRegistry {
         fn scene_for_test(&self, output: &Output) -> &UiScene {
-            self.scenes.get(&output.downgrade()).expect("scene")
+            self.scene(output).expect("scene")
+        }
+
+        fn scene_mut_for_test(&mut self, output: &Output) -> &mut UiScene {
+            self.scene_mut(output).expect("scene")
+        }
+
+        fn layer_scene_for_test(&self, output: &Output, layer_id: &str) -> &UiScene {
+            self.layer_scene(output, layer_id).expect("layer scene")
         }
     }
 }

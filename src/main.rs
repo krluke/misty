@@ -55,6 +55,7 @@ mod ime_overlay;
 mod input;
 mod js;
 mod keybinds;
+mod layer;
 mod layer_shell;
 mod layout;
 mod output_management;
@@ -87,6 +88,7 @@ use keybinds::{
     parse_keybinds, publish_keyboard_state, reset_applied_state, resolve_hotkey, run_key_action,
     shortcuts_inhibited, HeldHotkey, KeyMods, Keybind, HOTKEY_REPEAT_DELAY, HOTKEY_REPEAT_INTERVAL,
 };
+use layer::{LayerSpec, LayerState};
 use layout::{
     activate_window, activate_window_without_raise, active_output, deactivate_all, layout_step,
     raise_always_on_top, restore_wm_visible, style_step, toplevel_states, window_by_id,
@@ -677,6 +679,75 @@ struct AffineJson {
     th: f64,
 }
 
+/// `Nexus.setLayer` / `Nexus.setLayerFor` のlayer定義JSONを解釈する。
+///
+/// - `Ok(None)`: layer削除 (空文字 / `null`)
+/// - `Ok(Some(spec))`: 有効なlayer定義
+/// - `Err(msg)`: 不正な定義 (呼び出し元が警告して無視する)
+fn parse_layer_spec(id: &str, json: &str) -> Result<Option<LayerSpec>, String> {
+    let id = id.trim();
+    if id.is_empty() {
+        return Err("layer id is empty".into());
+    }
+    if id.len() > 64 {
+        return Err("layer id is too long (max 64)".into());
+    }
+    let trimmed = json.trim();
+    if trimmed.is_empty() || trimmed == "null" {
+        return Ok(None);
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(trimmed).map_err(|e| format!("invalid layer spec JSON: {e}"))?;
+    let serde_json::Value::Object(obj) = value else {
+        return Err("layer spec must be an object or null".into());
+    };
+    let html = match obj.get("html") {
+        None | Some(serde_json::Value::Null) => String::new(),
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(_) => return Err("layer html must be a string".into()),
+    };
+    let anchor = match obj.get("anchor") {
+        None | Some(serde_json::Value::Null) => layer::LayerAnchor::Top,
+        Some(serde_json::Value::String(s)) => {
+            layer::LayerAnchor::parse(s).ok_or_else(|| format!("unknown layer anchor: {s}"))?
+        }
+        Some(_) => return Err("layer anchor must be a string".into()),
+    };
+    let size = match obj.get("size") {
+        None | Some(serde_json::Value::Null) => 32u32,
+        Some(serde_json::Value::Number(n)) => n
+            .as_f64()
+            .ok_or_else(|| "layer size must be a number".to_string())?
+            .round()
+            .clamp(0.0, u32::MAX as f64) as u32,
+        Some(_) => return Err("layer size must be a number".into()),
+    };
+    let input = match obj.get("input") {
+        None | Some(serde_json::Value::Null) => true,
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(_) => return Err("layer input must be a boolean".into()),
+    };
+    let z = match obj.get("z") {
+        None | Some(serde_json::Value::Null) => 0i32,
+        Some(serde_json::Value::Number(n)) => {
+            n.as_f64()
+                .ok_or_else(|| "layer z must be a number".to_string())?
+                .round()
+                .clamp(i32::MIN as f64, i32::MAX as f64) as i32
+        }
+        Some(_) => return Err("layer z must be a number".into()),
+    };
+    let spec = LayerSpec {
+        id: id.to_string(),
+        html,
+        anchor,
+        size,
+        input,
+        z,
+    };
+    Ok(Some(LayerState::normalize(spec)))
+}
+
 /// `setMarks` のペイロード。旧形式 (配列のみ) と新形式 (`{marks,camera}`) の両対応。
 fn parse_marks_message(json: &str) -> (Vec<Mark>, Option<anim::Affine>) {
     let v: serde_json::Value = match serde_json::from_str(json) {
@@ -890,6 +961,8 @@ struct NexusState {
     overlay_ime_target: Option<ui::scene::UiImeTarget>,
     /// オーバーレイHTMLの source policy。
     overlay: OverlayState,
+    /// 出力別layer (バー/パネル) の source policy。
+    layers: LayerState,
     /// 何らかの視覚変化があり次フレームの描画が必要 (P2: 無変化時は描画スキップ)
     redraw_dirty: bool,
     /// 開発用インスペクタ HUD を表示中か (`NEXUS_INSPECT=1` / `Nexus.setInspect`)
@@ -1406,6 +1479,7 @@ fn state_status_json(
             serde_json::json!({
                 "output": scene.output,
                 "sceneId": scene.scene_id,
+                "layer": scene.layer,
                 "focused": scene.focused,
                 "hovered": scene.hovered,
                 "wantsKeyboard": scene.wants_keyboard,
@@ -1449,6 +1523,37 @@ fn state_status_json(
         .collect();
     #[cfg(not(feature = "drm"))]
     let input_devices: Vec<serde_json::Value> = Vec::new();
+    // 出力別layer (バー/パネル) の source policy と各出力の有効定義。
+    let layer_outputs: Vec<serde_json::Value> = state
+        .space
+        .outputs()
+        .map(|output| {
+            let name = output.name();
+            let layers: Vec<serde_json::Value> = state
+                .layers
+                .effective_specs(name.as_str())
+                .into_iter()
+                .map(|spec| {
+                    serde_json::json!({
+                        "id": spec.id,
+                        "anchor": spec.anchor.as_str(),
+                        "size": spec.size,
+                        "input": spec.input,
+                        "z": spec.z,
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "output": name,
+                "layers": layers,
+            })
+        })
+        .collect();
+    let layer_policy = serde_json::json!({
+        "global": state.layers.global_ids(),
+        "perOutput": state.layers.per_output_ids(),
+        "outputs": layer_outputs,
+    });
     let overlay_ime_client = state.ime_overlay.as_ref().map(|ime| {
         let debug = ime.debug();
         serde_json::json!({
@@ -1525,6 +1630,7 @@ fn state_status_json(
             "global": state.overlay.custom.is_some(),
             "perOutput": state.overlay.per_output_names(),
         },
+        "layerSources": layer_policy,
         "overlayIme": {
             "active": state.overlay_ime_active,
             "target": overlay_ime_target,
@@ -2499,6 +2605,56 @@ fn pump_js(state: &mut NexusState, js: &mut js::NexusJs) -> bool {
                     }
                     state.redraw_dirty = true;
                 }
+                js::JsRequest::Layer(id, spec_json) => {
+                    match parse_layer_spec(&id, &spec_json) {
+                        Ok(None) => {
+                            state.layers.set_global(&id, None);
+                            tracing::info!("layer removed: {id}");
+                        }
+                        Ok(Some(spec)) => {
+                            tracing::info!(
+                                "layer set: id={} anchor={} size={} input={} z={} ({} bytes)",
+                                spec.id,
+                                spec.anchor.as_str(),
+                                spec.size,
+                                spec.input,
+                                spec.z,
+                                spec.html.len()
+                            );
+                            state.layers.set_global(&id, Some(spec));
+                        }
+                        Err(e) => tracing::warn!("layer rejected: {e}"),
+                    }
+                    state.ui_scenes.mark_dirty();
+                    state.redraw_dirty = true;
+                }
+                js::JsRequest::LayerFor(name, id, spec_json) => {
+                    match parse_layer_spec(&id, &spec_json) {
+                        Ok(None) => {
+                            state.layers.set_for_output(&name, &id, None);
+                            tracing::info!("per-output layer cleared: {name} id={id}");
+                        }
+                        Ok(Some(spec)) => {
+                            tracing::info!(
+                                "per-output layer set: output={} id={} anchor={} size={} input={} z={}",
+                                name,
+                                spec.id,
+                                spec.anchor.as_str(),
+                                spec.size,
+                                spec.input,
+                                spec.z
+                            );
+                            state.layers.set_for_output(&name, &id, Some(spec));
+                        }
+                        Err(e) => tracing::warn!("per-output layer rejected: {e}"),
+                    }
+                    if let Some(output) = state.ui_scenes.output_by_name(&name) {
+                        state.ui_scenes.mark_dirty_output(&output);
+                    } else {
+                        state.ui_scenes.mark_dirty_output_name(&name);
+                    }
+                    state.redraw_dirty = true;
+                }
                 js::JsRequest::ReloadConfig => {}
                 js::JsRequest::Inspect(on) => {
                     state.inspect = on;
@@ -2568,6 +2724,65 @@ mod input_device_tests {
     #[test]
     fn capability_labels_can_be_empty() {
         assert!(input_capability_labels(|_| false).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod layer_spec_tests {
+    use super::parse_layer_spec;
+    use crate::layer::LayerAnchor;
+
+    #[test]
+    fn empty_and_null_spec_mean_remove() {
+        assert!(parse_layer_spec("bar", "").unwrap().is_none());
+        assert!(parse_layer_spec("bar", "   ").unwrap().is_none());
+        assert!(parse_layer_spec("bar", "null").unwrap().is_none());
+    }
+
+    #[test]
+    fn defaults_are_applied() {
+        let spec = parse_layer_spec("bar", "{}").unwrap().expect("spec");
+        assert_eq!(spec.id, "bar");
+        assert_eq!(spec.html, "");
+        assert_eq!(spec.anchor, LayerAnchor::Top);
+        assert_eq!(spec.size, 32);
+        assert!(spec.input);
+        assert_eq!(spec.z, 0);
+    }
+
+    #[test]
+    fn full_spec_is_parsed() {
+        let spec = parse_layer_spec(
+            "dock",
+            r#"{"html":"<b>x</b>","anchor":"bottom","size":48,"input":false,"z":-3}"#,
+        )
+        .unwrap()
+        .expect("spec");
+        assert_eq!(spec.id, "dock");
+        assert_eq!(spec.html, "<b>x</b>");
+        assert_eq!(spec.anchor, LayerAnchor::Bottom);
+        assert_eq!(spec.size, 48);
+        assert!(!spec.input);
+        assert_eq!(spec.z, -3);
+    }
+
+    #[test]
+    fn invalid_spec_is_rejected() {
+        assert!(parse_layer_spec("", "{}").is_err());
+        assert!(parse_layer_spec("bar", "not json").is_err());
+        assert!(parse_layer_spec("bar", "[1,2]").is_err());
+        assert!(parse_layer_spec("bar", r#"{"anchor":"center"}"#).is_err());
+        assert!(parse_layer_spec("bar", r#"{"html":123}"#).is_err());
+        assert!(parse_layer_spec("bar", r#"{"input":"yes"}"#).is_err());
+        assert!(parse_layer_spec("bar", r#"{"size":"wide"}"#).is_err());
+    }
+
+    #[test]
+    fn size_is_clamped_to_the_policy_limit() {
+        let spec = parse_layer_spec("bar", r#"{"size":100000}"#)
+            .unwrap()
+            .expect("spec");
+        assert_eq!(spec.size, 512);
     }
 }
 

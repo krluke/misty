@@ -4850,6 +4850,250 @@ fi
 rm -f "$RUNTIME_DIR/$SCENE_SOCK" "$RUNTIME_DIR/$SCENE_SOCK.lock" "$SCENE_BRIDGE_SOCK"
 rm -f "$SCENE_CONTROL" "$SCENE_RESIZE_CONTROL" "$SCENE_CONFIG" "$SCENE_PROBE" "$SCENE_LOG" "$SCENE_IME_LOG"
 
+echo "== output layer scenes (headless) =="
+# 出力別layer (バー/パネル) の source policy・scene生成・入力 routing・
+# per-output分離・hotplug再適用を、headless 2出力で検証する。
+LAYER_SOCK="wayland-nexus-layer-$$-$RANDOM"
+LAYER_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+LAYER_BASE="http://127.0.0.1:$LAYER_PORT"
+LAYER_CONTROL=$(mktemp /tmp/nexus-layer-hotplug-XXXXXX.control)
+LAYER_CONFIG=$(mktemp /tmp/nexus-layer-config-XXXXXX.js)
+LAYER_PROBE=$(mktemp /tmp/nexus-layer-probe-XXXXXX.js)
+LAYER_LOG=$(mktemp /tmp/nexus-layer-XXXXXX.log)
+LAYER_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-layer-$$-$RANDOM.sock"
+printf '2\n' >"$LAYER_CONTROL"
+cat >"$LAYER_CONFIG" <<'JS'
+globalThis.__layerEvents = [];
+globalThis.__nexus_on_element = (ev) => {
+  globalThis.__layerEvents.push(ev);
+  return { handled: false };
+};
+// 既定overlayのclock barがlayerと重ならないよう、透明なoverlayへ差し替える。
+const blankOverlay = '<div style="width:100%;height:100%"></div>';
+Nexus.setOverlayFor("nexus-headless-0", blankOverlay);
+Nexus.setOverlayFor("nexus-headless-1", blankOverlay);
+const layerStyle = '<style>html,body{margin:0;width:100%;height:100%}button{position:absolute;left:10px;top:5px;width:180px;height:24px}input{position:absolute;left:220px;top:5px;width:180px;height:24px}</style>';
+// 全出力共通のlayer (上端バー)。
+globalThis.__layerSet = {
+  bar: Nexus.setLayer("bar", {
+    html: layerStyle + '<button id="bar-btn" data-nexus="bar-btn">BAR</button><input id="bar-field" data-nexus="bar-field">',
+    anchor: "top",
+    size: 40,
+    input: true,
+    z: 0,
+  }),
+  // 出力1専用のlayer (下端ドック)。
+  dock: Nexus.setLayerFor("nexus-headless-1", "dock", {
+    html: layerStyle + '<button id="dock-btn" data-nexus="dock-btn">DOCK</button>',
+    anchor: "bottom",
+    size: 40,
+    input: true,
+    z: 5,
+  }),
+};
+JS
+layer_get() {
+    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+}
+layer_post() {
+    command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+}
+NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=2 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
+    NEXUS_HEADLESS_HOTPLUG_CONTROL="$LAYER_CONTROL" \
+    NEXUS_CONFIG="$LAYER_CONFIG" \
+    NEXUS_SOCKET="$LAYER_SOCK" NEXUS_BRIDGE_PORT="$LAYER_PORT" \
+    NEXUS_BRIDGE_SOCK="$LAYER_BRIDGE_SOCK" \
+    "$BIN" >"$LAYER_LOG" 2>&1 &
+LAYER_PID=$!
+layer_booted=0
+for _ in $(seq 1 100); do
+    if layer_get "$LAYER_BASE/api/outputs" >/dev/null 2>&1; then
+        layer_booted=1
+        break
+    fi
+    if ! kill -0 "$LAYER_PID" 2>/dev/null; then break; fi
+    sleep 0.1
+done
+if [ "$layer_booted" = 1 ]; then pass "layer: headless boot"; else fail "layer: headless boot"; fi
+
+layer_state=""
+for _ in $(seq 1 80); do
+    layer_state=$(layer_get "$LAYER_BASE/api/state")
+    if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; sys.exit(0 if any(x.get("layer")=="bar" for x in s) and any(x.get("layer")=="dock" for x in s) else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+# layer scene は overlay scene とは別 scene として生成される。
+if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; layers=[x for x in s if x.get("layer")]; overlays=[x for x in s if not x.get("layer")]; ok=(len(layers)==3 and len(overlays)==2 and all(x.get("hasDocument") for x in layers)); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "layer: per-output layer scenes are created next to overlay scenes"
+else
+    fail "layer: per-output layer scenes are created next to overlay scenes ($layer_state)"
+fi
+# global layer は全出力、per-output layer は専用出力だけ。
+if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; by={}; [by.setdefault(x.get("output"),set()).add(x.get("layer")) for x in s]; ok=(by.get("nexus-headless-0")=={"bar",None} and by.get("nexus-headless-1")=={"bar","dock",None}); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "layer: global and per-output layers are separated"
+else
+    fail "layer: global and per-output layers are separated ($layer_state)"
+fi
+# layer viewport は出力幅 x 厚み。
+if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; bar=[x for x in s if x.get("layer")=="bar"]; v=[ (x.get("viewport") or {}) for x in bar]; ok=(len(v)==2 and all(x.get("width")==800 and x.get("height")==40 for x in v)); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "layer: layer viewport follows output width and thickness"
+else
+    fail "layer: layer viewport follows output width and thickness ($layer_state)"
+fi
+# source policy は /api/state から観測できる。
+if echo "$layer_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); p=d.get("layerSources") or {}; g=p.get("global") or []; po=p.get("perOutput") or {}; outs={x.get("output"):[l.get("id") for l in (x.get("layers") or [])] for x in (p.get("outputs") or [])}; ok=(g==["bar"] and po.get("nexus-headless-1")==["dock"] and outs.get("nexus-headless-0")==["bar"] and outs.get("nexus-headless-1")==["bar","dock"]); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "layer: state exposes layer source policy"
+else
+    fail "layer: state exposes layer source policy ($layer_state)"
+fi
+
+# layer上のボタンへクリックするとlayer sceneがglobal focusを受ける。
+layer_post -d '{"type":"pointer-motion","x":30,"y":20}' "$LAYER_BASE/api/input" >/dev/null
+layer_post -d '{"type":"pointer-button","button":272,"pressed":true,"x":30,"y":20}' "$LAYER_BASE/api/input" >/dev/null
+for _ in $(seq 1 60); do
+    layer_state=$(layer_get "$LAYER_BASE/api/state")
+    if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="nexus-headless-0" and f[0].get("layer")=="bar"); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="nexus-headless-0" and f[0].get("layer")=="bar"); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "layer: pointer focus moves into the layer scene"
+else
+    fail "layer: pointer focus moves into the layer scene ($layer_state)"
+fi
+layer_events=$(layer_post -d '{"code":"globalThis.__layerEvents ?? []"}' "$LAYER_BASE/api/eval")
+if echo "$layer_events" | python3 -c 'import json,sys; e=json.load(sys.stdin).get("result") or []; ok=any(x.get("kind")=="click" and x.get("id")=="bar-btn" and x.get("output")=="nexus-headless-0" for x in e); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "layer: click events carry the layer element context"
+else
+    fail "layer: click events carry the layer element context ($layer_events)"
+fi
+# layer内のtext inputはoverlayと同じ契約でkeyboard/IMEを受け取る。
+layer_post -d '{"type":"pointer-motion","x":230,"y":20}' "$LAYER_BASE/api/input" >/dev/null
+layer_post -d '{"type":"pointer-button","button":272,"pressed":true,"x":230,"y":20}' "$LAYER_BASE/api/input" >/dev/null
+for _ in $(seq 1 60); do
+    layer_state=$(layer_get "$LAYER_BASE/api/state")
+    if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("layer")=="bar" and f[0].get("wantsKeyboard") is True); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("layer")=="bar" and f[0].get("wantsKeyboard") is True); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "layer: text input inside a layer wants keyboard"
+else
+    fail "layer: text input inside a layer wants keyboard ($layer_state)"
+fi
+layer_post -d '{"type":"key","code":30,"pressed":true,"forward":true}' "$LAYER_BASE/api/input" >/dev/null
+layer_post -d '{"type":"key","code":30,"pressed":false,"forward":true}' "$LAYER_BASE/api/input" >/dev/null
+for _ in $(seq 1 40); do
+    layer_state=$(layer_get "$LAYER_BASE/api/state")
+    layer_field_len=$(echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("layer")=="bar" and x.get("focused") is True]; print((f[0].get("focusedTextLen") or 0) if f else 0)' 2>/dev/null)
+    [ "${layer_field_len:-0}" -gt 0 ] 2>/dev/null && break
+    sleep 0.1
+done
+if [ "${layer_field_len:-0}" -gt 0 ] 2>/dev/null; then
+    pass "layer: keyboard input reaches the focused layer scene"
+else
+    fail "layer: keyboard input reaches the focused layer scene ($layer_state)"
+fi
+
+# per-output layer は専用出力にだけ存在する。
+layer_post -d '{"type":"pointer-motion","x":830,"y":580}' "$LAYER_BASE/api/input" >/dev/null
+layer_post -d '{"type":"pointer-button","button":272,"pressed":true,"x":830,"y":580}' "$LAYER_BASE/api/input" >/dev/null
+for _ in $(seq 1 60); do
+    layer_state=$(layer_get "$LAYER_BASE/api/state")
+    if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="nexus-headless-1" and f[0].get("layer")=="dock"); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="nexus-headless-1" and f[0].get("layer")=="dock"); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "layer: per-output layer receives input only on its output"
+else
+    fail "layer: per-output layer receives input only on its output ($layer_state)"
+fi
+# layerが無い出力の同じ位置はfocusを受けない。
+layer_post -d '{"type":"pointer-motion","x":30,"y":580}' "$LAYER_BASE/api/input" >/dev/null
+layer_post -d '{"type":"pointer-button","button":272,"pressed":true,"x":30,"y":580}' "$LAYER_BASE/api/input" >/dev/null
+for _ in $(seq 1 40); do
+    layer_state=$(layer_get "$LAYER_BASE/api/state")
+    if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="nexus-headless-1" and f[0].get("layer")=="dock"); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="nexus-headless-1" and f[0].get("layer")=="dock"); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "layer: output without the per-output layer does not steal focus"
+else
+    fail "layer: output without the per-output layer does not steal focus ($layer_state)"
+fi
+
+# hotplugで出力が減るとlayer sceneは破棄されるが、source policyは保持される。
+printf '1\n' >"$LAYER_CONTROL"
+for _ in $(seq 1 80); do
+    layer_outputs=$(layer_get "$LAYER_BASE/api/outputs")
+    layer_state=$(layer_get "$LAYER_BASE/api/state")
+    if echo "$layer_outputs" | python3 -c 'import json,sys; sys.exit(0 if len(json.load(sys.stdin))==1 else 1)' 2>/dev/null && \
+       echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; sys.exit(0 if not any(x.get("output")=="nexus-headless-1" for x in s) else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$layer_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("uiScenes") or []; p=d.get("layerSources") or {}; ok=(not any(x.get("output")=="nexus-headless-1" for x in s) and (p.get("global") or [])==["bar"]); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "layer: unplug destroys layer scenes but keeps the source policy"
+else
+    fail "layer: unplug destroys layer scenes but keeps the source policy ($layer_state)"
+fi
+# replugで増えた出力には、global layer policyが再適用される。
+printf '2\n' >"$LAYER_CONTROL"
+for _ in $(seq 1 80); do
+    layer_outputs=$(layer_get "$LAYER_BASE/api/outputs")
+    layer_state=$(layer_get "$LAYER_BASE/api/state")
+    if echo "$layer_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); sys.exit(0 if len(o)==2 and any(x.get("name")=="nexus-headless-2" for x in o) else 1)' 2>/dev/null && \
+       echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; by={}; [by.setdefault(x.get("output"),set()).add(x.get("layer")) for x in s]; ok=(by.get("nexus-headless-2")=={None,"bar"}); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; by={}; [by.setdefault(x.get("output"),set()).add(x.get("layer")) for x in s]; ok=(by.get("nexus-headless-2")=={None,"bar"}); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "layer: replug reapplies the retained global layer policy"
+else
+    fail "layer: replug reapplies the retained global layer policy ($layer_state)"
+fi
+
+# global layerを削除するとlayer sceneも消える。
+cat >"$LAYER_PROBE" <<'JS'
+(async () => {
+  globalThis.__layerRemove = { removed: Nexus.setLayer("bar", null) };
+})()
+JS
+layer_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.read()}))' <"$LAYER_PROBE")
+layer_post -d "$layer_payload" "$LAYER_BASE/api/eval" >/dev/null
+for _ in $(seq 1 60); do
+    layer_state=$(layer_get "$LAYER_BASE/api/state")
+    if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; sys.exit(0 if not any(x.get("layer")=="bar" for x in s) else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$layer_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("uiScenes") or []; p=d.get("layerSources") or {}; ok=(not any(x.get("layer")=="bar" for x in s) and (p.get("global") or [])==[]); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "layer: removing the global layer destroys its scenes"
+else
+    fail "layer: removing the global layer destroys its scenes ($layer_state)"
+fi
+
+kill "$LAYER_PID" 2>/dev/null || true
+wait "$LAYER_PID" 2>/dev/null || true
+LAYER_PID=""
+if [ -s "$LAYER_LOG" ]; then
+    cp "$LAYER_LOG" /tmp/nexus-layer-last.log
+fi
+rm -f "$RUNTIME_DIR/$LAYER_SOCK" "$RUNTIME_DIR/$LAYER_SOCK.lock" "$LAYER_BRIDGE_SOCK"
+rm -f "$LAYER_CONTROL" "$LAYER_CONFIG" "$LAYER_PROBE" "$LAYER_LOG"
+
 echo "== fractional scale =="
 # 親コンポジタの出力サイズを取得し、fullscreen後の物理サイズから期待する
 # 論理サイズを計算する (CIのwestonは1920x1080、ローカルは1920x1200等)。

@@ -482,6 +482,65 @@ Nexus.setOverlayFor(outs[1].name, "<span>RIGHT</span>");
   `Nexus.setOverlayFor` を呼んでおくこともできます。現在のsource policyは
   `GET /api/state` の `overlaySources.perOutput` で確認できます。
 
+## Nexus.setLayer(id, spec) / Nexus.setLayerFor(outputName, id, spec)
+
+出力に固定する **layer** (バー/パネル/ダッシュボード) を定義する。overlayと
+同じBlitz (HTML/CSS) エンジンを使うが、出力全体ではなく出力の端に固定した
+帯として描画される。overlayとは別のsceneなので、DOM/hover/focus/text input/
+IMEはlayerごとに独立している (global keyboard focusはregistry全体で1つのまま)。
+
+```js
+// 全出力共通のlayer (上端バー)
+Nexus.setLayer("bar", {
+  html: '<button id="mute" data-nexus="mute">🔇</button>',
+  anchor: "top",   // "top" | "bottom" | "left" | "right"
+  size: 40,        // anchor方向の厚み (logical px)
+  input: true,     // pointer/keyboard入力を受け取るか
+  z: 0,            // z-order (大きいほど前面。同zならid順)
+});
+
+// 出力1専用のlayer (下端ドック)。専用定義はglobalを上書きする。
+Nexus.setLayerFor("HDMI-1", "dock", {
+  html: '<span>dock</span>',
+  anchor: "bottom",
+  size: 48,
+  input: true,
+  z: 5,
+});
+
+// 削除: global layerを削除 / 出力専用定義を削除 (globalへ戻る)
+Nexus.setLayer("bar", null);
+Nexus.setLayerFor("HDMI-1", "dock", null);
+```
+
+### spec のフィールド
+
+| フィールド | 型 | 既定値 | 説明 |
+|---|---|---|---|
+| `html` | string | `""` | layerのHTML。空文字だと **その出力では描画しない** (無効化) |
+| `anchor` | string | `"top"` | 固定辺 (`top`/`bottom`/`left`/`right`) |
+| `size` | number | `32` | anchor方向の厚み (logical px)。上限 512 |
+| `input` | boolean | `true` | `false` だと装飾だけ。配下のクリックを奪わない |
+| `z` | number | `0` | z-order。大きいほど前面。同zならid順 |
+
+- 戻り値は `Promise<boolean>` (要求を受け取ったこと。適用は次のフレーム)。
+- layer数は出力ごとに上限16。厚みは logical px × 出力scale で物理pxになり、
+  出力外へはみ出す分はclipされる。
+- 座標系はoverlayと同じ **transform前のsource座標** (出力のmode物理サイズ基準)。
+  pointerは global → output-local → inverse transform → scene-local の順で
+  layerの局所座標へ変換される。
+- **描画順**: `background → window → layer → overlay` (layerはoverlayより背面)。
+  **入力順**: `overlay → layer (前面→背面)` の順で最初のinteractive要素が勝つ。
+- **detachで消えません**。overlayのsource policyと同じく、出力を抜いても
+  source policyは保持され、同じ出力名へ replug すると再適用される
+  (scene/DOM/textureは破棄される)。現在のsource policyは
+  `GET /api/state` の `layerSources` (`global`/`perOutput`/`outputs`) で確認できる。
+- `GET /api/state` の `uiScenes[]` には overlay scene と layer scene が
+  混在して並ぶ。`layer` フィールドが `null` なら overlay scene、
+  文字列ならその layer の scene (`sceneId` も layer ごとに独立)。
+- 既存の **layer-shell protocol** (`zwlr_layer_shell_v1`) とは別物。
+  layer-shellは外部clientのsurface、本APIは内蔵HTMLの帯。
+
 ## Nexus.setOverlay(html)
 
 オーバーレイHTML差し替え。空文字で内蔵既定に戻す。
@@ -1219,11 +1278,11 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 `/api/state`のUI診断は、scene-local stateとregistry-wide recipientを分けて
 観測できます。
 
-- `uiScenes[]`: `output`, `sceneId`, `focused`, `hovered`, `wantsKeyboard`,
+- `uiScenes[]`: `output`, `sceneId`, `layer`, `focused`, `hovered`, `wantsKeyboard`,
   `hasDocument`, `animating`, `viewport {width,height,scale}`,
   `focusedTextLen`。`focusedTextLen`は focused textのUTF-8 byte長で、
   入力本文は公開しません。`viewport`はoverlayのcanonical physical viewportと
-  fractional scaleです。
+  fractional scaleです (layer sceneではlayerの矩形)。
 - `overlayIme.active`: overlay IME recipientがあるかどうか。
 - `overlayIme.target`: 現在の `{sceneId,generation}` target。
 - `overlayIme.client`: internal text-input clientの
@@ -1235,6 +1294,10 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 - `overlaySources`: overlayのsource policy。`global` は全出力共通HTMLの有無、
   `perOutput` は出力名ごとの専用HTMLを持つ出力名一覧 (detach済み出力の
   entryも残ります)。
+- `layerSources`: 出力別layerのsource policy。`global` はglobal layerのid一覧、
+  `perOutput` は出力名 → 専用layerのid一覧、`outputs[]` は出力ごとの有効layer
+  (`id`/`anchor`/`size`/`input`/`z`)。detach済み出力のentryも残ります。
+- `uiScenes[].layer`: overlay sceneなら `null`、layer sceneならそのlayerのid。
 
 focused inputの削除・disable、overlay disable、source/viewport差し替え、
 unplugのcleanupをAPIから確認できます。

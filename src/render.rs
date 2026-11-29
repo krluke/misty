@@ -317,6 +317,9 @@ fn draw_main_scene(
     scale: Scale<f64>,
     grid_draw: Option<&(GlesTexture, f32)>,
     elements: &[NexusRenderElement],
+    // 出力別layer (バー/パネル) のテクスチャと出力local物理座標。
+    // 古い順 (背面) → 新しい順 (前面)。
+    layer_draws: &[(GlesTexture, i32, i32)],
     overlay: Option<&GlesTexture>,
     mark_draws: &[(GlesTexture, i32, i32)],
     cursor_elements: &[NexusRenderElement],
@@ -339,7 +342,24 @@ fn draw_main_scene(
             .map_err(|e| RenderError::Other(anyhow::anyhow!("draw: {e:?}")))?;
     }
 
-    // 内蔵HTMLオーバーレイ (窓・方眼の上、Marks・カーソルの下)
+    // 出力別layer (窓の上・オーバーレイの下。z-order: background → window → layer → overlay)
+    // layerテクスチャはlayer矩形の物理pxサイズで生成済みなので等倍描画する。
+    for (tex, x, y) in layer_draws {
+        frame
+            .render_texture_at(
+                tex,
+                (*x, *y).into(),
+                1,
+                Scale::from(1.0),
+                Transform::Normal,
+                damage,
+                &[],
+                1.0,
+            )
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("layer draw: {e:?}")))?;
+    }
+
+    // 内蔵HTMLオーバーレイ (窓・layerの上、Marks・カーソルの下)
     if let Some(tex) = overlay {
         draw_physical_texture(frame, tex, damage, 1.0)?;
     }
@@ -387,6 +407,9 @@ struct Prepared {
     scene_cache: SceneCache,
     grid_draw: Option<(GlesTexture, f32)>,
     overlay: Option<GlesTexture>,
+    /// 出力別layer (バー/パネル) のテクスチャと出力local物理座標。
+    /// 古い順 (背面) → 新しい順 (前面)。
+    layer_draws: Vec<(GlesTexture, i32, i32)>,
     mark_draws: Vec<(GlesTexture, i32, i32)>,
     /// Top/OverlayレイヤーとIME候補 (カーソルの背面)。
     cursor_elements: Vec<NexusRenderElement>,
@@ -1115,6 +1138,51 @@ fn prepare_scene(
     ui_scene.render = ov;
     state.ui_scenes.put_scene(ui_scene);
 
+    // 出力別layer (バー/パネル) のテクスチャ化。
+    // z-orderは registry のlayer順 (古い=背面 → 新しい=前面) に従う。
+    let mut layer_draws: Vec<(GlesTexture, i32, i32)> = Vec::new();
+    let layer_specs = state.layers.effective_specs(&out_name);
+    for spec in layer_specs {
+        let Some(mut layer_scene) = state.ui_scenes.take_layer_scene(output, &spec.id) else {
+            continue;
+        };
+        let mut layer_ov = std::mem::take(&mut layer_scene.render);
+        layer_ov.frame += 1;
+        let rect = layer_scene.rect;
+        let mut new_pixmap = None;
+        if state.render_flags.draw_overlay {
+            let periodic = layer_ov.frame.is_multiple_of(60);
+            new_pixmap = update_output_overlay(
+                &mut layer_ov,
+                &mut layer_scene.engine,
+                &spec.html,
+                smithay::utils::Size::<i32, Physical>::from((rect.size.w, rect.size.h)),
+                ov_scale,
+                periodic,
+                false,
+            );
+        } else {
+            layer_ov.tex = None;
+        }
+        if let Some(pixmap) = new_pixmap {
+            let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
+            match renderer.import_memory(pixmap.data(), Fourcc::Abgr8888, (pw, ph).into(), false) {
+                Ok(tex) => {
+                    layer_ov.tex = Some(tex);
+                    overlay_changed = true;
+                    state.stats.overlay_ms += layer_scene.engine.last_render_ms();
+                    state.stats.overlay_renders += 1;
+                }
+                Err(e) => tracing::warn!("layer texture import failed: {e:?}"),
+            }
+        }
+        if let Some(tex) = layer_ov.tex.clone() {
+            layer_draws.push((tex, rect.loc.x, rect.loc.y));
+        }
+        layer_scene.render = layer_ov;
+        state.ui_scenes.put_layer_scene(layer_scene);
+    }
+
     // Marks縁・方眼テクスチャの準備 (frame生成前にimportを済ませる)
     let mut mark_draws: Vec<(GlesTexture, i32, i32)> = Vec::new();
     for (i, m) in state.marks.iter().enumerate() {
@@ -1298,6 +1366,7 @@ fn prepare_scene(
         scene_cache,
         grid_draw,
         overlay: overlay_tex,
+        layer_draws,
         mark_draws,
         cursor_elements,
         cursor,
@@ -1827,6 +1896,7 @@ pub(crate) fn render_drm_frame(
     if !damage.is_empty() {
         let scene_elements = &prepared.scene_cache.elements;
         let grid = prepared.grid_draw.as_ref();
+        let layer_draws = &prepared.layer_draws;
         let overlay = prepared.overlay.as_ref();
         let marks = &prepared.mark_draws;
         let cursor_layer = &prepared.cursor_elements;
@@ -1843,6 +1913,7 @@ pub(crate) fn render_drm_frame(
                     scale,
                     grid,
                     scene_elements,
+                    layer_draws,
                     overlay,
                     marks,
                     cursor_layer,
@@ -1930,6 +2001,7 @@ pub(crate) fn render(
                         scale,
                         prepared.grid_draw.as_ref(),
                         scene_elements,
+                        &prepared.layer_draws,
                         prepared.overlay.as_ref(),
                         &prepared.mark_draws,
                         &prepared.cursor_elements,
@@ -1975,6 +2047,7 @@ pub(crate) fn render(
                 scale,
                 prepared.grid_draw.as_ref(),
                 scene_elements,
+                &prepared.layer_draws,
                 prepared.overlay.as_ref(),
                 &prepared.mark_draws,
                 &prepared.cursor_elements,

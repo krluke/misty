@@ -280,7 +280,8 @@ E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
 | D-6 | 実機入力検証 (F1–F4) | 手順確定 (実機実施待ち) | [docs/input-verification.md](input-verification.md) に IV-1〜IV-8 の再現手順と期待結果を定義。`/api/state` の `inputDevices` と `scripts/input-devices.sh` で接続deviceとconnector関連付けを観測可能。IME/HDMI unplug-replug は検証済 |
 | D-7 | 複数 monitor 運用モデル | 一部 | per-output overlay source policy は hotplug 保持で実装済 |
 | D-8 | idle inhibit | 未着手 | suspend/蓋は logind 追従 |
-| E-1 | 統合 scene model | 未着手 (overlay scene は実装済) | global focus / IME target の contract は確定済 |
+| E-1 | 統合 scene model | E-1a 完了 | scene registry を `(出力, SceneSlot)` へ一般化し、overlay scene と layer scene を同一のDOM/入力/IME契約で扱う。global focus はregistry全体で1つのまま |
+| E-1a | 出力別 layer scene (bar/panel) | 実装済 (実機表示確認待ち) | `Nexus.setLayer` / `Nexus.setLayerFor` で anchor 4方向・per-output 指定・z-order・input可否を指定。layer scene は overlay より背面 (`background → window → layer → overlay`)。source policy はdetachで消さずreplugで再適用。`/api/state` の `layerSources` と `uiScenes[].layer` で観測 |
 | E-2 | 画像・SVG アセット | 未着手 | |
 | E-3 | テーマ / CSS 変数 | 未着手 | |
 | E-4 | アニメーション拡張 | 一部 | `tween`/`ease`/`onFrame`/reducedMotion は存在。timeline・budget 未実装 |

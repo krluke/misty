@@ -596,7 +596,7 @@ nexus-compositor --new-template my-theme   # templates/my-theme/ を生成
 | opacity/border/transform | 対応 |
 | アニメーション | CSS `animation`/`transition`/`@keyframes` を自動で連続描画 |
 | 入力 | `data-nexus` 要素のクリック/ホバー/フォーカス/スクロールを `__nexus_on_element` へ (eventに`output`/`sceneId`あり)。`<input data-nexus>` は直接入力 (Tier 1) と外部IME (Tier 2) に対応。keyboard/IMEはglobal focused sceneへ配送 |
-| 配置 | 全画面overlayのみ (出力別layer/窓別tileは未)。overlay DOM/render stateは出力別`UiScene` |
+| 配置 | 全画面overlay ＋ 出力固定layer (`Nexus.setLayer`/`setLayerFor`)。出力別`UiScene`としてoverlay/layerとも独立 |
 | プログラムからのDOM操作 | `Nexus.dom.setStyle/setText/setHtml`ほか。最後のoptional引数で出力名を指定でき、省略時はfocused scene→active output。`setText`=literal text、`setHtml`=markup。構造mutationはlayout/paint treeを即時再build |
 
 ### 出力transformのcontract
@@ -691,7 +691,7 @@ WAYLAND_DISPLAY=wayland-nexus-0 chromium \
 |---|---|---|---|---|
 | A | CSS表現力 + damage/再描画 | 既存 `setOverlay`、`on("frame")` | — | 実装済み |
 | UiScene | 出力別overlay UiScene | DOM/input/texture scene分離、global focus/IME、hotplug lifecycle | E-1 (基盤) | 実装済み |
-| B2 | 出力別layer/window scene | layer/windowのscene化とz順・入力 | E-1 | P1 |
+| B2 | 出力別layer/window scene | layer/windowのscene化とz順・入力 | E-1a (layer) / E-1b, E-1c | P1 (layer は **実装済**、window/tile は未着手) |
 | B | 画像・SVG/背景 | `<img src>`、`background-image`、`/ui/` アセット | E-2 | P1 (**未着手**) |
 | C | 外部browser content | browser/WPEをWayland clientとして起動 | E-9 | P1 |
 | E | GPU renderer migration | wgpu + Vello/rasterizerへの一括移行 | R-2 | P2 |
@@ -720,6 +720,12 @@ WAYLAND_DISPLAY=wayland-nexus-0 chromium \
   シーンとして管理。z順は background → decoration → window → layer → overlay。
 - 出力ごとの排他ゾーン (`usable`) と連動し、バーが窓を隠さない。
 - 目標: 出力別バー、窓枠/影/ラベル、カスタムタイル (HTML/CSS) を実現。
+- **実装済み (E-1a)**: `Nexus.setLayer(id, spec)` / `Nexus.setLayerFor(output, id, spec)`
+  で出力固定のHTML/CSS layerを定義できる (`anchor` 4方向、`size`、`input`、`z`)。
+  layer sceneはoverlayとは別のsceneで、DOM/hover/focus/text input/IMEはscene-local、
+  global keyboard focusはregistry全体で1つ。source policyはdetachで消えず、
+  replugで再適用される。詳細は [JS API](docs/js-api.md#nexussetlayerid-spec--nexussetlayerforoutputname-id-spec)。
+  window decoration / custom tile は未着手。
 
 #### Phase C: 外部browserによるCanvas/WebGL/Three.js
 
@@ -1015,11 +1021,11 @@ e2e は compositor を起動し、HTTPブリッジ経由で起動・spawn・装�
 session-lock)・フレーム統計・生入力/ヒットテスト・UI PNG・Atlasタイル/航行/
 カメラアニメ・ウィンドウルール・レイアウト契約v2・セッション復元 (argv含む)・
 XWayland (X11窓のマップ/close)・ログ衛生・golden画像一致 (CPU描画と実フレーム)
-を検証します。自動回帰の現時点のbaselineは構造的な **unit 311件**、
-DRM feature込みの **unit 327件**、実compositor/pixelを含む
-**integration E2E 340項目**と、実DRM session-lock screencopyの **1項目**です。
-default unitは311 passed / 0 failed、DRM unitは327 passed / 0 failed、
-full E2Eは340 passed / 0 failed、対象UiScene E2Eは27 passed / 0 failedを
+を検証します。自動回帰の現時点のbaselineは構造的な **unit 334件**、
+DRM feature込みの **unit 352件**、実compositor/pixelを含む
+**integration E2E 356項目**と、実DRM session-lock screencopyの **1項目**です。
+default unitは334 passed / 0 failed、DRM unitは352 passed / 0 failed、
+full E2Eは356 passed / 0 failed、対象UiScene E2Eは27 passed / 0 failedを
 確認済みです。default/DRM release buildも成功済みです。CIは
 `.github/workflows/ci.yml` (fmt/clippy/test/e2e、`--features drm` のテスト含む)。
 Cargo registryと `target/` は依存lock/rustc/nixpkgsをキーにした `actions/cache` で
@@ -1100,7 +1106,7 @@ hotplug、DRM hardware mode切替、physical output disable、実monitorのtrans
 | 入力 | ○ | 生入力フック・IME・拘束/抑止/ロック・touch・疑似ジェスチャAPI対応。**XKBレイアウト/リピートを実行時設定可 (`Nexus.configure({keyboard})`)、libinputデバイス設定 (タップ/自然スクロール/加速/左右入替) 対応**。実ジェスチャ未配線・tablet protocol/eventは未実装・未広告 |
 | 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。xwayland の潜在panicも修正済み |
 | セキュリティ | ○ | ブリッジは unix socket＋トークン+Origin検査で堅牢。`/api/eval` は既定無効 (`NEXUS_ALLOW_EVAL=1`)、設定JSの読込は所有権検査 (本人/root所有かつgroup/other書込不可)、CWD設定は `NEXUS_TRUST_CWD=1` 限定、privileged globalは canonical path + device/inode + metadata許可リスト、未設定なら **広告しない** (fail-closed)、screencopy保留は64件上限、接続処理は固定ワーカープool。残: `spawn`とLD_PRELOAD耐性を持つhelper token方式 |
-| テスト | ○ | baselineは構造的unit 311 (golden/Blitz描画含む)/DRM feature込みunit 327＋実compositor/pixel integration E2E 340項目＋実DRM session-lock screencopy 1項目。default unit 311、DRM unit 327、full E2E 340はいずれもpassed / 0 failedを確認済み。default/DRM release buildも成功済み。CI (fmt/clippy/test/e2e、`--features drm` 含む) |
+| テスト | ○ | baselineは構造的unit 334 (golden/Blitz描画含む)/DRM feature込みunit 352＋実compositor/pixel integration E2E 356項目＋実DRM session-lock screencopy 1項目。default unit 334、DRM unit 352、full E2E 356はいずれもpassed / 0 failedを確認済み。default/DRM release buildも成功済み。CI (fmt/clippy/test/e2e、`--features drm` 含む) |
 | 構造 | ○− | `main.rs` 2.4k行。共通コアループ (`backend::run_loop`)・描画要素 (`render`)・CLI (`cli`)・ポインタ/ヒットテスト (`pointer`)・全ハンドラ群 (`handlers`)・`NexusState` メソッド (`state`)・キーバインド型 (`keybinds`) は抽出済み。残るは `NexusState` struct 定義とプロトコル global 初期化 |
 
 詳細な課題・セキュリティ所見・改善計画は「[総合レビューと改善計画](#総合レビューと改善計画-2026-10)」を参照。
@@ -1188,6 +1194,7 @@ CORSは `*` にしない、接続上限 (64/16)、変更系の監査ログ、乱
   2秒ポーリングで挿抜に追従。`wlr-output-management-v1` は読み出し＋構成 apply/test、
   apply後とhotplug時のbound manager通知まで実装 (DRM実モード切替/physical disableは未)。
   出力別オーバーレイは `Nexus.setOverlayFor` で実装済み (描画状態も出力ごとに独立)。
+  出力固定layer (バー/パネル) は `Nexus.setLayer` / `Nexus.setLayerFor` で実装済み。
   残: P0 protocol/vblankと実機monitorの物理mode/transform変更の検証。
 - **explicit-sync 無し**: GPUアプリのカクつき/tearing (linux-dmabuf v4 feedback
   は実装済み)。
@@ -1254,7 +1261,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | **3. 描画性能** | 大部分完了 (DPMS・部分再描画・HWカーソル・dmabuf feedback) | 体感品質 | 部分再描画、HWカーソル(DRM)、direct scanout、explicit-sync、GPUテキスト | アイドル低負荷・スクロール滑らか |
 | **4. マルチ出力/ホットプラグ** | 一部 | daily driverの必須要件 | 複数connector/CRTC同時駆動、udevイベント＋2秒ポーリングで挿抜追従、`NEXUS_OUTPUT`、`wlr-output-management-v1` (読み出し＋apply/test＋apply後/hotplug時のmanager通知)。出力別オーバーレイ (`Nexus.setOverlayFor`) も実装。基本的な2画面描画とuser実施のprotocol/page-flipチェックは完了。残: physical connector hotplug、DRM hardware mode切替、physical output disable、実monitor transform変更 | 抜き差し・2画面が安定 |
 | **5. セッション/運用** | 概ね完了 | 実運用 | NixOS module (`programs.nexus`)・flake app/package・自動再起動・CLI。残: DRM lease、`wp-security-context` | display-manager から起動可 |
-| **6. 自動テスト/リリース** | 一部 (baseline: default unit 311 / DRM feature込みunit 327 / 実compositor・実ピクセルE2E 340項目 / 実DRM session-lock screencopy 1項目、flake app/package あり。default/DRM unitとfull E2Eはpassed / 0 failed、default/DRM release buildも確認済み) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
+| **6. 自動テスト/リリース** | 一部 (baseline: default unit 334 / DRM feature込みunit 352 / 実compositor・実ピクセルE2E 356項目 / 実DRM session-lock screencopy 1項目、flake app/package あり。default/DRM unitとfull E2Eはpassed / 0 failed、default/DRM release buildも確認済み) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
 
 > 現況 (2026-11-28): Phase 1・2 完了。Phase 3 は DPMS・部分再描画・
 > HWカーソル・linux-dmabuf v4 feedback を実機 (i915) 確認済み。Phase 4 は

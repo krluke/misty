@@ -246,6 +246,62 @@ fcitx5へ約616ms遅延し、IME内部auto-repeatが11回発火して「1入力�
 に見えるためです。debug buildのまま実機IMEを確認すると、routingの不具合と
 誤診します。
 
+### 5c. 出力別layer (バー/パネル) の実操作確認
+
+出力固定のHTML layer (`Nexus.setLayer` / `Nexus.setLayerFor`) が、実画面で
+anchor・z順・入力routingどおりに動くことを確認します。自動回帰はheadlessで
+同じcontractを検証しますが、実機での **見た目 (前面/背面) と実pointer** の
+確認はユーザー実施とします。
+
+設定例 (config JS):
+
+```js
+Nexus.setLayer("bar", {
+  html: '<button id="mute" data-nexus="mute">MUTE</button>',
+  anchor: "top",   // top / bottom / left / right
+  size: 40,
+  input: true,
+  z: 0,
+});
+Nexus.setLayerFor("<出力名>", "dock", {
+  html: '<span>DOCK</span>',
+  anchor: "bottom",
+  size: 48,
+  input: true,
+  z: 5,
+});
+```
+
+確認項目:
+
+1. 上のlayerが **出力の上端**に、ずれなく描かれること
+   (厚みは logical px × 出力scale で物理px)。
+2. layerは **オーバーレイより背面**、窓より **前面**
+   (z-order: background → window → layer → overlay)。
+3. `input:false` のlayerはクリックを奪わず、下の窓/オーバーレイへ届くこと。
+4. layer内の `<input data-nexus>` をクリックすると `global focus` がlayer sceneへ
+   移り、`/api/state` の `uiScenes[]` で `layer` がそのlayer idのsceneだけが
+   `focused=true` / `wantsKeyboard=true` になること。
+5. per-output layerは **指定出力だけ**に現れ、専用layerのない出力では
+   同じ位置をクリックしてもfocusが奪われないこと。
+6. HDMIを抜くとlayer sceneは消えるがpolicyは保持され、同じ出力名へ replug
+   すると再表示されること (`/api/state` の `layerSources` で確認)。
+7. `Nexus.setLayer("bar", null)` でlayerが即座に消えること。
+
+### 5d. 出力別layerのstate確認
+
+```bash
+curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/state | python3 -m json.tool
+```
+
+期待:
+
+- `layerSources.global` にglobal layerのid一覧
+- `layerSources.perOutput` に出力名 → 専用layerのid一覧
+- `layerSources.outputs[]` に出力ごとの有効layer (`id`/`anchor`/`size`/`input`/`z`)
+- `uiScenes[]` にoverlay scene (`layer: null`) とlayer scene (`layer: "<id>"`) が
+  混在し、`sceneId` がsceneごとに独立していること
+
 ### 実機IMEの自動検証 (`scripts/ime-verify.sh`)
 
 release buildのcompositorとfcitx5が起動済みの実機で、合成キー入力を使って

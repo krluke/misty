@@ -583,6 +583,7 @@ impl NexusState {
             overlay_ime_active: false,
             overlay_ime_target: None,
             overlay: OverlayState::default(),
+            layers: LayerState::default(),
             redraw_dirty: true,
             // 開発用インスペクタ HUD (env で既定ON)。
             inspect: crate::env_flag("NEXUS_INSPECT"),
@@ -659,8 +660,53 @@ impl NexusState {
         changed
     }
 
-    /// live出力と UI scene registry を同期し、各sceneのdocumentを準備する。
+    /// 指定出力のlayer sceneを現在のsource/矩形へ準備する。
     ///
+    /// policyに無いlayer sceneは破棄し、在るlayerはdocumentとviewportを揃える。
+    /// 出力のdetachではpolicyを保持するため、replugで同じlayerが再適用される。
+    pub(crate) fn ensure_layer_scenes(&mut self, output: &Output) -> bool {
+        let specs = self.layers.effective_specs(output.name().as_str());
+        let mut changed = false;
+
+        // policyに無いlayer sceneを破棄する。
+        let existing: Vec<String> = self
+            .ui_scenes
+            .layer_scenes(output)
+            .into_iter()
+            .map(|(id, _)| id.to_string())
+            .collect();
+        for id in existing {
+            if !specs.iter().any(|spec| spec.id == id) {
+                if let Some(scene_id) = self.ui_scenes.detach_layer(output, &id) {
+                    tracing::info!(
+                        "ui layer scene detached: output={} layer={} scene={}",
+                        output.name(),
+                        id,
+                        scene_id.value()
+                    );
+                }
+                changed = true;
+            }
+        }
+
+        let physical = crate::outputs::overlay_physical_size(output);
+        let scale = crate::outputs::scale(output);
+        for spec in specs {
+            let Some(rect) = crate::layer::layer_rect(&spec, physical, scale) else {
+                continue;
+            };
+            let changed_doc = self
+                .ui_scenes
+                .ensure_layer_document(output, &spec.id, &spec.html, rect, scale, spec.input);
+            changed |= changed_doc;
+        }
+        if changed {
+            self.redraw_dirty = true;
+        }
+        changed
+    }
+
+    /// live出力と UI scene registry を同期し、各sceneのdocumentを準備する。    ///
     /// headless backend は physical render を行わないため、同じ処理でDOM APIと
     /// pointer/keyboard routingを検証できる。sourceまたはsizeが変わると旧
     /// documentは破棄され、focused scene のglobal focusとIMEも解除される。
@@ -686,9 +732,10 @@ impl NexusState {
         }
         for result in detached {
             tracing::info!(
-                "ui scene detached: output={} scene={} focused={} hovered={}",
+                "ui scene detached: output={} scene={} layer={:?} focused={} hovered={}",
                 result.output_name,
                 result.scene_id.value(),
+                result.layer,
                 result.was_focused,
                 result.was_hovered
             );
@@ -696,6 +743,7 @@ impl NexusState {
 
         for output in &outputs {
             self.ensure_ui_scene_document(output);
+            self.ensure_layer_scenes(output);
         }
 
         self.ui_scenes.reconcile_focus();

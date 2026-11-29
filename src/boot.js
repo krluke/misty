@@ -261,6 +261,19 @@
     setOverlayFor(output, html) {
       return immediate(ops.op_nexus_overlay_set_for(String(output ?? ""), String(html ?? "")));
     },
+    // 出力別layer (バー/パネル)。spec=null で削除。
+    // spec: { html, anchor: "top"|"bottom"|"left"|"right", size, input, z }
+    setLayer(id, spec) {
+      const key = String(id ?? "");
+      const body = spec === null || spec === undefined ? "null" : JSON.stringify(spec);
+      return immediate(ops.op_nexus_layer_set(key, body));
+    },
+    // 出力名ごとの専用layer (マルチモニタ)。spec=null で専用定義を削除し global へ戻る。
+    setLayerFor(output, id, spec) {
+      const key = String(id ?? "");
+      const body = spec === null || spec === undefined ? "null" : JSON.stringify(spec);
+      return immediate(ops.op_nexus_layer_set_for(String(output ?? ""), key, body));
+    },
     setInputPolicy(obj) {
       return immediate(ops.op_nexus_input_policy(JSON.stringify(obj ?? {})));
     },

@@ -1254,7 +1254,8 @@ fn overlay_active(state: &NexusState, output: &Output) -> bool {
             .scene(output)
             .map(|scene| scene.render.tex.is_some())
             .unwrap_or(false)
-            || state.ui_scenes.has_document(output))
+            || state.ui_scenes.has_document(output)
+            || state.ui_scenes.has_layer_document(output))
 }
 
 /// 論理座標をオーバーレイ用の物理pxへ変換する。
@@ -1395,8 +1396,8 @@ fn overlay_scroll(state: &mut NexusState, global: Point<f64, Logical>, dx: f64, 
     let (px, py) = overlay_physical(local, scale);
     let interactive = state
         .ui_scenes
-        .hit(&output, px, py)
-        .map(|hit| hit.interactive)
+        .hit_context(&output, px, py)
+        .map(|hit| hit.hit.interactive)
         .unwrap_or(false);
     if !interactive {
         return false;
