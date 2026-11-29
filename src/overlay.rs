@@ -13,6 +13,11 @@ pub(crate) struct OverlayState {
     pub(crate) custom: Option<String>,
     /// 出力名ごとの専用オーバーレイHTML (`Nexus.setOverlayFor`)。
     pub(crate) per_output: HashMap<String, String>,
+    /// 直近に「detach済み出力のsourceを保持している」と報告した出力名。
+    ///
+    /// 保持対象は出力の插抜以外では変化しない。毎ループ同じ集合をログへ
+    /// 書くとログが膨れ上がるため、変更検知に使う。
+    last_retained: Vec<String>,
 }
 
 /// 出力1つ分のオーバーレイ描画状態。
@@ -56,6 +61,7 @@ impl OverlayState {
     pub(crate) fn reset(&mut self) {
         self.custom = None;
         self.per_output.clear();
+        self.last_retained.clear();
     }
 
     /// 存在しなくなった出力の source override は**捨てない**。
@@ -64,18 +70,27 @@ impl OverlayState {
     /// sceneへ再適用するため。detachされた出力のscene/DOM/textureの破棄は
     /// [`crate::ui::scene::UiSceneRegistry::sync_outputs`] が担当する。
     ///
-    /// 戻り値は detach済み出力に残っている per-output source の出力名一覧
-    /// (診断用)。
+    /// 戻り値は detach済み出力に残っている per-output source の出力名一覧。
+    /// 前回から集合が変わらないときは `None` を返す (呼び出し側はログを
+    /// 出さない)。毎ループで同じ集合をログへ書かないための変更検知。
     ///
     /// 呼び出しは [`crate::state::NexusState::prepare_ui_scenes`] のみ。
     /// 出力集合変化の共有chokepointにすることで、headless backendでも
     /// 同じ経路を通り、headless E2Eで回帰を検出できる。
-    pub(crate) fn on_outputs_changed(&mut self, live: &[String]) -> Vec<String> {
-        self.per_output
+    pub(crate) fn on_outputs_changed(&mut self, live: &[String]) -> Option<Vec<String>> {
+        let mut retained: Vec<String> = self
+            .per_output
             .keys()
             .filter(|name| !live.iter().any(|live| live == *name))
             .cloned()
-            .collect()
+            .collect();
+        retained.sort();
+        if retained == self.last_retained {
+            // 保持対象は変化していない。ログスパム防止のため報告しない。
+            return None;
+        }
+        self.last_retained = retained.clone();
+        Some(retained)
     }
 
     /// 指定出力へ適用する source。出力専用 → 全出力共通の順。
@@ -133,12 +148,64 @@ mod tests {
         st.set_for_output("B", Some("<span>B</span>".into()));
         // Bは未接続の出力名。設定時点で存在しなくても保持する。
         let retained = st.on_outputs_changed(&["A".to_string()]);
-        assert_eq!(retained, vec!["B".to_string()]);
+        assert_eq!(retained, Some(vec!["B".to_string()]));
         assert_eq!(st.source_for_output("A"), Some("<span>A</span>"));
         assert_eq!(st.source_for_output("B"), Some("<span>B</span>"));
         // Bが再接続したら、専用overlayがそのまま適用される。
         let retained = st.on_outputs_changed(&["A".to_string(), "B".to_string()]);
-        assert!(retained.is_empty());
+        assert_eq!(retained, Some(Vec::new()));
         assert_eq!(st.source_for_output("B"), Some("<span>B</span>"));
+    }
+
+    #[test]
+    fn retained_sources_are_reported_only_when_the_set_changes() {
+        // 保持対象は出力の插抜以外では変化しない。毎ループで同じ集合を
+        // 報告すると、ログが毎フレーム書かれて膨れ上がる (実機では
+        // 3時間で149MB / 81万行のログスパム发生过)。
+        let mut st = OverlayState::default();
+        st.set_for_output("A", Some("<span>A</span>".into()));
+        st.set_for_output("B", Some("<span>B</span>".into()));
+
+        // 最初は保持対象 (B) が報告される。
+        assert_eq!(
+            st.on_outputs_changed(&["A".to_string()]),
+            Some(vec!["B".to_string()])
+        );
+        // 同じ live集合が続いたら二度目以降は報告しない。
+        assert_eq!(st.on_outputs_changed(&["A".to_string()]), None);
+        assert_eq!(st.on_outputs_changed(&["A".to_string()]), None);
+
+        // Bが再接続して保持対象が空になったら、変化として報告する。
+        assert_eq!(
+            st.on_outputs_changed(&["A".to_string(), "B".to_string()]),
+            Some(Vec::new())
+        );
+        assert_eq!(
+            st.on_outputs_changed(&["A".to_string(), "B".to_string()]),
+            None
+        );
+
+        // 別の未接続出力の source が追加されたら保持対象が変わる。
+        st.set_for_output("C", Some("<span>C</span>".into()));
+        assert_eq!(
+            st.on_outputs_changed(&["A".to_string(), "B".to_string()]),
+            Some(vec!["C".to_string()])
+        );
+    }
+
+    #[test]
+    fn reset_clears_the_reported_retained_sources() {
+        let mut st = OverlayState::default();
+        st.set_for_output("A", Some("<span>A</span>".into()));
+        st.set_for_output("B", Some("<span>B</span>".into()));
+        assert_eq!(
+            st.on_outputs_changed(&["A".to_string()]),
+            Some(vec!["B".to_string()])
+        );
+        // 設定リロードで policy を消したら保持対象も空になる。
+        // (保持対象は空なのでログは出ない。報告も変化なし。)
+        st.reset();
+        assert_eq!(st.on_outputs_changed(&["A".to_string()]), None);
+        assert!(st.per_output_names().is_empty());
     }
 }

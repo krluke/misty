@@ -755,12 +755,16 @@ impl NexusState {
         // per-output sourceは保持し、replugで同じ出力名へ戻ったときに再適用
         // する (scene/DOM/textureの破棄はregistryが担当)。
         let live_names: Vec<String> = outputs.iter().map(|o| o.name()).collect();
-        let retained_sources = self.overlay.on_outputs_changed(&live_names);
-        if !retained_sources.is_empty() {
-            tracing::debug!(
-                "overlay source policy: retaining per-output sources for detached outputs: {}",
-                retained_sources.join(", ")
-            );
+        // detach済み出力のper-output sourceを保持する。保持対象は出力の
+        // 插抜以外では変化しないため、集合が変わった時だけログへ残す
+        // (毎ループで書くとログが膨れ上がる)。
+        if let Some(retained_sources) = self.overlay.on_outputs_changed(&live_names) {
+            if !retained_sources.is_empty() {
+                tracing::debug!(
+                    "overlay source policy: retaining per-output sources for detached outputs: {}",
+                    retained_sources.join(", ")
+                );
+            }
         }
         let had_focus = self.ui_scenes.focused_id();
         let scene_count = self.ui_scenes.scene_count();
