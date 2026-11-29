@@ -562,6 +562,74 @@ Nexus.setLayerFor("HDMI-1", "dock", null);
   theme, style) を使うと、これらのサブセットに沿ったHTMLを簡単に組める。
   詳細は [`templates/_shared/ui/README.md`](../templates/_shared/ui/README.md)。
 
+## 画像・SVG アセット (`<img>` / `background-image` / `/ui/`)
+
+overlay / layer のHTMLから、ローカルの画像アセットを読み込めます。
+
+```html
+<!-- 相対URL: テンプレートの ui/ (base) か /ui/ 名前空間へ解決 -->
+<img src="icons/mute.png" style="width:24px;height:24px">
+
+<!-- 絶対パス: 常に /ui/ 名前空間 -->
+<img src="/ui/logo.svg" style="width:120px;height:40px">
+
+<!-- CSS背景としても同じ -->
+<div style="background-image:url(/ui/wall.png);background-size:cover"></div>
+```
+
+### 対応形式
+
+| 形式 | 対応 | 備考 |
+|---|---|---|
+| PNG / GIF / JPEG / WebP | ○ | ラスター画像 |
+| SVG | ○ | `viewBox` / `width` / `height` に対応 |
+| BMP / TIFF 等 | × | 非対応 (画像として描画されない) |
+
+### URLの解決
+
+| 書き方 | 解決先 |
+|---|---|
+| `src="foo.png"` | base URL 相対。テンプレートの `ui/index.html` があればそこ、無い場合は `/ui/` 名前空間 |
+| `src="/ui/foo.png"` | 常に `/ui/` 名前空間 |
+| `src="file:///abs/path.png"` | 探索ルート配下の実ファイル (絶対パス) |
+
+- **探索ルート**は「アクティブテンプレートの `ui/`」「各テンプレートの
+  `_shared/`」「アクティブテンプレートのディレクトリ」です。
+- `http:` / `https:` などの外部URLは **拒否** されます (空バイトで完了し、
+  描画が pending で止まらないようにします)。`data:` URLも非対応です。
+- 探索ルート外 Symbolic link での脱出は拒否されます (canonicalize 後に判定)。
+- テンプレートの `ui/index.html` を読み込む場合は、そのパスが base URL になり、
+  `src="foo.png"` は `ui/foo.png` として解決されます。
+
+### キャッシュと上限
+
+| 対象 | 範囲 | 上限 |
+|---|---|---|
+| 読み込みバイト | **プロセス共有** (LRU, 全sceneで共通) | 1ファイル 8 MiB / 全体 32 MiB / 128エントリ |
+| decode済み画像 | **scene-local** (sceneのdocument内) | 16 Mpx (4096x4096) まで |
+
+- 同じURLの画像は、**1つのscene内では1回だけdecode** されます (document内cache)。
+- sceneを作り直す (HTML変更・viewport変更) とdecodeは再度行われますが、
+  バイトの読み込みは共有LRUキャッシュから供給されます。
+- ファイルサイズ上限・ピクセル上限を超えた画像は **描画されません**
+  (エラーとして扱われ、sceneは壊れません)。
+
+### 壊れた画像の扱い
+
+壊れた画像 (存在しない / 形式が違う) は **sceneを落としません**。
+その要素だけ描画されず、シーンの他の内容はそのまま描画されます。
+
+```bash
+curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/state | python3 -m json.tool
+```
+
+- `uiScenes[].images[]`: sceneが読み込んだ画像
+  (`url` / `kind` / `width` / `height`)。
+  `kind` は `raster` (ラスター) / `svg` / `error` (読み込み失敗)。
+- `assetCache`: プロセス共有LRUキャッシュの統計
+  (`entries` / `bytes` / `hits` / `misses` / `evictions` /
+  `rejectedLarge` / `rejectedPixels` と各上限値)。
+
 ## Nexus.dom.* (文書の直接操作)
 
 内蔵エンジン (Blitz) のscene-local documentを直接編集する。選択子は
@@ -1280,9 +1348,11 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 
 - `uiScenes[]`: `output`, `sceneId`, `layer`, `focused`, `hovered`, `wantsKeyboard`,
   `hasDocument`, `animating`, `viewport {width,height,scale}`,
-  `focusedTextLen`。`focusedTextLen`は focused textのUTF-8 byte長で、
+  `focusedTextLen`, `images[]`。`focusedTextLen`は focused textのUTF-8 byte長で、
   入力本文は公開しません。`viewport`はoverlayのcanonical physical viewportと
   fractional scaleです (layer sceneではlayerの矩形)。
+  `images[]` はsceneが読み込んだ画像 (`url`/`kind`/`width`/`height`、
+  `kind` は `raster`/`svg`/`error`)。
 - `overlayIme.active`: overlay IME recipientがあるかどうか。
 - `overlayIme.target`: 現在の `{sceneId,generation}` target。
 - `overlayIme.client`: internal text-input clientの
@@ -1298,6 +1368,9 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
   `perOutput` は出力名 → 専用layerのid一覧、`outputs[]` は出力ごとの有効layer
   (`id`/`anchor`/`size`/`input`/`z`)。detach済み出力のentryも残ります。
 - `uiScenes[].layer`: overlay sceneなら `null`、layer sceneならそのlayerのid。
+- `assetCache`: プロセス共有の画像アセットLRUキャッシュの統計。
+  `entries`/`bytes`/`hits`/`misses`/`evictions`/`rejectedLarge`/`rejectedPixels`
+  と、上限値 (`maxBytes`/`maxEntries`/`maxFileBytes`/`maxPixels`)。
 
 focused inputの削除・disable、overlay disable、source/viewport差し替え、
 unplugのcleanupをAPIから確認できます。

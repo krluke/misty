@@ -71,3 +71,34 @@ fn blitz_renders_box_and_image_region() {
     assert!(pm.data().chunks(4).any(|p| p[3] > 0), "non-empty");
     check_golden("blitz_64x48.rgba", &pm);
 }
+
+#[test]
+fn golden_blitz_image_asset() {
+    // `/ui/` 名前空間から読み込んだ画像が正しい位置・寸法で描かれること。
+    // (16x16 のテストPNGを 2倍で表示する)
+    let mut eng = ui::blitz::BlitzEngine::new();
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("assets");
+    eng.set_asset_roots(Some(vec![assets]));
+    let html = r#"<style>html,body{margin:0}</style>
+        <img src="pixel_16x16.png" style="width:32px;height:32px">"#;
+    let pm = eng.render_html(html, 32, 32, 1.0).expect("blitz render");
+    assert_eq!((pm.width(), pm.height()), (32, 32));
+    check_golden("blitz_image_32x32.rgba", &pm);
+}
+
+#[test]
+fn golden_blitz_broken_image_keeps_the_scene() {
+    // 壊れた画像があっても scene 自体は描画され続ける (周边的描画は残る)。
+    let mut eng = ui::blitz::BlitzEngine::new();
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("assets");
+    eng.set_asset_roots(Some(vec![assets]));
+    let html = r#"<style>html,body{margin:0}</style>
+        <div style="width:32px;height:32px;background:#204060"></div>
+        <img src="does-not-exist.png" style="width:16px;height:16px">"#;
+    let pm = eng.render_html(html, 32, 32, 1.0).expect("blitz render");
+    check_golden("blitz_broken_image_32x32.rgba", &pm);
+}

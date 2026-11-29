@@ -15,7 +15,7 @@ use smithay::utils::{Physical, Rectangle};
 
 use crate::overlay::OutputOverlay;
 
-use super::blitz::BlitzEngine;
+use super::blitz::{BlitzEngine, UiImageInfo};
 use super::{UiElementEvent, UiEngine, UiHit, UiImeEvent, UiKey};
 
 /// 出力 scene の世代 ID。
@@ -1254,6 +1254,23 @@ impl UiSceneRegistry {
                 .collect();
         scenes.sort_by(|a, b| a.output.cmp(&b.output).then_with(|| a.layer.cmp(&b.layer)));
         scenes
+    }
+
+    /// sceneごとの画像資源サマリ (デバッグ用)。
+    ///
+    /// DOMを走査するため毎フレームのdebug signature計算からは外し、
+    /// `/api/state` の応答時だけ呼ぶ。
+    pub(crate) fn scene_images(&self) -> Vec<(String, Option<String>, Vec<UiImageInfo>)> {
+        self.scenes
+            .values()
+            .map(|scene| {
+                (
+                    scene.output_name.clone(),
+                    scene.slot.layer_id().map(str::to_string),
+                    scene.engine.image_summary(),
+                )
+            })
+            .collect()
     }
 }
 

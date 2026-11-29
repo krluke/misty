@@ -29,6 +29,9 @@ Compositor が **Blitz** で解釈し、**CPUでオフスクリーン描画**し
   `transform`/`transition`/`@keyframes` など。テキストは **Parley** で整形。
 - 資産: `<img src="/ui/xxx.png">` や `<link rel="stylesheet" href="/ui/x.css">`。
   `/ui/` とテンプレートの `ui/` 配下のみ読めます (`file:` のみ、外部URLは拒否)。
+  画像はPNG/GIF/JPEG/WebP/SVGに対応し、読み込みバイトはプロセス共有LRUキャッシュ、
+  decode済み画像はscene-local cacheです (上限・観測方法は
+  [`js-api.md`](js-api.md#画像-svg-アセット-img--background-image--ui) を参照)。
 - **インタラクション**: `:hover` / `:focus` はポインタ・クリックに追従します。
   `overflow:auto` の要素はホイールでスクロールします。`data-nexus` 要素に
   対するクリック/enter/leave/focus/blur は `__nexus_on_element(ev)` へ届きます

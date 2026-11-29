@@ -302,6 +302,39 @@ curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/state | python3 -m 
 - `uiScenes[]` にoverlay scene (`layer: null`) とlayer scene (`layer: "<id>"`) が
   混在し、`sceneId` がsceneごとに独立していること
 
+### 5e. 画像・SVGアセットの実操作確認
+
+overlay / layer のHTMLからローカル画像を読み込み、表示・キャッシュ・壊れた
+画像での耐性が実機でも同じ契約であることを確認します (自動回帰はheadlessで
+同じcontractを検証します)。
+
+設定例 (config JS):
+
+```js
+Nexus.setOverlay(
+  '<style>html,body{margin:0}</style>' +
+  '<img src="pixel_16x16.png" style="width:64px;height:64px">' +
+  '<img src="/ui/logo.svg" style="width:120px;height:40px">' +
+  '<div style="width:64px;height:64px;background-image:url(/ui/pixel_16x16.png)"></div>' +
+  '<img src="broken.png" style="width:32px;height:32px">'
+);
+```
+
+確認項目:
+
+1. テンプレートの `ui/` に置いたPNG/SVGが **実寸・指定サイズで描画** されること
+   (相対URLと `/ui/` 絶対URLの両方)。
+2. `background-image` の背景が要素全体に描画されること。
+3. 存在しない/壊れた画像 (`broken.png`) の要素だけが **描画されず**、
+   周囲の画像とテキストはそのまま表示されること (sceneが落ちない)。
+4. `/api/state` の `uiScenes[].images[]` に
+   `kind:"raster"` / `kind:"svg"` のentryがあり、壊れた画像は
+   `kind:"error"` になること。
+5. `/api/state` の `assetCache` に `entries`/`bytes`/`hits`/`misses` があり、
+   `maxFileBytes`/`maxPixels` の上限値が公開されていること。
+6. HTMLを差し替えてdocumentを作り直しても画像が再読込され、表示が継続する
+   こと (キャッシュはプロセス共有・decodeはscene-local)。
+
 ### 実機IMEの自動検証 (`scripts/ime-verify.sh`)
 
 release buildのcompositorとfcitx5が起動済みの実機で、合成キー入力を使って

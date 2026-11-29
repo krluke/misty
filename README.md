@@ -591,7 +591,7 @@ nexus-compositor --new-template my-theme   # templates/my-theme/ を生成
 |---|---|
 | オーバーレイHTML | `Nexus.setOverlay(html)` / `templates/<name>/ui/index.html`。ほぼフルHTML |
 | CSS | **本物のCSS (Stylo)**: `<style>`/class/CSS変数/`@media`/grid/flex/絶対配置/グラデ/影 |
-| 画像/SVG | `/ui/` 配下の画像。SVG は Blitz の `svg` feature で対応可能 (既定on) |
+| 画像/SVG | `/ui/` 配下の画像 (PNG/GIF/JPEG/WebP/SVG)。プロセス共有LRUキャッシュ＋scene-local decode cache。サイズ/ピクセル上限つき |
 | 動画 | 無し (外部ブラウザ or 将来のWPE) |
 | opacity/border/transform | 対応 |
 | アニメーション | CSS `animation`/`transition`/`@keyframes` を自動で連続描画 |
@@ -692,7 +692,7 @@ WAYLAND_DISPLAY=wayland-nexus-0 chromium \
 | A | CSS表現力 + damage/再描画 | 既存 `setOverlay`、`on("frame")` | — | 実装済み |
 | UiScene | 出力別overlay UiScene | DOM/input/texture scene分離、global focus/IME、hotplug lifecycle | E-1 (基盤) | 実装済み |
 | B2 | 出力別layer/window scene | layer/windowのscene化とz順・入力 | E-1a (layer) / E-1b, E-1c | P1 (layer は **実装済**、window/tile は未着手) |
-| B | 画像・SVG/背景 | `<img src>`、`background-image`、`/ui/` アセット | E-2 | P1 (**未着手**) |
+| B | 画像・SVG/背景 | `<img src>`、`background-image`、`/ui/` アセット | E-2 | P1 (**実装済**) |
 | C | 外部browser content | browser/WPEをWayland clientとして起動 | E-9 | P1 |
 | E | GPU renderer migration | wgpu + Vello/rasterizerへの一括移行 | R-2 | P2 |
 | F | 任意WPE/WebKitGTK連携 | 任意feature、外部process境界 | X-4 | P3 |
@@ -709,10 +709,16 @@ WAYLAND_DISPLAY=wayland-nexus-0 chromium \
 
 #### Phase B: 画像・SVG・背景
 
-- `<img src>` と `background-image`。`file://` と `data:` を許可、`http(s)` は
-  明示許可制。PNG/JPEG/WebPは `image` crate、SVGは `resvg`。
+- `<img src>` と `background-image`。ローカルは `file:` のみ許可
+  (`http(s)`/`data:` は拒否)。PNG/GIF/JPEG/WebP/SVGに対応。
 - デコード結果をLRUキャッシュ (サイズ上限付き)。背景は `cover/contain/tile`。
 - 目標: 壁紙・アイコン・ロゴを設定だけで表示。
+- **実装済み (E-2)**: `/ui/` 名前空間とテンプレートの相対URLからPNG/GIF/JPEG/
+  WebP/SVGを読み込みます。読み込みバイトはプロセス共有LRUキャッシュ
+  (1ファイル8MiB・全体32MiB・128エントリ)、decode済み画像はscene-local cache。
+  ヘッダ寸法で16Mpx超の画像は拒否し、壊れた画像ではsceneが落ちません。
+  `/api/state` の `uiScenes[].images` と `assetCache` で観測できます。
+  詳細は [JS API](docs/js-api.md#画像-svg-アセット-img--background-image--ui)。
 
 #### Phase B2: レイヤ/アンカー (出力別layer/window scene)
 
@@ -1020,12 +1026,13 @@ e2e は compositor を起動し、HTTPブリッジ経由で起動・spawn・装�
 広告 (pointer-constraints/ショートカット抑止/data-control/tearing-control/
 session-lock)・フレーム統計・生入力/ヒットテスト・UI PNG・Atlasタイル/航行/
 カメラアニメ・ウィンドウルール・レイアウト契約v2・セッション復元 (argv含む)・
-XWayland (X11窓のマップ/close)・ログ衛生・golden画像一致 (CPU描画と実フレーム)
-を検証します。自動回帰の現時点のbaselineは構造的な **unit 334件**、
-DRM feature込みの **unit 352件**、実compositor/pixelを含む
-**integration E2E 356項目**と、実DRM session-lock screencopyの **1項目**です。
-default unitは334 passed / 0 failed、DRM unitは352 passed / 0 failed、
-full E2Eは356 passed / 0 failed、対象UiScene E2Eは27 passed / 0 failedを
+XWayland (X11窓のマップ/close)・ログ衛生・golden画像一致 (CPU描画と実フレーム)・
+出力別layer scene・画像/SVGアセット (読込・LRUキャッシュ・壊れた画像)
+を検証します。自動回帰の現時点のbaselineは構造的な **unit 354件**、
+DRM feature込みの **unit 372件**、実compositor/pixelを含む
+**integration E2E 362項目**と、実DRM session-lock screencopyの **1項目**です。
+default unitは354 passed / 0 failed、DRM unitは372 passed / 0 failed、
+full E2Eは362 passed / 0 failed、対象UiScene E2Eは27 passed / 0 failedを
 確認済みです。default/DRM release buildも成功済みです。CIは
 `.github/workflows/ci.yml` (fmt/clippy/test/e2e、`--features drm` のテスト含む)。
 Cargo registryと `target/` は依存lock/rustc/nixpkgsをキーにした `actions/cache` で
@@ -1106,7 +1113,7 @@ hotplug、DRM hardware mode切替、physical output disable、実monitorのtrans
 | 入力 | ○ | 生入力フック・IME・拘束/抑止/ロック・touch・疑似ジェスチャAPI対応。**XKBレイアウト/リピートを実行時設定可 (`Nexus.configure({keyboard})`)、libinputデバイス設定 (タップ/自然スクロール/加速/左右入替) 対応**。実ジェスチャ未配線・tablet protocol/eventは未実装・未広告 |
 | 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。xwayland の潜在panicも修正済み |
 | セキュリティ | ○ | ブリッジは unix socket＋トークン+Origin検査で堅牢。`/api/eval` は既定無効 (`NEXUS_ALLOW_EVAL=1`)、設定JSの読込は所有権検査 (本人/root所有かつgroup/other書込不可)、CWD設定は `NEXUS_TRUST_CWD=1` 限定、privileged globalは canonical path + device/inode + metadata許可リスト、未設定なら **広告しない** (fail-closed)、screencopy保留は64件上限、接続処理は固定ワーカープool。残: `spawn`とLD_PRELOAD耐性を持つhelper token方式 |
-| テスト | ○ | baselineは構造的unit 334 (golden/Blitz描画含む)/DRM feature込みunit 352＋実compositor/pixel integration E2E 356項目＋実DRM session-lock screencopy 1項目。default unit 334、DRM unit 352、full E2E 356はいずれもpassed / 0 failedを確認済み。default/DRM release buildも成功済み。CI (fmt/clippy/test/e2e、`--features drm` 含む) |
+| テスト | ○ | baselineは構造的unit 354 (golden/Blitz描画含む)/DRM feature込みunit 372＋実compositor/pixel integration E2E 362項目＋実DRM session-lock screencopy 1項目。default unit 354、DRM unit 372、full E2E 362はいずれもpassed / 0 failedを確認済み。default/DRM release buildも成功済み。CI (fmt/clippy/test/e2e、`--features drm` 含む) |
 | 構造 | ○− | `main.rs` 2.4k行。共通コアループ (`backend::run_loop`)・描画要素 (`render`)・CLI (`cli`)・ポインタ/ヒットテスト (`pointer`)・全ハンドラ群 (`handlers`)・`NexusState` メソッド (`state`)・キーバインド型 (`keybinds`) は抽出済み。残るは `NexusState` struct 定義とプロトコル global 初期化 |
 
 詳細な課題・セキュリティ所見・改善計画は「[総合レビューと改善計画](#総合レビューと改善計画-2026-10)」を参照。
@@ -1261,7 +1268,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | **3. 描画性能** | 大部分完了 (DPMS・部分再描画・HWカーソル・dmabuf feedback) | 体感品質 | 部分再描画、HWカーソル(DRM)、direct scanout、explicit-sync、GPUテキスト | アイドル低負荷・スクロール滑らか |
 | **4. マルチ出力/ホットプラグ** | 一部 | daily driverの必須要件 | 複数connector/CRTC同時駆動、udevイベント＋2秒ポーリングで挿抜追従、`NEXUS_OUTPUT`、`wlr-output-management-v1` (読み出し＋apply/test＋apply後/hotplug時のmanager通知)。出力別オーバーレイ (`Nexus.setOverlayFor`) も実装。基本的な2画面描画とuser実施のprotocol/page-flipチェックは完了。残: physical connector hotplug、DRM hardware mode切替、physical output disable、実monitor transform変更 | 抜き差し・2画面が安定 |
 | **5. セッション/運用** | 概ね完了 | 実運用 | NixOS module (`programs.nexus`)・flake app/package・自動再起動・CLI。残: DRM lease、`wp-security-context` | display-manager から起動可 |
-| **6. 自動テスト/リリース** | 一部 (baseline: default unit 334 / DRM feature込みunit 352 / 実compositor・実ピクセルE2E 356項目 / 実DRM session-lock screencopy 1項目、flake app/package あり。default/DRM unitとfull E2Eはpassed / 0 failed、default/DRM release buildも確認済み) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
+| **6. 自動テスト/リリース** | 一部 (baseline: default unit 354 / DRM feature込みunit 372 / 実compositor・実ピクセルE2E 362項目 / 実DRM session-lock screencopy 1項目、flake app/package あり。default/DRM unitとfull E2Eはpassed / 0 failed、default/DRM release buildも確認済み) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
 
 > 現況 (2026-11-28): Phase 1・2 完了。Phase 3 は DPMS・部分再描画・
 > HWカーソル・linux-dmabuf v4 feedback を実機 (i915) 確認済み。Phase 4 は

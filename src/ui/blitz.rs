@@ -22,6 +22,13 @@ use super::{
     UiElementEvent, UiEngine, UiFrame, UiHit, UiHover, UiImeEvent, UiKey, UiMods, UiNamedKey,
 };
 
+/// 相対URLの解決先 base URI のフォールバック。
+///
+/// `/ui/` 名前空間 (テンプレート `ui/`・共有 `_shared/` 等) を指す。
+/// base URI を設定しないとBlitzの `resolve_url` が data: URL に対してpanicし、
+/// `<img src="foo.png">` ひとつで scene ごと壊れるため。
+const FALLBACK_BASE_URL: &str = "file:///ui/";
+
 pub struct BlitzEngine {
     doc: Option<HtmlDocument>,
     width: u32,
@@ -29,6 +36,11 @@ pub struct BlitzEngine {
     scale: f64,
     /// 相対URLの解決に使う base URI (テンプレートの index.html など)。
     base_url: Option<String>,
+    /// アセット探索ルートの上書き (既定はテンプレート/共有ルート)。
+    ///
+    /// `None` のときは実行時のテンプレート設定から算出する。
+    /// テストでは一時ディレクトリを探索ルートとして差し込む。
+    asset_roots: Option<Vec<std::path::PathBuf>>,
     /// CSSアニメーションに渡す時刻の基準 (set_htmlごとにリセット)。
     start: std::time::Instant,
     /// 直近に読み込んだHTML (同一なら文書を再利用してアニメを進める)。
@@ -51,6 +63,7 @@ impl Default for BlitzEngine {
             height: 0,
             scale: 1.0,
             base_url: None,
+            asset_roots: None,
             start: std::time::Instant::now(),
             last_html: None,
             render_ms: 0.0,
@@ -77,6 +90,29 @@ impl BlitzEngine {
         }
     }
 
+    /// アセット探索ルートを差し替える (テスト用)。
+    ///
+    /// `None` へ戻すと実行時のテンプレート設定から算出する。
+    #[cfg(test)]
+    pub(crate) fn set_asset_roots(&mut self, roots: Option<Vec<std::path::PathBuf>>) {
+        if self.asset_roots != roots {
+            self.asset_roots = roots;
+            self.last_html = None;
+        }
+    }
+
+    /// アセット探索ルート (テンプレートの `ui/`、共有 `_shared/` 等)。
+    fn resolve_asset_roots(&self) -> Vec<std::path::PathBuf> {
+        if let Some(roots) = &self.asset_roots {
+            return roots.clone();
+        }
+        let mut roots = crate::js::ui_search_roots();
+        if let Some(t) = crate::js::active_template() {
+            roots.push(t.dir);
+        }
+        roots
+    }
+
     /// HTML と viewport が同じなら document を再利用して `false`、
     /// 変更された場合だけ新しい document を作って `true` を返す。
     pub fn ensure_html(
@@ -101,6 +137,55 @@ impl BlitzEngine {
     /// 現在の document を保持しているか。
     pub fn has_document(&self) -> bool {
         self.doc.is_some()
+    }
+
+    /// scene に読み込まれた画像資源のサマリ (デバッグ用)。
+    ///
+    /// `<img>` と `background-image` / `mask-image` の読み込み状況を返す。
+    /// decode 済みかどうかは kind (`raster`/`svg`) と寸法で見分ける。
+    pub(crate) fn image_summary(&self) -> Vec<UiImageInfo> {
+        let Some(doc) = self.doc.as_ref() else {
+            return Vec::new();
+        };
+        let mut out: Vec<UiImageInfo> = Vec::new();
+        let mut stack = vec![doc.root_node().id];
+        while let Some(id) = stack.pop() {
+            let Some(node) = doc.get_node(id) else {
+                continue;
+            };
+            if let Some(element) = node.element_data() {
+                let src = element.attr(blitz_dom::LocalName::from("src"));
+                match element.image_data() {
+                    Some(data) => {
+                        out.push(image_info(src.unwrap_or_default(), data));
+                    }
+                    None => {
+                        // `<img>` が要求されたが読み込みに失敗した場合。
+                        // (失敗しても scene 自体は生き残る)
+                        if element.name.local == *"img" {
+                            if let Some(src) = src {
+                                out.push(UiImageInfo {
+                                    url: src.to_string(),
+                                    kind: "error",
+                                    width: 0,
+                                    height: 0,
+                                });
+                            }
+                        }
+                    }
+                }
+                for resource in element.background_images.iter().flatten() {
+                    out.push(image_info(resource.url.as_str(), &resource.image));
+                }
+                for resource in element.mask_images.iter().flatten() {
+                    out.push(image_info(resource.url.as_str(), &resource.image));
+                }
+            }
+            for child in node.children.iter().rev() {
+                stack.push(*child);
+            }
+        }
+        out
     }
 
     /// interactive scene の canonical viewport (physical px, scale)。
@@ -681,12 +766,15 @@ impl UiEngine for BlitzEngine {
     fn set_html(&mut self, html: &str, width: u32, height: u32, scale: f64) -> anyhow::Result<()> {
         let (width, height) = (width.max(1), height.max(1));
         // Blitzはbetaのため、パース/解決のpanicを隔離する。
-        let mut roots = crate::js::ui_search_roots();
-        if let Some(t) = crate::js::active_template() {
-            roots.push(t.dir);
-        }
+        let roots = self.resolve_asset_roots();
         let config = DocumentConfig {
-            base_url: self.base_url.clone(),
+            // 相対URLは `/ui/` 名前空間へ解決する (base 未設定時のフォールバック)。
+            // base が無いとBlitzの `resolve_url` が data: URL に対してpanicする。
+            base_url: Some(
+                self.base_url
+                    .clone()
+                    .unwrap_or_else(|| FALLBACK_BASE_URL.to_string()),
+            ),
             net_provider: Some(LocalNet::new(roots)),
             // `Nexus.dom.setHtml` / focused element removalはdocument mutatorの
             // innerHTML parserを使う。dummy providerではmutationが空振りする。
@@ -736,6 +824,10 @@ impl UiEngine for BlitzEngine {
         let (r, _, _) = renderer.as_mut().expect("renderer just created");
         let mut rgba: Vec<u8> = Vec::new();
         let frame = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // ローカル資源 (画像/CSS) の読み込み応答を document へ適用する。
+            // `LocalNet` は同期応答だが、適用は document のメッセージキュー
+            // 経由なので、描画前に取り込む必要がある。
+            doc.handle_messages();
             // CSSアニメーション/トランジションを進める (damage駆動で安価)。
             doc.resolve(now);
             // 描画先を再利用するので、前フレームの命令を必ず破棄する。
@@ -916,9 +1008,125 @@ fn kt_modifiers(mods: &UiMods) -> Modifiers {
     m
 }
 
+/// 読み込み済み画像資源のサマリ (デバッグ用)。
+#[derive(Debug, Clone)]
+pub(crate) struct UiImageInfo {
+    /// `<img src>` の値、または background/mask 画像の解決済みURL。
+    pub url: String,
+    /// `raster` / `svg` / `none`。
+    pub kind: &'static str,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// `ImageData` をサマリへ変換する。
+fn image_info(url: &str, data: &blitz_dom::node::ImageData) -> UiImageInfo {
+    use blitz_dom::node::ImageData;
+    match data {
+        ImageData::Raster(raster) => UiImageInfo {
+            url: url.to_string(),
+            kind: "raster",
+            width: raster.width,
+            height: raster.height,
+        },
+        ImageData::Svg(svg) => {
+            // 宣言された width/height が無ければusvgの解決済みサイズを使う。
+            let width = svg
+                .intrinsic_width()
+                .unwrap_or_else(|| svg.tree.size().width());
+            let height = svg
+                .intrinsic_height()
+                .unwrap_or_else(|| svg.tree.size().height());
+            UiImageInfo {
+                url: url.to_string(),
+                kind: "svg",
+                width: width.max(0.0) as u32,
+                height: height.max(0.0) as u32,
+            }
+        }
+        ImageData::None => UiImageInfo {
+            url: url.to_string(),
+            kind: "none",
+            width: 0,
+            height: 0,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// テスト用アセット (16x16 PNG) の置き場所。
+    fn asset_root() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("assets")
+    }
+
+    #[test]
+    fn renders_img_element_from_the_asset_root() {
+        let mut eng = BlitzEngine::new();
+        eng.set_asset_roots(Some(vec![asset_root()]));
+        let html = r#"<style>html,body{margin:0}</style>
+            <img src="pixel_16x16.png" style="width:16px;height:16px">"#;
+        let pm = eng.render_html(html, 16, 16, 1.0).expect("render");
+        // 左上は不透明赤、右上は不透明青 (premultiplied RGBA)。
+        assert_eq!(pixel(&pm, 1, 1), [255, 0, 0, 255]);
+        assert_eq!(pixel(&pm, 14, 1), [0, 0, 255, 255]);
+        // 読み込み済み画像として観測できる。
+        let images = eng.image_summary();
+        let image = images
+            .iter()
+            .find(|i| i.url.contains("pixel_16x16.png"))
+            .expect("image summary");
+        assert_eq!(image.kind, "raster");
+        assert_eq!((image.width, image.height), (16, 16));
+    }
+
+    #[test]
+    fn broken_image_does_not_break_the_scene() {
+        let mut eng = BlitzEngine::new();
+        eng.set_asset_roots(Some(vec![asset_root()]));
+        // 存在しない画像と壊れた (PNGではない) 画像を混ぜても、
+        // scene 自体は描画し続ける。
+        let html = r#"<style>html,body{margin:0}</style>
+            <div style="width:8px;height:8px;background:#00ff00"></div>
+            <img src="missing.png" style="width:8px;height:8px">"#;
+        let pm = eng.render_html(html, 16, 16, 1.0).expect("render");
+        assert_eq!(pixel(&pm, 1, 1), [0, 255, 0, 255]);
+        // 失敗した画像は "error" として観測できる (scene は生きている)。
+        let images = eng.image_summary();
+        assert!(images
+            .iter()
+            .any(|i| i.kind == "error" && i.url.contains("missing.png")));
+    }
+
+    #[test]
+    fn background_image_is_loaded_from_the_asset_root() {
+        let mut eng = BlitzEngine::new();
+        eng.set_asset_roots(Some(vec![asset_root()]));
+        let html = r#"<style>html,body{margin:0}</style>
+            <div style="width:16px;height:16px;background-image:url(pixel_16x16.png)"></div>"#;
+        let pm = eng.render_html(html, 16, 16, 1.0).expect("render");
+        assert_eq!(pixel(&pm, 1, 1), [255, 0, 0, 255]);
+        let images = eng.image_summary();
+        assert!(images
+            .iter()
+            .any(|i| i.kind == "raster" && i.url.contains("pixel_16x16.png")));
+    }
+
+    #[test]
+    fn relative_image_without_base_url_resolves_into_the_ui_namespace() {
+        // base URL が無い状態でも相対URLが `/ui/` 名前空間へ解決され、
+        // scene が壊れない (Blitzの `resolve_url` panic を避ける)。
+        let mut eng = BlitzEngine::new();
+        eng.set_asset_roots(Some(vec![asset_root()]));
+        let html = r#"<style>html,body{margin:0}</style>
+            <img src="pixel_16x16.png" style="width:16px;height:16px">"#;
+        let pm = eng.render_html(html, 16, 16, 1.0).expect("render");
+        assert_eq!(pixel(&pm, 1, 1), [255, 0, 0, 255]);
+    }
 
     #[test]
     fn css_animation_advances() {

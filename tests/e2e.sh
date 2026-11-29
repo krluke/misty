@@ -234,9 +234,20 @@ cleanup() {
         rm -f "$RUNTIME_DIR/$SCENE_SOCK" "$RUNTIME_DIR/$SCENE_SOCK.lock"
     fi
     for f in "${SCENE_CONFIG:-}" "${SCENE_PROBE:-}" "${SCENE_CONTROL:-}" \
-        "${SCENE_BRIDGE_SOCK:-}"; do
+        "${SCENE_BRIDGE_SOCK:-}" "${ASSET_CONFIG:-}" "${ASSET_PROBE:-}" \
+        "${ASSET_LOG:-}" "${ASSET_BRIDGE_SOCK:-}"; do
         [ -n "$f" ] && rm -f "$f"
     done
+    if [ -n "${ASSET_ROOT:-}" ]; then
+        rm -rf "$ASSET_ROOT"
+    fi
+    if [ -n "${ASSET_PID:-}" ]; then
+        kill "$ASSET_PID" 2>/dev/null || true
+        wait "$ASSET_PID" 2>/dev/null || true
+    fi
+    if [ -n "${ASSET_SOCK:-}" ]; then
+        rm -f "$RUNTIME_DIR/$ASSET_SOCK" "$RUNTIME_DIR/$ASSET_SOCK.lock"
+    fi
     if [ -n "${GRAB_ACTIVE_PID:-}" ]; then
         kill "$GRAB_ACTIVE_PID" 2>/dev/null || true
         wait "$GRAB_ACTIVE_PID" 2>/dev/null || true
@@ -5095,6 +5106,137 @@ if [ -s "$LAYER_LOG" ]; then
 fi
 rm -f "$RUNTIME_DIR/$LAYER_SOCK" "$RUNTIME_DIR/$LAYER_SOCK.lock" "$LAYER_BRIDGE_SOCK"
 rm -f "$LAYER_CONTROL" "$LAYER_CONFIG" "$LAYER_PROBE" "$LAYER_LOG"
+
+echo "== ui image assets (headless) =="
+# `<img>` / `background-image` / `/ui/` アセットの読み込み、プロセス共有LRU
+# キャッシュ、サイズ上限、壊れた画像で scene が落ちないことを検証する。
+ASSET_ROOT=$(mktemp -d /tmp/nexus-assets-XXXXXX)
+mkdir -p "$ASSET_ROOT/_shared"
+cp "$ROOT/tests/assets/pixel_16x16.png" "$ASSET_ROOT/_shared/pixel_16x16.png"
+ASSET_SOCK="wayland-nexus-asset-$$-$RANDOM"
+ASSET_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+ASSET_BASE="http://127.0.0.1:$ASSET_PORT"
+ASSET_CONFIG=$(mktemp /tmp/nexus-asset-config-XXXXXX.js)
+ASSET_PROBE=$(mktemp /tmp/nexus-asset-probe-XXXXXX.js)
+ASSET_LOG=$(mktemp /tmp/nexus-asset-XXXXXX.log)
+ASSET_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-asset-$$-$RANDOM.sock"
+cat >"$ASSET_CONFIG" <<'JS'
+// 相対URL (base未設定 → /ui/ 名前空間) と絶対 `/ui/` URL の両方を試す。
+// background-image と、壊れた画像の混在もここに入れる。
+Nexus.setOverlay(
+  '<style>html,body{margin:0}</style>' +
+  '<img src="pixel_16x16.png" style="width:32px;height:32px">' +
+  '<img src="/ui/pixel_16x16.png" style="width:32px;height:32px">' +
+  '<div style="width:32px;height:32px;background-image:url(/ui/pixel_16x16.png)"></div>' +
+  '<img src="broken-image.png" style="width:16px;height:16px">'
+);
+JS
+asset_get() {
+    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+}
+asset_post() {
+    command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+}
+NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
+    NEXUS_TEMPLATE_DIR="$ASSET_ROOT" \
+    NEXUS_CONFIG="$ASSET_CONFIG" \
+    NEXUS_SOCKET="$ASSET_SOCK" NEXUS_BRIDGE_PORT="$ASSET_PORT" \
+    NEXUS_BRIDGE_SOCK="$ASSET_BRIDGE_SOCK" \
+    "$BIN" >"$ASSET_LOG" 2>&1 &
+ASSET_PID=$!
+asset_booted=0
+for _ in $(seq 1 100); do
+    if asset_get "$ASSET_BASE/api/outputs" >/dev/null 2>&1; then
+        asset_booted=1
+        break
+    fi
+    if ! kill -0 "$ASSET_PID" 2>/dev/null; then break; fi
+    sleep 0.1
+done
+if [ "$asset_booted" = 1 ]; then pass "asset: headless boot"; else fail "asset: headless boot"; fi
+
+asset_state=""
+for _ in $(seq 1 80); do
+    asset_state=$(asset_get "$ASSET_BASE/api/state")
+    if echo "$asset_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; imgs=[i for x in s for i in (x.get("images") or [])]; ok=(any(i.get("kind")=="raster" for i in imgs) and any(i.get("kind")=="error" for i in imgs)); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+# `<img>` / background-image が読み込まれ、寸法も観測できる。
+if echo "$asset_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; imgs=[i for x in s for i in (x.get("images") or [])]; rasters=[i for i in imgs if i.get("kind")=="raster"]; ok=(len(rasters)>=3 and all(i.get("width")==16 and i.get("height")==16 for i in rasters) and all("pixel_16x16.png" in (i.get("url") or "") for i in rasters)); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "asset: img and background-image are loaded from the /ui/ namespace"
+else
+    fail "asset: img and background-image are loaded from the /ui/ namespace ($asset_state)"
+fi
+# 壊れた画像は error として報告されるが、scene 自体は生きている。
+if echo "$asset_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; imgs=[i for x in s for i in (x.get("images") or [])]; errs=[i for i in imgs if i.get("kind")=="error"]; ok=(len(errs)==1 and "broken-image.png" in (errs[0].get("url") or "") and all(x.get("hasDocument") is True for x in s)); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "asset: a broken image is reported but does not break the scene"
+else
+    fail "asset: a broken image is reported but does not break the scene ($asset_state)"
+fi
+# アセットキャッシュの統計と上限が公開されている。
+if echo "$asset_state" | python3 -c 'import json,sys; c=json.load(sys.stdin).get("assetCache") or {}; ok=(c.get("misses",0)>=1 and c.get("maxFileBytes",0)>0 and c.get("maxPixels",0)>0 and c.get("maxBytes",0)>0 and c.get("maxEntries",0)>0); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "asset: state exposes the asset cache stats and limits"
+else
+    fail "asset: state exposes the asset cache stats and limits ($asset_state)"
+fi
+# 同じHTMLを別出力へ流しても、バイトはプロセス共有キャッシュから供給される。
+# (HTMLを変えてdocumentを作り直すと同じURLを再度fetchする)
+asset_hits_before=$(echo "$asset_state" | python3 -c 'import json,sys; print((json.load(sys.stdin).get("assetCache") or {}).get("hits") or 0)' 2>/dev/null)
+cat >"$ASSET_PROBE" <<'JS'
+(async () => {
+  // HTMLを少し変えてdocumentを作り直し、同じ画像を読み直す。
+  globalThis.__assetReload = {
+    ok: await Nexus.setOverlay(
+      '<style>html,body{margin:0}</style>' +
+      '<img src="pixel_16x16.png" style="width:32px;height:32px">' +
+      '<img src="/ui/pixel_16x16.png" style="width:32px;height:32px">' +
+      '<div style="width:32px;height:32px;background-image:url(/ui/pixel_16x16.png)"></div>' +
+      '<img src="broken-image.png" style="width:16px;height:16px">' +
+      '<!-- reload -->'
+    ),
+  };
+})()
+JS
+asset_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.read()}))' <"$ASSET_PROBE")
+asset_post -d "$asset_payload" "$ASSET_BASE/api/eval" >/dev/null
+asset_hits_after=0
+for _ in $(seq 1 60); do
+    asset_state=$(asset_get "$ASSET_BASE/api/state")
+    asset_hits_after=$(echo "$asset_state" | python3 -c 'import json,sys; print((json.load(sys.stdin).get("assetCache") or {}).get("hits") or 0)' 2>/dev/null)
+    if [ "${asset_hits_after:-0}" -gt "${asset_hits_before:-0}" ] 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if [ "${asset_hits_after:-0}" -gt "${asset_hits_before:-0}" ] 2>/dev/null; then
+    pass "asset: repeated loads are served from the shared LRU cache"
+else
+    fail "asset: repeated loads are served from the shared LRU cache ($asset_hits_before -> $asset_hits_after)"
+fi
+# 壊れた画像があっても compositor と scene は生き続けて応答する。
+asset_alive=0
+if kill -0 "$ASSET_PID" 2>/dev/null && \
+   echo "$asset_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; imgs=[i for x in s for i in (x.get("images") or [])]; ok=(len(s)==1 and s[0].get("hasDocument") is True and any(i.get("kind")=="raster" for i in imgs) and any(i.get("kind")=="error" for i in imgs)); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    asset_alive=1
+fi
+if [ "$asset_alive" = 1 ]; then
+    pass "asset: the compositor keeps running with a broken image"
+else
+    fail "asset: the compositor keeps running with a broken image ($asset_state)"
+fi
+
+kill "$ASSET_PID" 2>/dev/null || true
+wait "$ASSET_PID" 2>/dev/null || true
+ASSET_PID=""
+if [ -s "$ASSET_LOG" ]; then
+    cp "$ASSET_LOG" /tmp/nexus-asset-last.log
+fi
+rm -f "$RUNTIME_DIR/$ASSET_SOCK" "$RUNTIME_DIR/$ASSET_SOCK.lock" "$ASSET_BRIDGE_SOCK"
+rm -rf "$ASSET_ROOT"
+rm -f "$ASSET_CONFIG" "$ASSET_PROBE" "$ASSET_LOG"
 
 echo "== fractional scale =="
 # 親コンポジタの出力サイズを取得し、fullscreen後の物理サイズから期待する

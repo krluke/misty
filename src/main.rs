@@ -1471,11 +1471,36 @@ fn state_status_json(
     config_watch: bool,
     config_path: Option<String>,
 ) -> String {
+    // sceneごとの画像資源 (DOM走査なので `/api/state` の応答時だけ計算する)。
+    let scene_images: std::collections::HashMap<(String, Option<String>), Vec<serde_json::Value>> =
+        state
+            .ui_scenes
+            .scene_images()
+            .into_iter()
+            .map(|(output, layer, images)| {
+                let images: Vec<serde_json::Value> = images
+                    .iter()
+                    .map(|image| {
+                        serde_json::json!({
+                            "url": image.url,
+                            "kind": image.kind,
+                            "width": image.width,
+                            "height": image.height,
+                        })
+                    })
+                    .collect();
+                ((output, layer), images)
+            })
+            .collect();
     let ui_scenes: Vec<serde_json::Value> = state
         .ui_scenes
         .debug_scenes()
         .into_iter()
         .map(|scene| {
+            let images = scene_images
+                .get(&(scene.output.clone(), scene.layer.clone()))
+                .cloned()
+                .unwrap_or_default();
             serde_json::json!({
                 "output": scene.output,
                 "sceneId": scene.scene_id,
@@ -1491,6 +1516,7 @@ fn state_status_json(
                     "scale": scene.viewport_scale,
                 },
                 "focusedTextLen": scene.focused_text_len,
+                "images": images,
             })
         })
         .collect();
@@ -1606,6 +1632,7 @@ fn state_status_json(
             "activeTextInput": active_kind,
         })
     };
+    let asset_cache = ui::assets::cache_stats();
     serde_json::json!({
         "appliedSeq": state.applied_seq,
         "js": js::js_runtime_ok(),
@@ -1638,6 +1665,19 @@ fn state_status_json(
             "server": overlay_ime_server,
         },
         "inputDevices": input_devices,
+        "assetCache": {
+            "entries": asset_cache.entries,
+            "bytes": asset_cache.bytes,
+            "hits": asset_cache.hits,
+            "misses": asset_cache.misses,
+            "evictions": asset_cache.evictions,
+            "rejectedLarge": asset_cache.rejected_large,
+            "rejectedPixels": asset_cache.rejected_pixels,
+            "maxBytes": asset_cache.max_bytes,
+            "maxEntries": asset_cache.max_entries,
+            "maxFileBytes": asset_cache.max_file_bytes,
+            "maxPixels": asset_cache.max_pixels,
+        },
     })
     .to_string()
 }
