@@ -919,7 +919,14 @@ fn prepare_scene(
             };
             let scaled = (fx - 1.0).abs() > 0.001 || (fy - 1.0).abs() > 0.001;
             // シャドウ (窓の背後。色・ブラー・オフセットはJS設定可)
-            if wcfg.effects.shadows_active() && gw > 0 && gh > 0 {
+            //
+            // 動的品質: アニメーション中はshadowを簡略化する (描画負荷を
+            // アニメーションへ回す)。予算超過時も同様に落とす。
+            let shadows_enabled = wcfg.effects.shadows_active()
+                && gw > 0
+                && gh > 0
+                && state.timeline.quality() == timeline::AnimQuality::Full;
+            if shadows_enabled {
                 let cfg = wcfg.effects;
                 if let Some((buf, pad)) = state.effects.shadow_for(renderer, gw, gh, &cfg) {
                     let (ox, oy) = cfg.shadow_offset;

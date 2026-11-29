@@ -102,3 +102,53 @@ fn golden_blitz_broken_image_keeps_the_scene() {
     let pm = eng.render_html(html, 32, 32, 1.0).expect("blitz render");
     check_golden("blitz_broken_image_32x32.rgba", &pm);
 }
+
+/// golden 画像の1ピクセルを取り出す (premultiplied RGBA)。
+fn golden_pixel(pm: &tiny_skia::Pixmap, x: u32, y: u32) -> [u8; 4] {
+    let data = pm.data();
+    let idx = ((y * pm.width() + x) * 4) as usize;
+    [data[idx], data[idx + 1], data[idx + 2], data[idx + 3]]
+}
+
+#[test]
+fn timeline_style_update_reaches_the_scene() {
+    // timeline の style 更新が scene の document へ反映され、描画結果に
+    // 現れることを確認する (timeline → DOM → 描画 の経路)。
+    use crate::anim::Easing;
+    use crate::timeline::{TimelineManager, TimelineTrack, TrackSpec};
+
+    let mut eng = ui::blitz::BlitzEngine::new();
+    let html = r#"<style>html,body{margin:0}</style>
+        <div id="box" style="width:32px;height:32px;background:#ff0000"></div>"#;
+    // 初期状態は不透明な赤。
+    let pm = eng.render_html(html, 32, 32, 1.0).expect("blitz render");
+    assert_eq!(golden_pixel(&pm, 16, 16), [255, 0, 0, 255]);
+
+    let mut manager = TimelineManager::new();
+    let t0 = std::time::Instant::now();
+    let spec = TrackSpec {
+        selector: "#box".to_string(),
+        prop: "opacity".to_string(),
+        from: 0.0,
+        to: 1.0,
+        duration_ms: Some(100),
+        easing: Some("linear".to_string()),
+        ..TrackSpec::default()
+    };
+    let track = TimelineTrack::from_spec(&spec, Easing::Linear).expect("track");
+    manager.start("tl", vec![track], t0);
+    // 開始フレーム: opacity 0 が適用され、箱が透明になる。
+    manager.tick(t0, 8, |update| {
+        eng.dom_set_style(&update.selector, &update.prop, &update.value)
+    });
+    let pm = eng.render_html(html, 32, 32, 1.0).expect("blitz render");
+    assert_eq!(golden_pixel(&pm, 16, 16), [0, 0, 0, 0]);
+
+    // 完了フレーム: 最終値 (opacity 1) が適用され、箱が戻る。
+    let end = t0 + std::time::Duration::from_millis(120);
+    manager.tick(end, 8, |update| {
+        eng.dom_set_style(&update.selector, &update.prop, &update.value)
+    });
+    let pm = eng.render_html(html, 32, 32, 1.0).expect("blitz render");
+    assert_eq!(golden_pixel(&pm, 16, 16), [255, 0, 0, 255]);
+}

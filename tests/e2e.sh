@@ -5260,6 +5260,352 @@ rm -f "$RUNTIME_DIR/$ASSET_SOCK" "$RUNTIME_DIR/$ASSET_SOCK.lock" "$ASSET_BRIDGE_
 rm -rf "$ASSET_ROOT"
 rm -f "$ASSET_CONFIG" "$ASSET_PROBE" "$ASSET_LOG"
 
+echo "== animation timeline (headless) =="
+# E-4: アニメーションtimeline (複数sceneを横断)、easing一括管理、reduceMotion、
+# frame budget、動的品質、統計観測を検証する。
+#
+# 検証する契約:
+# - 1つのtimelineで overlay scene / layer scene / 異なる出力のsceneを横断できる
+# - 完了は `timeline-done` イベント + Promise解決で通知される
+# - `Nexus.cancelTimeline(id)` で中断できる (最終値は適用しない)
+# - 1フレーム予算 (`animations.frameBudget`) を超えた分は次回フレームへ回され、
+#   `overruns` として観測できる (動的品質も reduced になる)
+# - reduceMotion 有効時は補間せず最終値を即時適用して完了扱いになる
+ANIM_SOCK="wayland-nexus-anim-$$-$RANDOM"
+ANIM_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+ANIM_BASE="http://127.0.0.1:$ANIM_PORT"
+ANIM_CONFIG=$(mktemp /tmp/nexus-anim-config-XXXXXX.js)
+ANIM_PROBE=$(mktemp /tmp/nexus-anim-probe-XXXXXX.js)
+ANIM_LOG=$(mktemp /tmp/nexus-anim-XXXXXX.log)
+ANIM_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-anim-$$-$RANDOM.sock"
+cat >"$ANIM_CONFIG" <<'JS'
+// overlay scene (2出力) と global layer scene の3種を用意する。
+// timeline はこの3つ (overlay x2, layer) を横断できる。
+const animStyle = '<style>html,body{margin:0;width:100%;height:100%}</style>';
+// frame budget の検証用に、多数の要素を用意しておく (1フレームの更新が
+// 確実に予算を超える量にするため)。
+let animBoxes = "";
+for (let i = 0; i < 120; i++) {
+  animBoxes += `<div id="b${i}" style="width:4px;height:4px;background:#333"></div>`;
+}
+Nexus.setOverlayFor("nexus-headless-0", animStyle + '<div id="ov-box" style="width:40px;height:40px;background:#f00"></div>' + animBoxes);
+Nexus.setOverlayFor("nexus-headless-1", animStyle + '<div id="ov-box" style="width:40px;height:40px;background:#0f0"></div>');
+Nexus.setLayer("bar", {
+  html: animStyle + '<div id="layer-box" style="width:20px;height:20px;background:#00f"></div>',
+  anchor: "top",
+  size: 40,
+  input: true,
+  z: 0,
+});
+JS
+anim_get() {
+    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+}
+anim_post() {
+    command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+}
+NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=2 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
+    NEXUS_CONFIG="$ANIM_CONFIG" \
+    NEXUS_SOCKET="$ANIM_SOCK" NEXUS_BRIDGE_PORT="$ANIM_PORT" \
+    NEXUS_BRIDGE_SOCK="$ANIM_BRIDGE_SOCK" \
+    "$BIN" >"$ANIM_LOG" 2>&1 &
+ANIM_PID=$!
+anim_booted=0
+for _ in $(seq 1 100); do
+    if anim_get "$ANIM_BASE/api/outputs" >/dev/null 2>&1; then
+        anim_booted=1
+        break
+    fi
+    if ! kill -0 "$ANIM_PID" 2>/dev/null; then break; fi
+    sleep 0.1
+done
+if [ "$anim_booted" = 1 ]; then pass "anim: headless boot"; else fail "anim: headless boot"; fi
+
+# timeline開始前に overlay / layer の document が用意されていることを待つ。
+# (scene-local の document が無いと style 更新が反映されない)
+anim_state=""
+for _ in $(seq 1 80); do
+    anim_state=$(anim_get "$ANIM_BASE/api/state")
+    if echo "$anim_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; ov=[x for x in s if not x.get("layer")]; ly=[x for x in s if x.get("layer")=="bar"]; ok=(len(ov)==2 and len(ly)==2 and all(x.get("hasDocument") for x in s)); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$anim_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; ov=[x for x in s if not x.get("layer")]; ly=[x for x in s if x.get("layer")=="bar"]; ok=(len(ov)==2 and len(ly)==2 and all(x.get("hasDocument") for x in s)); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "anim: overlay and layer scenes are ready"
+else
+    fail "anim: overlay and layer scenes are ready ($anim_state)"
+fi
+
+# 既定の easing / 予算 / reduceMotion が公開されている。
+anim_cfg=$(anim_post -d '{"code":"Nexus.animationState()"}' "$ANIM_BASE/api/eval")
+if echo "$anim_cfg" | python3 -c 'import json,sys; a=(json.load(sys.stdin).get("result") or {}); ok=(a.get("easing")=="cubic-out" and a.get("budgetMs")==8 and a.get("reduceMotion") is False); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "anim: animationState exposes easing, frame budget and reduceMotion"
+else
+    fail "anim: animationState exposes easing, frame budget and reduceMotion ($anim_cfg)"
+fi
+
+# overlay scene (出力0/1) と layer scene を横断するtimeline。
+cat >"$ANIM_PROBE" <<'JS'
+(async () => {
+  globalThis.__anim = { started: false, done: false, resolvedId: null, events: [] };
+  const off = Nexus.on("timeline-done", (e) => {
+    globalThis.__anim.events.push({ type: e.type, id: e.id });
+  });
+  globalThis.__anim.started = true;
+  globalThis.__anim.resolvedId = await Nexus.timeline({
+    id: "cross-scene",
+    tracks: [
+      { output: "nexus-headless-0", selector: "#ov-box", prop: "opacity", from: 0, to: 1, duration: 1200 },
+      { output: "nexus-headless-1", selector: "#ov-box", prop: "opacity", from: 0, to: 1, duration: 1200 },
+      { output: "nexus-headless-0", layer: "bar", selector: "#layer-box", prop: "opacity", from: 0, to: 1, duration: 1200 },
+    ],
+  });
+  globalThis.__anim.done = true;
+  off();
+})()
+JS
+anim_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.read()}))' <"$ANIM_PROBE")
+anim_post -d "$anim_payload" "$ANIM_BASE/api/eval" >/dev/null
+
+# 実行中: timeline と track が登録され、動的品質が reduced になる。
+anim_active=0
+for _ in $(seq 1 80); do
+    anim_state=$(anim_get "$ANIM_BASE/api/state")
+    if echo "$anim_state" | python3 -c 'import json,sys; a=json.load(sys.stdin).get("animation") or {}; ok=((a.get("activeTimelines") or 0)>=1 and (a.get("activeTracks") or 0)>=3 and a.get("quality")=="reduced"); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        anim_active=1
+        break
+    fi
+    sleep 0.05
+done
+if [ "$anim_active" = 1 ]; then
+    pass "anim: a timeline tracks overlay and layer scenes across outputs"
+else
+    fail "anim: a timeline tracks overlay and layer scenes across outputs ($anim_state)"
+fi
+
+# 完了: `timeline-done` イベントが発火し、Promiseも解決する。
+anim_probe=""
+for _ in $(seq 1 120); do
+    anim_probe=$(anim_post -d '{"code":"globalThis.__anim ?? null"}' "$ANIM_BASE/api/eval")
+    if echo "$anim_probe" | python3 -c 'import json,sys; r=json.load(sys.stdin).get("result") or {}; sys.exit(0 if r.get("done") is True else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$anim_probe" | python3 -c 'import json,sys; a=(json.load(sys.stdin).get("result") or {}); ev=a.get("events") or []; ok=(a.get("done") is True and a.get("resolvedId")=="cross-scene" and any(e.get("type")=="timeline-done" and e.get("id")=="cross-scene" for e in ev)); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "anim: completion emits timeline-done and resolves the promise"
+else
+    fail "anim: completion emits timeline-done and resolves the promise ($anim_probe)"
+fi
+anim_state=$(anim_get "$ANIM_BASE/api/state")
+if echo "$anim_state" | python3 -c 'import json,sys; a=json.load(sys.stdin).get("animation") or {}; ok=((a.get("activeTimelines") or 0)==0 and (a.get("completed") or 0)>=1 and a.get("quality")=="full"); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "anim: the finished timeline is removed and quality returns to full"
+else
+    fail "anim: the finished timeline is removed and quality returns to full ($anim_state)"
+fi
+
+# cancel: timelineを中断する (最終値は適用しない → completed には数えない)。
+anim_post -d '{"code":"(async()=>{globalThis.__cancel={};globalThis.__cancel.promise=Nexus.timeline({id:\"cancel-me\",tracks:[{output:\"nexus-headless-0\",selector:\"#ov-box\",prop:\"opacity\",from:0,to:1,duration:5000}]});})()"}' "$ANIM_BASE/api/eval" >/dev/null
+# timeline が開始されるのを待ってから中断する。
+for _ in $(seq 1 60); do
+    anim_state=$(anim_get "$ANIM_BASE/api/state")
+    if echo "$anim_state" | python3 -c 'import json,sys; a=json.load(sys.stdin).get("animation") or {}; sys.exit(0 if (a.get("activeTimelines") or 0)>=1 else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.05
+done
+anim_post -d '{"code":"(async()=>{globalThis.__cancel.cancelResult=await Nexus.cancelTimeline(\"cancel-me\");})()"}' "$ANIM_BASE/api/eval" >/dev/null
+anim_cancel_state=""
+for _ in $(seq 1 80); do
+    anim_cancel_state=$(anim_get "$ANIM_BASE/api/state")
+    if echo "$anim_cancel_state" | python3 -c 'import json,sys; a=json.load(sys.stdin).get("animation") or {}; ok=((a.get("cancelled") or 0)>=1 and (a.get("activeTimelines") or 0)==0); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.05
+done
+if echo "$anim_cancel_state" | python3 -c 'import json,sys; a=json.load(sys.stdin).get("animation") or {}; ok=((a.get("cancelled") or 0)>=1 and (a.get("activeTimelines") or 0)==0 and (a.get("completed") or 0)==1); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "anim: cancelTimeline stops the timeline without completing it"
+else
+    fail "anim: cancelTimeline stops the timeline without completing it ($anim_cancel_state)"
+fi
+
+# frame budget: 1msの予算で多数のトラックを動かすと超過分が回延期され、
+# `overruns` として観測できる (動的品質も reduced になる)。
+anim_post -d '{"code":"Nexus.configure({animations:{frameBudget:1}})"}' "$ANIM_BASE/api/eval" >/dev/null
+anim_budget_cfg=""
+for _ in $(seq 1 60); do
+    anim_budget_cfg=$(anim_get "$ANIM_BASE/api/state")
+    if echo "$anim_budget_cfg" | python3 -c 'import json,sys; a=json.load(sys.stdin).get("animation") or {}; sys.exit(0 if (a.get("budgetMs") or 0)==1 else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.05
+done
+if echo "$anim_budget_cfg" | python3 -c 'import json,sys; a=json.load(sys.stdin).get("animation") or {}; sys.exit(0 if (a.get("budgetMs") or 0)==1 else 1)' 2>/dev/null; then
+    pass "anim: animations.frameBudget is applied and observable"
+else
+    fail "anim: animations.frameBudget is applied and observable ($anim_budget_cfg)"
+fi
+# 大量のトラックで1フレームの予算を確実に超えさせる。
+python3 - "$ANIM_PROBE" <<'PY'
+import json
+import sys
+
+tracks = [
+    {
+        "output": "nexus-headless-0",
+        "selector": "#b%d" % i,
+        "prop": "opacity",
+        "from": 0,
+        "to": 1,
+        "duration": 1500,
+    }
+    for i in range(120)
+]
+code = 'globalThis.__budget = Nexus.timeline({id: "budget", tracks: %s});' % json.dumps(tracks)
+with open(sys.argv[1], "w") as fh:
+    fh.write(code)
+PY
+anim_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.read()}))' <"$ANIM_PROBE")
+anim_post -d "$anim_payload" "$ANIM_BASE/api/eval" >/dev/null
+anim_overrun_state=""
+for _ in $(seq 1 80); do
+    anim_overrun_state=$(anim_get "$ANIM_BASE/api/state")
+    if echo "$anim_overrun_state" | python3 -c 'import json,sys; a=json.load(sys.stdin).get("animation") or {}; ok=((a.get("overruns") or 0)>=1 and (a.get("lastDeferred") or 0)>=1); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.05
+done
+if echo "$anim_overrun_state" | python3 -c 'import json,sys; a=json.load(sys.stdin).get("animation") or {}; ok=((a.get("overruns") or 0)>=1 and (a.get("lastDeferred") or 0)>=1 and a.get("quality")=="reduced"); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "anim: a frame budget overrun defers updates to the next frame"
+else
+    fail "anim: a frame budget overrun defers updates to the next frame ($anim_overrun_state)"
+fi
+# 予算超過でも最終的に完了する (回延期された分は次回フレームで適用される)。
+anim_post -d '{"code":"(async()=>{globalThis.__budgetDone=await Nexus.timeline({id:\"budget-finish\",tracks:[{output:\"nexus-headless-0\",selector:\"#ov-box\",prop:\"opacity\",from:0,to:1,duration:300}]});})()"}' "$ANIM_BASE/api/eval" >/dev/null
+anim_budget_probe=""
+for _ in $(seq 1 120); do
+    anim_budget_probe=$(anim_post -d '{"code":"globalThis.__budgetDone ?? null"}' "$ANIM_BASE/api/eval")
+    if echo "$anim_budget_probe" | python3 -c 'import json,sys; r=json.load(sys.stdin).get("result"); sys.exit(0 if r=="budget-finish" else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$anim_budget_probe" | python3 -c 'import json,sys; r=json.load(sys.stdin).get("result"); sys.exit(0 if r=="budget-finish" else 1)' 2>/dev/null; then
+    pass "anim: a timeline still completes after a budget overrun"
+else
+    fail "anim: a timeline still completes after a budget overrun ($anim_budget_probe)"
+fi
+anim_post -d '{"code":"Nexus.cancelTimeline(\"budget\")"}' "$ANIM_BASE/api/eval" >/dev/null
+
+# easingの一括管理: 設定で切り替えるとRust側へ反映される。
+anim_post -d '{"code":"Nexus.configure({animations:{easing:\"linear\",frameBudget:8}})"}' "$ANIM_BASE/api/eval" >/dev/null
+anim_easing=""
+for _ in $(seq 1 60); do
+    anim_easing=$(anim_get "$ANIM_BASE/api/state")
+    if echo "$anim_easing" | python3 -c 'import json,sys; a=json.load(sys.stdin).get("animation") or {}; sys.exit(0 if a.get("easing")=="linear" else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.05
+done
+if echo "$anim_easing" | python3 -c 'import json,sys; a=json.load(sys.stdin).get("animation") or {}; sys.exit(0 if a.get("easing")=="linear" and (a.get("budgetMs") or 0)==8 else 1)' 2>/dev/null; then
+    pass "anim: animations.easing is managed in one place"
+else
+    fail "anim: animations.easing is managed in one place ($anim_easing)"
+fi
+# JS側のeasing関数は端点 (0/1) を満たす (back系も標準式に揃える)。
+anim_ease=$(anim_post -d '{"code":"[Nexus.ease(\"linear\")(0.5),Nexus.ease(\"cubic-out\")(1),Nexus.ease(\"back-in\")(0),Nexus.ease(\"back-in\")(1),Nexus.ease(\"back-out\")(0),Nexus.ease(\"back-out\")(1)]"}' "$ANIM_BASE/api/eval")
+if echo "$anim_ease" | python3 -c 'import json,sys; r=json.load(sys.stdin).get("result") or []; ok=(isinstance(r,list) and len(r)==6 and abs(r[0]-0.5)<1e-9 and abs(r[1]-1)<1e-9 and abs(r[2])<1e-9 and abs(r[3]-1)<1e-9 and abs(r[4])<1e-9 and abs(r[5]-1)<1e-9); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "anim: the easing registry keeps the endpoints at 0 and 1"
+else
+    fail "anim: the easing registry keeps the endpoints at 0 and 1 ($anim_ease)"
+fi
+
+kill "$ANIM_PID" 2>/dev/null || true
+wait "$ANIM_PID" 2>/dev/null || true
+ANIM_PID=""
+if [ -s "$ANIM_LOG" ]; then
+    cp "$ANIM_LOG" /tmp/nexus-anim-last.log
+fi
+rm -f "$RUNTIME_DIR/$ANIM_SOCK" "$RUNTIME_DIR/$ANIM_SOCK.lock" "$ANIM_BRIDGE_SOCK"
+rm -f "$ANIM_CONFIG" "$ANIM_PROBE" "$ANIM_LOG"
+
+echo "== animation reduceMotion (headless) =="
+# reduceMotion有効時は補間せず最終値を即時適用し、完了扱いにする。
+# 環境変数 `NEXUS_REDUCE_MOTION=1` は設定ファイルより優先する。
+RM_SOCK="wayland-nexus-animrm-$$-$RANDOM"
+RM_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+RM_BASE="http://127.0.0.1:$RM_PORT"
+RM_CONFIG=$(mktemp /tmp/nexus-animrm-config-XXXXXX.js)
+RM_LOG=$(mktemp /tmp/nexus-animrm-XXXXXX.log)
+RM_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-animrm-$$-$RANDOM.sock"
+cat >"$RM_CONFIG" <<'JS'
+Nexus.setOverlayFor("nexus-headless-0", '<style>html,body{margin:0;width:100%;height:100%}</style><div id="ov-box" style="width:40px;height:40px;background:#f00"></div>');
+JS
+rm_get() {
+    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+}
+rm_post() {
+    command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+}
+NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
+    NEXUS_REDUCE_MOTION=1 \
+    NEXUS_CONFIG="$RM_CONFIG" \
+    NEXUS_SOCKET="$RM_SOCK" NEXUS_BRIDGE_PORT="$RM_PORT" \
+    NEXUS_BRIDGE_SOCK="$RM_BRIDGE_SOCK" \
+    "$BIN" >"$RM_LOG" 2>&1 &
+RM_PID=$!
+rm_booted=0
+for _ in $(seq 1 100); do
+    if rm_get "$RM_BASE/api/outputs" >/dev/null 2>&1; then
+        rm_booted=1
+        break
+    fi
+    if ! kill -0 "$RM_PID" 2>/dev/null; then break; fi
+    sleep 0.1
+done
+if [ "$rm_booted" = 1 ]; then pass "anim: reduceMotion headless boot"; else fail "anim: reduceMotion headless boot"; fi
+rm_state=""
+for _ in $(seq 1 80); do
+    rm_state=$(rm_get "$RM_BASE/api/state")
+    if echo "$rm_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; ok=(len(s)==1 and s[0].get("hasDocument") is True); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$rm_state" | python3 -c 'import json,sys; a=json.load(sys.stdin).get("animation") or {}; ok=(a.get("reduceMotion") is True); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "anim: NEXUS_REDUCE_MOTION=1 is reported as reduceMotion"
+else
+    fail "anim: NEXUS_REDUCE_MOTION=1 is reported as reduceMotion ($rm_state)"
+fi
+rm_post -d '{"code":"(async()=>{globalThis.__rm={done:false};globalThis.__rm.resolved=await Nexus.timeline({id:\"rm\",tracks:[{output:\"nexus-headless-0\",selector:\"#ov-box\",prop:\"opacity\",from:0,to:1,duration:5000}]});globalThis.__rm.done=true;})()"}' "$RM_BASE/api/eval" >/dev/null
+rm_probe=""
+for _ in $(seq 1 80); do
+    rm_probe=$(rm_post -d '{"code":"globalThis.__rm ?? null"}' "$RM_BASE/api/eval")
+    if echo "$rm_probe" | python3 -c 'import json,sys; r=json.load(sys.stdin).get("result") or {}; sys.exit(0 if r.get("done") is True else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.05
+done
+rm_state=$(rm_get "$RM_BASE/api/state")
+if echo "$rm_probe" | python3 -c 'import json,sys; r=(json.load(sys.stdin).get("result") or {}); ok=(r.get("done") is True and r.get("resolved")=="rm"); sys.exit(0 if ok else 1)' 2>/dev/null && \
+   echo "$rm_state" | python3 -c 'import json,sys; a=json.load(sys.stdin).get("animation") or {}; ok=((a.get("activeTimelines") or 0)==0 and (a.get("completed") or 0)>=1); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "anim: reduceMotion applies the final value immediately and completes"
+else
+    fail "anim: reduceMotion applies the final value immediately and completes ($rm_probe / $rm_state)"
+fi
+
+kill "$RM_PID" 2>/dev/null || true
+wait "$RM_PID" 2>/dev/null || true
+RM_PID=""
+if [ -s "$RM_LOG" ]; then
+    cp "$RM_LOG" /tmp/nexus-animrm-last.log
+fi
+rm -f "$RUNTIME_DIR/$RM_SOCK" "$RUNTIME_DIR/$RM_SOCK.lock" "$RM_BRIDGE_SOCK"
+rm -f "$RM_CONFIG" "$RM_LOG"
+
 echo "== fractional scale =="
 # 親コンポジタの出力サイズを取得し、fullscreen後の物理サイズから期待する
 # 論理サイズを計算する (CIのwestonは1920x1080、ローカルは1920x1200等)。

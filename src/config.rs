@@ -103,11 +103,14 @@ pub(crate) fn apply_render_config(state: &mut NexusState, json: &str) {
                 }
             }
             tracing::info!(
-                "render config applied: draw_cursor={} draw_overlay={} anim(enabled={} {}ms) fx(enabled={} shadows={} dim={}) layout(gap={} margin={}) window(margin={} titlebar={})",
+                "render config applied: draw_cursor={} draw_overlay={} anim(enabled={} reduce_motion={} {}ms easing={} budget={}ms) fx(enabled={} shadows={} dim={}) layout(gap={} margin={}) window(margin={} titlebar={})",
                 state.render_flags.draw_cursor,
                 state.render_flags.draw_overlay,
                 state.anim_config.enabled,
+                state.anim_config.reduced_motion,
                 state.anim_config.duration_ms,
+                state.anim_config.easing.as_str(),
+                state.anim_config.frame_budget_ms,
                 state.effects_config.enabled,
                 state.effects_config.shadows,
                 state.effects_config.dim,
@@ -560,6 +563,7 @@ pub(crate) fn validate_config_json(raw: &str) -> serde_json::Value {
                     "reduceMotion",
                     "zoom",
                     "marks",
+                    "frameBudget",
                 ],
                 "configure.animations",
                 &mut errors,

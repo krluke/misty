@@ -268,7 +268,7 @@ E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
 
 ---
 
-## 9. 状態一覧 (2026-11-28)
+## 9. 状態一覧 (2026-11-29)
 
 | ID | 項目 | 状態 | 備考 |
 |---|---|---|---|
@@ -284,7 +284,7 @@ E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
 | E-1a | 出力別 layer scene (bar/panel) | 実装済 (実機表示確認待ち) | `Nexus.setLayer` / `Nexus.setLayerFor` で anchor 4方向・per-output 指定・z-order・input可否を指定。layer scene は overlay より背面 (`background → window → layer → overlay`)。source policy はdetachで消さずreplugで再適用。`/api/state` の `layerSources` と `uiScenes[].layer` で観測 |
 | E-2 | 画像・SVG アセット | 実装済 | `<img src>` / `background-image` / `/ui/` アセットローダを実装。読み込みバイトはプロセス共有LRUキャッシュ (1ファイル8MiB・全体32MiB・128エントリ)、decode済み画像はscene-local cache。ヘッダ寸法で16Mpxを超える画像は拒否。壊れた画像ではsceneが落ちない (`/api/state` の `uiScenes[].images` と `assetCache` で観測) |
 | E-3 | テーマ / CSS 変数 | 未着手 | |
-| E-4 | アニメーション拡張 | 一部 | `tween`/`ease`/`onFrame`/reducedMotion は存在。timeline・budget 未実装 |
+| E-4 | アニメーション拡張 | 実装済 (実機確認待ち) | Rust側 `src/timeline.rs` に timeline / frame budget / 動的品質を実装。`Nexus.timeline({tracks})` は overlay scene・layer scene・別出力のscene群を横断でき、完了は `timeline-done` イベント＋Promise解決で通知。`Nexus.cancelTimeline(id)` で中断。easingはRust側 `Easing` enumへ一括管理 (12種、既定 `cubic-out`、未知は `cubic-out`)。`animations.frameBudget` (1〜100ms、既定8ms) 超過分は次回フレームへ回し `overruns` として観測。アニメーション中はshadow簡略化 (`quality: reduced`)。`animations.reduceMotion` と `NEXUS_REDUCE_MOTION=1` (設定より優先) 有効時は最終値を即時適用して完了扱い。統計は `Nexus.animationState()` / `/api/state` の `animation` / `/api/stats/frame` の `animation` で観測 |
 | E-5 | 通知 / OSD | 未着手 | |
 | E-6 | 入力表現 | 一部 | 疑似ジェスチャ API は存在。実 absolute/gesture 未検証 |
 | E-7 | クリップボード/選択 | 一部 | data-control は対応済 (allowlist 必須) |

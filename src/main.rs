@@ -75,6 +75,7 @@ mod state;
 mod stats;
 mod surface_tree;
 mod tearing;
+mod timeline;
 mod ui;
 mod windows;
 mod wm;
@@ -972,6 +973,10 @@ struct NexusState {
     anim_config: anim::AnimConfig,
     /// 名前付きMarks (タイル基盤等) の位置・サイズ補間 (カメラ移動のアニメ)
     mark_anim: anim::RectAnim,
+    /// E-4: アニメーションtimeline (複数sceneを横断する補間)
+    timeline: timeline::TimelineManager,
+    /// 完了したtimelineのID (JSへ完了通知する)
+    timeline_done: Vec<String>,
     /// Phase 4.2: エフェクト設定とテクスチャキャッシュ
     effects: effects::EffectsCache,
     effects_config: effects::EffectsConfig,
@@ -1633,6 +1638,7 @@ fn state_status_json(
         })
     };
     let asset_cache = ui::assets::cache_stats();
+    let animation = state.animation_stats_json();
     serde_json::json!({
         "appliedSeq": state.applied_seq,
         "js": js::js_runtime_ok(),
@@ -1678,6 +1684,7 @@ fn state_status_json(
             "maxFileBytes": asset_cache.max_file_bytes,
             "maxPixels": asset_cache.max_pixels,
         },
+        "animation": animation,
     })
     .to_string()
 }
@@ -2373,6 +2380,17 @@ impl CoreLoop {
         // JSブリッジの駆動 (JS→Rust要求の適用 + Rust→JSイベント配送)。
         let applied_this_iter = pump_js(state, js);
 
+        // アニメーションtimeline: 予算付きでstyle更新を適用する。
+        // (完了したtimelineはJSへ `timeline-done` イベントで通知する)
+        let completed = state.tick_timeline(std::time::Instant::now());
+        state.timeline_done.extend(completed);
+        let timeline_done = std::mem::take(&mut state.timeline_done);
+        for id in timeline_done {
+            js::emit(serde_json::json!({ "type": "timeline-done", "id": id }));
+        }
+        // JSからも予算・reduceMotion・easingを観測できるようにする。
+        js::set_animation_state(state.animation_stats_json().to_string());
+
         // 疑似input requestを取得した後にbackend outputをもう一度同期する。
         // producerが「control file/udev stateを更新 → /api/inputをenqueue」した
         // 順では、この線形化点より前へ古いoutput/documentへinputをrouteしない。
@@ -2421,6 +2439,7 @@ impl CoreLoop {
             || state.ui_scenes.any_animating()
             || state.anim.has_active()
             || state.mark_anim.has_active()
+            || state.timeline.has_active()
             || !state.windows.closing.is_empty()
             || state.held_hotkey.is_some();
 
@@ -2472,6 +2491,83 @@ fn dom_target_output(state: &NexusState, request: &serde_json::Value) -> Option<
         .ui_scenes
         .focused_output()
         .or_else(|| crate::outputs::focused(state))
+}
+
+/// timeline の style 更新対象sceneを選ぶ。
+///
+/// 明示outputがあればそのscene、未指定なら focused scene → active output の順。
+fn timeline_target_output(state: &NexusState, update: &timeline::StyleUpdate) -> Option<Output> {
+    if let Some(name) = update.output.as_deref() {
+        return state.ui_scenes.output_by_name(name);
+    }
+    state
+        .ui_scenes
+        .focused_output()
+        .or_else(|| crate::outputs::focused(state))
+}
+
+/// timeline の style 更新をsceneへ適用する。
+fn apply_timeline_update(state: &mut NexusState, update: &timeline::StyleUpdate) -> bool {
+    let Some(output) = timeline_target_output(state, update) else {
+        return false;
+    };
+    let changed =
+        state
+            .ui_scenes
+            .apply_dom_mutation_at(&output, update.layer.as_deref(), |engine| {
+                engine.dom_set_style(&update.selector, &update.prop, &update.value)
+            });
+    if changed {
+        state.redraw_dirty = true;
+    }
+    changed
+}
+
+/// `Nexus.timeline({...})` の宣言を適用する。
+///
+/// reduceMotion 有効時は最終値を即時適用して完了扱いにする。
+fn start_timeline(state: &mut NexusState, json: &str) {
+    let Ok(spec) = serde_json::from_str::<timeline::TimelineSpec>(json) else {
+        tracing::warn!("timeline: invalid spec");
+        return;
+    };
+    let id = spec.id.trim().to_string();
+    if id.is_empty() {
+        tracing::warn!("timeline: missing id");
+        return;
+    }
+    let default_easing = state.anim_config.easing;
+    let tracks: Vec<timeline::TimelineTrack> = spec
+        .tracks
+        .iter()
+        .filter_map(|track| track.to_track(default_easing))
+        .collect();
+    if tracks.is_empty() {
+        tracing::warn!("timeline {id}: no valid tracks");
+        // 完了扱いにしてJSのPromiseを解決させる (握りつぶさない)。
+        state.timeline.complete_immediately(&id);
+        state.timeline_done.push(id);
+        return;
+    }
+    if state.anim_config.reduced_motion {
+        // reduceMotion: 補間せず最終値を即時適用する。
+        for track in &tracks {
+            apply_timeline_update(state, &track.final_update());
+        }
+        state.timeline.complete_immediately(&id);
+        state.timeline_done.push(id);
+        return;
+    }
+    let started = state.timeline.start(&id, tracks, std::time::Instant::now());
+    if started {
+        tracing::info!(
+            "timeline started: id={id} tracks={}",
+            state.timeline.active_tracks()
+        );
+        state.redraw_dirty = true;
+    } else {
+        tracing::warn!("timeline {id}: rejected");
+    }
 }
 
 /// `Nexus.dom.*` の変更要求を対象sceneのUIエンジンへ適用する。
@@ -2610,6 +2706,13 @@ fn pump_js(state: &mut NexusState, js: &mut js::NexusJs) -> bool {
                     state.session_dirty = true;
                 }
                 js::JsRequest::SyntheticInput(json) => state.pending_inputs.push_back(json),
+                js::JsRequest::Timeline(json) => start_timeline(state, &json),
+                js::JsRequest::CancelTimeline(id) => {
+                    if state.timeline.cancel(&id) {
+                        tracing::info!("timeline cancelled: {id}");
+                        state.redraw_dirty = true;
+                    }
+                }
                 js::JsRequest::ResetAppliedState => reset_applied_state(state),
                 js::JsRequest::Dom(json, reply) => {
                     let changed = apply_dom(state, &json);

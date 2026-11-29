@@ -59,6 +59,10 @@ pub enum JsRequest {
     Dom(String, tokio::sync::oneshot::Sender<bool>),
     /// `Nexus.setKeybinds([...])` のJSON (宣言的キーバインド表)
     Keybinds(String),
+    /// `Nexus.timeline({...})` のJSON (アニメーションtimeline宣言)
+    Timeline(String),
+    /// `Nexus.cancelTimeline(id)` のtimeline ID
+    CancelTimeline(String),
     /// `Nexus.setInputPolicy({...})` のJSON (click-to-focus等の入力ポリシー)
     InputPolicy(String),
     /// `Nexus.setInputCapture({...})` のJSON (生入力フック/グラブ)
@@ -224,6 +228,8 @@ struct JsBridge {
     layers_json: String,
     /// `/api/stats/frame` が返すフレーム統計JSON (compositorが更新)
     frame_stats_json: String,
+    /// アニメーション設定・予算の統計JSON (compositorが更新)
+    animation_json: String,
     /// SSE (/events) 配信先。切断済みは次回emit時に除去。
     sse: Vec<mpsc::Sender<String>>,
     /// JS例外のリングバッファ (新しいものが末尾、最大32件)
@@ -949,6 +955,23 @@ pub(crate) fn frame_stats_json() -> String {
     }
 }
 
+/// アニメーション設定・予算の統計を更新する (JSの `Nexus.animationState()`)。
+pub(crate) fn set_animation_state(json: String) {
+    bridge().animation_json = json;
+}
+
+/// アニメーション設定・予算の統計 (未初期化時は `{}`)。
+#[op2]
+#[string]
+fn op_nexus_animation_state() -> String {
+    let s = bridge().animation_json.clone();
+    if s.is_empty() {
+        "{}".into()
+    } else {
+        s
+    }
+}
+
 pub(crate) fn stats_memory_json() -> String {
     let mut total_kb = 0u64;
     let mut avail_kb = 0u64;
@@ -1320,6 +1343,23 @@ fn op_nexus_relayout() -> bool {
     true
 }
 
+/// `Nexus.timeline({...})` の宣言を受け取り、そのままRust側へ渡す。
+///
+/// 時刻の解決・補間・frame budget はRust側が行う。完了通知は
+/// `timeline-done` イベントとしてJSへ届く。
+#[op2(fast)]
+fn op_nexus_timeline(#[string] json: String) -> bool {
+    bridge().requests.push(JsRequest::Timeline(json));
+    true
+}
+
+/// `Nexus.cancelTimeline(id)` を受け取り、そのままRust側へ渡す。
+#[op2(fast)]
+fn op_nexus_cancel_timeline(#[string] id: String) -> bool {
+    bridge().requests.push(JsRequest::CancelTimeline(id));
+    true
+}
+
 /// 注釈/ホットスポット表を受け取り、そのままRust側へ渡す。
 #[op2(fast)]
 fn op_nexus_marks(#[string] json: String) -> bool {
@@ -1360,6 +1400,8 @@ extension!(
         op_nexus_layer_set_for,
         op_nexus_keybinds,
         op_nexus_relayout,
+        op_nexus_timeline,
+        op_nexus_cancel_timeline,
         op_nexus_marks,
         op_nexus_set_inspect,
         op_nexus_state_save,
@@ -1373,6 +1415,7 @@ extension!(
         op_nexus_stats_memory,
         op_nexus_stats_battery,
         op_nexus_stats_network,
+        op_nexus_animation_state,
     ]
 );
 
@@ -2582,6 +2625,8 @@ const KNOWN_NEXUS_MEMBERS: &[&str] = &[
     "onFrame",
     "ease",
     "tween",
+    "timeline",
+    "cancelTimeline",
     "setKeybinds",
     "dom",
     "setOverlay",

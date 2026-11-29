@@ -570,7 +570,7 @@ impl XdgShellHandler for NexusState {
         // 破棄フェードアウト: アニメ有効時はclosing snapshotを作り、dead roleは
         // Spaceから直ちに外す。Space::refreshまで残すと、同じdispatch内の
         // xdg_activationでdead windowを再focusできてしまう。
-        let fade_ms = if self.anim_config.enabled {
+        let fade_ms = if self.anim_config.animations_enabled() {
             self.anim_config.duration_ms
         } else {
             0

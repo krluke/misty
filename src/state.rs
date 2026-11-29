@@ -6,6 +6,29 @@
 use super::*;
 
 impl NexusState {
+    /// アニメーションtimelineを1フレーム進める。
+    ///
+    /// 1フレームの更新予算 (`anim_config.frame_budget_ms`) を超えた分は
+    /// 次回フレームへ回される。戻り値は完了したtimelineのID一覧。
+    pub(crate) fn tick_timeline(&mut self, now: std::time::Instant) -> Vec<String> {
+        let budget_ms = self.anim_config.frame_budget_ms;
+        // timelineを一時的に外して借用する。style更新の適用クロージャが
+        // `self` を可変借用するため、フィールドを直接貸すと二重借用になる。
+        let mut timeline = std::mem::take(&mut self.timeline);
+        let completed = timeline.tick(now, budget_ms, |update| apply_timeline_update(self, update));
+        self.timeline = timeline;
+        completed
+    }
+
+    /// アニメーション統計 (観測用JSON)。
+    pub(crate) fn animation_stats_json(&self) -> serde_json::Value {
+        self.timeline.stats_json(
+            self.anim_config.frame_budget_ms,
+            self.anim_config.reduced_motion,
+            self.anim_config.easing,
+        )
+    }
+
     /// windowをSpaceへmapし、stack serialを更新する。
     ///
     /// `Space::map_element`は既存windowの再mapでもstack topへ移動するため、
@@ -588,8 +611,15 @@ impl NexusState {
             // 開発用インスペクタ HUD (env で既定ON)。
             inspect: crate::env_flag("NEXUS_INSPECT"),
             anim: anim::AnimManager::new(),
-            anim_config: anim::AnimConfig::default(),
+            anim_config: anim::AnimConfig {
+                // 環境変数の reduceMotion は設定ファイルより先に効く
+                // (テンプレート/JSから設定する前でも安全側になる)。
+                reduced_motion: crate::env_flag("NEXUS_REDUCE_MOTION"),
+                ..anim::AnimConfig::default()
+            },
             mark_anim: anim::RectAnim::new(),
+            timeline: crate::timeline::TimelineManager::new(),
+            timeline_done: Vec::new(),
             effects: effects::EffectsCache::new(),
             effects_config: effects::EffectsConfig::default(),
             layout_policy: LayoutPolicy::default(),

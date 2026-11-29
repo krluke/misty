@@ -84,6 +84,8 @@ impl NexusState {
             "damage_area": self.stats.damage_area,
             "scene_cache_hits": scene_hits,
             "scene_cache_misses": scene_misses,
+            // アニメーションtimelineの予算・品質 (予算超過が分かる)。
+            "animation": self.animation_stats_json(),
         })
         .to_string()
     }

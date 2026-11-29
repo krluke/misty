@@ -166,6 +166,7 @@ contentはunderlying `wl_surface`から取得するため、clientがsurfaceも�
 | `key` | `{name}` | キーバインド `emit:<name>` 発火時 |
 | `mark` | `{name}` | Marksホットスポット押下時 |
 | `window-focused` | `{id}` | キーボードフォーカス変更時 |
+| `timeline-done` | `{id}` | `Nexus.timeline()` のtimelineが完了したとき |
 | `bridge-ready` | `{}` | HTTPブリッジ初回スナップショット到着時 (ブラウザ用) |
 
 ハンドラ例外はログ化して継続する。
@@ -223,6 +224,115 @@ Nexus.tween(0, 1, 300, {
 });
 ```
 
+`reduceMotion` が有効な場合は補間せず最終値を即時適用して resolve する。
+
+## アニメーション timeline
+
+`Nexus.timeline(spec)` は **Rust側** で補間する宣言型アニメーション。
+時刻の解決・easing・frame budget・動的品質はすべてCompositor側で行うため、
+JSの `setInterval` や `onFrame` に依存しない。
+
+```js
+await Nexus.timeline({
+  id: "intro",                    // 省略時は `timeline-N` を自動採番
+  tracks: [
+    // overlay scene (既定の出力)
+    { selector: "#card", prop: "opacity", from: 0, to: 1, duration: 300 },
+    // 出力固有の overlay scene
+    { output: "HDMI-1", selector: "#card", prop: "opacity", from: 0, to: 1, duration: 300 },
+    // layer scene
+    { output: "HDMI-1", layer: "dock", selector: "#icon", prop: "opacity", from: 0, to: 1, duration: 300 },
+  ],
+});
+```
+
+### spec のフィールド
+
+| フィールド | 型 | 既定 | 説明 |
+| --- | --- | --- | --- |
+| `id` | string | `timeline-N` | timeline の識別子。同IDの再登録は前を置き換える |
+| `tracks` | array | `[]` | 1つのpropertyを動かすトラックの配列 |
+
+### track のフィールド
+
+| フィールド | 型 | 既定 | 説明 |
+| --- | --- | --- | --- |
+| `output` | string? | focused scene → active output | 対象出力名 |
+| `layer` | string? | `null` (overlay scene) | 対象layer ID (`Nexus.setLayer` の id) |
+| `selector` | string | 必須 | CSSセレクタ |
+| `prop` | string | 必須 | CSS property 名 |
+| `from` / `to` | number | `0` | 補間の始点・終点 |
+| `unit` | string | `""` | 値の単位 (`px` / `%` / `deg` ...) |
+| `duration` | number | `0` | 補間時間 (ms)。`durationMs` も可 |
+| `delay` | number | `0` | 開始待ち (ms)。`delayMs` も可 |
+| `easing` | string? | 全体の設定 (`cubic-out`) | トラック単位のeasing |
+
+- `selector` か `prop` が無いトラックは丢弃される。
+- 1つのtimelineは **overlay scene / layer scene / 異なる出力のscene** を横断できる。
+- `output` を省略した track は、適用時の focused scene → active output の順で解決する。
+
+### 完了通知
+
+- 完了時に `timeline-done` イベントが発火する (`{ type: "timeline-done", id }`)。
+- `Nexus.timeline()` の Promise も timeline ID で解決する。
+
+```js
+Nexus.on("timeline-done", (e) => console.log("done", e.id));
+```
+
+### 中断
+
+```js
+Nexus.cancelTimeline("intro"); // 最終値は適用しない
+```
+
+中断したtimelineは `timeline-done` を発火せず、Promiseも解決しない。
+統計の `cancelled` に数えられる。
+
+### reduceMotion
+
+`animations.reduceMotion` (または環境変数 `NEXUS_REDUCE_MOTION=1`) が有効な
+場合は補間せず **最終値を即時適用** して完了扱いになる。環境変数は設定ファイル
+より優先する。
+
+### frame budget と動的品質
+
+`animations.frameBudget` (1〜100ms、既定 8ms) は1フレームのアニメーション
+更新予算。予算を超えた分の更新は **次回フレームへ回され**、統計の `overruns` /
+`lastDeferred` として観測できる。アニメーション中は描画品質を落とし
+(shadow を簡略化)、`quality` が `"reduced"` になる。
+
+## Nexus.animationState() -> object
+
+アニメーション設定と統計 (読み取り専用) を返す。
+
+```js
+{
+  activeTimelines: 0,   // 実行中のtimeline数
+  activeTracks: 0,      // 実行中のトラック数
+  started: 0,           // 開始したtimeline数 (累積)
+  completed: 0,         // 完了したtimeline数 (累積)
+  cancelled: 0,         // 中断したtimeline数 (累積)
+  budgetMs: 8,          // 1フレームの更新予算 (ms)
+  lastFrameMs: 0.0,     // 直近フレームの更新所要時間 (ms)
+  lastUpdates: 0,       // 直近フレームの更新件数
+  lastDeferred: 0,      // 直近フレームで予算超過により回延期された件数
+  overruns: 0,          // 予算超過フレーム数 (累積)
+  lastOverrun: false,   // 直近フレームで予算超過したか
+  quality: "full",      // "full" | "reduced"
+  reduceMotion: false,  // reduceMotion が有効か
+  easing: "cubic-out",  // 全体の既定easing
+}
+```
+
+同じ内容は `/api/state` の `animation` と `/api/stats/frame` の `animation` にも
+含まれる (デバッグ用・read-only)。
+
+## Nexus.reducedMotion() -> boolean
+
+`NEXUS_REDUCE_MOTION=1` が設定されているかを返す。設定ファイルの
+`animations.reduceMotion` とは独立 (設定側の内容は `Nexus.animationState()`)。
+
 ## Nexus.configure(obj)
 
 描画機能トグル。省略時は現状維持、未知キーは無視 (将来互換)。
@@ -237,6 +347,8 @@ Nexus.configure({ animations: { reduceMotion: true } }); // テーマ由来の�
 Nexus.configure({ animations: { zoom: { enabled: true, duration: 260, easing: "cubic-out" } } });
 // カメラ移動時のタイル基盤 (marks) アニメ品質: "low" | "medium" | "high"
 Nexus.configure({ animations: { marks: "high" } });
+// 1フレームのアニメーション更新予算 (ms)。超過分は次回フレームへ回す
+Nexus.configure({ animations: { frameBudget: 8 } });
 Nexus.configure({ window: { margin: 8, titlebar: false } });
 ```
 

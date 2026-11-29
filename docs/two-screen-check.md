@@ -338,6 +338,56 @@ Nexus.setOverlay(
    `ui/` の画像が読まれること (アクティブテンプレートの解決は設定ファイルの
    出所と独立)。
 
+### 5f. アニメーションtimelineの実操作確認
+
+Rust側のtimeline補間 (`Nexus.timeline`) が実機でもoverlay scene・layer scene・
+別出力のscene群を横断して動くことを確認します (自動回帰はheadlessで同じ
+contractを検証します)。
+
+設定例 (config JS):
+
+```js
+Nexus.setOverlayFor(
+  "nexus-drm-HDMIA-1",
+  '<style>html,body{margin:0}</style><div id="card" style="width:200px;height:80px;background:#3a7"></div>',
+);
+Nexus.setLayer("bar", {
+  html: '<style>html,body{margin:0}</style><div id="icon" style="width:24px;height:24px;background:#7af"></div>',
+  anchor: "top",
+  size: 40,
+  input: true,
+  z: 0,
+});
+```
+
+実行例 (bridge の `/api/eval` 経由):
+
+```bash
+curl -s -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: text/plain' \
+  --data '{"code":"(async()=>{globalThis.__tl={done:false};Nexus.on(\"timeline-done\",(e)=>{globalThis.__tl.id=e.id});globalThis.__tl.done=await Nexus.timeline({id:\"intro\",tracks:[{output:\"nexus-drm-HDMIA-1\",selector:\"#card\",prop:\"opacity\",from:0,to:1,duration:600},{output:\"nexus-drm-HDMIA-1\",layer:\"bar\",selector:\"#icon\",prop:\"opacity\",from:0,to:1,duration:600}]});})()"}' \
+  http://127.0.0.1:3939/api/eval
+```
+
+確認項目:
+
+1. 出力0のoverlayの `#card` とlayerの `#icon` が **同時に** 滑らかに変化
+   すること (1つのtimelineでscene群を横断する)。
+2. 別の出力 (`nexus-drm-EmbeddedDisplayPort-1`) のoverlayを同じtimelineの
+   track対象 (`output` 指定) にすると、その出力側だけが変化すること。
+3. 補間中は窓のshadowが **簡略化** されること (動的品質)。
+4. 完了時に `timeline-done` イベントが発火し、`Nexus.timeline()` のPromiseが
+   解決すること。
+5. `Nexus.cancelTimeline(id)` で中断すると、途中停止し最終値は適用されない
+   こと。
+6. `/api/state` の `animation` に `activeTimelines`/`activeTracks`/`quality`
+   (`"reduced"` during animation) / `budgetMs` / `overruns` / `easing` /
+   `reduceMotion` が公開されていること。
+7. `Nexus.configure({animations:{frameBudget:1}})` と多数のtrackで
+   `overruns` が増え、`lastDeferred` が1以上になること (予算超過は次回
+   フレームへ回され、Qualityが`reduced`になる)。
+8. `NEXUS_REDUCE_MOTION=1` で起動した場合、補間せず **最終値が即時** 反映
+   され、完了扱いになること (`animation.reduceMotion` が `true`)。
+
 ### 実機IMEの自動検証 (`scripts/ime-verify.sh`)
 
 release buildのcompositorとfcitx5が起動済みの実機で、合成キー入力を使って

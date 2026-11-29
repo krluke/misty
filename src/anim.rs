@@ -8,29 +8,72 @@
 
 use std::{collections::HashMap, time::Instant};
 
-/// イージング種別。JSの文字列指定 (`linear`/`cubic-out`/`cubic-in-out`) に対応。
+/// イージング種別。JSの文字列指定 (`linear`/`cubic-out`/`cubic-in-out` 等) に対応。
+///
+/// JS側 (`Nexus.ease`) と同じ曲線を使う。未指定・未知の指定は `cubic-out`。
+/// 一括管理のため、全体の既定は `AnimConfig.easing` で指定する。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Easing {
     Linear,
+    CubicIn,
     #[default]
     CubicOut,
     CubicInOut,
+    QuadIn,
+    QuadOut,
+    QuadInOut,
+    SineIn,
+    SineOut,
+    SineInOut,
+    BackIn,
+    BackOut,
 }
 
 impl Easing {
     pub fn parse(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "linear" => Self::Linear,
+            "cubic-in" | "ease-in" => Self::CubicIn,
+            "cubic-out" | "ease-out" => Self::CubicOut,
             "cubic-in-out" | "ease-in-out" => Self::CubicInOut,
+            "quad-in" => Self::QuadIn,
+            "quad-out" => Self::QuadOut,
+            "quad-in-out" => Self::QuadInOut,
+            "sine-in" => Self::SineIn,
+            "sine-out" => Self::SineOut,
+            "sine-in-out" => Self::SineInOut,
+            "back-in" => Self::BackIn,
+            "back-out" => Self::BackOut,
             _ => Self::CubicOut,
         }
     }
 
+    /// 設定へ書き戻すための名前。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::CubicIn => "cubic-in",
+            Self::CubicOut => "cubic-out",
+            Self::CubicInOut => "cubic-in-out",
+            Self::QuadIn => "quad-in",
+            Self::QuadOut => "quad-out",
+            Self::QuadInOut => "quad-in-out",
+            Self::SineIn => "sine-in",
+            Self::SineOut => "sine-out",
+            Self::SineInOut => "sine-in-out",
+            Self::BackIn => "back-in",
+            Self::BackOut => "back-out",
+        }
+    }
+
     /// t in [0,1] -> eased [0,1]
+    ///
+    /// `back-*` は Overshoot するため [0,1] を超えることがある (意図的)。
     pub fn apply(&self, t: f32) -> f32 {
         let t = t.clamp(0.0, 1.0);
         match self {
             Self::Linear => t,
+            Self::CubicIn => t.powi(3),
             Self::CubicOut => 1.0 - (1.0 - t).powi(3),
             Self::CubicInOut => {
                 if t < 0.5 {
@@ -38,6 +81,30 @@ impl Easing {
                 } else {
                     1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
                 }
+            }
+            Self::QuadIn => t * t,
+            Self::QuadOut => 1.0 - (1.0 - t) * (1.0 - t),
+            Self::QuadInOut => {
+                if t < 0.5 {
+                    2.0 * t * t
+                } else {
+                    1.0 - (-2.0 * t + 2.0).powi(2) / 2.0
+                }
+            }
+            Self::SineIn => 1.0 - (t * std::f32::consts::FRAC_PI_2).cos(),
+            Self::SineOut => (t * std::f32::consts::FRAC_PI_2).sin(),
+            Self::SineInOut => (1.0 - (t * std::f32::consts::PI).cos()) / 2.0,
+            Self::BackIn => {
+                // 標準の back-in 曲線 (JS側 `backin` と同じ)。
+                const C1: f32 = 1.70158;
+                const C3: f32 = C1 + 1.0;
+                C3 * t * t * t - C1 * t * t
+            }
+            Self::BackOut => {
+                const C1: f32 = 1.70158;
+                const C3: f32 = C1 + 1.0;
+                let u = t - 1.0;
+                1.0 + C3 * u * u * u + C1 * u * u
             }
         }
     }
@@ -97,6 +164,9 @@ impl MarkQuality {
 #[derive(Debug, Clone, Copy)]
 pub struct AnimConfig {
     pub enabled: bool,
+    /// reduceMotion (視差効果を減らす)。有効時はアニメーションを
+    /// 即時反映へ落とす (timelineも最終値へ即時適用)。
+    pub reduced_motion: bool,
     pub duration_ms: u64,
     pub easing: Easing,
     pub fade: bool,
@@ -105,21 +175,28 @@ pub struct AnimConfig {
     pub zoom: ZoomAnim,
     /// カメラ移動時のタイル基盤 (Marks) アニメーション品質
     pub marks: MarkQuality,
+    /// 1フレームのアニメーション更新予算 (ms)。超過分は次回フレームへ回す。
+    pub frame_budget_ms: u64,
 }
 
 impl Default for AnimConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            reduced_motion: false,
             duration_ms: 220,
             easing: Easing::CubicOut,
             fade: true,
             slide: true,
             zoom: ZoomAnim::default(),
             marks: MarkQuality::default(),
+            frame_budget_ms: DEFAULT_FRAME_BUDGET_MS,
         }
     }
 }
+
+/// 既定の1フレームアニメーション予算 (ms)。
+pub const DEFAULT_FRAME_BUDGET_MS: u64 = 8;
 
 /// `animations` キーのJSON形。すべて省略可。
 #[derive(Debug, Default, serde::Deserialize)]
@@ -135,6 +212,9 @@ pub struct AnimConfigJson {
     pub zoom: Option<ZoomAnimJson>,
     /// `animations.marks`: "low" | "medium" | "high"
     pub marks: Option<String>,
+    /// `animations.frameBudget`: 1フレームのアニメーション更新予算 (ms)
+    #[serde(rename = "frameBudget")]
+    pub frame_budget_ms: Option<u64>,
 }
 
 /// `animations.zoom` のJSON形。
@@ -198,9 +278,14 @@ impl AnimConfig {
                 tracing::warn!("animations.marks: unknown quality '{s}', ignored");
             }
         }
-        // reduceMotionはテーマ由来の非常停止: trueなら全体を無効化する
-        if j.reduce_motion == Some(true) {
-            self.enabled = false;
+        // reduceMotionはテーマ由来の非常停止: 有効ならアニメーションを
+        // 一切動かさない (enabled は保持し、解除できるようにする)。
+        // 環境変数 (ユーザー設定) は設定ファイルより優先する。
+        if let Some(v) = j.reduce_motion {
+            self.reduced_motion = v || crate::env_flag("NEXUS_REDUCE_MOTION");
+        }
+        if let Some(v) = j.frame_budget_ms {
+            self.frame_budget_ms = v.clamp(1, 100);
         }
         if let Some(z) = &j.zoom {
             if let Some(v) = z.enabled {
@@ -213,6 +298,11 @@ impl AnimConfig {
                 self.zoom.easing = Easing::parse(e);
             }
         }
+    }
+
+    /// アニメーションを実際に動かすか (reduceMotion 時は動かさない)。
+    pub fn animations_enabled(&self) -> bool {
+        self.enabled && !self.reduced_motion
     }
 
     /// 拡大縮小 (サイズ変化) 用の実効設定。ズーム専用の期間・easingを当て、
@@ -364,7 +454,7 @@ impl RectAnim {
         now: Instant,
     ) {
         let mut next: HashMap<String, RectTransition> = HashMap::new();
-        let animate = cfg.enabled && cfg.slide && cfg.duration_ms > 0;
+        let animate = cfg.animations_enabled() && cfg.slide && cfg.duration_ms > 0;
         if let Some(a) = affine.filter(|a| animate && !a.is_identity()) {
             for (name, to) in targets {
                 // 進行中なら現在の描画位置から継続、そうでなければ逆変換で前フレーム位置。
@@ -446,7 +536,7 @@ impl AnimManager {
         } else {
             TransitionKind::Move
         };
-        if !cfg.enabled || cfg.duration_ms == 0 {
+        if !cfg.animations_enabled() || cfg.duration_ms == 0 {
             self.active.remove(&id);
             return kind;
         }
@@ -632,7 +722,73 @@ mod tests {
             ..Default::default()
         };
         cfg.apply_json(&j);
-        assert!(!cfg.enabled);
+        // reduceMotion有効時はアニメーションが動かない。
+        // (enabled は保持し、解除できるようにする)
+        assert!(cfg.reduced_motion);
+        assert!(!cfg.animations_enabled());
+        // 環境変数が有効なら設定より優先される。
+        if !crate::env_flag("NEXUS_REDUCE_MOTION") {
+            cfg.apply_json(&super::AnimConfigJson {
+                reduce_motion: Some(false),
+                ..Default::default()
+            });
+            assert!(!cfg.reduced_motion);
+            assert!(cfg.animations_enabled());
+        }
+    }
+
+    #[test]
+    fn config_json_frame_budget_is_clamped() {
+        let mut cfg = AnimConfig::default();
+        cfg.apply_json(&super::AnimConfigJson {
+            frame_budget_ms: Some(3),
+            ..Default::default()
+        });
+        assert_eq!(cfg.frame_budget_ms, 3);
+        // 0は1msへ、100ms超は100msへ丸める。
+        cfg.apply_json(&super::AnimConfigJson {
+            frame_budget_ms: Some(0),
+            ..Default::default()
+        });
+        assert_eq!(cfg.frame_budget_ms, 1);
+        cfg.apply_json(&super::AnimConfigJson {
+            frame_budget_ms: Some(1000),
+            ..Default::default()
+        });
+        assert_eq!(cfg.frame_budget_ms, 100);
+    }
+
+    #[test]
+    fn easing_registry_covers_the_named_curves() {
+        use super::Easing;
+        assert_eq!(Easing::parse("linear"), Easing::Linear);
+        assert_eq!(Easing::parse("cubic-in"), Easing::CubicIn);
+        assert_eq!(Easing::parse("cubic-out"), Easing::CubicOut);
+        assert_eq!(Easing::parse("cubic-in-out"), Easing::CubicInOut);
+        assert_eq!(Easing::parse("quad-in"), Easing::QuadIn);
+        assert_eq!(Easing::parse("sine-out"), Easing::SineOut);
+        assert_eq!(Easing::parse("back-out"), Easing::BackOut);
+        // 未知の指定は既定 (cubic-out) へ戻る。
+        assert_eq!(Easing::parse("nope"), Easing::CubicOut);
+        // 全easingが 0→0 / 1→1 を満たす。
+        for e in [
+            Easing::Linear,
+            Easing::CubicIn,
+            Easing::CubicOut,
+            Easing::CubicInOut,
+            Easing::QuadIn,
+            Easing::QuadOut,
+            Easing::QuadInOut,
+            Easing::SineIn,
+            Easing::SineOut,
+            Easing::SineInOut,
+            Easing::BackIn,
+            Easing::BackOut,
+        ] {
+            assert!((e.apply(0.0) - 0.0).abs() < 1e-6, "{e:?}");
+            assert!((e.apply(1.0) - 1.0).abs() < 1e-6, "{e:?}");
+            assert!(!e.as_str().is_empty());
+        }
     }
 
     #[test]

@@ -10,6 +10,10 @@
   const timers = new Set();
   // Nexus.onFrame で登録した毎フレームコールバック。リロード時に全解除する。
   const frameHandlers = new Set();
+  // アニメーションtimelineの完了待ち (ID → resolve)。
+  const timelineWaiters = new Map();
+  // timelineの自動採番。
+  let timelineSeq = 0;
 
   const ops = Deno.core.ops;
   const immediate = (v) => Promise.resolve().then(() => v);
@@ -41,12 +45,14 @@
       sineout: (t) => Math.sin((t * Math.PI) / 2),
       sineinout: (t) => -(Math.cos(Math.PI * t) - 1) / 2,
       backin: (t) => {
-        const c = 1.70158;
-        return c * t * t * t - c * t * t;
+        const c1 = 1.70158;
+        const c3 = c1 + 1;
+        return c3 * t * t * t - c1 * t * t;
       },
       backout: (t) => {
-        const c = 1.70158;
-        return 1 + c * Math.pow(t - 1, 3) + c * Math.pow(t - 1, 2);
+        const c1 = 1.70158;
+        const c3 = c1 + 1;
+        return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
       },
     };
     return map[k] || map.linear;
@@ -82,6 +88,14 @@
     // テンプレートはアニメ/トランジションを抑制する判断に使う。
     reducedMotion() {
       return ops.op_nexus_env("NEXUS_REDUCE_MOTION") === "1";
+    },
+    // Rust側が保持するアニメーション設定 (reduceMotion・easing・予算)。
+    animationState() {
+      try {
+        return JSON.parse(ops.op_nexus_animation_state());
+      } catch (_) {
+        return {};
+      }
     },
     // -- 同期スナップショット --
     windows() {
@@ -171,6 +185,24 @@
       const dur = Math.max(1, Number(ms) | 0);
       const f = Number(from) || 0;
       const t = Number(to) || 0;
+      // reduceMotion: 補間せず最終値を即時返す。
+      if (globalThis.Nexus.reducedMotion() || globalThis.Nexus.animationState().reduceMotion) {
+        if (o.onUpdate) {
+          try {
+            o.onUpdate(t, 1, dur);
+          } catch (err) {
+            globalThis.Nexus.log("tween error: " + err);
+          }
+        }
+        if (o.onComplete) {
+          try {
+            o.onComplete(t);
+          } catch (err) {
+            globalThis.Nexus.log("tween error: " + err);
+          }
+        }
+        return Promise.resolve(t);
+      }
       return new Promise((resolve) => {
         let start = null;
         let last = null;
@@ -205,6 +237,35 @@
     },
     setKeybinds(table) {
       return immediate(ops.op_nexus_keybinds(JSON.stringify(table ?? [])));
+    },
+    // アニメーションtimeline。1つのtimelineで複数のscene (overlay / layer、
+    // 異なる出力) を横断してCSS propertyを動かせる。
+    //
+    // spec: {
+    //   id?: string,
+    //   tracks: [{
+    //     output?: string, layer?: string, selector: string, prop: string,
+    //     from: number, to: number, unit?: string,
+    //     duration?: number, delay?: number, easing?: string,
+    //   }],
+    // }
+    //
+    // 補間・frame budget・動的品質はRust側が行う。完了時にPromiseが
+    // timeline IDで解決する (`timeline-done` イベントも発火する)。
+    timeline(spec) {
+      const s = spec || {};
+      const id = String(s.id ?? `timeline-${++timelineSeq}`);
+      const tracks = Array.isArray(s.tracks) ? s.tracks : [];
+      return new Promise((resolve) => {
+        timelineWaiters.set(id, resolve);
+        ops.op_nexus_timeline(JSON.stringify({ id, tracks }));
+      });
+    },
+    // timelineを中断する (最終値は適用しない)。
+    cancelTimeline(id) {
+      const key = String(id ?? "");
+      timelineWaiters.delete(key);
+      return immediate(ops.op_nexus_cancel_timeline(key));
     },
     // DOM変更 (Blitzの文書を直接編集する)。セレクタは "#id"/".class" 等。
     // 戻り値は Promise<boolean>: true=適用, false=セレクタ不一致/変化なし。
@@ -516,6 +577,20 @@
     }
   };
 
+  // timeline完了通知。Promiseの解決と `Nexus.on("timeline-done")` の両方に対応する。
+  function timelineDoneHandler(e) {
+    const id = String((e && e.id) ?? "");
+    const resolve = timelineWaiters.get(id);
+    if (resolve) {
+      timelineWaiters.delete(id);
+      resolve(id);
+    }
+  }
+  // 内部ハンドラは設定のユーザー物ではないため、リロード後も残す。
+  // ここで登録しておくと、設定ファイル読取に失敗して reset が走らない場合も
+  // timeline のPromise解決が失われない。
+  handlers["timeline-done"] = [timelineDoneHandler];
+
   // Rust側から毎フレーム呼ばれる。登録済みの onFrame コールバックへ now(ms) を渡す。
   globalThis.__nexus_frame = (now) => {
     for (const cb of [...frameHandlers]) {
@@ -547,6 +622,8 @@
         }
       }
     }
+    // 内部ハンドラは設定のユーザー物ではないため、リロード後も残す。
+    handlers["timeline-done"] = [timelineDoneHandler];
   };
 
   // 汎用フック呼び出し (Rust→JS)。`__nexus_on_<name>(...args)` があれば

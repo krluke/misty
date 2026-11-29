@@ -956,7 +956,26 @@ impl UiSceneRegistry {
         output: &Output,
         mutate: impl FnOnce(&mut BlitzEngine) -> bool,
     ) -> bool {
-        let key = Self::overlay_key(output);
+        self.apply_dom_mutation_at(output, None, mutate)
+    }
+
+    /// DOM mutationを overlay / layer scene へ適用する。
+    ///
+    /// `layer` が `None` のときは overlay scene、`Some(id)` のときは指定した
+    /// layer scene を対象にする (timeline は scene 群を横断する)。
+    pub(crate) fn apply_dom_mutation_at(
+        &mut self,
+        output: &Output,
+        layer: Option<&str>,
+        mutate: impl FnOnce(&mut BlitzEngine) -> bool,
+    ) -> bool {
+        let key = match layer {
+            Some(id) => SceneKey {
+                output: output.downgrade(),
+                slot: SceneSlot::Layer(id.to_string()),
+            },
+            None => Self::overlay_key(output),
+        };
         let was_focused = self.focused.as_ref() == Some(&key);
         let (before_focus, after_focus, changed, panicked) = {
             let Some(scene) = self.scenes.get_mut(&key) else {
