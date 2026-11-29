@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# 実機 (2画面 DRM) で Nexus と外部IME (fcitx5) を正しい設定で起動する。
+#
+#   ./scripts/run-nexus-release.sh [config]
+#
+# 日本語入力が dead になる既知の2原因をこのスクリプトで防ぐ:
+#
+#   1) NEXUS_IME_CLIENTS に **実行される実体binary** を指定する。
+#      Nix の `fcitx5-with-addons` の bin/fcitx5 は makeCWrapper で作られた
+#      C ラッパーで、実行時に別packageの実体binaryを exec する。ラッパー側の
+#      path を許可すると device/inode が一致せず `ime global denied` になり、
+#      キーがそのまま client へ届くだけ (日本語入力が一度も発火しない)。
+#      -> NEXUS_IME_CLIENTS には「実際に Wayland へ接続する process の
+#         /proc/<pid>/exe」と一致するpathを書く。
+#
+#   2) compositor が global を広告し終えてから IME を接続させる。
+#      同時起動すると identity 判定が exec 途中の process を参照して誤 deny
+#      される。bridge が応答してから IME を起動し、denied が残れば IME だけを
+#      再起動する。
+#
+# どちらの許可リストも省略しない:
+#   - NEXUS_IME_CLIENTS を空にすると IME global が全面無効化される。
+#   - NEXUS_SESSION_LOCK_CLIENTS を省略すると session-lock global が
+#     fail-closed で全面無効化される (IME とは別の許可リスト)。
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+CONFIG="${1:-${NEXUS_CONFIG:-/tmp/nexus-ime-two-screen-test.js}}"
+BIN="${NEXUS_BIN:-$ROOT/target/release/nexus-compositor}"
+BRIDGE_PORT="${NEXUS_BRIDGE_PORT:-3940}"
+BRIDGE_TOKEN="${NEXUS_BRIDGE_TOKEN:-nexus-ime-test-87efd17}"
+BRIDGE="http://127.0.0.1:$BRIDGE_PORT"
+WAYLAND_SOCKET="${NEXUS_SOCKET:-wayland-nexus-0}"
+DRM_DEVICE="${NEXUS_DRM_DEVICE:-/dev/dri/card1}"
+LOG="${NEXUS_COMPOSITOR_LOG:-/tmp/nexus-device-compositor.log}"
+IME_LOG="${NEXUS_IME_LOG:-/tmp/nexus-device-fcitx.log}"
+
+# IME の起動に使うbinary (ラッパー可) と、その実体 (allowlist に書く)。
+IME_BIN="${NEXUS_IME_BIN:-$(command -v fcitx5 || true)}"
+IME_REAL="${NEXUS_IME_CLIENTS:-}"
+if [ -z "$IME_REAL" ] && [ -n "$IME_BIN" ]; then
+    # Nix の C ラッパーは `.<name>-wrapped` の実体を exec する。
+    # 先に実体pathへ解決してから sibling を探す (PATH 上の symlink を
+    # そのまま使うと sibling が解決できない)。
+    resolved_bin="$(readlink -f "$IME_BIN" 2>/dev/null || true)"
+    for candidate in "$(dirname "$resolved_bin")/.fcitx5-wrapped" "$resolved_bin"; do
+        resolved="$(readlink -f "$candidate" 2>/dev/null || true)"
+        if [ -n "$resolved" ] && [ -x "$resolved" ]; then
+            IME_REAL="$resolved"
+            break
+        fi
+    done
+fi
+if [ -z "$IME_REAL" ]; then
+    echo "run-nexus-release: IME executable not found (set NEXUS_IME_BIN)" >&2
+    exit 1
+fi
+SESSION_LOCK_CLIENTS="${NEXUS_SESSION_LOCK_CLIENTS:-$ROOT/target/debug/examples/fake-session-lock}"
+# compositor は nix closure 内の libEGL が必要なので runtime shell 内で起動する。
+NIX_BIN="${NIX_BIN:-$(command -v nix || echo /run/current-system/sw/bin/nix)}"
+
+export WAYLAND_DISPLAY="$WAYLAND_SOCKET"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export XMODIFIERS=@im=fcitx
+export GTK_IM_MODULE=fcitx
+export QT_IM_MODULE=fcitx
+export DISPLAY=
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+
+stop_ime() {
+    pkill -f "\.fcitx5-wrapped" 2>/dev/null || true
+    pkill -x fcitx5 2>/dev/null || true
+    sleep 2
+}
+
+start_ime() {
+    rm -f "$IME_LOG"
+    nohup "$IME_BIN" -D --replace --verbose key_trace=5,default=4 >>"$IME_LOG" 2>&1 &
+    echo $!
+}
+
+stop_ime
+pkill -f "target/release/nexus-compositor" 2>/dev/null || true
+sleep 3
+
+rm -f "$LOG"
+nohup "$NIX_BIN" develop .#runtime -c env \
+    NEXUS_BACKEND=drm \
+    NEXUS_DRM_NO_SEAT=1 \
+    NEXUS_DRM_DEVICE="$DRM_DEVICE" \
+    NEXUS_CONFIG="$CONFIG" \
+    NEXUS_DPMS_TIMEOUT="${NEXUS_DPMS_TIMEOUT:-0}" \
+    NEXUS_IME_CLIENTS="$IME_REAL" \
+    NEXUS_SESSION_LOCK_CLIENTS="$SESSION_LOCK_CLIENTS" \
+    NEXUS_SOCKET="$WAYLAND_SOCKET" \
+    NEXUS_BRIDGE_PORT="$BRIDGE_PORT" \
+    NEXUS_BRIDGE_TOKEN="$BRIDGE_TOKEN" \
+    RUST_LOG="${RUST_LOG:-nexus_compositor=debug,smithay=debug}" \
+    "$BIN" >>"$LOG" 2>&1 &
+echo "compositor pid=$! config=$CONFIG"
+echo "ime allowlist (real binary): $IME_REAL"
+
+for _ in $(seq 1 120); do
+    if curl -sf --max-time 2 -H "X-Nexus-Token: $BRIDGE_TOKEN" "$BRIDGE/api/outputs" >/dev/null 2>&1; then
+        echo "compositor ready"
+        break
+    fi
+    sleep 0.25
+done
+sleep 3
+
+for attempt in 1 2 3; do
+    ime_pid="$(start_ime)"
+    echo "ime pid=$ime_pid (attempt $attempt)"
+    sleep 8
+    if ! grep -q "ime global denied for client pid=$ime_pid" "$LOG"; then
+        echo "IME global granted"
+        break
+    fi
+    echo "IME global denied for the IME; restarting the daemon"
+    stop_ime
+done
+
+echo "--- processes ---"
+pgrep -af "nexus-compositor" || echo "compositor NOT RUNNING"
+pgrep -af "fcitx5" || echo "fcitx5 NOT RUNNING"
+echo "--- allowlist log ---"
+grep -iE "NEXUS_IME_CLIENTS|NEXUS_SESSION_LOCK_CLIENTS|ime global denied" "$LOG" | tail -8

@@ -65,7 +65,7 @@
 
 | 指標 | 値 |
 |---|---|
-| 構造的 unit テスト | 394 (default) / 412 (`--features drm`) |
+| 構造的 unit テスト | 395 (default) / 413 (`--features drm`) |
 | E2E (実 compositor / 実ピクセル) | 389 項目 (0 failed) |
 | UiScene E2E | 27 項目 |
 | headless smoke | 5 項目 (0 failed) |

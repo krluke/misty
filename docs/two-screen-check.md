@@ -437,11 +437,40 @@ globalThis.__nexus_on_decoration = (win) => {
 9. 窓を閉じると装飾 frameが消え、`/api/state` の `uiScenes[].decoration` と
    `decorations[]` のentryも消えること (再オープンで新しいsceneとして生成)。
 
+### 実機IMEの起動条件 (許可リスト / 起動順)
+
+日本語入力が効かない場合は、まず **外部IMEが compositor に接続できているか**
+を確認します。IME daemonが停止しているとキーだけがそのままclientへ届き、
+日本語入力は一度も発火しません。
+
+```bash
+# 1) IME daemon が起動しているか
+pgrep -af fcitx5
+
+# 2) compositor 側で IME global が許可されたか (denied が無いこと)
+grep "ime global denied" /tmp/nexus-device-compositor.log
+#   fcitx5 の pid が denied に含まれていたら接続できていない
+grep "ime global denied for client pid=$(pgrep -f 'fcitx5' | head -1)" \
+  /tmp/nexus-device-compositor.log
+```
+
+- `NEXUS_IME_CLIENTS` は **実際に Wayland へ接続する process の
+  `/proc/<pid>/exe`** と一致させる必要があります。Nix の `fcitx5-with-addons` の
+  `bin/fcitx5` は C ラッパーで、実行時に別packageの実体binaryを `exec` します。
+  ラッパー側を指定すると device/inode が一致せず `ime global denied` になり、
+  **日本語入力が一切できなくなります**。実体binaryのpathを指定してください
+  (手順は [`ime.md`](ime.md#nixos-の-c-ラッパー-makecwrapper-に注意) 参照)。
+- `NEXUS_SESSION_LOCK_CLIENTS` を省略すると session-lock global が
+  fail-closed で全面無効化されます。IME とは別の許可リストなので省略しません。
+- compositor が global を広告し終えてから IME を接続させます。同時起動すると
+  identity 判定が `exec` 途中の process を参照して誤 deny されます。
+- 実機用の起動スクリプト (compositor → bridge 待ち → IME → denied 確認 →
+  必要なら IME だけ再起動) は実機の `~/run-nexus-release-e1b.sh` に置いています。
+
 ### 実機IMEの自動検証 (`scripts/ime-verify.sh`)
 
 release buildのcompositorとfcitx5が起動済みの実機で、合成キー入力を使って
 次の3項目を自動判定します。
-
 1. English: 1入力 = 1文字
 2. English: 長押し (1.2秒保持) = 複数文字 (auto-repeatが効く)
 3. Japanese: 1入力 = 1文字 (debug buildの入力遅延で「13文字」になる現象の回帰)
@@ -468,6 +497,9 @@ NEXUS_CONFIG=/tmp/nexus-ime-two-screen-test.js \
 - 2026-11-28のrelease build実機確認: **3 passed / 0 failed**
   (English tap +1文字、長押し1.2秒で27文字、Japanese tap +3 bytes)。
   application listenerのkey press/releaseは **0 / 0** で、releaseの漏出なし。
+- 2026-11-29に再確認: `NEXUS_IME_CLIENTS` が C ラッパー (not the real binary)
+  を指していたため `ime global denied` になり、日本語入力が dead だった。
+  実体binaryのpath + 起動順修正 + IME再起動で **3 passed / 0 failed** を確認。
 
 IME transactionは`(sceneId, generation)`をtargetとしてfenceします。同一scene内で
 inputを切り替えた後の古いcommitはdeliveryされません。payload receipt targetと

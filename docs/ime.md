@@ -187,6 +187,62 @@ input-method の keyboard grab による**キー入力の傍受**や virtual-key
 運用とする。より強い境界が必要なら、compositorが起動するhelperが
 inherited fd/tokenを引き継ぐ方式を検討する。
 
+#### NixOS の C ラッパー (makeCWrapper) に注意
+
+`NEXUS_IME_CLIENTS` に指定するpathは、**実際に Wayland へ接続する process の
+`/proc/<pid>/exe`** と一致する必要があります。Nix の `fcitx5-with-addons` の
+`bin/fcitx5` は `makeCWrapper` で作られた **C ラッパー**で、実行時に
+`FCITX_ADDON_DIRS` を設定してから別packageの実体binaryを `exec` します。
+このとき:
+
+- allowlist に指定したpath (ラッパー) と
+- 接続processの `/proc/<pid>/exe` (ラッパーが exec した実体)
+
+が別物になり、device/inode が一致しません。結果として
+`ime global denied for client pid=...` となり、**日本語入力が一切できなく
+なります** (キーだけがそのまま client へ届く)。
+
+実体binaryのpathを指定してください。NixOS の fcitx5-with-addons の例:
+
+```sh
+# ラッパー (mozc addon を有効にするため起動に使う)
+FCITX_WRAPPER=/nix/store/<hash>-fcitx5-with-addons-<ver>/bin/fcitx5
+# 実体 (allowlist に指定する。ラッパーが exec する先)
+readlink -f "$FCITX_WRAPPER/../.fcitx5-wrapped"
+# -> /nix/store/<hash>-fcitx5-<ver>/bin/fcitx5
+NEXUS_IME_CLIENTS="$(readlink -f "$FCITX_WRAPPER/../.fcitx5-wrapped")"
+```
+
+判別方法: compositor 起動後に
+`readlink -f /proc/$(pgrep -f 'fcitx5' | head -1)/exe` と同じ path を
+`NEXUS_IME_CLIENTS` に指定します。
+
+#### 起動順
+
+IME は compositor が global を広告し終えた後に接続させます。同時に起動すると
+identity 判定が `exec` 途中の process を参照し、誤って deny されます
+(`ime global denied`)。compositor の bridge が応答してから IME を
+起動し、ログに `ime global denied for client pid=<ime の pid>` が無いことを
+確認してください。残っていれば IME だけを再起動します。
+
+実機の起動例 (`/home/luke/run-nexus-release-e1b.sh` 相当):
+
+```sh
+# 1) compositor を起動 (許可リストを省略しない)
+NEXUS_IME_CLIENTS="$FCITX_REAL" \
+NEXUS_SESSION_LOCK_CLIENTS="$PWD/target/debug/examples/fake-session-lock" \
+  ./target/release/nexus-compositor &
+
+# 2) bridge が応答するのを待ってから IME を起動
+WAYLAND_DISPLAY=wayland-nexus-0 "$FCITX_WRAPPER" -D --replace &
+
+# 3) 確認: denied が無いこと
+grep "ime global denied" /tmp/nexus-device-compositor.log
+```
+
+`NEXUS_SESSION_LOCK_CLIENTS` を省略すると session-lock global が
+fail-closed で全面無効化されます (IME とは独立した許可リスト)。
+
 ### virtual-keyboard のキー配送
 
 `zwp_virtual_keyboard_v1.key` は Linux evdev keycode (Aなら30) を渡します。

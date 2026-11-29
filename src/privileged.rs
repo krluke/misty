@@ -311,6 +311,31 @@ mod tests {
     }
 
     #[test]
+    fn symlink_to_the_allowed_executable_matches_but_an_exec_target_does_not() {
+        // symlink は canonicalize で同一視できる (allowlist に symlink を
+        // 書いても実体と一致する)。
+        let real = temp_executable("real-binary");
+        let link = real.with_extension("link");
+        std::os::unix::fs::symlink(&real, &link).expect("create symlink");
+        let real_identity = identity_for_test(&real).expect("real identity");
+        let link_identity = identity_for_test(&link).expect("link identity");
+        assert_eq!(real_identity, link_identity);
+
+        // 一方 Nix の C ラッパー (makeCWrapper) は symlink ではなく **別binaryを
+        // exec** する。接続processの /proc/<pid>/exe は exec 後の実体になるため、
+        // ラッパー側のpathを許可しても実体とは一致しない。
+        // (NEXUS_IME_CLIENTS には exec 後の実体を指定する必要がある)
+        let wrapper = temp_executable("wrapper-binary");
+        let wrapper_identity = identity_for_test(&wrapper).expect("wrapper identity");
+        assert_ne!(real_identity, wrapper_identity);
+        assert!(!wrapper_identity.matches(&real_identity));
+
+        fs::remove_file(link).ok();
+        fs::remove_file(real).ok();
+        fs::remove_file(wrapper).ok();
+    }
+
+    #[test]
     fn relative_or_empty_path_directories_are_rejected() {
         let relative = resolve_entry_with_path("tool", &OsString::from("relative-dir"));
         assert_eq!(
