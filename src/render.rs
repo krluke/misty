@@ -398,10 +398,22 @@ fn draw_main_scene(
     Ok(())
 }
 
+/// 窓装飾 scene の描画結果。
+struct DecorationTexture {
+    /// GPU texture (scene-local DOMを焼いたもの)。
+    texture: GlesTexture,
+    /// テクスチャの物理pxサイズ。
+    size: Size<i32, Physical>,
+    /// このフレームでテクスチャを 새로importしたか。
+    ///
+    /// importしたときは描画結果が変わるため、damage矩形が必要。
+    imported: bool,
+}
+
 /// 窓装飾 scene をテクスチャ化する。
 ///
 /// scene-local DOM を現在の viewport で描画し、GPU texture として返す。
-/// 戻り値は (texture, 物理pxサイズ)。
+/// 戻り値は (texture, 物理pxサイズ, テクスチャを更新したか)。
 fn render_decoration_texture(
     state: &mut NexusState,
     renderer: &mut GlesRenderer,
@@ -409,7 +421,7 @@ fn render_decoration_texture(
     window_id: u32,
     html: &str,
     scale: Scale<f64>,
-) -> Option<(GlesTexture, Size<i32, Physical>)> {
+) -> Option<DecorationTexture> {
     let mut scene = match state.ui_scenes.take_decoration_scene(output, window_id) {
         Some(scene) => scene,
         None => {
@@ -431,21 +443,24 @@ fn render_decoration_texture(
         periodic,
         false,
     );
+    let mut imported = false;
     if let Some(pixmap) = new_pixmap {
         let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
         match renderer.import_memory(pixmap.data(), Fourcc::Abgr8888, (pw, ph).into(), false) {
             Ok(tex) => {
                 ov.tex = Some(tex);
+                imported = true;
                 state.stats.overlay_ms += scene.engine.last_render_ms();
                 state.stats.overlay_renders += 1;
             }
             Err(e) => tracing::warn!("decoration texture import failed: {e:?}"),
         }
     }
-    let result = ov
-        .tex
-        .clone()
-        .map(|tex| (tex, Size::<i32, Physical>::from((size.w, size.h))));
+    let result = ov.tex.clone().map(|texture| DecorationTexture {
+        texture,
+        size: Size::<i32, Physical>::from((size.w, size.h)),
+        imported,
+    });
     scene.render = ov;
     state.ui_scenes.put_decoration_scene(scene);
     result
@@ -488,6 +503,13 @@ struct Prepared {
     /// 古い順 (背面) → 新しい順 (前面)。
     layer_draws: Vec<(GlesTexture, i32, i32)>,
     mark_draws: Vec<(GlesTexture, i32, i32)>,
+    /// 窓装飾テクスチャの再importで書き換わる矩形 (出力local物理px)。
+    ///
+    /// 装飾要素は commit 差分を持たないため、要素単位のdamage収集では
+    /// 検出できない。再描画領域を明示してDRMの部分更新へ渡す。
+    /// (winitは全描画のため未使用)
+    #[allow(dead_code)]
+    decoration_damage: Vec<Rectangle<i32, Physical>>,
     /// Top/OverlayレイヤーとIME候補 (カーソルの背面)。
     cursor_elements: Vec<NexusRenderElement>,
     /// カーソル要素 (最前面)。DRMではHWカーソル面へ渡す。
@@ -746,11 +768,20 @@ fn prepare_scene(
         || state.mark_anim.has_active()
         || !state.windows.closing.is_empty()
         || state.held_hotkey.is_some();
-    let reuse_scene =
-        !state.redraw_dirty && !scene_time_dependent && scene_cache.key == Some(scene_key);
+    // 窓装飾 scene のテクスチャは cache 内の要素として作られる。内容が変わって
+    // いる (document 差し替え / CSSアニメ / DOM更新) ときは cache を再利用して
+    // いると古いテクスチャのままになるため、再構築させる。
+    let decoration_needs_render = state.ui_scenes.decoration_needs_render(output);
+    let reuse_scene = !state.redraw_dirty
+        && !scene_time_dependent
+        && !decoration_needs_render
+        && scene_cache.key == Some(scene_key);
     if reuse_scene {
         scene_cache.hits += 1;
     }
+
+    // 窓装飾テクスチャの再importで書き換わる矩形 (出力local物理px)。
+    let mut decoration_damage: Vec<Rectangle<i32, Physical>> = Vec::new();
 
     // 先にエレメントを集める (rendererの可変借用が必要なためrender()の前に行う)
     // Phase 4: 進行中トランジションがあれば補間位置・alphaで描画する
@@ -1037,11 +1068,22 @@ fn prepare_scene(
                         display_phys.x - inset_phys,
                         display_phys.y - inset_phys,
                     ));
-                    if let Some((tex, size)) = render_decoration_texture(
+                    if let Some(dec) = render_decoration_texture(
                         state, renderer, output, window_id, &spec.html, scale,
                     ) {
+                        if dec.imported {
+                            // テクスチャが差し替わったので、この矩形を
+                            // 再描画領域として明示する (commit差分がないため
+                            // 要素単位のdamage収集では検出できない)。
+                            decoration_damage.push(Rectangle::new(dec_pos, dec.size));
+                        }
                         elements.push(NexusRenderElement::Cursor(physical_texture_element(
-                            renderer, tex, size, dec_pos, scale, alpha,
+                            renderer,
+                            dec.texture,
+                            dec.size,
+                            dec_pos,
+                            scale,
+                            alpha,
                         )));
                     }
                 }
@@ -1476,6 +1518,7 @@ fn prepare_scene(
         overlay: overlay_tex,
         layer_draws,
         mark_draws,
+        decoration_damage,
         cursor_elements,
         cursor,
         needs_capture,
@@ -1583,6 +1626,23 @@ fn collect_surface_damage(
         }
     }
     out
+}
+
+/// damage 矩形へ、要素差分から検出できない更新領域を追加する。
+///
+/// 窓装飾テクスチャの再importは commit 差分を持たないため、
+/// [`collect_surface_damage`] では検出できない。書き換わる矩形を明示して
+/// damage へ足すことで、DRMの部分更新でも装飾が新しい内容に追従する。
+///
+/// 空の矩形は追加しない (出力外へclipされる rectangle を増やすと
+/// 部分更新の領域計算が壊れるため)。
+#[cfg_attr(not(feature = "drm"), allow(dead_code))]
+fn extend_damage(damage: &mut Vec<Rectangle<i32, Physical>>, extra: &[Rectangle<i32, Physical>]) {
+    for rect in extra {
+        if rect.size.w > 0 && rect.size.h > 0 {
+            damage.push(*rect);
+        }
+    }
 }
 
 /// pending callback batchの解決状態。
@@ -1992,6 +2052,9 @@ pub(crate) fn render_drm_frame(
         } else {
             content_damage
         };
+    // 窓装飾テクスチャの再importは commit 差分を持たないため、要素単位の
+    // damage収集では検出できない。書き換わる矩形を明示して再描画する。
+    extend_damage(&mut damage, &prepared.decoration_damage);
     damage.retain_mut(|r| match r.intersection(full) {
         Some(i) => {
             *r = i;
@@ -2595,5 +2658,34 @@ mod element_tests {
         let off = Rectangle::<i32, Physical>::new(Point::from((500, 100)), Size::from((400, 600)));
         let scaled = scale_rect_about(origin, off, 0.5, 0.5);
         assert_eq!(scaled.loc, Point::from((300, 100)));
+    }
+
+    #[test]
+    fn decoration_damage_is_added_to_the_frame_damage() {
+        // 窓装飾テクスチャの再importは commit 差分を持たないため、要素単位の
+        // damage収集では検出できない。矩形を明示的にdamageへ足す。
+        let mut damage: Vec<Rectangle<i32, Physical>> = Vec::new();
+        let decoration =
+            Rectangle::<i32, Physical>::new(Point::from((-6, -6)), Size::from((964, 1080)));
+        extend_damage(&mut damage, &[decoration]);
+        assert_eq!(damage, vec![decoration]);
+
+        // 既存のdamageへ追加できる。
+        let client = Rectangle::<i32, Physical>::new(Point::from((10, 10)), Size::from((100, 100)));
+        damage.push(client);
+        extend_damage(
+            &mut damage,
+            &[Rectangle::new(Point::from((0, 0)), Size::from((50, 50)))],
+        );
+        assert_eq!(damage.len(), 3);
+        assert_eq!(damage[1], client);
+
+        // 空の矩形は追加しない (出力外clipで領域計算が壊れるため)。
+        let mut empty_damage: Vec<Rectangle<i32, Physical>> = Vec::new();
+        extend_damage(
+            &mut empty_damage,
+            &[Rectangle::new(Point::from((0, 0)), Size::from((0, 10)))],
+        );
+        assert!(empty_damage.is_empty());
     }
 }

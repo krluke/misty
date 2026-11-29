@@ -178,6 +178,12 @@ fn sync_decoration_scenes(state: &mut NexusState) {
             }
         }
     }
+    // 装飾 document の差し替えは描画結果が変わるため、再描画を要求する。
+    // (layer scene の `ensure_layer_scenes` と同じ扱い。これが無いと
+    //  document だけが変わったフレームが描画されず、装飾が古いまま残る。)
+    if state.ui_scenes.take_decoration_document_changed() {
+        state.redraw_dirty = true;
+    }
 }
 
 /// 窓の周囲 (inset) を含む装飾の描画矩形 (出力local物理px) を求める。

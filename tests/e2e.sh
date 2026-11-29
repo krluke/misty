@@ -5279,6 +5279,25 @@ else
     fail "decoration: timeline with a decoration track completes ($decor_tl)"
 fi
 
+# 装飾 HTML が変わると document が差し替えられる (再描画の契機)。
+# 差し替えが検知されないと古い装飾のまま描画され続ける。
+decor_state=$(decor_get "$DECOR_BASE/api/state")
+decor_len_before=$(echo "$decor_state" | python3 -c 'import json,sys; d=json.load(sys.stdin).get("decorations") or []; print(d[0].get("htmlLength") if d else 0)' 2>/dev/null)
+decor_post -d '{"code":"globalThis.__nexus_on_decoration = (win) => ({html:`<style>html,body{margin:0;background:transparent}.frame{position:absolute;inset:0;border:9px solid #00ff88}</style><div class=frame></div>`, inset: 6, input: true});"}' "$DECOR_BASE/api/eval" >/dev/null
+# relayout で decoration hook を再解決させる。
+decor_post "$DECOR_BASE/api/relayout" >/dev/null
+decor_len_after=""
+for _ in $(seq 1 60); do
+    decor_len_after=$(decor_get "$DECOR_BASE/api/state" | python3 -c 'import json,sys; d=json.load(sys.stdin).get("decorations") or []; print(d[0].get("htmlLength") if d else 0)' 2>/dev/null)
+    [ -n "${decor_len_after:-}" ] && [ "${decor_len_after:-0}" != "${decor_len_before:-0}" ] && break
+    sleep 0.1
+done
+if [ -n "${decor_len_after:-}" ] && [ "${decor_len_after:-0}" != "${decor_len_before:-0}" ] 2>/dev/null; then
+    pass "decoration: a changed decoration HTML replaces the resolved document"
+else
+    fail "decoration: a changed decoration HTML replaces the resolved document (before=$decor_len_before after=$decor_len_after)"
+fi
+
 # 窓を閉じると decoration scene も破棄される。
 decor_post -d "{\"id\":$decor_wid}" "$DECOR_BASE/api/close" >/dev/null
 decor_closed=0

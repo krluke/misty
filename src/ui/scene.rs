@@ -290,6 +290,10 @@ pub(crate) struct UiSceneRegistry {
     next_seq: u64,
     /// focused DOM要素の世代。IME transactionのstaleness判定に使う。
     focus_generation: u64,
+    /// 窓装飾 scene の document が差し替えられた (描画結果が変わる)。
+    ///
+    /// [`UiSceneRegistry::take_decoration_document_changed`] で観測する。
+    decoration_document_changed: bool,
 }
 
 impl UiSceneRegistry {
@@ -1308,6 +1312,10 @@ impl UiSceneRegistry {
     ///
     /// `inner` は client が所有する領域 (窓本体)。この領域の pointer は
     /// client へ素通しする。
+    ///
+    /// document が差し替えられた場合は
+    /// [`UiSceneRegistry::take_decoration_document_changed`] で観測できる
+    /// (呼び出し側は再描画を要求する)。
     pub(crate) fn ensure_decoration_document(
         &mut self,
         output: &Output,
@@ -1321,14 +1329,41 @@ impl UiSceneRegistry {
         if !self.scenes.contains_key(&key) {
             self.attach_decoration(output, window_id);
         }
-        self.ensure_scene_document(
+        let changed = self.ensure_scene_document(
             &key,
             spec.html,
             spec.rect,
             spec.inner,
             spec.scale,
             spec.accepts_input,
-        )
+        );
+        if changed {
+            self.decoration_document_changed = true;
+        }
+        changed
+    }
+
+    /// 窓装飾 scene の document 差し替えを観測して消費する。
+    ///
+    /// document が差し替えられると描画結果が変わるため、呼び出し側
+    /// (`decoration::sync_decoration_scenes`) は `redraw_dirty` を立てる。
+    /// layer scene (`ensure_layer_scenes`) と同じ扱い。
+    pub(crate) fn take_decoration_document_changed(&mut self) -> bool {
+        std::mem::take(&mut self.decoration_document_changed)
+    }
+
+    /// 指定出力の窓装飾 scene のうち、テクスチャの再描画が必要な scene があるか。
+    ///
+    /// 装飾のテクスチャは scene cache 内の要素として作られるため、内容が
+    /// 変わる (document 差し替え / CSSアニメ / DOM更新) ときは scene cache
+    /// を再利用しない。そうしないと古いテクスチャのまま残る。
+    pub(crate) fn decoration_needs_render(&self, output: &Output) -> bool {
+        let weak = output.downgrade();
+        self.scenes
+            .iter()
+            .filter(|(key, _)| key.output == weak)
+            .filter(|(_, scene)| scene.slot.decoration_window().is_some())
+            .any(|(_, scene)| scene.render.dirty || scene.render.animating)
     }
 
     fn ensure_scene_document(
@@ -2673,6 +2708,82 @@ mod tests {
         assert!(scenes.decoration_scenes(&out).is_empty());
     }
 
+    #[test]
+    fn decoration_document_change_is_reported_once_for_redraw() {
+        // 装飾 document の差し替えは描画結果が変わるため、呼び出し側
+        // (`decoration::sync_decoration_scenes`) が redraw を要求する。
+        // フラグは消費式 (1回だけ true を返す)。
+        let out = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        let spec = DecorationSceneSpec {
+            html: DECORATION_BUTTON,
+            rect: Rectangle::new((0, 0).into(), (212, 112).into()),
+            inner: None,
+            scale: 1.0,
+            accepts_input: true,
+        };
+        assert!(scenes.ensure_decoration_document(&out, 7, &spec));
+        assert!(scenes.take_decoration_document_changed());
+        // 消費済みなので次は false。
+        assert!(!scenes.take_decoration_document_changed());
+
+        // 同じHTML・同じviewport なら document は差し替わらない。
+        assert!(!scenes.ensure_decoration_document(&out, 7, &spec));
+        assert!(!scenes.take_decoration_document_changed());
+
+        // HTML が変われば document が差し替わる。
+        let changed_html = DecorationSceneSpec {
+            html: "<style>body{margin:0}</style><div class=\"frame\"></div>",
+            ..spec
+        };
+        assert!(scenes.ensure_decoration_document(&out, 7, &changed_html));
+        assert!(scenes.take_decoration_document_changed());
+
+        // viewport (窓サイズ) が変われば document が差し替わる。
+        let resized = DecorationSceneSpec {
+            rect: Rectangle::new((0, 0).into(), (320, 200).into()),
+            ..changed_html
+        };
+        assert!(scenes.ensure_decoration_document(&out, 7, &resized));
+        assert!(scenes.take_decoration_document_changed());
+    }
+
+    #[test]
+    fn decoration_scene_reports_when_its_texture_needs_a_rerender() {
+        // 装飾テクスチャは scene cache 内の要素として作られる。内容が
+        // 変わっている間だけ「再描画が必要」と報告して、cache再利用を
+        // 止める。そうしないと古いテクスチャのまま残る。
+        let out = output("A");
+        let other = output("B");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        scenes.ensure_decoration_document(
+            &out,
+            7,
+            &DecorationSceneSpec {
+                html: DECORATION_BUTTON,
+                rect: Rectangle::new((0, 0).into(), (212, 112).into()),
+                inner: None,
+                scale: 1.0,
+                accepts_input: true,
+            },
+        );
+        // document 生成直後は dirty (テクスチャ未作成)。
+        assert!(scenes.decoration_needs_render(&out));
+        // テクスチャが焼いて dirty が落ちたら再描画不要。
+        scenes.decoration_scene_mut_for_test(&out, 7).render.dirty = false;
+        assert!(!scenes.decoration_needs_render(&out));
+        // 別出力の装飾は影響しない。
+        assert!(!scenes.decoration_needs_render(&other));
+        // CSSアニメ中は animating が立ったままになる。
+        scenes
+            .decoration_scene_mut_for_test(&out, 7)
+            .render
+            .animating = true;
+        assert!(scenes.decoration_needs_render(&out));
+    }
+
     impl UiSceneRegistry {
         fn scene_for_test(&self, output: &Output) -> &UiScene {
             self.scene(output).expect("scene")
@@ -2689,6 +2800,19 @@ mod tests {
         fn decoration_scene_for_test(&self, output: &Output, window_id: u32) -> &UiScene {
             self.scenes
                 .get(&SceneKey {
+                    output: output.downgrade(),
+                    slot: SceneSlot::Decoration(window_id),
+                })
+                .expect("decoration scene")
+        }
+
+        fn decoration_scene_mut_for_test(
+            &mut self,
+            output: &Output,
+            window_id: u32,
+        ) -> &mut UiScene {
+            self.scenes
+                .get_mut(&SceneKey {
                     output: output.downgrade(),
                     slot: SceneSlot::Decoration(window_id),
                 })
