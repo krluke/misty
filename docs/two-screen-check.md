@@ -395,6 +395,19 @@ curl -s -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: text/plain' \
 server-side の固定装飾 (dim / titlebar / border) は、装飾 scene を持つ窓では
 無効化されます (shadow は server-side が残ります)。
 
+> **確認前に overlay を透明にする**: 既定の overlay は全画面を暗くする
+> (IME テスト用の `background:rgba(0,0,0,.72)`) ため、そのままだと窓も装飾も
+> 28% の輝度で暗く表示され、「看不到」に見える。`/api/overlay-for` で
+> `html: "<style>html,body{margin:0;background:transparent}</style>"` を
+> 送るか、overlay を使わない設定で起動する。
+>
+> ```bash
+> TOKEN=<NEXUS_BRIDGE_TOKEN>
+> curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" \
+>   -d '{"output":"nexus-drm-EmbeddedDisplayPort-1","html":"<style>html,body{margin:0;background:transparent}</style>"}' \
+>   http://127.0.0.1:3940/api/overlay-for
+> ```
+
 設定例 (config JS):
 
 ```js
@@ -436,6 +449,15 @@ globalThis.__nexus_on_decoration = (win) => {
    届くこと。
 9. 窓を閉じると装飾 frameが消え、`/api/state` の `uiScenes[].decoration` と
    `decorations[]` のentryも消えること (再オープンで新しいsceneとして生成)。
+10. frame が **点滅しない** こと。Terminal などで描画が継続する client を
+    置いた状態で連続キャプチャすると、差分は client の文字領域だけで、装飾
+    の ring 領域には差分が出ないこと。
+11. 装飾のHTMLを差し替えても (例: `__nexus_on_decoration` の戻り値を書き換え
+    → `Nexus.relayout()` で再解決) 新しい frame が反映されること。差し替えが
+    検知されないと古い frame のままになる。
+12. ログが膨らまないこと。`/tmp/nexus-device-compositor.log` が数時間で
+    100MB を超えていないこと (`overlay source policy: retaining per-output
+    sources ...` は出力集合が変わった時だけ出る)。
 
 ### 実機IMEの起動条件 (許可リスト / 起動順)
 
