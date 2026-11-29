@@ -1625,6 +1625,13 @@ pub struct ActiveTemplate {
 
 static ACTIVE_TEMPLATE: Mutex<Option<ActiveTemplate>> = Mutex::new(None);
 
+/// アクティブテンプレートの更新を直列化するロック。
+///
+/// テンプレートの解決は設定の読み込みと独立に走るため、並列テストで
+/// 別テストの `NexusJs::new()` が同じグローバルを書き換えることがある。
+/// 読み書きを直列化して観測の一貫性を保つ。
+static TEMPLATE_LOCK: Mutex<()> = Mutex::new(());
+
 /// 現在アクティブなテンプレート情報 (UI配信ルート算出などに使う)。
 pub fn active_template() -> Option<ActiveTemplate> {
     ACTIVE_TEMPLATE.lock().ok().and_then(|g| g.clone())
@@ -1671,6 +1678,12 @@ fn resolve_template(name: &str) -> Option<PathBuf> {
 /// 戻り値は `config.js` のパス。所有権検査 (信頼できないファイルは使わない) は
 /// 他の設定ファイルと同じ基準で行う。
 fn activate_template(roots: &[PathBuf], name: &str) -> Option<PathBuf> {
+    let _guard = TEMPLATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    activate_template_locked(roots, name)
+}
+
+/// `activate_template` の本体 (ロック保持済みの前提)。
+fn activate_template_locked(roots: &[PathBuf], name: &str) -> Option<PathBuf> {
     if !valid_template_name(name) {
         tracing::warn!("invalid template name: {name:?}");
         return None;
@@ -3288,7 +3301,7 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
     /// `ui/` は `/ui/` 名前空間から読める必要がある。
     #[test]
     fn active_template_is_registered_independently_of_the_config_source() {
-        use super::{activate_template, active_template, ui_search_roots};
+        use super::{activate_template_locked, active_template, ui_search_roots, TEMPLATE_LOCK};
 
         let dir = std::env::temp_dir().join(format!("nexus-active-tpl-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -3296,9 +3309,13 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
         std::fs::create_dir_all(tdir.join("ui")).expect("mkdir");
         std::fs::write(tdir.join("config.js"), "const A = 1;\n").expect("write");
 
+        // 別テストの `NexusJs::new()` が同じグローバルを書き換えないよう、
+        // テンプレートの更新と観測をロック内で行う。
+        let _guard = TEMPLATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // 前のグローバル状態は復元する (並列テストへの影響を防ぐ)。
         let saved = active_template();
-        let cfg = activate_template(std::slice::from_ref(&dir), "my-template").expect("activate");
+        let cfg =
+            activate_template_locked(std::slice::from_ref(&dir), "my-template").expect("activate");
         assert!(cfg.is_file());
 
         let active = active_template().expect("active template");
