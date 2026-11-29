@@ -5110,9 +5110,19 @@ rm -f "$LAYER_CONTROL" "$LAYER_CONFIG" "$LAYER_PROBE" "$LAYER_LOG"
 echo "== ui image assets (headless) =="
 # `<img>` / `background-image` / `/ui/` アセットの読み込み、プロセス共有LRU
 # キャッシュ、サイズ上限、壊れた画像で scene が落ちないことを検証する。
+#
+# 探索ルートは2つ使う:
+#   - `_shared/` (各テンプレート探索ルートの共有ディレクトリ)
+#   - `demo/ui/` (アクティブテンプレートの ui/。`NEXUS_CONFIG` で設定ファイルを
+#     明示した場合も解決されることを確認する)
 ASSET_ROOT=$(mktemp -d /tmp/nexus-assets-XXXXXX)
-mkdir -p "$ASSET_ROOT/_shared"
+mkdir -p "$ASSET_ROOT/_shared" "$ASSET_ROOT/demo/ui"
 cp "$ROOT/tests/assets/pixel_16x16.png" "$ASSET_ROOT/_shared/pixel_16x16.png"
+cp "$ROOT/tests/assets/pixel_16x16.png" "$ASSET_ROOT/demo/ui/pixel_16x16.png"
+# アクティブテンプレートの `ui/` だけが持つファイル名にして、
+# テンプレートの ui/ が探索ルートに入ることを単独で検証する。
+cp "$ROOT/tests/assets/pixel_16x16.png" "$ASSET_ROOT/demo/ui/template-only.png"
+printf '// demo template (asset root only)\n' >"$ASSET_ROOT/demo/config.js"
 ASSET_SOCK="wayland-nexus-asset-$$-$RANDOM"
 ASSET_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 ASSET_BASE="http://127.0.0.1:$ASSET_PORT"
@@ -5127,8 +5137,10 @@ Nexus.setOverlay(
   '<style>html,body{margin:0}</style>' +
   '<img src="pixel_16x16.png" style="width:32px;height:32px">' +
   '<img src="/ui/pixel_16x16.png" style="width:32px;height:32px">' +
+  '<img src="/ui/template-only.png" style="width:32px;height:32px">' +
   '<div style="width:32px;height:32px;background-image:url(/ui/pixel_16x16.png)"></div>' +
-  '<img src="broken-image.png" style="width:16px;height:16px">'
+  '<img src="broken-image.png" style="width:16px;height:16px">' +
+  '<div style="width:16px;height:16px;background-image:url(/ui/broken-bg.png)"></div>'
 );
 JS
 asset_get() {
@@ -5139,7 +5151,7 @@ asset_post() {
         -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
 }
 NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
-    NEXUS_TEMPLATE_DIR="$ASSET_ROOT" \
+    NEXUS_TEMPLATE_DIR="$ASSET_ROOT" NEXUS_TEMPLATE=demo \
     NEXUS_CONFIG="$ASSET_CONFIG" \
     NEXUS_SOCKET="$ASSET_SOCK" NEXUS_BRIDGE_PORT="$ASSET_PORT" \
     NEXUS_BRIDGE_SOCK="$ASSET_BRIDGE_SOCK" \
@@ -5165,13 +5177,21 @@ for _ in $(seq 1 80); do
     sleep 0.1
 done
 # `<img>` / background-image が読み込まれ、寸法も観測できる。
-if echo "$asset_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; imgs=[i for x in s for i in (x.get("images") or [])]; rasters=[i for i in imgs if i.get("kind")=="raster"]; ok=(len(rasters)>=3 and all(i.get("width")==16 and i.get("height")==16 for i in rasters) and all("pixel_16x16.png" in (i.get("url") or "") for i in rasters)); sys.exit(0 if ok else 1)' 2>/dev/null; then
+if echo "$asset_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; imgs=[i for x in s for i in (x.get("images") or [])]; rasters=[i for i in imgs if i.get("kind")=="raster"]; ok=(len(rasters)>=4 and all(i.get("width")==16 and i.get("height")==16 for i in rasters) and all("pixel_16x16.png" in (i.get("url") or "") or "template-only.png" in (i.get("url") or "") for i in rasters)); sys.exit(0 if ok else 1)' 2>/dev/null; then
     pass "asset: img and background-image are loaded from the /ui/ namespace"
 else
     fail "asset: img and background-image are loaded from the /ui/ namespace ($asset_state)"
 fi
-# 壊れた画像は error として報告されるが、scene 自体は生きている。
-if echo "$asset_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; imgs=[i for x in s for i in (x.get("images") or [])]; errs=[i for i in imgs if i.get("kind")=="error"]; ok=(len(errs)==1 and "broken-image.png" in (errs[0].get("url") or "") and all(x.get("hasDocument") is True for x in s)); sys.exit(0 if ok else 1)' 2>/dev/null; then
+# アクティブテンプレートの `ui/` は `$NEXUS_CONFIG` で設定ファイルを明示した
+# 場合も探索ルートに入る (テンプレート解決が設定ファイル探索と独立である)。
+if echo "$asset_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; imgs=[i for x in s for i in (x.get("images") or [])]; ok=any(i.get("kind")=="raster" and "template-only.png" in (i.get("url") or "") for i in imgs); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "asset: the active template ui/ is an asset root even with NEXUS_CONFIG"
+else
+    fail "asset: the active template ui/ is an asset root even with NEXUS_CONFIG ($asset_state)"
+fi
+# 壊れた画像 (img / background とも) は error として報告されるが、
+# scene 自体は生きている。
+if echo "$asset_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; imgs=[i for x in s for i in (x.get("images") or [])]; errs=[i for i in imgs if i.get("kind")=="error"]; urls=[(i.get("url") or "") for i in errs]; ok=(any("broken-image.png" in u for u in urls) and any("broken-bg.png" in u for u in urls) and all(x.get("hasDocument") is True for x in s)); sys.exit(0 if ok else 1)' 2>/dev/null; then
     pass "asset: a broken image is reported but does not break the scene"
 else
     fail "asset: a broken image is reported but does not break the scene ($asset_state)"
@@ -5193,8 +5213,10 @@ cat >"$ASSET_PROBE" <<'JS'
       '<style>html,body{margin:0}</style>' +
       '<img src="pixel_16x16.png" style="width:32px;height:32px">' +
       '<img src="/ui/pixel_16x16.png" style="width:32px;height:32px">' +
+      '<img src="/ui/template-only.png" style="width:32px;height:32px">' +
       '<div style="width:32px;height:32px;background-image:url(/ui/pixel_16x16.png)"></div>' +
       '<img src="broken-image.png" style="width:16px;height:16px">' +
+      '<div style="width:16px;height:16px;background-image:url(/ui/broken-bg.png)"></div>' +
       '<!-- reload -->'
     ),
   };

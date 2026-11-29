@@ -329,11 +329,14 @@ Nexus.setOverlay(
    周囲の画像とテキストはそのまま表示されること (sceneが落ちない)。
 4. `/api/state` の `uiScenes[].images[]` に
    `kind:"raster"` / `kind:"svg"` のentryがあり、壊れた画像は
-   `kind:"error"` になること。
+   `kind:"error"` になること (`<img>` と `background-image` の両方)。
 5. `/api/state` の `assetCache` に `entries`/`bytes`/`hits`/`misses` があり、
    `maxFileBytes`/`maxPixels` の上限値が公開されていること。
 6. HTMLを差し替えてdocumentを作り直しても画像が再読込され、表示が継続する
    こと (キャッシュはプロセス共有・decodeはscene-local)。
+7. `$NEXUS_CONFIG` で設定ファイルを明示している状態でも、テンプレートの
+   `ui/` の画像が読まれること (アクティブテンプレートの解決は設定ファイルの
+   出所と独立)。
 
 ### 実機IMEの自動検証 (`scripts/ime-verify.sh`)
 

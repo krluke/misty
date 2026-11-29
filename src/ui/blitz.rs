@@ -17,7 +17,7 @@ use blitz_traits::events::{BlitzImeEvent, BlitzKeyEvent, KeyState, UiEvent};
 use blitz_traits::shell::{ColorScheme, Viewport};
 use keyboard_types::{Code, Key, Location, Modifiers, NamedKey};
 
-use super::assets::LocalNet;
+use super::assets::{FailedAssets, LocalNet};
 use super::{
     UiElementEvent, UiEngine, UiFrame, UiHit, UiHover, UiImeEvent, UiKey, UiMods, UiNamedKey,
 };
@@ -41,6 +41,11 @@ pub struct BlitzEngine {
     /// `None` のときは実行時のテンプレート設定から算出する。
     /// テストでは一時ディレクトリを探索ルートとして差し込む。
     asset_roots: Option<Vec<std::path::PathBuf>>,
+    /// 読み込みに失敗したアセットURL (scene-local)。
+    ///
+    /// Blitz は background/mask 画像の失敗を要素へ伝播しないので、
+    /// ローダー側の記録で「壊れた画像」を判定する。
+    failures: FailedAssets,
     /// CSSアニメーションに渡す時刻の基準 (set_htmlごとにリセット)。
     start: std::time::Instant,
     /// 直近に読み込んだHTML (同一なら文書を再利用してアニメを進める)。
@@ -64,6 +69,7 @@ impl Default for BlitzEngine {
             scale: 1.0,
             base_url: None,
             asset_roots: None,
+            failures: FailedAssets::default(),
             start: std::time::Instant::now(),
             last_html: None,
             render_ms: 0.0,
@@ -160,13 +166,21 @@ impl BlitzEngine {
                         out.push(image_info(src.unwrap_or_default(), data));
                     }
                     None => {
-                        // `<img>` が要求されたが読み込みに失敗した場合。
+                        // `<img>` が要求されたが画像データが無い場合。
+                        // ローダーが失敗を記録していれば error、
+                        // そうでなければ読み込み中 (loading)。
                         // (失敗しても scene 自体は生き残る)
                         if element.name.local == *"img" {
                             if let Some(src) = src {
+                                let src = src.to_string();
+                                let kind = if self.failures.contains(&src) {
+                                    "error"
+                                } else {
+                                    "loading"
+                                };
                                 out.push(UiImageInfo {
-                                    url: src.to_string(),
-                                    kind: "error",
+                                    url: src,
+                                    kind,
                                     width: 0,
                                     height: 0,
                                 });
@@ -175,10 +189,10 @@ impl BlitzEngine {
                     }
                 }
                 for resource in element.background_images.iter().flatten() {
-                    out.push(image_info(resource.url.as_str(), &resource.image));
+                    out.push(self.resource_image_info(resource));
                 }
                 for resource in element.mask_images.iter().flatten() {
-                    out.push(image_info(resource.url.as_str(), &resource.image));
+                    out.push(self.resource_image_info(resource));
                 }
             }
             for child in node.children.iter().rev() {
@@ -186,6 +200,30 @@ impl BlitzEngine {
             }
         }
         out
+    }
+
+    /// `background-image` / `mask-image` の読み込み状況をサマリへ変換する。
+    ///
+    /// Blitz は background/mask 画像の失敗を要素へ伝播しない (status が
+    /// `Loading` のまま) なので、ローダー側の失敗記録も見て `error` とする。
+    fn resource_image_info(&self, resource: &blitz_dom::node::ImageResourceData) -> UiImageInfo {
+        use blitz_dom::node::Status;
+        let mut info = image_info(resource.url.as_str(), &resource.image);
+        let failed = self.failures.contains(resource.url.as_str());
+        match resource.status {
+            Status::Error => {
+                info.kind = "error";
+                info.width = 0;
+                info.height = 0;
+            }
+            Status::Loading => {
+                info.kind = if failed { "error" } else { "loading" };
+                info.width = 0;
+                info.height = 0;
+            }
+            Status::Ok => {}
+        }
+        info
     }
 
     /// interactive scene の canonical viewport (physical px, scale)。
@@ -767,6 +805,8 @@ impl UiEngine for BlitzEngine {
         let (width, height) = (width.max(1), height.max(1));
         // Blitzはbetaのため、パース/解決のpanicを隔離する。
         let roots = self.resolve_asset_roots();
+        // document を作り直すので、前の読み込み失敗記録は引き継がない。
+        self.failures.clear();
         let config = DocumentConfig {
             // 相対URLは `/ui/` 名前空間へ解決する (base 未設定時のフォールバック)。
             // base が無いとBlitzの `resolve_url` が data: URL に対してpanicする。
@@ -775,7 +815,7 @@ impl UiEngine for BlitzEngine {
                     .clone()
                     .unwrap_or_else(|| FALLBACK_BASE_URL.to_string()),
             ),
-            net_provider: Some(LocalNet::new(roots)),
+            net_provider: Some(LocalNet::with_failures(roots, self.failures.clone())),
             // `Nexus.dom.setHtml` / focused element removalはdocument mutatorの
             // innerHTML parserを使う。dummy providerではmutationが空振りする。
             html_parser_provider: Some(std::sync::Arc::new(HtmlProvider)),
@@ -1114,6 +1154,26 @@ mod tests {
         assert!(images
             .iter()
             .any(|i| i.kind == "raster" && i.url.contains("pixel_16x16.png")));
+    }
+
+    #[test]
+    fn broken_background_image_is_reported_as_error() {
+        // 壊れた背景画像も `<img>` と同じく "error" として観測できる
+        // (scene 自体は壊れない)。
+        let mut eng = BlitzEngine::new();
+        eng.set_asset_roots(Some(vec![asset_root()]));
+        let html = r#"<style>html,body{margin:0}</style>
+            <div style="width:16px;height:16px;background:#00ff00"></div>
+            <div style="width:16px;height:16px;background-image:url(missing-bg.png)"></div>"#;
+        let pm = eng.render_html(html, 16, 16, 1.0).expect("render");
+        assert_eq!(pixel(&pm, 1, 1), [0, 255, 0, 255]);
+        let images = eng.image_summary();
+        assert!(
+            images
+                .iter()
+                .any(|i| i.kind == "error" && i.url.contains("missing-bg.png")),
+            "broken background image must be reported as error: {images:?}"
+        );
     }
 
     #[test]

@@ -595,6 +595,9 @@ overlay / layer のHTMLから、ローカルの画像アセットを読み込め
 
 - **探索ルート**は「アクティブテンプレートの `ui/`」「各テンプレートの
   `_shared/`」「アクティブテンプレートのディレクトリ」です。
+  アクティブテンプレートの解決は設定ファイルの出所 (既定/ `$NEXUS_CONFIG`/
+  `--config`) に依存しません。`$NEXUS_CONFIG` で設定ファイルを明示した
+  場合もテンプレートの `ui/` は探索ルートに入ります。
 - `http:` / `https:` などの外部URLは **拒否** されます (空バイトで完了し、
   描画が pending で止まらないようにします)。`data:` URLも非対応です。
 - 探索ルート外 Symbolic link での脱出は拒否されます (canonicalize 後に判定)。
@@ -625,7 +628,9 @@ curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/state | python3 -m 
 
 - `uiScenes[].images[]`: sceneが読み込んだ画像
   (`url` / `kind` / `width` / `height`)。
-  `kind` は `raster` (ラスター) / `svg` / `error` (読み込み失敗)。
+  `kind` は `raster` (ラスター) / `svg` / `error` (読み込み失敗) /
+  `loading` (まだ読み込み中)。`<img>` と `background-image` / `mask-image`
+  の両方が対象で、壊れた背景画像も `error` として報告されます。
 - `assetCache`: プロセス共有LRUキャッシュの統計
   (`entries` / `bytes` / `hits` / `misses` / `evictions` /
   `rejectedLarge` / `rejectedPixels` と各上限値)。
@@ -1352,7 +1357,7 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
   入力本文は公開しません。`viewport`はoverlayのcanonical physical viewportと
   fractional scaleです (layer sceneではlayerの矩形)。
   `images[]` はsceneが読み込んだ画像 (`url`/`kind`/`width`/`height`、
-  `kind` は `raster`/`svg`/`error`)。
+  `kind` は `raster`/`svg`/`error`/`loading`)。
 - `overlayIme.active`: overlay IME recipientがあるかどうか。
 - `overlayIme.target`: 現在の `{sceneId,generation}` target。
 - `overlayIme.client`: internal text-input clientの

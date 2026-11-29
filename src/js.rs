@@ -1663,11 +1663,19 @@ fn valid_template_name(name: &str) -> bool {
 /// 名前からテンプレートを解決し `config.js` のパスを返す。見つかれば
 /// アクティブテンプレートとして記録する。
 fn resolve_template(name: &str) -> Option<PathBuf> {
+    activate_template(&template_search_roots(), name)
+}
+
+/// 探索ルート配下からテンプレートを探して、アクティブテンプレートとして記録する。
+///
+/// 戻り値は `config.js` のパス。所有権検査 (信頼できないファイルは使わない) は
+/// 他の設定ファイルと同じ基準で行う。
+fn activate_template(roots: &[PathBuf], name: &str) -> Option<PathBuf> {
     if !valid_template_name(name) {
         tracing::warn!("invalid template name: {name:?}");
         return None;
     }
-    for root in template_search_roots() {
+    for root in roots {
         let dir = root.join(name);
         let cfg = dir.join("config.js");
         if cfg.is_file() {
@@ -1687,6 +1695,23 @@ fn resolve_template(name: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// アクティブテンプレートを **設定ファイルの出所によらず** 解決する。
+///
+/// `NEXUS_CONFIG` で設定ファイルを明示した場合はテンプレートの探索が
+/// スキップされるが、テンプレートの `ui/` はアセット探索ルート
+/// (`/ui/` 名前空間) として使う。そのためテンプレート解決は
+/// 設定ファイルの解決とは独立に実行する。
+pub fn resolve_active_template() {
+    let name = std::env::var("NEXUS_TEMPLATE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "atlas".to_string());
+    let name = name.trim().to_string();
+    if resolve_template(&name).is_none() && std::env::var("NEXUS_TEMPLATE").is_ok() {
+        tracing::warn!("template {name:?} not found; falling back");
+    }
 }
 
 /// `/ui/<path>` の配信ルート (アクティブテンプレートの `ui/`、各探索ルートの
@@ -2736,6 +2761,10 @@ pub struct NexusJs {
 
 impl NexusJs {
     pub fn new() -> Self {
+        // アクティブテンプレートは設定ファイルの出所 (既定/ `$NEXUS_CONFIG`/
+        // `--config`) によらず解決する。テンプレートの `ui/` はアセット
+        // 探索ルートとして使われるため。
+        resolve_active_template();
         let disabled = Self {
             runtime: None,
             tokio_rt: None,
@@ -3250,6 +3279,42 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
         assert!(!valid_template_name(".."));
         assert!(!valid_template_name("a/b"));
         assert!(!valid_template_name("a\\b"));
+    }
+
+    /// アクティブテンプレートは設定ファイルの出所によらず解決され、
+    /// テンプレートの `ui/` がアセット探索ルートに入る。
+    ///
+    /// `$NEXUS_CONFIG` で設定ファイルを明示した場合もテンプレートの
+    /// `ui/` は `/ui/` 名前空間から読める必要がある。
+    #[test]
+    fn active_template_is_registered_independently_of_the_config_source() {
+        use super::{activate_template, active_template, ui_search_roots};
+
+        let dir = std::env::temp_dir().join(format!("nexus-active-tpl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let tdir = dir.join("my-template");
+        std::fs::create_dir_all(tdir.join("ui")).expect("mkdir");
+        std::fs::write(tdir.join("config.js"), "const A = 1;\n").expect("write");
+
+        // 前のグローバル状態は復元する (並列テストへの影響を防ぐ)。
+        let saved = active_template();
+        let cfg = activate_template(std::slice::from_ref(&dir), "my-template").expect("activate");
+        assert!(cfg.is_file());
+
+        let active = active_template().expect("active template");
+        assert_eq!(active.name, "my-template");
+        assert_eq!(active.dir, tdir);
+        // `/ui/` 探索ルートにテンプレートの `ui/` が含まれる。
+        let roots = ui_search_roots();
+        assert!(
+            roots.iter().any(|r| r == &tdir.join("ui")),
+            "template ui/ must be an asset root: {roots:?}"
+        );
+
+        if let Ok(mut g) = super::ACTIVE_TEMPLATE.lock() {
+            *g = saved;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 所有権検査 (設定ファイルの信頼判定) の挙動。

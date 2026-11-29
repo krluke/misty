@@ -188,13 +188,80 @@ pub(crate) fn cache_stats() -> AssetCacheStats {
     with_cache(|cache| cache.stats())
 }
 
+/// 読み込みに失敗したアセットURLの記録。
+///
+/// Blitz は `background-image` / `mask-image` の読み込み失敗を要素へ
+/// 伝播しない (status が `Loading` のまま残る) ため、観測側で
+/// 「壊れた画像」を判定するにはローダー側の記録が必要になる。
+/// `<img>` も要素の画像データが無しのままなので、読み込み中の要素と
+/// 失敗した要素を区別するには similarly 記録が要る。
+#[derive(Clone, Default)]
+pub(crate) struct FailedAssets {
+    inner: Arc<Mutex<std::collections::HashSet<String>>>,
+}
+
+impl FailedAssets {
+    pub(crate) fn record(&self, url: &str) {
+        if let Ok(mut set) = self.inner.lock() {
+            set.insert(url.to_string());
+        }
+    }
+
+    pub(crate) fn contains(&self, url: &str) -> bool {
+        self.inner
+            .lock()
+            .map(|set| set.contains(url))
+            .unwrap_or(false)
+    }
+
+    /// 記録を消す (document を作り直すとき、古い失敗を引き継がない)。
+    pub(crate) fn clear(&self) {
+        if let Ok(mut set) = self.inner.lock() {
+            set.clear();
+        }
+    }
+}
+
+/// 失敗したURLを複数の表記で記録する。
+///
+/// `<img src>` の属性値は生の文字列 (`foo.png`) だが、fetch 側は解決済みURL
+/// (`file:///ui/foo.png`) を持つ。観測側が両者を突き合わせられるよう、
+/// 失敗URLは「相対表記」(`/ui/foo.png` と `foo.png`) でも記録する。
+fn failure_keys(url: &Url) -> Vec<String> {
+    let mut keys = vec![url.to_string()];
+    let text = url.as_str();
+    if let Some(rest) = text.strip_prefix("file:///ui/") {
+        keys.push(format!("/ui/{rest}"));
+        keys.push(rest.to_string());
+    } else if let Some(abs) = text.strip_prefix("file://") {
+        keys.push(abs.to_string());
+        // 絶対パス (base URL がテンプレートの index.html の場合) では
+        // ファイル名でも引けるようにする。
+        if let Some(base) = abs.rsplit('/').next().filter(|s| !s.is_empty()) {
+            keys.push(base.to_string());
+        }
+    }
+    keys
+}
+
 pub(crate) struct LocalNet {
     roots: Vec<PathBuf>,
+    failures: FailedAssets,
 }
 
 impl LocalNet {
+    /// 探索ルートだけで provider を作る (失敗記録は内部で持つ)。
+    #[cfg(test)]
     pub(crate) fn new(roots: Vec<PathBuf>) -> Arc<Self> {
-        Arc::new(Self { roots })
+        Arc::new(Self {
+            roots,
+            failures: FailedAssets::default(),
+        })
+    }
+
+    /// 失敗記録を引き継いで provider を作る (scene 側で共有する)。
+    pub(crate) fn with_failures(roots: Vec<PathBuf>, failures: FailedAssets) -> Arc<Self> {
+        Arc::new(Self { roots, failures })
     }
 
     fn load(&self, url: &Url) -> Option<Bytes> {
@@ -246,9 +313,16 @@ impl LocalNet {
 impl NetProvider for LocalNet {
     fn fetch(&self, _doc_id: usize, request: Request, handler: Box<dyn NetHandler>) {
         let url = request.url.clone();
-        let data = self.load(&url).unwrap_or_default();
+        let data = self.load(&url);
+        if data.is_none() {
+            // 読み込み失敗を記録する。Blitz は background/mask 画像の失敗を
+            // 要素へ伝播しないので、観測側 (`image_summary`) が使う。
+            for key in failure_keys(&url) {
+                self.failures.record(&key);
+            }
+        }
         // 失敗時も空バイトで完了させ、描画が pending で止まるのを防ぐ。
-        handler.bytes(url.to_string(), data);
+        handler.bytes(url.to_string(), data.unwrap_or_default());
     }
 }
 
@@ -631,6 +705,38 @@ mod tests {
         std::fs::write(&file, tiny_png(8192, 8192)).unwrap();
         let net = LocalNet::new(vec![root.clone()]);
         assert!(net.load_path(&file).is_none());
+    }
+
+    #[test]
+    fn failure_keys_cover_relative_and_absolute_forms() {
+        // `<img src>` の属性値 (生の文字列) と fetch 側の解決済みURLを
+        // 突き合わせられるよう、複数表記で記録される。
+        let url = Url::parse("file:///ui/icons/mute.png").unwrap();
+        let keys = failure_keys(&url);
+        assert!(keys.contains(&"file:///ui/icons/mute.png".to_string()));
+        assert!(keys.contains(&"/ui/icons/mute.png".to_string()));
+        assert!(keys.contains(&"icons/mute.png".to_string()));
+
+        // 絶対パス (base URL がテンプレートの index.html の場合)。
+        let url = Url::parse("file:///opt/tpl/ui/logo.png").unwrap();
+        let keys = failure_keys(&url);
+        assert!(keys.contains(&"file:///opt/tpl/ui/logo.png".to_string()));
+        assert!(keys.contains(&"/opt/tpl/ui/logo.png".to_string()));
+        assert!(keys.contains(&"logo.png".to_string()));
+    }
+
+    #[test]
+    fn failed_asset_lookup_uses_the_recorded_keys() {
+        let failures = FailedAssets::default();
+        for key in failure_keys(&Url::parse("file:///ui/missing.png").unwrap()) {
+            failures.record(&key);
+        }
+        assert!(failures.contains("file:///ui/missing.png"));
+        assert!(failures.contains("/ui/missing.png"));
+        assert!(failures.contains("missing.png"));
+        assert!(!failures.contains("other.png"));
+        failures.clear();
+        assert!(!failures.contains("missing.png"));
     }
 
     #[test]
