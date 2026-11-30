@@ -455,6 +455,12 @@ globalThis.__nexus_on_decoration = (win) => {
     置いた状態で連続キャプチャすると、差分は client の文字領域だけで、装飾
     の ring 領域には差分が出ないこと。client だけが部分更新 (partial
     damage) するフレームでも、窓の内容が背景色へ飛かないこと。
+    - 補足: 描画要素へ渡すdamageは **dest原点基準** でなければならない
+      (出力絶対のままだと GLES が矩形を幅0へ潰す = 点滅)。
+      `docs/roadmap.md` の R-7 を参照。
+    - `grim` 等の screencopy は frame damage を全画面へ強制するため、
+      スクリーンショットだけ对比しても点滅の差分は出ない。実机的には
+      連続 Partial damage フレーム (busy client) 中の目視で判定する。
 11. 装飾のHTMLを差し替えても (例: `__nexus_on_decoration` の戻り値を書き換え
     → `Nexus.relayout()` で再解決) 新しい frame が反映されること。差し替えが
     検知されないと古い frame のままになる。

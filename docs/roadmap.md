@@ -65,7 +65,7 @@
 
 | 指標 | 値 |
 |---|---|
-| 構造的 unit テスト | 406 (default) / 424 (`--features drm`) |
+| 構造的 unit テスト | 408 (default) / 426 (`--features drm`) |
 | E2E (実 compositor / 実ピクセル) | 393 項目 (0 failed) |
 | UiScene E2E | 27 項目 |
 | headless smoke | 5 項目 (0 failed) |
@@ -298,6 +298,7 @@ E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
 | R-4 | direct scanout | 未着手 | |
 | R-5 | GPU テキスト | 未着手 | |
 | R-6 | occlusion 短絡 | 未着手 | |
+| R-7 | 描画 damage 規約 (dest-relative) | 実装済 (点滅修正) | Smithay の `RenderElement::draw` / `render_texture_from_to` は **dest原点基準** のdamageを期待する (upstream の `OutputDamageTracker` も `d.loc -= element_geometry.loc` を行う)。DRM backend は window を個別要素ではなく retained scene texture へ焼くため、compositor 自身が `dest_relative_damage()` で出力絶対→dest-relative 変換する。出力をそのまま渡すと GLES の `render_texture_from_to` が `loc` を dest サイズで constrain したあと `size` をクランプし、矩形が幅0へ潰れて要素が1pxも描画されない (部分更新フレームで内容が背景色へ点滅)。回帰テストは `src/render.rs` の `absolute_damage_collapses_the_gles_draw_rect` / `absolute_damage_matches_relative_damage_only_for_full_output_damage`。なお screencopy (`grim`) は frame damage を全画面へ強制するため、スクリーンショットでは pre-fix/post-fix の差分が原理的に出ない |
 | Q-1 | main.rs 分割 | ほぼ完了 | 残: `NexusState` struct 定義 と protocol global 初期化 |
 | Q-2 | DRM 自動 CI | 未着手 | headless smoke は CI で緑 |
 | Q-3 | fuzz | 未着手 | |
