@@ -2752,6 +2752,88 @@ mod element_tests {
         assert!(empty_damage.is_empty());
     }
 
+    /// GLES `render_texture_from_to` と同じ計算で、渡したdamageから
+    /// 実際に描画される矩形を導出する (dest-relative damage が前提)。
+    ///
+    /// upstream (`third_party/smithay/src/backend/renderer/gles/mod.rs`) は
+    /// damage の loc を dest サイズで constrain してから size をクランプする。
+    /// dest は要素の出力絶対矩形なので、damage を出力絶対のままだと
+    /// 要素位置ぶんずれて「幅0の矩形」になり、要素が一切描画されない。
+    fn gles_draw_rects(
+        dest: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+    ) -> Vec<Rectangle<i32, Physical>> {
+        let dest_size = dest.size;
+        damage
+            .iter()
+            .map(|rect| {
+                // upstream: rect.loc.constrain(Rectangle::from_size(dest_size))
+                let loc = rect.loc.constrain(Rectangle::from_size(dest_size));
+                // upstream: rect.size.clamp((0,0), dest_size - loc)
+                let max = (dest_size.to_point() - loc).to_size();
+                let size = rect.size.clamp((0, 0), max);
+                Rectangle::new(loc, size)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn absolute_damage_collapses_the_gles_draw_rect() {
+        // 出力(1920x1080)上、位置(1304,120)の窓 (busy client) を想定。
+        let dest =
+            Rectangle::<i32, Physical>::new(Point::from((1304, 120)), Size::from((496, 840)));
+        // client が.commit した領域は出力絶対座標で (1310,125)-(1350,135)。
+        let absolute = [Rectangle::<i32, Physical>::new(
+            Point::from((1310, 125)),
+            Size::from((40, 10)),
+        )];
+
+        // 出力絶対のまま渡すと、GLESの constrain で loc が dest 右端へ
+        // 押し付けられ、size は 0 幅になる → 要素が1ピクセルも描画されない。
+        // これが「部分更新フレームで内容が背景色へ落ちる」原因。
+        let broken = gles_draw_rects(dest, &absolute);
+        assert_eq!(broken.len(), 1);
+        assert_eq!(broken[0].size.w, 0, "出力絶対damageは幅0に潰れる");
+
+        // dest-relative へ変換すれば、要素内の正しい位置/サイズで描画される。
+        let rel = dest_relative_damage(&absolute, dest);
+        let fixed = gles_draw_rects(dest, &rel);
+        assert_eq!(fixed.len(), 1);
+        assert_eq!(fixed[0].loc, Point::from((6, 5)));
+        assert_eq!(fixed[0].size, Size::from((40, 10)));
+    }
+
+    #[test]
+    fn absolute_damage_matches_relative_damage_only_for_full_output_damage() {
+        // A/B 計測 (grim キャプチャ) が pre-fix / post-fix で同一だった理由:
+        // screencopy 要求があると `needs_capture` が真になり frame damage が
+        // 全画面 (0,0,1920,1080) になる。その場合だけ、出力絶対 damage と
+        // dest-relative damage が同じ描画結果になる。
+        let dest =
+            Rectangle::<i32, Physical>::new(Point::from((1304, 120)), Size::from((496, 840)));
+        let full = [Rectangle::<i32, Physical>::new(
+            Point::from((0, 0)),
+            Size::from((1920, 1080)),
+        )];
+
+        // 全画面damage: 出力絶対・dest-relative どちらでも同じ矩形になる。
+        let absolute = gles_draw_rects(dest, &full);
+        let relative = gles_draw_rects(dest, &dest_relative_damage(&full, dest));
+        assert_eq!(absolute, relative);
+        assert_eq!(absolute[0].size, dest.size, "全画面damageは要素全域を描く");
+
+        // 部分damage: 出力絶対だと幅0に潰れ、dest-relative なら正しい。
+        let partial = [Rectangle::<i32, Physical>::new(
+            Point::from((1310, 125)),
+            Size::from((40, 10)),
+        )];
+        assert_eq!(gles_draw_rects(dest, &partial)[0].size.w, 0);
+        assert_eq!(
+            gles_draw_rects(dest, &dest_relative_damage(&partial, dest))[0].size,
+            Size::from((40, 10))
+        );
+    }
+
     #[test]
     fn dest_relative_damage_uses_the_element_origin() {
         // Smithayの RenderElement::draw は dest原点基準のdamageを要求する。
