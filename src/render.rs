@@ -269,7 +269,12 @@ fn draw_physical_texture(
     damage: &[Rectangle<i32, Physical>],
     alpha: f32,
 ) -> Result<(), RenderError> {
-    use smithay::backend::renderer::Frame;
+    use smithay::backend::renderer::{Frame, Texture};
+    // 出力原点 (0,0) から描画する。出力サイズと一致する的前提下では
+    // 出力絶対damageとdest-relative damageは同じだが、サイズ不一致でも
+    // 崩れないように変換する。
+    let dest = texture_at_dest(tex.size(), (0, 0), Scale::from(1.0));
+    let rel = dest_relative_damage(damage, dest);
     frame
         .render_texture_at(
             tex,
@@ -277,7 +282,7 @@ fn draw_physical_texture(
             1,
             Scale::from(1.0),
             Transform::Normal,
-            damage,
+            &rel,
             &[],
             alpha,
         )
@@ -306,6 +311,52 @@ fn drm_cursor_compositing() -> CursorCompositing {
     CursorCompositing::Separate
 }
 
+/// 出力絶対damageを、要素の dest-relative damageへ変換する。
+///
+/// Smithayの `RenderElement::draw` / `render_texture_from_to` は
+/// **dest原点基準** のdamageを期待する (upstream の `OutputDamageTracker` も
+/// 描画前に `d.loc -= element_geometry.loc` を行う)。出力絶対座標のまま
+/// 渡すと、要素位置ぶんずれて描画される:
+///
+/// - 更新領域が背景のまま残り、窓の一部が背景色へ点滅する
+/// - 内容が別位置へ二重描画される
+///
+/// destと交差しないdamageはdropsする (要素外の領域は要素が担当しない)。
+/// 出力全体damage (loc=(0,0)) の場合は destサイズでclipされるため、
+/// 従来と同じ「要素全域を描画する」結果になる。
+fn dest_relative_damage(
+    damage: &[Rectangle<i32, Physical>],
+    dest: Rectangle<i32, Physical>,
+) -> Vec<Rectangle<i32, Physical>> {
+    let mut out = Vec::with_capacity(damage.len());
+    for rect in damage {
+        let Some(mut hit) = rect.intersection(dest) else {
+            continue;
+        };
+        hit.loc -= dest.loc;
+        out.push(hit);
+    }
+    out
+}
+
+/// `render_texture_at` が描画する dest 矩形 (出力local物理px) を計算する。
+///
+/// `render_texture_at` は dest原点基準のdamageを要求するため、描画位置と
+/// サイズが分かっていないと dest-relative へ変換できない。
+/// `render_texture_at` と同じ計算式 (texture.size を texture_scale で logical
+/// にしてから output_scale で physical へ) を使う。
+fn texture_at_dest(
+    tex_size: Size<i32, smithay::utils::Buffer>,
+    pos: (i32, i32),
+    output_scale: Scale<f64>,
+) -> Rectangle<i32, Physical> {
+    let logical = tex_size.to_logical(1, Transform::Normal);
+    Rectangle::new(
+        Point::from(pos),
+        logical.to_physical_precise_round(output_scale),
+    )
+}
+
 /// 通常フレームの描画内容を `frame` へ書き込む。
 ///
 /// ウィンドウへの直接描画と screencopy 用オフスクリーン描画の両方から
@@ -326,7 +377,7 @@ fn draw_main_scene(
     cursor: &[NexusRenderElement],
     cursor_compositing: CursorCompositing,
 ) -> Result<(), RenderError> {
-    use smithay::backend::renderer::Frame;
+    use smithay::backend::renderer::{Frame, Texture};
 
     frame
         .clear([0.05, 0.06, 0.12, 1.0].into(), damage)
@@ -345,6 +396,8 @@ fn draw_main_scene(
     // 出力別layer (窓の上・オーバーレイの下。z-order: background → window → layer → overlay)
     // layerテクスチャはlayer矩形の物理pxサイズで生成済みなので等倍描画する。
     for (tex, x, y) in layer_draws {
+        let dest = texture_at_dest(tex.size(), (*x, *y), Scale::from(1.0));
+        let rel = dest_relative_damage(damage, dest);
         frame
             .render_texture_at(
                 tex,
@@ -352,7 +405,7 @@ fn draw_main_scene(
                 1,
                 Scale::from(1.0),
                 Transform::Normal,
-                damage,
+                &rel,
                 &[],
                 1.0,
             )
@@ -366,6 +419,8 @@ fn draw_main_scene(
 
     // Marks縁 (注釈。オーバーレイの上・カーソルの下)
     for (tex, x, y) in mark_draws {
+        let dest = texture_at_dest(tex.size(), (*x, *y), scale);
+        let rel = dest_relative_damage(damage, dest);
         frame
             .render_texture_at(
                 tex,
@@ -373,7 +428,7 @@ fn draw_main_scene(
                 1,
                 scale,
                 Transform::Normal,
-                damage,
+                &rel,
                 &[],
                 1.0,
             )
@@ -2420,30 +2475,38 @@ impl NexusRenderElement {
         damage: &[Rectangle<i32, smithay::utils::Physical>],
         scale: Scale<f64>,
     ) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+        // Smithayは dest原点基準のdamageを要求する (出力絶対のまま渡すと
+        // 要素位置ぶんずれて描画され、部分更新で背景が点滅する)。
         match self {
             Self::Surface(e) => {
                 let geom = e.geometry(scale);
-                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, damage, &[])
+                let rel = dest_relative_damage(damage, geom);
+                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, &rel, &[])
             }
             Self::ScaledSurface(e, origin, fx, fy) => {
                 let geom = scale_rect_about(*origin, e.geometry(scale), *fx, *fy);
-                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, damage, &[])
+                let rel = dest_relative_damage(damage, geom);
+                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, &rel, &[])
             }
             Self::Cursor(e) => {
                 let geom = e.geometry(scale);
-                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, damage, &[])
+                let rel = dest_relative_damage(damage, geom);
+                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, &rel, &[])
             }
             Self::CursorSurface(e) => {
                 let geom = e.geometry(scale);
-                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, damage, &[])
+                let rel = dest_relative_damage(damage, geom);
+                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, &rel, &[])
             }
             Self::Texture(e) => {
                 let geom = e.geometry(scale);
-                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, damage, &[])
+                let rel = dest_relative_damage(damage, geom);
+                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, &rel, &[])
             }
             Self::Memory(e) => {
                 let geom = e.geometry(scale);
-                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, damage, &[])
+                let rel = dest_relative_damage(damage, geom);
+                <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, &rel, &[])
             }
         }
     }
@@ -2687,5 +2750,88 @@ mod element_tests {
             &[Rectangle::new(Point::from((0, 0)), Size::from((0, 10)))],
         );
         assert!(empty_damage.is_empty());
+    }
+
+    #[test]
+    fn dest_relative_damage_uses_the_element_origin() {
+        // Smithayの RenderElement::draw は dest原点基準のdamageを要求する。
+        // 出力絶対のまま渡すと要素位置ぶんずれて描画され、部分更新フレームで
+        // 更新領域が背景のまま残って点滅する。
+        let dest = Rectangle::<i32, Physical>::new(Point::from((900, 100)), Size::from((960, 940)));
+        let damage = [Rectangle::<i32, Physical>::new(
+            Point::from((910, 120)),
+            Size::from((20, 10)),
+        )];
+        let rel = dest_relative_damage(&damage, dest);
+        assert_eq!(rel.len(), 1);
+        assert_eq!(rel[0].loc, Point::from((10, 20)));
+        assert_eq!(rel[0].size, Size::from((20, 10)));
+    }
+
+    #[test]
+    fn dest_relative_damage_clips_to_the_element_rect() {
+        let dest = Rectangle::<i32, Physical>::new(Point::from((100, 100)), Size::from((200, 200)));
+        // 要素の左/上/右/下にはみ出すdamageは要素領域でclipされる。
+        let damage = [
+            Rectangle::<i32, Physical>::new(Point::from((50, 50)), Size::from((100, 100))),
+            Rectangle::<i32, Physical>::new(Point::from((250, 250)), Size::from((100, 100))),
+        ];
+        let rel = dest_relative_damage(&damage, dest);
+        assert_eq!(rel.len(), 2);
+        assert_eq!(rel[0].loc, Point::from((0, 0)));
+        assert_eq!(rel[0].size, Size::from((50, 50)));
+        assert_eq!(rel[1].loc, Point::from((150, 150)));
+        assert_eq!(rel[1].size, Size::from((50, 50)));
+
+        // 要素と交差しないdamageはdropsする (要素外は担当しない)。
+        let outside = [Rectangle::<i32, Physical>::new(
+            Point::from((400, 400)),
+            Size::from((10, 10)),
+        )];
+        assert!(dest_relative_damage(&outside, dest).is_empty());
+    }
+
+    #[test]
+    fn dest_relative_damage_keeps_full_damage_covering_the_element() {
+        // 出力全体damage (loc=(0,0)) は destサイズでclipされ、要素全域を
+        // 描画する (従来の全描画と同じ結果になる)。
+        let dest = Rectangle::<i32, Physical>::new(Point::from((900, 100)), Size::from((960, 940)));
+        let full = [Rectangle::<i32, Physical>::new(
+            Point::from((0, 0)),
+            Size::from((1920, 1080)),
+        )];
+        let rel = dest_relative_damage(&full, dest);
+        assert_eq!(rel.len(), 1);
+        assert_eq!(rel[0].loc, Point::from((0, 0)));
+        assert_eq!(rel[0].size, Size::from((960, 940)));
+    }
+
+    #[test]
+    fn texture_at_dest_matches_the_render_texture_at_geometry() {
+        // render_texture_at は dest = (pos, texture.size * output_scale) で
+        // 描画する。dest-relative 変換の前提なのでここで一致させる。
+        let dest = texture_at_dest(
+            Size::<i32, smithay::utils::Buffer>::from((200, 40)),
+            (10, 20),
+            Scale::from(1.0),
+        );
+        assert_eq!(dest.loc, Point::from((10, 20)));
+        assert_eq!(dest.size, Size::from((200, 40)));
+
+        let scaled = texture_at_dest(
+            Size::<i32, smithay::utils::Buffer>::from((200, 40)),
+            (10, 20),
+            Scale::from(1.5),
+        );
+        assert_eq!(scaled.loc, Point::from((10, 20)));
+        assert_eq!(scaled.size, Size::from((300, 60)));
+
+        // 出力scaleは x/y 別々でもそのまま反映する。
+        let anisotropic = texture_at_dest(
+            Size::<i32, smithay::utils::Buffer>::from((200, 40)),
+            (0, 0),
+            Scale::from((2.0, 3.0)),
+        );
+        assert_eq!(anisotropic.size, Size::from((400, 120)));
     }
 }
