@@ -560,6 +560,24 @@ impl UiSceneRegistry {
         Some(first)
     }
 
+    /// layer id を持つ scene の出力一覧 (重複排除)。
+    ///
+    /// global layer は全出力に生成されるため、複数出力が返ることがある。
+    /// `Nexus.dom.*` の `layer` 指定は、この出力一覧すべてへ適用する。
+    pub(crate) fn outputs_for_layer(&self, layer_id: &str) -> Vec<Output> {
+        let mut seen: HashSet<WeakOutput> = HashSet::new();
+        let mut outputs: Vec<Output> = self
+            .scenes
+            .values()
+            .filter(|scene| scene.slot.layer_id() == Some(layer_id))
+            .filter(|scene| seen.insert(scene.output.clone()))
+            .filter_map(|scene| scene.output.upgrade())
+            .collect();
+        // 出力順は名前に規約化する (focus の対象が安定になるように)。
+        outputs.sort_by(|a, b| a.name().as_str().cmp(b.name().as_str()));
+        outputs
+    }
+
     /// registry内のscene数 (overlay + layer)。
     pub(crate) fn scene_count(&self) -> usize {
         self.scenes.len()
@@ -2421,6 +2439,77 @@ mod tests {
             .map(|(id, _)| id)
             .collect();
         assert_eq!(ids, vec!["back", "front"]);
+    }
+
+    #[test]
+    fn outputs_for_layer_lists_every_output_that_has_the_layer() {
+        // global layer は全出力に生成される。`Nexus.dom.request({layer:...})`
+        // はこの出力一覧すべてへ適用する (片方だけ更新されるのを避ける)。
+        let out_a = output("A");
+        let out_b = output("B");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out_a);
+        scenes.attach_layer(&out_a, "bar");
+        scenes.attach(&out_b);
+        scenes.attach_layer(&out_b, "bar");
+        // 出力B専用のlayer。
+        scenes.attach_layer(&out_b, "dock");
+
+        let mut names: Vec<String> = scenes
+            .outputs_for_layer("bar")
+            .into_iter()
+            .map(|o| o.name().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["A".to_string(), "B".to_string()]);
+
+        let docks: Vec<String> = scenes
+            .outputs_for_layer("dock")
+            .into_iter()
+            .map(|o| o.name().to_string())
+            .collect();
+        assert_eq!(docks, vec!["B".to_string()]);
+
+        // 存在しないlayer id は空。
+        assert!(scenes.outputs_for_layer("nope").is_empty());
+    }
+
+    #[test]
+    fn dom_mutation_targets_the_layer_scene_not_the_overlay() {
+        // `Nexus.dom.request({layer:...})` は layer scene の document へ
+        // 適用される。overlay scene へ誤って適用すると selector 不一致で
+        // 変更が反映されない。
+        let out = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        scenes.ensure_document(
+            &out,
+            "<div id=\"overlay-only\">OVERLAY</div>",
+            200,
+            100,
+            1.0,
+        );
+        scenes.attach_layer(&out, "bar");
+        scenes.ensure_layer_document(
+            &out,
+            "bar",
+            "<div id=\"bar-state\">0</div>",
+            Rectangle::new((0, 0).into(), (200, 40).into()),
+            1.0,
+            true,
+        );
+
+        let changed = scenes.apply_dom_mutation_target(&out, SceneTarget::Layer("bar"), |engine| {
+            engine.dom_set_text("#bar-state", "7")
+        });
+        assert!(changed, "layer scene の selector は一致する");
+
+        // 同じ selector を overlay scene へ適用しても一致しない。
+        let overlay_changed =
+            scenes.apply_dom_mutation_target(&out, SceneTarget::Overlay, |engine| {
+                engine.dom_set_text("#bar-state", "8")
+            });
+        assert!(!overlay_changed, "overlay scene には #bar-state が無い");
     }
 
     const DECORATION_BUTTON: &str = r#"<style>body{margin:0}button{width:40px;height:20px}</style>

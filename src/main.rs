@@ -2519,25 +2519,51 @@ fn decoration_output(state: &NexusState, window_id: u32) -> Option<Output> {
     state.space.outputs_for_element(&win).into_iter().next()
 }
 
-/// `Nexus.dom.*` の対象sceneを選ぶ。
+/// `Nexus.dom.*` の対象scene出力一式。
 ///
-/// 明示outputがあればそのscene、窓装飾を指定するならその窓の出力、
-/// 未指定なら focused scene → active output の順。
-fn dom_target_output(
+/// - `decoration` 指定: その窓が載っている出力 (1つ)。
+/// - `layer` 指定: そのlayer scene を持つ出力すべて。global layer は
+///   全出力に生成されるため、全出力へ適用する (片方だけ更新されるのを
+///   避ける)。`output` を明示した場合はその出力だけ。
+/// - 其它: focused scene → active output の順 (1つ)。
+///
+/// 対象sceneが存在しない出力は `apply_dom_mutation_target` が no-op に
+/// なるため、戻り値が空でも other output へ適用されることがある。
+fn dom_target_outputs(
     state: &NexusState,
     request: &serde_json::Value,
     decoration: Option<u32>,
-) -> Option<Output> {
-    if let Some(name) = request.get("output").and_then(|value| value.as_str()) {
-        return state.ui_scenes.output_by_name(name);
-    }
+    layer: Option<&str>,
+) -> Vec<Output> {
+    let explicit = request
+        .get("output")
+        .and_then(|value| value.as_str())
+        .and_then(|name| state.ui_scenes.output_by_name(name));
     if let Some(window_id) = decoration {
-        return decoration_output(state, window_id);
+        return decoration_output(state, window_id).into_iter().collect();
     }
-    state
-        .ui_scenes
-        .focused_output()
+    if let Some(layer_id) = layer {
+        if let Some(output) = explicit {
+            return vec![output];
+        }
+        let outputs = state.ui_scenes.outputs_for_layer(layer_id);
+        if !outputs.is_empty() {
+            return outputs;
+        }
+        // layer scene が無ければ focused → active output を試す
+        // (対象sceneが無いので no-op になる)。
+        return state
+            .ui_scenes
+            .focused_output()
+            .or_else(|| crate::outputs::focused(state))
+            .into_iter()
+            .collect();
+    }
+    explicit
+        .or_else(|| state.ui_scenes.focused_output())
         .or_else(|| crate::outputs::focused(state))
+        .into_iter()
+        .collect()
 }
 
 /// style update (timeline / DOM) の対象scene種別を解決する。
@@ -2641,82 +2667,41 @@ fn apply_dom(state: &mut NexusState, json: &str) -> bool {
         return false;
     };
     let op = v.get("op").and_then(|s| s.as_str()).unwrap_or("");
-    let sel = v.get("selector").and_then(|s| s.as_str()).unwrap_or("");
     // 窓装飾 scene を対象にする場合は decoration (window id) を指定する。
     let decoration = v
         .get("decoration")
         .and_then(|n| n.as_u64())
         .map(|n| n as u32);
-    let Some(output) = dom_target_output(state, &v, decoration) else {
+    // 出力別 layer scene を対象にする場合は layer (layer id) を指定する。
+    let layer = v
+        .get("layer")
+        .and_then(|s| s.as_str())
+        .filter(|id| !id.is_empty());
+    let outputs = dom_target_outputs(state, &v, decoration, layer);
+    if outputs.is_empty() {
         return false;
-    };
+    }
     // source変更直後のDOM requestでも対象sceneの現行documentへ適用する。
     let had_focus = state.ui_scenes.focused_id();
-    if decoration.is_none() {
-        state.ensure_ui_scene_document(&output);
+    if decoration.is_none() && layer.is_none() {
+        state.ensure_ui_scene_document(&outputs[0]);
     }
     if had_focus.is_some() && state.ui_scenes.focused_id().is_none() {
         state.sync_overlay_ime();
     }
 
-    let target = style_update_target(decoration, None);
+    let target = style_update_target(decoration, layer);
 
-    if op == "focus" {
-        let result = state.ui_scenes.dom_focus_target(&output, target, sel);
-        if result.changed {
-            if let Some(scene) = state.ui_scenes.scene_mut(&output) {
-                scene.render.dirty = true;
-            }
-            state.sync_overlay_ime();
-            state.redraw_dirty = true;
-        }
-        return result.changed;
+    // focus は global focus が一つしか無いため、最初の出力だけを対象にする。
+    let targets: &[Output] = if op == "focus" {
+        &outputs[..1]
+    } else {
+        &outputs[..]
+    };
+    let mut changed = false;
+    for output in targets {
+        changed |= apply_dom_to_scene(state, output, target, op, &v);
     }
-
-    let changed = state
-        .ui_scenes
-        .apply_dom_mutation_target(&output, target, |engine| match op {
-            "setStyle" => {
-                let prop = v.get("prop").and_then(|s| s.as_str()).unwrap_or("");
-                let value = v.get("value").and_then(|s| s.as_str()).unwrap_or("");
-                engine.dom_set_style(sel, prop, value)
-            }
-            "setText" => {
-                let text = v.get("text").and_then(|s| s.as_str()).unwrap_or("");
-                engine.dom_set_text(sel, text)
-            }
-            "setHtml" => {
-                let html = v.get("html").and_then(|s| s.as_str()).unwrap_or("");
-                engine.dom_set_inner_html(sel, html)
-            }
-            "setAttribute" => {
-                let name = v.get("name").and_then(|s| s.as_str()).unwrap_or("");
-                let value = v.get("value").and_then(|s| s.as_str()).unwrap_or("");
-                engine.dom_set_attribute(sel, name, value)
-            }
-            "removeAttribute" => {
-                let name = v.get("name").and_then(|s| s.as_str()).unwrap_or("");
-                engine.dom_remove_attribute(sel, name)
-            }
-            "addClass" => {
-                let class = v.get("class").and_then(|s| s.as_str()).unwrap_or("");
-                engine.dom_add_class(sel, class)
-            }
-            "removeClass" => {
-                let class = v.get("class").and_then(|s| s.as_str()).unwrap_or("");
-                engine.dom_remove_class(sel, class)
-            }
-            "toggleClass" => {
-                let class = v.get("class").and_then(|s| s.as_str()).unwrap_or("");
-                engine.dom_toggle_class(sel, class)
-            }
-            "scrollBy" => {
-                let dx = v.get("dx").and_then(|n| n.as_f64()).unwrap_or(0.0);
-                let dy = v.get("dy").and_then(|n| n.as_f64()).unwrap_or(0.0);
-                engine.dom_scroll(sel, dx, dy)
-            }
-            _ => false,
-        });
     // mutationでfocused inputが削除・disableされた場合もIME recipientを
     // 更新する。generationはregistryがmutation前後で同期済み。panicを
     // isolateしたmutationでもfocus喪失を検知できるよう、常に同期する。
@@ -2725,6 +2710,80 @@ fn apply_dom(state: &mut NexusState, json: &str) -> bool {
         state.redraw_dirty = true;
     }
     changed
+}
+
+/// DOM mutation 1件を対象 scene の engine へ適用する。
+fn apply_dom_to_scene(
+    state: &mut NexusState,
+    output: &Output,
+    target: crate::ui::scene::SceneTarget<'_>,
+    op: &str,
+    v: &serde_json::Value,
+) -> bool {
+    let sel = v.get("selector").and_then(|s| s.as_str()).unwrap_or("");
+    if op == "focus" {
+        let result = state.ui_scenes.dom_focus_target(output, target, sel);
+        if result.changed {
+            // dom_focus_target 側で対象 scene の render がdirty化される。
+            state.sync_overlay_ime();
+            state.redraw_dirty = true;
+        }
+        return result.changed;
+    }
+    state
+        .ui_scenes
+        .apply_dom_mutation_target(output, target, |engine| apply_dom_op(engine, op, v))
+}
+
+/// `Nexus.dom.request` の op を engine へ適用する。
+fn apply_dom_op(
+    engine: &mut crate::ui::blitz::BlitzEngine,
+    op: &str,
+    v: &serde_json::Value,
+) -> bool {
+    let sel = v.get("selector").and_then(|s| s.as_str()).unwrap_or("");
+    match op {
+        "setStyle" => {
+            let prop = v.get("prop").and_then(|s| s.as_str()).unwrap_or("");
+            let value = v.get("value").and_then(|s| s.as_str()).unwrap_or("");
+            engine.dom_set_style(sel, prop, value)
+        }
+        "setText" => {
+            let text = v.get("text").and_then(|s| s.as_str()).unwrap_or("");
+            engine.dom_set_text(sel, text)
+        }
+        "setHtml" => {
+            let html = v.get("html").and_then(|s| s.as_str()).unwrap_or("");
+            engine.dom_set_inner_html(sel, html)
+        }
+        "setAttribute" => {
+            let name = v.get("name").and_then(|s| s.as_str()).unwrap_or("");
+            let value = v.get("value").and_then(|s| s.as_str()).unwrap_or("");
+            engine.dom_set_attribute(sel, name, value)
+        }
+        "removeAttribute" => {
+            let name = v.get("name").and_then(|s| s.as_str()).unwrap_or("");
+            engine.dom_remove_attribute(sel, name)
+        }
+        "addClass" => {
+            let class = v.get("class").and_then(|s| s.as_str()).unwrap_or("");
+            engine.dom_add_class(sel, class)
+        }
+        "removeClass" => {
+            let class = v.get("class").and_then(|s| s.as_str()).unwrap_or("");
+            engine.dom_remove_class(sel, class)
+        }
+        "toggleClass" => {
+            let class = v.get("class").and_then(|s| s.as_str()).unwrap_or("");
+            engine.dom_toggle_class(sel, class)
+        }
+        "scrollBy" => {
+            let dx = v.get("dx").and_then(|n| n.as_f64()).unwrap_or(0.0);
+            let dy = v.get("dy").and_then(|n| n.as_f64()).unwrap_or(0.0);
+            engine.dom_scroll(sel, dx, dy)
+        }
+        _ => false,
+    }
 }
 
 /// JS→Rustの要求 (spawn/config/keybinds等) を1回分適用する。

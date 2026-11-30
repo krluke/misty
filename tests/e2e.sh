@@ -5014,6 +5014,54 @@ else
     fail "layer: keyboard input reaches the focused layer scene ($layer_state)"
 fi
 
+# `Nexus.dom.request` の layer 指定: layer scene の DOM を直接操作できる。
+# layer 指定を無視すると overlay scene へ適用され、selector 不一致で
+# 変更が反映されない (BAR のラベルが更新されない不具合)。
+layer_post -d '{"code":"globalThis.__layerDom=`pending`; Nexus.dom.request({op:`setText`, selector:`#bar-btn`, text:`LAYER-SETTEXT`, layer:`bar`}).then(v=>{globalThis.__layerDom=v?`applied`:`not-applied`;}).catch(()=>{globalThis.__layerDom=`error`;})"}' "$LAYER_BASE/api/eval" >/dev/null
+layer_dom="pending"
+for _ in $(seq 1 60); do
+    layer_dom=$(layer_post -d '{"code":"globalThis.__layerDom"}' "$LAYER_BASE/api/eval" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("result") or "")' 2>/dev/null)
+    [ "$layer_dom" = "applied" ] && break
+    [ "$layer_dom" = "not-applied" ] && break
+    [ "$layer_dom" = "error" ] && break
+    sleep 0.1
+done
+if [ "$layer_dom" = "applied" ]; then
+    pass "layer: Nexus.dom request with layer targets the layer scene"
+else
+    fail "layer: Nexus.dom request with layer targets the layer scene ($layer_dom)"
+fi
+# 存在しないlayer id は no-op (false) を返す。
+layer_post -d '{"code":"globalThis.__layerDomMissing=`pending`; Nexus.dom.request({op:`setText`, selector:`#bar-btn`, text:`X`, layer:`no-such-layer`}).then(v=>{globalThis.__layerDomMissing=v?`applied`:`not-applied`;}).catch(()=>{globalThis.__layerDomMissing=`error`;})"}' "$LAYER_BASE/api/eval" >/dev/null
+layer_dom_missing="pending"
+for _ in $(seq 1 60); do
+    layer_dom_missing=$(layer_post -d '{"code":"globalThis.__layerDomMissing"}' "$LAYER_BASE/api/eval" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("result") or "")' 2>/dev/null)
+    [ "$layer_dom_missing" = "applied" ] && break
+    [ "$layer_dom_missing" = "not-applied" ] && break
+    [ "$layer_dom_missing" = "error" ] && break
+    sleep 0.1
+done
+if [ "$layer_dom_missing" = "not-applied" ]; then
+    pass "layer: Nexus.dom request with an unknown layer is a no-op"
+else
+    fail "layer: Nexus.dom request with an unknown layer is a no-op ($layer_dom_missing)"
+fi
+# layer 指定の無い同一selectorは overlay scene 対象 (selector不一致で no-op)。
+layer_post -d '{"code":"globalThis.__layerDomOverlay=`pending`; Nexus.dom.request({op:`setText`, selector:`#bar-btn`, text:`OVERLAY-SETTEXT`}).then(v=>{globalThis.__layerDomOverlay=v?`applied`:`not-applied`;}).catch(()=>{globalThis.__layerDomOverlay=`error`;})"}' "$LAYER_BASE/api/eval" >/dev/null
+layer_dom_overlay="pending"
+for _ in $(seq 1 60); do
+    layer_dom_overlay=$(layer_post -d '{"code":"globalThis.__layerDomOverlay"}' "$LAYER_BASE/api/eval" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("result") or "")' 2>/dev/null)
+    [ "$layer_dom_overlay" = "applied" ] && break
+    [ "$layer_dom_overlay" = "not-applied" ] && break
+    [ "$layer_dom_overlay" = "error" ] && break
+    sleep 0.1
+done
+if [ "$layer_dom_overlay" = "not-applied" ]; then
+    pass "layer: a layer selector does not leak into the overlay scene"
+else
+    fail "layer: a layer selector does not leak into the overlay scene ($layer_dom_overlay)"
+fi
+
 # per-output layer は専用出力にだけ存在する。
 layer_post -d '{"type":"pointer-motion","x":830,"y":580}' "$LAYER_BASE/api/input" >/dev/null
 layer_post -d '{"type":"pointer-button","button":272,"pressed":true,"x":830,"y":580}' "$LAYER_BASE/api/input" >/dev/null
