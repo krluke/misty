@@ -57,7 +57,7 @@ PARENT_OUT_W=""
 PARENT_OUT_H=""
 parent_out_size() {
     if [ -z "$PARENT_OUT_W" ] || [ -z "$PARENT_OUT_H" ]; then
-        d=$(wayland-info 2>/dev/null | sed -n 's/^[[:space:]]*width: \([0-9]\+\) px, height: \([0-9]\+\) px.*/\1 \2/p' | head -n1)
+        d=$(timeout 20 wayland-info 2>/dev/null | sed -n 's/^[[:space:]]*width: \([0-9]\+\) px, height: \([0-9]\+\) px.*/\1 \2/p' | head -n1)
         read -r PARENT_OUT_W PARENT_OUT_H <<< "$d"
     fi
     [ -n "$PARENT_OUT_W" ] && [ -n "$PARENT_OUT_H" ]
@@ -417,6 +417,9 @@ cargo build --example fake-invalid-xdg-role --quiet || exit 2
 
 # privileged globalの許可対象を、build済みの絶対パスで固定する。
 WAYLAND_INFO_BIN="$(command -v wayland-info 2>/dev/null || true)"
+# wayland-info は compositor が応答しなくなると (接続はできるが global が
+# 返らない) 永久に待ってハングする。timeout を挟んで失敗として即座に
+# 検出できるようにする (CIのジョブtimeout待ちにならないため)。
 FAKE_IME_BIN="$ROOT/target/debug/examples/fake-ime"
 FAKE_TEXT_INPUT_LIFECYCLE_BIN="$ROOT/target/debug/examples/fake-text-input-lifecycle"
 FAKE_KEYBOARD_LISTENER_BIN="$ROOT/target/debug/examples/fake-keyboard-listener"
@@ -726,7 +729,7 @@ if [ "$errs" = "0" ]; then pass "api/errors clear"; else fail "api/errors clear 
 
 echo "== globals =="
 if command -v wayland-info >/dev/null 2>&1; then
-    n=$(WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null | grep -cE '^interface:')
+    n=$(WAYLAND_DISPLAY="$SOCK" timeout 20 "$WAYLAND_INFO_BIN" 2>/dev/null | grep -cE '^interface:')
     if [ "$n" -ge 20 ]; then pass "globals ($n advertised)"; else fail "globals (only $n)"; fi
 else
     echo "SKIP: wayland-info not installed"
@@ -735,7 +738,7 @@ fi
 echo "== winit output transform =="
 if command -v wayland-info >/dev/null 2>&1; then
     # Winit/EGLのY反転補正はrenderer-only。wl_outputへ広告する値には混ぜない。
-    if WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null | grep -q 'output_transform: normal'; then
+    if WAYLAND_DISPLAY="$SOCK" timeout 20 "$WAYLAND_INFO_BIN" 2>/dev/null | grep -q 'output_transform: normal'; then
         pass "winit advertises normal output transform"
     else
         fail "winit advertises normal output transform"
@@ -746,7 +749,7 @@ fi
 
 echo "== idle-notify global =="
 if command -v wayland-info >/dev/null 2>&1; then
-    if WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null | grep -q 'ext_idle_notifier_v1'; then
+    if WAYLAND_DISPLAY="$SOCK" timeout 20 "$WAYLAND_INFO_BIN" 2>/dev/null | grep -q 'ext_idle_notifier_v1'; then
         pass "ext_idle_notifier_v1 advertised"
     else
         fail "ext_idle_notifier_v1 advertised"
@@ -757,8 +760,8 @@ fi
 
 echo "== IME globals =="
 if command -v wayland-info >/dev/null 2>&1; then
-    ti=$(WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null | grep -c 'zwp_text_input_manager_v3')
-    im=$(WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null | grep -c 'zwp_input_method_manager_v2')
+    ti=$(WAYLAND_DISPLAY="$SOCK" timeout 20 "$WAYLAND_INFO_BIN" 2>/dev/null | grep -c 'zwp_text_input_manager_v3')
+    im=$(WAYLAND_DISPLAY="$SOCK" timeout 20 "$WAYLAND_INFO_BIN" 2>/dev/null | grep -c 'zwp_input_method_manager_v2')
     if [ "$ti" -ge 1 ]; then pass "zwp_text_input_manager_v3 advertised"; else fail "zwp_text_input_manager_v3 advertised"; fi
     if [ "$im" -ge 1 ]; then pass "zwp_input_method_manager_v2 advertised"; else fail "zwp_input_method_manager_v2 advertised"; fi
 else
@@ -773,7 +776,7 @@ fi
 
 echo "== toplevel-tag global =="
 if command -v wayland-info >/dev/null 2>&1; then
-    if WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null | grep -q 'xdg_toplevel_tag_manager_v1'; then
+    if WAYLAND_DISPLAY="$SOCK" timeout 20 "$WAYLAND_INFO_BIN" 2>/dev/null | grep -q 'xdg_toplevel_tag_manager_v1'; then
         pass "xdg_toplevel_tag_manager_v1 advertised"
     else
         fail "xdg_toplevel_tag_manager_v1 advertised"
@@ -782,7 +785,7 @@ fi
 
 echo "== output-management global =="
 if command -v wayland-info >/dev/null 2>&1; then
-    if WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null | grep -q 'zwlr_output_manager_v1'; then
+    if WAYLAND_DISPLAY="$SOCK" timeout 20 "$WAYLAND_INFO_BIN" 2>/dev/null | grep -q 'zwlr_output_manager_v1'; then
         pass "zwlr_output_manager_v1 advertised"
     else
         fail "zwlr_output_manager_v1 advertised"
@@ -799,7 +802,7 @@ fi
 
 echo "== layer-shell global =="
 if command -v wayland-info >/dev/null 2>&1; then
-    if WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null | grep -q 'zwlr_layer_shell_v1'; then
+    if WAYLAND_DISPLAY="$SOCK" timeout 20 "$WAYLAND_INFO_BIN" 2>/dev/null | grep -q 'zwlr_layer_shell_v1'; then
         pass "zwlr_layer_shell_v1 advertised"
     else
         fail "zwlr_layer_shell_v1 advertised"
@@ -810,7 +813,7 @@ fi
 
 echo "== protocol globals =="
 if command -v wayland-info >/dev/null 2>&1; then
-    info=$(WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null)
+    info=$(WAYLAND_DISPLAY="$SOCK" timeout 20 "$WAYLAND_INFO_BIN" 2>/dev/null)
     for g in zwp_pointer_constraints_v1 zwp_keyboard_shortcuts_inhibit_manager_v1 zwlr_data_control_manager_v1 ext_data_control_manager_v1 wp_tearing_control_manager_v1 ext_session_lock_manager_v1 zwlr_screencopy_manager_v1 zwp_pointer_gestures_v1 zxdg_exporter_v2 zxdg_importer_v2 wp_security_context_manager_v1; do
         if echo "$info" | grep -q "$g"; then pass "$g advertised"; else fail "$g advertised"; fi
     done
@@ -876,7 +879,7 @@ if [ "$count" = "1" ]; then pass "spawn foot (1 window)"; else fail "spawn foot 
 echo "== server-side decorations =="
 # xdg-decoration が無いとクライアントが自前タイトルバー (白いバー) を描く
 if command -v wayland-info >/dev/null 2>&1; then
-    if WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null | grep -q 'xdg_decoration_manager_v1'; then
+    if WAYLAND_DISPLAY="$SOCK" timeout 20 "$WAYLAND_INFO_BIN" 2>/dev/null | grep -q 'xdg_decoration_manager_v1'; then
         pass "xdg_decoration_manager_v1 advertised"
     else
         fail "xdg_decoration_manager_v1 advertised"
@@ -5826,7 +5829,7 @@ rm -f "$RM_CONFIG" "$RM_LOG"
 echo "== fractional scale =="
 # 親コンポジタの出力サイズを取得し、fullscreen後の物理サイズから期待する
 # 論理サイズを計算する (CIのwestonは1920x1080、ローカルは1920x1200等)。
-parent_dims=$(wayland-info 2>/dev/null | sed -n 's/^[[:space:]]*width: \([0-9]\+\) px, height: \([0-9]\+\) px.*/\1 \2/p' | head -n1)
+parent_dims=$(timeout 20 wayland-info 2>/dev/null | sed -n 's/^[[:space:]]*width: \([0-9]\+\) px, height: \([0-9]\+\) px.*/\1 \2/p' | head -n1)
 read -r parent_w parent_h <<< "$parent_dims"
 if [ -n "${parent_w:-}" ] && [ -n "${parent_h:-}" ]; then
     expect_w=$((parent_w * 4 / 5))
@@ -6755,7 +6758,7 @@ for _ in $(seq 1 60); do
 done
 if [ "$booted" = "1" ]; then pass "allowlist fail-closed: boot"; else fail "allowlist fail-closed: boot"; fi
 if command -v wayland-info >/dev/null 2>&1; then
-    fcinfo=$(WAYLAND_DISPLAY="$SOCK" wayland-info 2>/dev/null)
+    fcinfo=$(WAYLAND_DISPLAY="$SOCK" timeout 20 "$WAYLAND_INFO_BIN" 2>/dev/null)
     fc_leak=""
     for g in zwlr_data_control_manager_v1 ext_data_control_manager_v1 ext_session_lock_manager_v1; do
         echo "$fcinfo" | grep -q "$g" && fc_leak="$fc_leak $g"
