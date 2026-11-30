@@ -791,6 +791,25 @@ await Nexus.dom.request({
   decoration: 3,
 });
 await Nexus.dom.request({ op: "focus", selector: "#search", decoration: 3 });
+
+// 出力別 layer scene を対象にする場合は payload に layer (layer id) を書く。
+// global layer は全出力に生成されるため、出力を省略するとそのlayerを持つ
+// 出力すべてへ適用される (片方だけ更新されるのを避ける)。
+await Nexus.dom.request({
+  op: "setText",
+  selector: "#deco-state",
+  text: "deco clicks: 1",
+  layer: "bar",
+});
+// 出力只想要是1つだけなら output で限定できる。
+await Nexus.dom.request({
+  op: "setStyle",
+  selector: "#icon",
+  prop: "background",
+  value: "#7af",
+  layer: "bar",
+  output: "eDP-1",
+});
 ```
 
 - `setText(selector, value)`は`value`を**literal text**として扱い、単一text nodeは
@@ -816,6 +835,14 @@ await Nexus.dom.request({ op: "focus", selector: "#search", decoration: 3 });
 - `decoration` (window id) を指定すると、対象は**窓装飾 scene**になる。
   overlay / layer scene とは別 document なので、同じセレクタでも干渉しない。
   対象sceneが無い場合は `false` (no-op) を返す。
+- `layer` (layer id) を指定すると、対象は**出力別 layer scene**になる。
+  overlay / 窓装飾 scene とは別 document なので、同じセレクタでも干渉しない。
+  global layer は全出力に生成されるため、出力を省略するとそのlayerを持つ
+  出力すべてへ適用される。`output` を指定するとその出力だけを対象にする。
+  `decoration` と `layer` を同時に指定した場合は `decoration` が優先される。
+  対象sceneが無い場合は `false` (no-op) を返す。
+- `op:"focus"` は global focus が一つしか無いため、layer 指定でも
+  出力は1つ (出力名の順で最初) だけを対象にする。
 
 ## __nexus_on_element(ev) -> {handled?} | null
 
@@ -1030,13 +1057,15 @@ globalThis.__nexus_on_decoration = (win) => {
   const active = win.active;
   const color = active ? "#ff8a3d" : "#3a5a8a";
   return {
+    // inset 32 / border 8px なので CSS inset は 24px (= 32 - 8)。
+    // これだと ring の内側が窓の縁に接する (隙間が出ない)。
     html: `<style>html,body{margin:0;background:transparent}
-      .frame{position:absolute;inset:0;border:8px solid ${color};border-radius:12px}
+      .frame{position:absolute;inset:24px;border:8px solid ${color};border-radius:12px}
       .close{position:absolute;right:4px;top:4px;width:20px;height:20px}
       </style>
       <div class="frame"></div>
       <button class="close" data-nexus="close"></button>`,
-    inset: 8,
+    inset: 32,
     input: true,
   };
 };
@@ -1044,6 +1073,18 @@ globalThis.__nexus_on_decoration = (win) => {
 
 - 描画順は `background → decoration → window → layer → overlay`。装飾は
   **窓より背面**に敷かれる (frame の内側は透け、窓が前面)。
+- 装飾 viewport は「窓 + inset*2」なので、`inset` は **窓の周囲に空ける
+  幅**である。ring (border) を窓へ密着させたい場合は、CSS の `inset` を
+  `inset - border幅` にする (例: `inset:32` + `border:8px` なら
+  `.frame{inset:24px}`)。そうすると ring の内側がちょうど窓の縁に接する。
+  `inset:0` のままだと ring の内側と窓の間に `border幅` 分の隙間が出る。
+- 装飾 viewport は窓の `inset*2` 分だけ広がるため、窓どうしの間隔が
+  `inset*2` 未満だと 2 窓の装飾が重なる。レイアウトの `gap` は
+  `inset*2` 以上にする (例: `inset:32` なら `gap >= 64`)。
+- レイアウトでは **画面端から窓までの実距離は `margin + gap`** になる
+  (`margin` は出力余白、`gap` は窓の間隔と外周余白の両方に効く)。
+  画面端の余白も確保したいなら `margin + gap >= inset` 以上にする
+  (BAR / VEIL などの layer を上に置く場合は `inset + layer厚`)。
 - 装飾 scene を持つ窓では server-side の固定装飾 (dim / titlebar / border) が
   無効化される。shadow は従来どおり server-side が残す。
 - `input:true` のとき、装飾は pointer routing へ参加する。ただし

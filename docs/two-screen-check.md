@@ -429,7 +429,9 @@ globalThis.__nexus_on_decoration = (win) => {
 確認項目:
 
 1. 窓の周囲 (inset) にframeが描画されること。frameの内側 (窓の上) は
-   透けており、窓の絵が隠れないこと。
+   透けており、窓の絵が隠れないこと。ring は窓の縁に接していること
+   (CSS `inset` を `inset - border幅` にする。例 `inset:32` + `border:8px`
+   なら `.frame{inset:24px}`)。
 2. フォーカスしている窓としていない窓で、frameの色 (focus連動) が変わること。
    `__nexus_on_decoration` には `active` と `hovered` が渡っている。
 3. ポインタを窓へ入れると `hovered:true` で再解決され、色が変わること。
@@ -451,7 +453,8 @@ globalThis.__nexus_on_decoration = (win) => {
    `decorations[]` のentryも消えること (再オープンで新しいsceneとして生成)。
 10. frame が **点滅しない** こと。Terminal などで描画が継続する client を
     置いた状態で連続キャプチャすると、差分は client の文字領域だけで、装飾
-    の ring 領域には差分が出ないこと。
+    の ring 領域には差分が出ないこと。client だけが部分更新 (partial
+    damage) するフレームでも、窓の内容が背景色へ飛かないこと。
 11. 装飾のHTMLを差し替えても (例: `__nexus_on_decoration` の戻り値を書き換え
     → `Nexus.relayout()` で再解決) 新しい frame が反映されること。差し替えが
     検知されないと古い frame のままになる。
