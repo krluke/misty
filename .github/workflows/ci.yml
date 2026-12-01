@@ -98,7 +98,14 @@ jobs:
             # 出力はファイルへ逃がす。バックグラウンドプロセス (weston等) に
             # runner の stdout/stderr パイプを掴ませると、ジョブが
             # "Complete job" 後も終了できなくなる。
-            weston --backend=headless-backend.so --socket=wayland-1 --width=1920 --height=1080 >/tmp/weston-ci.log 2>&1 &
+            #
+            # --idle-time=0 は必須: 既定 (300秒) のまま放置するとwestonが
+            # DPMS offでsleepし、子compositor (winit) は親からの応答を
+            # 待つblockした状態で応答が返らなくなる。すると
+            # 「SIGTERM → wait」の停止待ちが永久に返らず、ジョブが
+            # タイムアウトする (実測: 14分43秒停止待ちで20分タイムアウト)。
+            # idleタイマーを切ればDPMS offへ入らない。
+            weston --backend=headless-backend.so --socket=wayland-1 --width=1920 --height=1080 --idle-time=0 >/tmp/weston-ci.log 2>&1 &
             WESTON_PID=$!
             cleanup() {
               kill "$WESTON_PID" 2>/dev/null || true
