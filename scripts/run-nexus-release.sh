@@ -81,8 +81,20 @@ start_ime() {
 }
 
 stop_ime
+# 既存の compositor を確実に停止してから起動する。
+#
+# 終了を待たずに新しい compositor を起動すると、DRM device を旧 process が
+# 握ったままになり、新規起動が
+#   Error: drm device: Access(... Failed to disable connectors ... Permission denied)
+# で失敗する。compositor は SIGTERM を受けると猶予10秒の watchdog で必ず
+# 終了するが、固定 sleep ではなく「実際に終了するまで」を待つ。
 pkill -f "target/release/nexus-compositor" 2>/dev/null || true
-sleep 3
+for _ in $(seq 1 60); do
+    pgrep -f "target/release/nexus-compositor" >/dev/null 2>&1 || break
+    sleep 0.25
+done
+pkill -9 -f "target/release/nexus-compositor" 2>/dev/null || true
+sleep 1
 
 rm -f "$LOG"
 nohup "$NIX_BIN" develop .#runtime -c env \
