@@ -110,6 +110,61 @@ fn golden_pixel(pm: &tiny_skia::Pixmap, x: u32, y: u32) -> [u8; 4] {
     [data[idx], data[idx + 1], data[idx + 2], data[idx + 3]]
 }
 
+/// テーマの CSS custom property が scene 側で解決されること (E-3)。
+///
+/// `var(--nexus-accent)` などの参照が、注入した custom property の値に
+/// なることを確認する (Stylo の var() 解決の回帰)。
+#[test]
+fn theme_custom_properties_resolve_in_a_scene() {
+    let mut eng = ui::blitz::BlitzEngine::new();
+    let theme = crate::theme::Theme {
+        accent: "#ff0000".to_string(),
+        panel: "#00ff00".to_string(),
+        ..Default::default()
+    };
+    assert!(eng.set_theme_css(&theme.css_variables()));
+    let html = r#"<style>html,body{margin:0}
+        .a{position:absolute;left:0;top:0;width:8px;height:8px;background:var(--nexus-accent)}
+        .b{position:absolute;left:8px;top:0;width:8px;height:8px;background:var(--nexus-panel)}
+        </style><div class="a"></div><div class="b"></div>"#;
+    let pm = eng.render_html(html, 16, 8, 1.0).expect("blitz render");
+    assert_eq!((pm.width(), pm.height()), (16, 8));
+    assert_eq!(
+        golden_pixel(&pm, 4, 4),
+        [255, 0, 0, 255],
+        "var(--nexus-accent) should resolve to the themed accent"
+    );
+    assert_eq!(
+        golden_pixel(&pm, 12, 4),
+        [0, 255, 0, 255],
+        "var(--nexus-panel) should resolve to the themed panel color"
+    );
+}
+
+/// テーマ CSS が変わると document が作り直され、見た目も更新されること。
+#[test]
+fn theme_change_rebuilds_the_document_and_updates_the_pixels() {
+    let mut eng = ui::blitz::BlitzEngine::new();
+    let html = r#"<style>html,body{margin:0}
+        .a{position:absolute;left:0;top:0;width:8px;height:8px;background:var(--nexus-accent)}
+        </style><div class="a"></div>"#;
+
+    let mut theme = crate::theme::Theme::default();
+    eng.set_theme_css(&theme.css_variables());
+    let pm = eng.render_html(html, 8, 8, 1.0).expect("blitz render");
+    assert_eq!(golden_pixel(&pm, 4, 4), [0x5b, 0x6c, 0xff, 255]);
+
+    // テーマを差し替える → 次の描画で新しい色になる。
+    theme.accent = "#00ff00".to_string();
+    assert!(eng.set_theme_css(&theme.css_variables()));
+    let pm = eng.render_html(html, 8, 8, 1.0).expect("blitz render");
+    assert_eq!(
+        golden_pixel(&pm, 4, 4),
+        [0, 255, 0, 255],
+        "a theme change must rebuild the document"
+    );
+}
+
 /// 窓装飾 scene の frame HTML。
 const DECORATION_FRAME_HTML: &str = r#"<style>html,body{margin:0;background:transparent}
     .frame{position:absolute;inset:0;border:6px solid #ff8800;border-radius:8px}</style>

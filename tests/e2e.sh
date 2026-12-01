@@ -992,7 +992,7 @@ apps=$(curl -sf --max-time 5 "$BASE/api/apps" 2>/dev/null)
 napps=$(echo "$apps" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
 # headless CI には .desktop が無いこともあるため、空配列でも API 自体が正常なら通す
 if [ -n "$napps" ]; then pass "apps.list ($napps apps)"; else fail "apps.list ($napps)"; fi
-theme=$(curl -sf --max-time 5 "$BASE/api/theme" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("dark",""))' 2>/dev/null)
+theme=$(curl -sf --max-time 5 "$BASE/api/theme" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("global",d).get("dark",""))' 2>/dev/null)
 if [ "$theme" = "True" ]; then pass "theme (dark)"; else fail "theme ($theme)"; fi
 cpu=$(curl -sf --max-time 5 "$BASE/api/stats/cpu" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print("usage" in d)' 2>/dev/null)
 if [ "$cpu" = "True" ]; then pass "stats.cpu"; else fail "stats.cpu"; fi
@@ -4847,6 +4847,113 @@ if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x
     pass "UiScene: resize updates viewport before post-barrier input"
 else
     fail "UiScene: resize updates viewport before post-barrier input ($scene_state)"
+fi
+
+# テーマ (E-3): 共有テーマと出力別テーマが scene 単位で反映される。
+# 注意: テーマ変更はscene documentを作り直すためfocus/IMEも解除される。
+# ここではUiSceneのfocus依存テストの**後**に置いて、互いを壊さないようにする。
+echo "== theme (E-3) =="
+# live出力名を実測する (hotplug試験で出力名が入れ替わっているため)。
+# scene_out_main = per-output patch の対象、scene_out_other = global のみ chaseする出力。
+scene_outputs=$(scene_get "$SCENE_BASE/api/outputs")
+scene_out_main=$(echo "$scene_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); print(next((x.get("name") for x in o if x.get("name")!="nexus-headless-0"), "nexus-headless-0"))' 2>/dev/null)
+scene_out_other="nexus-headless-0"
+scene_theme=$(scene_get "$SCENE_BASE/api/theme")
+if echo "$scene_theme" | python3 -c 'import json,sys; d=json.load(sys.stdin); g=d.get("global") or {}; sys.exit(0 if g.get("accent") and "perOutput" in d else 1)' 2>/dev/null; then
+    pass "theme: API exposes the global theme and per-output patches"
+else
+    fail "theme: API exposes the global theme and per-output patches ($scene_theme)"
+fi
+
+# 共有テーマの変更は即座に公開へ反映される。
+scene_post -d '{"code":"Nexus.theme.set({accent: \"#ff0000\"})"}' "$SCENE_BASE/api/eval" >/dev/null
+scene_theme=""
+for _ in $(seq 1 60); do
+    scene_theme=$(scene_get "$SCENE_BASE/api/theme")
+    if echo "$scene_theme" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if (d.get("global") or {}).get("accent")=="#ff0000" else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$scene_theme" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if (d.get("global") or {}).get("accent")=="#ff0000" else 1)' 2>/dev/null; then
+    pass "theme: set() updates the global theme"
+else
+    fail "theme: set() updates the global theme ($scene_theme)"
+fi
+
+# 出力別テーマは global への相対差分として保存され、
+# 出力ごとの「有効テーマ」にだけ反映される。
+scene_post -d "{\"code\":\"Nexus.theme.setFor(\\\"$scene_out_main\\\", {accent: \\\"#00ff00\\\"})\"}" "$SCENE_BASE/api/eval" >/dev/null
+scene_state=""
+for _ in $(seq 1 60); do
+    scene_state=$(scene_get "$SCENE_BASE/api/state")
+    if echo "$scene_state" | SCENE_OUT_MAIN="$scene_out_main" SCENE_OUT_OTHER="$scene_out_other" python3 -c 'import json,os,sys; d=json.load(sys.stdin); e=(d.get("theme") or {}).get("effective") or {}; main=os.environ["SCENE_OUT_MAIN"]; other=os.environ["SCENE_OUT_OTHER"]; sys.exit(0 if (e.get(main) or {}).get("accent")=="#00ff00" and (e.get(other) or {}).get("accent")=="#ff0000" else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$scene_state" | SCENE_OUT_MAIN="$scene_out_main" SCENE_OUT_OTHER="$scene_out_other" python3 -c 'import json,os,sys; d=json.load(sys.stdin); e=(d.get("theme") or {}).get("effective") or {}; main=os.environ["SCENE_OUT_MAIN"]; other=os.environ["SCENE_OUT_OTHER"]; sys.exit(0 if (e.get(main) or {}).get("accent")=="#00ff00" and (e.get(other) or {}).get("accent")=="#ff0000" else 1)' 2>/dev/null; then
+    pass "theme: per-output theme applies to that output only"
+else
+    fail "theme: per-output theme applies to that output only ($scene_state)"
+fi
+
+# global を変えても出力別 patch は相対のまま追従する。
+scene_post -d '{"code":"Nexus.theme.set({accent: \"#0000ff\"})"}' "$SCENE_BASE/api/eval" >/dev/null
+scene_state=""
+for _ in $(seq 1 60); do
+    scene_state=$(scene_get "$SCENE_BASE/api/state")
+    if echo "$scene_state" | SCENE_OUT_MAIN="$scene_out_main" SCENE_OUT_OTHER="$scene_out_other" python3 -c 'import json,os,sys; d=json.load(sys.stdin); e=(d.get("theme") or {}).get("effective") or {}; main=os.environ["SCENE_OUT_MAIN"]; other=os.environ["SCENE_OUT_OTHER"]; sys.exit(0 if (e.get(main) or {}).get("accent")=="#00ff00" and (e.get(other) or {}).get("accent")=="#0000ff" else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$scene_state" | SCENE_OUT_MAIN="$scene_out_main" SCENE_OUT_OTHER="$scene_out_other" python3 -c 'import json,os,sys; d=json.load(sys.stdin); e=(d.get("theme") or {}).get("effective") or {}; main=os.environ["SCENE_OUT_MAIN"]; other=os.environ["SCENE_OUT_OTHER"]; sys.exit(0 if (e.get(main) or {}).get("accent")=="#00ff00" and (e.get(other) or {}).get("accent")=="#0000ff" else 1)' 2>/dev/null; then
+    pass "theme: per-output patch stays relative to the global theme"
+else
+    fail "theme: per-output patch stays relative to the global theme ($scene_state)"
+fi
+
+# 不正な色 (CSS injection attempt) は拒否され、テーマが壊れない。
+scene_post -d '{"code":"Nexus.theme.set({accent: \"red;} body{display:none}\"})"}' "$SCENE_BASE/api/eval" >/dev/null
+sleep 0.5
+scene_theme=$(scene_get "$SCENE_BASE/api/theme")
+if echo "$scene_theme" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if (d.get("global") or {}).get("accent")=="#0000ff" else 1)' 2>/dev/null; then
+    pass "theme: invalid colors are rejected without corrupting the theme"
+else
+    fail "theme: invalid colors are rejected without corrupting the theme ($scene_theme)"
+fi
+
+# テーマ変更は theme-changed イベントで通知される。
+scene_post -d '{"code":"globalThis.__themeEvents = []; Nexus.on(\"theme-changed\", (e) => { globalThis.__themeEvents.push(e); }); Nexus.theme.set({accent: \"#123456\"});"}' "$SCENE_BASE/api/eval" >/dev/null
+scene_events=""
+for _ in $(seq 1 60); do
+    scene_events=$(scene_post -d '{"code":"globalThis.__themeEvents ?? []"}' "$SCENE_BASE/api/eval")
+    if echo "$scene_events" | python3 -c 'import json,sys; e=json.load(sys.stdin).get("result") or []; sys.exit(0 if any(x.get("type")=="theme-changed" for x in e) else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$scene_events" | python3 -c 'import json,sys; e=json.load(sys.stdin).get("result") or []; sys.exit(0 if any(x.get("type")=="theme-changed" for x in e) else 1)' 2>/dev/null; then
+    pass "theme: changes emit the theme-changed event"
+else
+    fail "theme: changes emit the theme-changed event ($scene_events)"
+fi
+
+# 空 patch で出力別テーマを解除すると global へ戻る。
+scene_post -d "{\"code\":\"Nexus.theme.setFor(\\\"$scene_out_main\\\", {})\"}" "$SCENE_BASE/api/eval" >/dev/null
+scene_theme=""
+for _ in $(seq 1 60); do
+    scene_theme=$(scene_get "$SCENE_BASE/api/theme")
+    if echo "$scene_theme" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if not (d.get("perOutput") or {}) else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$scene_theme" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if not (d.get("perOutput") or {}) else 1)' 2>/dev/null; then
+    pass "theme: an empty per-output patch clears the override"
+else
+    fail "theme: an empty per-output patch clears the override ($scene_theme)"
 fi
 
 stop_pid "$SCENE_IME_PID"

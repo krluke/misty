@@ -111,11 +111,15 @@
     [
       "bar",
       {
-        html: `<style>html,body{margin:0;height:100%;background:#16202e;color:#eaf2fb;
+        html: `<style>html,body{margin:0;height:100%;
+          background:var(--nexus-panel,#16202e);color:var(--nexus-text,#eaf2fb);
           font:14px sans-serif}
           .in{display:flex;align-items:center;gap:10px;padding:0 14px;height:100%}
           .brand{font-weight:700;letter-spacing:.5px}
-          .cap{font-size:11px;color:#8fa3b8}
+          .cap{font-size:11px;color:var(--nexus-muted,#8fa3b8)}
+          /* テーマのアクセントを可視化する chip (E-3)。 */
+          #theme-chip{width:16px;height:16px;border-radius:4px;
+                background:var(--nexus-accent,#5b6cff)}
           #icon{width:22px;height:22px;border-radius:5px;background:#7af;
                 box-shadow:0 0 0 1px rgba(255,255,255,.22)}
           #bar-btn{background:#23384f;color:#eaf2fb;border:1px solid #3c5877;
@@ -123,7 +127,8 @@
           #bar-btn:hover{background:#2d4a68}
           #deco-state{margin-left:auto;font:13px sans-serif;color:#9fe8c0}
           </style>
-          <div class="in"><span class="brand">NEXUS BAR</span>
+          <div class="in"><span id="theme-chip"></span>
+          <span class="brand">NEXUS BAR</span>
           <span class="cap">global status layer</span>
           <span id="icon" title="app icon placeholder"></span>
           <span class="cap">app icon</span>
