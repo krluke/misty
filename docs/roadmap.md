@@ -61,7 +61,7 @@
 
 ---
 
-## 3. 現在の基準値 (2026-11-30)
+## 3. 現在の基準値 (2026-12-01)
 
 | 指標 | 値 |
 |---|---|
@@ -268,7 +268,7 @@ E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
 
 ---
 
-## 9. 状態一覧 (2026-11-29)
+## 9. 状態一覧 (2026-12-01)
 
 | ID | 項目 | 状態 | 備考 |
 |---|---|---|---|
@@ -281,8 +281,8 @@ E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
 | D-7 | 複数 monitor 運用モデル | 一部 | per-output overlay source policy は hotplug 保持で実装済 |
 | D-8 | idle inhibit | 未着手 | suspend/蓋は logind 追従 |
 | E-1 | 統合 scene model | E-1a / E-1b 完了 | scene registry を `(出力, SceneSlot)` へ一般化し、overlay scene・layer scene・窓装飾 scene を同一のDOM/入力/IME契約で扱う。global focus はregistry全体で1つのまま |
-| E-1a | 出力別 layer scene (bar/panel) | 実装済 (実機表示確認待ち) | `Nexus.setLayer` / `Nexus.setLayerFor` で anchor 4方向・per-output 指定・z-order・input可否を指定。layer scene は overlay より背面 (`background → window → layer → overlay`)。source policy はdetachで消さずreplugで再適用。`/api/state` の `layerSources` と `uiScenes[].layer` で観測 |
-| E-1b | window decoration scene | 実装済 (実機表示確認待ち) | `__nexus_on_decoration(win)` が窓ごとに `{html,inset,input}` を返し、`SceneSlot::Decoration` scene として生成。装飾は窓より背面 (`background → decoration → window → layer → overlay`)、viewport は「窓 + inset*2」(inset は logical px、0〜256 clamp)。装飾を持つ窓は server-side の dim/titlebar/border を無効化 (shadow は server-side が残る)。`input` 既定 false (client へ素通し)、true のときだけ pointer routing へ参加し、窓本体 (client 所有領域) は除外。focus/hover/title/レイアウト変化で `decoration_dirty` を立て再解決。窓を閉じると scene (DOM/texture/focus/hover) も破棄。`Nexus.dom.request({..., decoration: winId})` と `Nexus.timeline({tracks:[{decoration: winId}]})` で装飾 scene を直接操作可能。`/api/state` の `uiScenes[].decoration` と `decorations[]` で観測。document 差し替えは `redraw_dirty` を立て (layer scene と同じ扱い)、装飾テクスチャの再importは damage 矩形として明示するため DRM の部分更新でも古い frame が残らない。ring を窓へ密着させるには CSS `inset` を `inset - border幅` にする (`inset:32` + `border:8px` なら `inset:24px`)。2窓の装飾が重ならないよう layout の `gap` は `inset*2` 以上、`margin` は `inset` 以上にする |
+| E-1a | 出力別 layer scene (bar/panel) | 実装済 (実機客観計測済 / 目視は残) | `Nexus.setLayer` / `Nexus.setLayerFor` で anchor 4方向・per-output 指定・z-order・input可否を指定。layer scene は overlay より背面 (`background → window → layer → overlay`)。source policy はdetachで消さずreplugで再適用。`/api/state` の `layerSources` と `uiScenes[].layer` で観測。実機計測 (2026-12-01): global layer への DOM 反映は両出力で同一 (126px, bbox `(1805,14)-(1903,24)`)、`output` 指定は対象出力のみ変化 (95px, `(1841,...)`)、復元成功。layer scene への DOM 指定 (`layer` payload) は `a8a6d96` で修正済み |
+| E-1b | window decoration scene | 実装済 (実機客観計測済 / 目視は残) | `__nexus_on_decoration(win)` が窓ごとに `{html,inset,input}` を返し、`SceneSlot::Decoration` scene として生成。装飾は窓より背面 (`background → decoration → window → layer → overlay`)、viewport は「窓 + inset*2」(inset は logical px、0〜256 clamp)。装飾を持つ窓は server-side の dim/titlebar/border を無効化 (shadow は server-side が残る)。`input` 既定 false (client へ素通し)、true のときだけ pointer routing へ参加し、窓本体 (client 所有領域) は除外。focus/hover/title/レイアウト変化で `decoration_dirty` を立て再解決。窓を閉じると scene (DOM/texture/focus/hover) も破棄。`Nexus.dom.request({..., decoration: winId})` と `Nexus.timeline({tracks:[{decoration: winId}]})` で装飾 scene を直接操作可能。`/api/state` の `uiScenes[].decoration` と `decorations[]` で観測。document 差し替えは `redraw_dirty` を立て (layer scene と同じ扱い)、装飾テクスチャの再importは damage 矩形として明示するため DRM の部分更新でも古い frame が残らない。ring を窓へ密着させるには CSS `inset` を `inset - border幅` にする (`inset:32` + `border:8px` なら `inset:24px`)。2窓の装飾が重ならないよう layout の `gap` は `inset*2` 以上、`margin` は `inset` 以上にする。実機計測 (2026-12-01): ring 内端 = 窓縁 (隙間 0)、ring 外端どうしに 80px の背景帯 (重なりなし)、装飾 DOM は窓ごとに双方向に独立 (差し替え対象窓だけ変化、他窓は 0px、復元も完全一致)、viewport = 窓 + inset*2 |
 | E-2 | 画像・SVG アセット | 実装済 | `<img src>` / `background-image` / `/ui/` アセットローダを実装。読み込みバイトはプロセス共有LRUキャッシュ (1ファイル8MiB・全体32MiB・128エントリ)、decode済み画像はscene-local cache。ヘッダ寸法で16Mpxを超える画像は拒否。壊れた画像ではsceneが落ちない (`/api/state` の `uiScenes[].images` と `assetCache` で観測) |
 | E-3 | テーマ / CSS 変数 | 未着手 | |
 | E-4 | アニメーション拡張 | 実装済 (実機確認待ち) | Rust側 `src/timeline.rs` に timeline / frame budget / 動的品質を実装。`Nexus.timeline({tracks})` は overlay scene・layer scene・別出力のscene群を横断でき、完了は `timeline-done` イベント＋Promise解決で通知。`Nexus.cancelTimeline(id)` で中断。easingはRust側 `Easing` enumへ一括管理 (12種、既定 `cubic-out`、未知は `cubic-out`)。`animations.frameBudget` (1〜100ms、既定8ms) 超過分は次回フレームへ回し `overruns` として観測。アニメーション中はshadow簡略化 (`quality: reduced`)。`animations.reduceMotion` と `NEXUS_REDUCE_MOTION=1` (設定より優先) 有効時は最終値を即時適用して完了扱い。統計は `Nexus.animationState()` / `/api/state` の `animation` / `/api/stats/frame` の `animation` で観測 |
@@ -298,7 +298,7 @@ E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
 | R-4 | direct scanout | 未着手 | |
 | R-5 | GPU テキスト | 未着手 | |
 | R-6 | occlusion 短絡 | 未着手 | |
-| R-7 | 描画 damage 規約 (dest-relative) | 実装済 (点滅修正) | Smithay の `RenderElement::draw` / `render_texture_from_to` は **dest原点基準** のdamageを期待する (upstream の `OutputDamageTracker` も `d.loc -= element_geometry.loc` を行う)。DRM backend は window を個別要素ではなく retained scene texture へ焼くため、compositor 自身が `dest_relative_damage()` で出力絶対→dest-relative 変換する。出力をそのまま渡すと GLES の `render_texture_from_to` が `loc` を dest サイズで constrain したあと `size` をクランプし、矩形が幅0へ潰れて要素が1pxも描画されない (部分更新フレームで内容が背景色へ点滅)。回帰テストは `src/render.rs` の `absolute_damage_collapses_the_gles_draw_rect` / `absolute_damage_matches_relative_damage_only_for_full_output_damage`。なお screencopy (`grim`) は frame damage を全画面へ強制するため、スクリーンショットでは pre-fix/post-fix の差分が原理的に出ない |
+| R-7 | 描画 damage 規約 (dest-relative) | 実装済 (点滅修正) | Smithay の `RenderElement::draw` / `render_texture_from_to` は **dest原点基準** のdamageを期待する (upstream の `OutputDamageTracker` も `d.loc -= element_geometry.loc` を行う)。DRM backend は window を個別要素ではなく retained scene texture へ焼くため、compositor 自身が `dest_relative_damage()` で出力絶対→dest-relative 変換する。出力をそのまま渡すと GLES の `render_texture_from_to` が `loc` を dest サイズで constrain したあと `size` をクランプし、矩形が幅0へ潰れて要素が1pxも描画されない (部分更新フレームで内容が背景色へ点滅)。回帰テストは `src/render.rs` の `absolute_damage_collapses_the_gles_draw_rect` / `absolute_damage_matches_relative_damage_only_for_full_output_damage`。なお screencopy (`grim`) は frame damage を全画面へ強制するため、スクリーンショットでは pre-fix/post-fix の差分が原理的に出ない。実機計測 (2026-12-01) でも busy client 窓の clear ピクセルは 24 フレーム中 0 件 (上端 strip も 0/24) で、部分更新が起きている状態 (差分 bbox = 時刻テキスト領域のみ) でも背景色が透けていないことを確認した。実判定は部分damage中の目視であり、計測スクリプトは `scripts/device-verify/` に収録済み |
 | R-8 | 停止の確実性 (SIGTERM watchdog) | 実装済 (CI e2e フレーク修正) | winit backend は親 Wayland compositor の応答を待って block するため、親が DPMS off になるとメインループが `interrupted()` を確認できず、SIGTERM を処理できないまま動き続ける (CI の e2e が `kill` 後の `wait` で 14分43秒停止待ち→20分タイムアウト)。対策3点: (1) CI の weston に `--idle-time=0` を付けて DPMS off 自体を止める、(2) compositor 側は SIGINT/SIGTERM で猶予10秒の `setitimer` watchdog を起動し、block したままでも `_exit(0)` で必ず終了する、(3) テスト側は `stop_pid` / `wait_pid` で停止待ちを有界化 (上限後は SIGKILL)。回帰テストは `src/main.rs` の `watchdog_force_exits_a_blocked_process` (fork した子で block →
 watchdog 発火を検証) と `tests/e2e.sh` の `sigterm: exits within 20s` |
 | Q-1 | main.rs 分割 | ほぼ完了 | 残: `NexusState` struct 定義 と protocol global 初期化 |

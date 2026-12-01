@@ -927,17 +927,18 @@ F5の1px既知制限を除くF1〜F4は自動回帰まで実装済みです。�
 と、実compositor/pixel/実DRM integration coverageは下列の件数どおり分離して
 記録します。
 
-## P0自動回帰baseline (2026-11-28)
+## P0自動回帰baseline (2026-12-01)
 
-現時点のbaselineはdefault unit **308**、DRM feature込みunit **324**、
-full integration E2E **335**です。実機の画面・vblank/page-flipは下の「実測結果」及
+現時点のbaselineはdefault unit **410**、DRM feature込みunit **428**、
+full integration E2E **395**です。実機の画面・vblank/page-flipは下の「実測結果」及
 ユーザー実施チェックと分離し、default/DRM release buildもbaselineとして確認済みです。
 
-- `cargo test --locked`: **308 passed / 0 failed**（default unit。確認済み）
-- `cargo test --locked --features drm`: **324 passed / 0 failed**（DRM feature込みの
+- `cargo test --locked`: **410 passed / 0 failed**（default unit。確認済み）
+- `cargo test --locked --features drm`: **428 passed / 0 failed**（DRM feature込みの
   構造的unit。確認済み）
-- `tests/e2e.sh`: **335 passed / 0 failed**（実compositor/pixelを含むfull
-  integration E2E。確認済み）。このうち対象UiScene E2Eは **26 passed / 0 failed** を
+- `tests/e2e.sh`: **395 passed / 0 failed**（実compositor/pixelを含むfull
+  integration E2E。確認済み。CI 側は Alacritty が無い環境のため1項目が SKIP となる
+  → 394 passed / 1 skipped）。このうち対象UiScene E2Eは **27 passed / 0 failed** を
   確認済みです。UiSceneはstartup/config-time scene ID、scene-local DOM、
   global focus/IME切替、focused input削除・disable、overlay disable cleanup、
   hotplug/resize orderingを検証します。virtual-keyboard routingは別セクションで
@@ -949,7 +950,7 @@ full integration E2E **335**です。実機の画面・vblank/page-flipは下の
 - vendored Smithay: `cargo test --manifest-path third_party/smithay/Cargo.toml --locked --lib`
   は **71 passed / 0 failed**。Nix shellでは`pkg-config --variable=libdir xkbcommon`の
   pathを`LIBRARY_PATH`へ渡して実行します。
-- 2026-11-28 baselineでは `cargo fmt --check`、default/DRMの
+- 2026-12-01 baselineでは `cargo fmt --check`、default/DRMの
   `cargo check --all-targets`と`cargo clippy --all-targets -- -D warnings`、
   default/DRM release build、`scripts/headless-smoke.sh` **5 passed / 0 failed** が
   成功済みです。
@@ -1154,3 +1155,73 @@ default/DRM双方の`cargo clippy --all-targets --locked -- -D warnings`は成�
 - bridge トークンは **Compositor 再起動ごとに再生成**される。
   `cat "$XDG_RUNTIME_DIR/nexus-bridge-token"` は必ず
   **起動後** に実行する (起動前に読むと `{"ok":false,"error":"forbidden"}`)。
+
+## 実測結果 (2026-12-01, dest-relative damage / layer DOM / SIGTERM)
+
+実機: nixos-btw / i915 / eDP-1 (ノートPC) + HDMI-A-1 (外付け) とも
+1920x1080@60。`deployed` = `7629d2d` (release build, `--features drm`)。
+SSH 経由の seat-less 直接 open (`NEXUS_DRM_NO_SEAT=1`) で実行。
+
+計測スクリプトは `scripts/device-verify/` に収録済み (実機 `/tmp/` にも
+配置)。すべて read-only で、compositor の状態を変更しない。
+
+| 計測 | 結果 |
+|---|---|
+| **点滅 (clear色パッチ)** | busy client 窓 `(1304,120)-(1800,960)` を 24フレーム: **clear ピクセル modal=0 / max=0 / total=0**、上端32px strip も **0/24 フレームで clear ピクセル無し** → **点滅なし** |
+| **部分damageの発生** | 連続 23 フレームペアすべて发生变化 (diff 271〜467px)、差分 bbox = `(1346,123)-(1412,130)` = **busy client の時刻テキスト領域だけ** → 部分更新が起きており、その領域だけが正しく再描画されている |
+| **ring 幾何 (隙間)** | win1 (foot, inactive blue) ring = `x=112..119` / 窓左縁 `120`、win2 (kitty) ring = `x=704..711` / 窓左縁 `712` → **隙間 0** (ring が窓に密着) |
+| **ring 幾何 (重なり)** | ring 外端 `624` → `704` の間に **80px の背景帯** → **重なりなし** |
+| **layer DOM (global)** | `layer:"bar"` へ `setText` → **eDP / HDMI 両方**に `#deco-state` (色 `#9fe8c0`) が 126px / bbox `(1805,14)-(1903,24)` で一致 |
+| **layer DOM (出力指定)** | `output:"nexus-drm-EmbeddedDisplayPort-1"` → **eDP のみ** 95px / bbox `(1841,14)-(1903,24)` に変化、**HDMI は 126px / `(1805,...)` のまま** (変化なし) |
+| **layer DOM (復元)** | `deco clicks: 0` へ戻す → 両出力 97px / `(1821,...)` で一致 (復元成功) |
+| **装飾 DOM (窓2)** | `decoration:2` へ `setText` → 窓2 の tag 領域 `(696,94)-(816,114)` が **328px 変化** (bbox `(696,97)-(747,108)`) |
+| **装飾 DOM (窓1→窓2 独立)** | 窓2 だけ差し替えたとき窓1 の tag 領域 `(104,94)-(224,114)` は **0px 変化** |
+| **装飾 DOM (窓2→窓1 独立)** | 窓1 だけ差し替えたとき窓2 の tag 領域は **0px 変化**、窓1 の tag 領域は **335px 変化** → **双方向に独立** |
+| **装飾 DOM (復元)** | 復元後は元と **0px 差分** (完全一致) |
+| **装飾 viewport** | 3窓とも `viewport=560x904` (496+64 / 840+64)、`decorations[]` に `{"window":1|2|3,"inset":32,"input":true}` |
+| **layer scene 配置** | `bar` z=10 size=40 (top) / `veil` z=0 size=40 (left) / `dock` z=5 size=48 (bottom, HDMIのみ) |
+| **通常フレームの damage** | `/api/stats/frame` → `damage_full=false`, `damage_rects=2` (= **partial damage**) |
+| **SIGTERM 停止時間** | `bash scripts/device-verify/sigterm-measure.sh` → **567ms で graceful 終了**、ログに `Nexus Compositor (DRM) 終了`。watchdog (猶予10秒) は正常系では発火せず (保険として存在) |
+| **ログ健全性** | `permission denied` / `panic` / `fatal` / `BAD_SURFACE` いずれも **0件** |
+
+実測で判明した点:
+
+- **装飾の重なりは意図外**。gap 96 > inset*2 = 64 のため理論上は重ならないが、
+  実測でも ring 外端どうしに 80px の背景帯があり、重なりは起きていない。
+- **ring と窓の隙間はない**。`.frame{inset:24px}` (inset 32 − border 8) で
+  窓の縁に密着している。
+- **ring の focus 色には遷移アニメーションがある**。DOM 反映の差分を測る
+  ときは「2枚連続が一致するまで」待つ必要がある (色遷移を差分と誤判定する)。
+- **screencopy では点滅の差分を原理的に検出できない**。`grim` は
+  `needs_capture=true` → `damage=vec![full]` (全画面damage) を強制するため、
+  出力絶対damageと dest-relative damage が同一の描画結果になる。実判定は
+  部分damage中の目視であり、上記の clear ピクセル計測は補助である。
+
+残作業は **利用者の実操作** (物理ポインタ / 物理ケーブル):
+
+- 装飾 BTN クリック → `deco clicks` が増える (`input:true`) /
+  `input:false` で増えず窓がblurされる
+- `BAR BTN: accent on` クリック → `accent off` ＋ 水色が緑になる (両出力同時)
+- hover で ring が緑 `#4ad07a` になる
+- BAR / VEIL / DOCK の位置と z-order の目視
+- 部分damage中に 10秒見つめて明滅しないことの目視
+- HDMI 抜挿 → DOCK/BAR の消滅と復帰、`layerSources.perOutput` の保持
+- E-2 (画像/SVG アセット) / E-4 (timeline) / reduceMotion
+
+### 再現手順
+
+```bash
+# 実機へ配置して実行
+scp -r scripts/device-verify luke@192.168.3.3:/tmp/
+
+ssh luke@192.168.3.3 'bash -s' <<'EOF'
+export NEXUS_TOKEN=nexus-ime-test-87efd17
+export NEXUS_BASE=http://127.0.0.1:3940
+export XDG_RUNTIME_DIR=/run/user/1000
+export WAYLAND_DISPLAY=wayland-nexus-0
+bash /tmp/device-verify/flicker-check.sh /tmp/opencode/flicker-run 24
+bash /tmp/device-verify/ring-geometry.sh /tmp/opencode/ring-geo
+bash /tmp/device-verify/layer-dom-check.sh
+bash /tmp/device-verify/deco-dom-check.sh
+EOF
+```

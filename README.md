@@ -1084,6 +1084,28 @@ weston は idle で DPMS off へ落ちると idle 出力の frame callback を
   テスト側 (`tests/e2e.sh`) の停止待ちも `stop_pid` / `wait_pid` で有界化
   してあり、`kill` 後の `wait` でハングしない
 
+### 実機 (2画面) の客観計測
+
+`scripts/device-verify/` に、DRM 実機で **客観的に** 判定できる計測ツールを
+収録しています (点滅の背景色パッチ検出、ring 幾何、layer/装飾の DOM 反映、
+SIGTERM 停止時間)。使い方は `scripts/device-verify/README.md` を参照。
+
+2026-12-01 の実機計測 (nixos-btw / i915 / eDP-1 + HDMI-A-1、`deployed`=`7629d2d`)：
+
+- **点滅なし**: 部分更新が起きている busy client 窓で clear ピクセル
+  **0件 / 24フレーム** (上端 strip も 0/24)。差分 bbox は時刻テキスト領域のみ
+- **ring は窓に隙間なく密着**: 内端 = 窓縁 (隙間 0)、ring 外端どうしに
+  **80px の背景帯** (重なりなし)
+- **layer DOM**: global 指定は両出力で同一 (126px)、`output` 指定は対象出力
+  のみ変化 (95px)、復元成功
+- **装飾 DOM**: 差し替え対象窓だけ変化、他窓は 0px (双方向に独立)、復元も完全一致
+- **SIGTERM**: **567ms** で graceful 終了 (watchdog は保険)
+
+なお `grim` 等の screencopy は compositor に全画面damageを強制するため、
+スクリーンショットだけでは点滅の差分を**原理的に**検出できません。実判定は
+部分damage中の目視で、計測スクリプトは補助です。詳細は
+[`docs/two-screen-check.md`](docs/two-screen-check.md) を参照。
+
 ## トラブルシューティング
 
 ### `EGLCreateSurface(BadAlloc)` / `BAD_SURFACE` が毎フレーム出る
