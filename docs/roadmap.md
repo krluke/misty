@@ -66,7 +66,7 @@
 | 指標 | 値 |
 |---|---|
 | 構造的 unit テスト | 410 (default) / 428 (`--features drm`) |
-| E2E (実 compositor / 実ピクセル) | 395 項目 (0 failed) |
+| E2E (実 compositor / 実ピクセル) | 395 項目 (0 failed / CI は Alacritty 不在で1項目 SKIP → 394 passed) |
 | UiScene E2E | 27 項目 |
 | headless smoke | 5 項目 (0 failed) |
 | fmt / clippy (default + drm) | clean |

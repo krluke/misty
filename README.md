@@ -1056,7 +1056,10 @@ DRM feature込みの **unit 428件**、実compositor/pixelを含む
 **integration E2E 395項目**と、実DRM session-lock screencopyの **1項目**です。
 default unitは410 passed / 0 failed、DRM unitは428 passed / 0 failed、
 full E2Eは395 passed / 0 failed、対象UiScene E2Eは27 passed / 0 failedを
-確認済みです。default/DRM release buildも成功済みです。CIは
+確認済みです (CI runnerにはAlacrittyのdesktop entryが無く
+「launch Alacritty via app id」1項目がSKIPされるため、CI側の集計は
+394 passed / 0 failed / 1 skipped になります)。default/DRM release buildも
+成功済みです。CIは
 `.github/workflows/ci.yml` (fmt/clippy/test/e2e、`--features drm` のテスト含む)。
 Cargo registryと `target/` は依存lock/rustc/nixpkgsをキーにした `actions/cache` で
 再利用できる。
