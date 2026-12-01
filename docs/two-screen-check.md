@@ -468,6 +468,74 @@ globalThis.__nexus_on_decoration = (win) => {
     100MB を超えていないこと (`overlay source policy: retaining per-output
     sources ...` は出力集合が変わった時だけ出る)。
 
+### 5h. テーマ (CSS custom property) の実操作確認
+
+テーマ (E-3) は Rust 側の `ThemeState` が正本で、各出力のscene document 先頭に
+`<style>html{--nexus-*}</style>` として注入されます。出力別 patch は
+**global への相対差分** なので、global を変えても出力別の上書きは追従します。
+
+設定例 (config JS):
+
+```js
+// scene 側でテーマ変数を参照する (layer / overlay / 窓装飾すべてで有効)
+Nexus.setLayer("bar", {
+  html: `<style>
+    html,body{margin:0}
+    .bar{position:absolute;inset:0;display:flex;align-items:center;
+         padding:0 12px;gap:8px;
+         background:var(--nexus-panel);color:var(--nexus-text);
+         border-bottom:1px solid var(--nexus-border);
+         font-family:var(--nexus-font);}
+    .dot{width:10px;height:10px;border-radius:var(--nexus-radius);
+         background:var(--nexus-accent);}
+  </style><div class="bar"><span class="dot"></span><span>Nexus</span></div>`,
+  anchor: "top",
+  size: 32,
+  input: true,
+});
+
+// 共有テーマ (全出力)
+Nexus.setTheme({ dark: false, accent: "#ff8a3d", panel: "#20242c" });
+
+// 出力別テーマ (global への相対差分)
+Nexus.setThemeFor("nexus-drm-EmbeddedDisplayPort-1", { accent: "#00ff88" });
+```
+
+確認項目:
+
+1. テーマ変更が **即時** に反映されること (scene が再描画される)。
+2. `Nexus.setThemeFor` の対象出力だけが色が変わること (他出力は global に追従)。
+3. global を変えると、per-output patch を **上書きしている項目だけ** が
+   per-output 値のまま残り、他項目は global へ追従すること。
+4. `Nexus.setThemeFor(output, {})` で出力別 patch が解除され、global へ戻ること。
+5. `GET /api/theme` が `{global:{...},perOutput:{...}}` を返すこと。
+   `GET /api/state` の `theme.effective.<出力名>` が
+   「global + その出力のpatch」を合成した有効テーマであること。
+6. 不正な色 (例 `red;} body{display:none}`) を渡しても **テーマが壊れない** こと
+   (patch 全体が拒否され、ログに `theme rejected` が出る)。
+7. `Nexus.theme.on("changed", cb)` / `Nexus.on("theme-changed", cb)` で
+   変更通知が届くこと (`{type:"theme-changed", scope, theme}`)。
+8. テーマ変更で scene-local のDOM state (inputの値など) が消えるのは
+   **既知の副作用** (document再構築のため)。必要なら変更後に再入力する。
+
+観測コマンド:
+
+```bash
+TOKEN=<NEXUS_BRIDGE_TOKEN>
+# 現在のテーマ
+curl -sf -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3940/api/theme
+# 共有テーマを差し替える
+curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" \
+  -d '{"accent":"#ff8a3d","dark":false}' http://127.0.0.1:3940/api/theme
+# 出力別テーマを差し替える
+curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" \
+  -d '{"output":"nexus-drm-EmbeddedDisplayPort-1","theme":{"accent":"#00ff88"}}' \
+  http://127.0.0.1:3940/api/theme-for
+# 出力ごとの有効テーマ
+curl -sf -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3940/api/state \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["theme"]["effective"])'
+```
+
 ### 実機IMEの起動条件 (許可リスト / 起動順)
 
 日本語入力が効かない場合は、まず **外部IMEが compositor に接続できているか**
@@ -902,8 +970,9 @@ runtime hotplug通知は無効です。
 | 22 | hotplug/resize ordering | detach/attachとviewport更新が後続inputより先。removed outputへstale inputをrouteしない |
 | 23 | transform contract | 広告transformとpointer/DOM/IME routingが一致、90/270で寸法交換、Winitのrenderer-only flipは広告へ混在しない。physical hardware transformは別途未検証 |
 | 24 | external IME virtual-key routing | focused sceneのEnglish/Shift/Japaneseは各1回だけ入力、releaseで文字が増えない。logical inputの境界はpress/releaseの対なので、同一timestampのrelease/press対も別入力として1文字ずつ挿入する (Fcitx 5.1.23のauto-repeat相当)。press無しの孤立release (IME消費経路) はapplication listenerへ漏らさない。timestampが異なるrepeat pressは複数文字を維持する。左右sceneへfocus移動しても値とfocus inputを保持し、focus解除後のvirtual keyはapplication focusへlogical inputごとにpress/release各1回だけfallbackする。scene UI (interactive要素) のclickはbackground clickとしてwindowをblurせず、application keyboard focusを保持する |
+| 25 | テーマ (E-3) | global変更が即時反映、出力別patchは対象出力だけ、global変更後もper-outputは相対追従、空patchで解除、不正色は拒否、`/api/theme` と `/api/state` の `theme.effective` が整合、`theme-changed` イベントが届く |
 
-#1〜#24がclearなら、このchecklistのP0 protocol/DOM/UiScene項目は完了です。
+#1〜#25がclearなら、このchecklistのP0 protocol/DOM/UiScene項目は完了です。
 ただしphysical connector hotplug、DRM hardware mode切替、physical output disable、
 実monitorの90/270度transform変更は別項目で未検証であり、ここをclearしただけで
 「physical 2画面検証完了」とは記録しません。1つでも落ちた項目は

@@ -74,11 +74,28 @@ await Nexus.stats.network(); // {wifi, connected, interface, signal, wired, onli
 ## 17. テーマ
 
 ```js
-await Nexus.theme.get();     // {dark, accent, fonts, reduceMotion, textScale}
-Nexus.theme.on("change", cb); // v1では発火元なし (将来の変更通知用に枠だけ)
+await Nexus.theme.get();      // {global:{...}, perOutput:{...}}
+Nexus.theme.set(patch);       // 共有テーマへ差分適用
+Nexus.theme.setFor(output, patch); // 出力別テーマへ差分適用
+Nexus.theme.on("changed", cb);// テーマ変更通知 (Nexus.on("theme-changed") と同じ)
 ```
 
-v1は静的既定値を返す。実検出 (gsettings等) は将来拡張。
+正本は **Rust 側の `ThemeState`** で、JS/HTTP は patch を要求してメインループが
+適用する (他 API と同じ non-blocking 契約)。実検出 (gsettings等) は未実装。
+
+- `global` は全出力共通、`perOutput` は出力名ごとの上書きpatch。
+  出力別patchは **global への相対差分** として保存されるため、global を
+  変えても出力別の上書きはそのまま追従する。
+- patch の項目は「未指定なら現状維持」。**1項目でも不正なら patch 全体を
+  拒否** してテーマは前の状態のままになる (atomic)。不正な値
+  (CSS injection Attempt等) の例は `accent: "red;} body{display:none}"`。
+- 変更すると対象出力のscene document が作り直され、**CSS custom property**
+  (`--nexus-*`) として反映される。設定リロード (config再読込) では
+  破棄されない。
+- `Nexus.theme.setFor(output, {})` はその出力のpatchを削除し global へ戻す。
+- 通知イベント: `{type:"theme-changed", scope:"global"|<出力名>, theme:{global,perOutput}}`。
+
+詳細は [`Nexus.setTheme(patch) / Nexus.setThemeFor(outputName, patch)`](#nexussetthemepatch--nexussetthemeforoutputname-patch) 節。
 
 起動時に `src/boot.js` が `globalThis.Nexus` を定義し、次に設定ファイルを実行する。
 設定ファイルは `Nexus.on(...)` 購読・`__nexus_on_layout` 定義・各種設定呼び出しを行う場所。
@@ -661,6 +678,104 @@ Nexus.setLayerFor("HDMI-1", "dock", null);
   窓装飾 scene も同じ配列に混在し、`decoration` フィールドで区別する。
 - 既存の **layer-shell protocol** (`zwlr_layer_shell_v1`) とは別物。
   layer-shellは外部clientのsurface、本APIは内蔵HTMLの帯。
+
+## Nexus.setTheme(patch) / Nexus.setThemeFor(outputName, patch)
+
+テーマ (配色・フォント・角丸・文字サイズ倍率) を **CSS custom property** として
+scene へ注入する。overlay / layer / 窓装飾のsceneが対象で、sceneごとに独立した
+document を持つため、出力別のテーマがそのまま出力単位で効く。
+
+```js
+// 全出力共通のテーマ
+Nexus.setTheme({
+  dark: false,
+  accent: "#ff8a3d",
+  panel: "#20242c",
+  radius: 14,
+  font: "Noto Sans, sans-serif",
+  fonts: { mono: "JetBrains Mono, monospace" },
+  textScale: 1.1,
+});
+
+// 出力1だけ別のテーマ (global への相対差分)
+Nexus.setThemeFor("HDMI-1", { accent: "#00ff88" });
+
+// 出力1の独自テーマを解除 (global へ戻る)
+Nexus.setThemeFor("HDMI-1", {});
+```
+
+`Nexus.theme.set(patch)` / `Nexus.theme.setFor(output, patch)` も同じ動作
+(同一の Rust 側パスを通る)。
+
+### patch のフィールド
+
+| フィールド | 型 | 既定値 | 説明 |
+|---|---|---|---|
+| `dark` | boolean | `true` | 暗い背景か。`--nexus-scheme` として公開 (`dark`/`light`) |
+| `accent` | string | `"#5b6cff"` | アクセント色 (主色) |
+| `text` | string | `"#eaf2fb"` | 本文色 |
+| `muted` | string | `"#8fa3b8"` | 補助文字色 (キャプション等) |
+| `background` | string | `"#0d1117"` | 背景色 |
+| `panel` | string | `"#16202e"` | パネル (バー/カード等) の背景色 |
+| `panelAlt` | string | `"#1d2a3a"` | パネルの強調背景色 (hover 等) |
+| `border` | string | `"#2b3a4a"` | 境界線色 |
+| `radius` | number \| string | `10` / `"10px"` | 角丸半径。数値はpx扱い、stringは `"<n>px"` のみ (0〜64pxに丸める) |
+| `font` | string | `"sans-serif"` | 基準フォント (CSS font-family) |
+| `fonts` | object | `{}` | 名前付きフォント (`{mono:"monospace"}` → `--nexus-font-mono`) |
+| `textScale` | number | `1.0` | 文字サイズ倍率 (0.5〜3.0に丸める) |
+
+- 色は `#rgb` / `#rgba` / `#rrggbb` / `#rrggbbaa` と
+  `transparent` / `currentColor` / `inherit` / `initial` / `unset` / `none` のみ
+  受理する。**それ以外 (CSS injection Attempt等) は patch 全体を拒否** する。
+- フォント宣言は `;` `}` `{` `(` `)` `<` `>` `\` などを含まないこと
+  (違反時はその項目だけ拒否)。
+- 未知キーは前方互換のため無視される。
+
+### 注入される CSS custom property
+
+各出力のscene document の **先頭** に `<style>html{...}</style>` として注入され、
+子要素へ継承される。
+
+| 変数 | 由来 |
+|---|---|
+| `--nexus-accent` | `accent` |
+| `--nexus-text` | `text` |
+| `--nexus-muted` | `muted` |
+| `--nexus-background` | `background` |
+| `--nexus-panel` | `panel` |
+| `--nexus-panel-alt` | `panelAlt` |
+| `--nexus-border` | `border` |
+| `--nexus-radius` | `radius` |
+| `--nexus-font` | `font` |
+| `--nexus-text-scale` | `textScale` |
+| `--nexus-scheme` | `dark` → `dark`/`light` |
+| `--nexus-font-<name>` | `fonts.<name>` |
+
+```css
+.bar {
+  background: var(--nexus-panel);
+  color: var(--nexus-text);
+  border: 1px solid var(--nexus-border);
+  border-radius: var(--nexus-radius);
+}
+```
+
+- テーマの `<style>` は document の先頭に入るため、scene 側のCSSが
+  **同詳細度** で `html`/`body` に custom property を宣言すれば上書きできる
+  (CSSのsource order)。scene 側で独自の既定値を使いたい場合はこちらが便利。
+- 変数は scene document の再構築で解決し直す。テーマ変更時は
+  document を作り直して再描画する。
+- `Nexus.configure({theme:{...}})` でも共有テーマを差分適用できる
+  (他 `configure` キーと同じく次回pumpで適用)。
+
+### 観測
+
+- `GET /api/theme` → `{global:{...}, perOutput:{...}}`
+- `GET /api/state` の `theme` → `{global, perOutput, effective:{<出力名>:{...}}}`
+  (`effective` は global + その出力のpatchを合成した**有効テーマ**)
+- `POST /api/theme` (bodyはpatch本体) / `POST /api/theme-for`
+  (`{"output":"...","theme":{...}}`) はJSの `Nexus.setTheme` /
+  `Nexus.setThemeFor` 相当。
 
 ## Nexus.setOverlay(html)
 
@@ -1533,13 +1648,13 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 | GET | `/api/output` | `Nexus.output()` と同内容 |
 | GET | `/api/outputs` | `Nexus.outputs()` と同内容 |
 | GET | `/api/version` | `{api, compositor}` |
-| GET | `/api/state` | 状態スナップショット `{appliedSeq,js,configPath,configWatch,workspace,windows,hiddenWindows,keybinds,keyboard,activeWindow,uiScenes,decorations,overlaySources,overlayIme}` |
+| GET | `/api/state` | 状態スナップショット `{appliedSeq,js,configPath,configWatch,workspace,windows,hiddenWindows,keybinds,keyboard,activeWindow,uiScenes,decorations,overlaySources,overlayIme,theme}` |
 | GET | `/api/config` | 現在の設定スナップショット (`render/grid/layout/window/input/wm/keybinds/windowRules`。ルールは件数のみ) |
 | GET | `/api/xwayland` | XWayland状態 (`{running,display,displayString,xauthority}`)。外部ランチャーが `DISPLAY`/`XAUTHORITY` を再利用できる |
 | GET | `/api/errors` | JS例外リングバッファ (`{errors:[{ts,message}],count,current:[{ts,message}]}`)。`current` は現在の設定エラー |
 | GET | `/api/capabilities` | 機能一覧 |
 | GET | `/api/apps` | `Nexus.apps.list()` と同内容 |
-| GET | `/api/theme` | `Nexus.theme.get()` と同内容 |
+| GET | `/api/theme` | `Nexus.theme.get()` と同内容 (`{global,perOutput}`) |
 | GET | `/api/stats/cpu` | `{usage,total,idle}` |
 | GET | `/api/stats/memory` | `{totalKb,availKb}` |
 | GET | `/api/stats/battery` | `{present,capacity,status,ac}` |
@@ -1563,6 +1678,8 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 | POST | `/api/hit-test` `{"x","y"}` | `Nexus.hitTest` 相当 |
 | POST | `/api/overlay` `{"html"}` | `Nexus.setOverlay` 相当 |
 | POST | `/api/overlay-for` `{"output","html"}` | `Nexus.setOverlayFor` 相当 (`html` 空文字で解除) |
+| POST | `/api/theme` `{...patch}` | `Nexus.setTheme` 相当 (bodyはpatch本体) |
+| POST | `/api/theme-for` `{"output","theme":{...}}` | `Nexus.setThemeFor` 相当 (`theme` 空オブジェクトで解除) |
 | POST | `/api/window/flags` `{"id",...}` | `Nexus.setWindowFlags` 相当 |
 | POST | `/api/window/rules` `[...]` | `Nexus.setWindowRules` 相当 (不正は400) |
 | POST | `/api/workspace` `{"index"}` | `Nexus.setWorkspace` 相当 |

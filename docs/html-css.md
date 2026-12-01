@@ -83,6 +83,52 @@ Compositor が **Blitz** で解釈し、**CPUでオフスクリーン描画**し
   呼び直すか、CSSアニメーションに任せます。
 - 部品集 `Nexus.ui` も利用できます (`templates/_shared/ui/README.md`)。
 
+### テーマの CSS custom property (`--nexus-*`)
+
+Compositor 側のテーマ (E-3) は、各scene document の **先頭** に
+`<style>html{...}</style>` として注入され、custom property として
+子要素へ継承されます。
+
+```css
+/* theme.css (scene 側) */
+.bar {
+  background: var(--nexus-panel);
+  color: var(--nexus-text);
+  border: 1px solid var(--nexus-border);
+  border-radius: var(--nexus-radius);
+}
+.title { color: var(--nexus-muted); }
+.accent { background: var(--nexus-accent); }
+.mono { font-family: var(--nexus-font-mono, monospace); }
+```
+
+| 変数 | 既定値 | 由来 (テーマ patch のキー) |
+|---|---|---|
+| `--nexus-accent` | `#5b6cff` | `accent` |
+| `--nexus-text` | `#eaf2fb` | `text` |
+| `--nexus-muted` | `#8fa3b8` | `muted` |
+| `--nexus-background` | `#0d1117` | `background` |
+| `--nexus-panel` | `#16202e` | `panel` |
+| `--nexus-panel-alt` | `#1d2a3a` | `panelAlt` |
+| `--nexus-border` | `#2b3a4a` | `border` |
+| `--nexus-radius` | `10px` | `radius` |
+| `--nexus-font` | `sans-serif` | `font` |
+| `--nexus-text-scale` | `1` | `textScale` |
+| `--nexus-scheme` | `dark` | `dark` (`dark`/`light`) |
+| `--nexus-font-<name>` | (未定義) | `fonts.<name>` (例: `--nexus-font-mono`) |
+
+- テーマの `<style>` は先頭に入るため、scene 側のCSSが **同詳細度** で
+  `html`/`body` に custom property を宣言すれば上書きできる
+  (CSSのsource order)。
+- テーマは出力別に差し替えられる (`Nexus.setThemeFor(output, patch)`)。
+  scene は出力ごとに独立したdocumentを持つため、per-output テーマが
+  そのまま出力単位で効く。
+- テーマを変えると対象出力のscene document が作り直され、custom property
+  が解決し直される (同時に scene-local DOM state と focus/IME は失われる)。
+- テーマの追加・変更は `Nexus.setTheme(patch)` / `Nexus.setThemeFor(output, patch)`、
+  観測は `Nexus.theme.get()`。詳細は
+  [`js-api.md`](js-api.md#nexussetthemepatch--nexussetthemeforoutputname-patch) を参照。
+
 ---
 
 ## 2. 外部ブラウザ Web UI (フル HTML/CSS/JS/動画)
