@@ -614,6 +614,7 @@ impl NexusState {
             overlay_ime_target: None,
             overlay: OverlayState::default(),
             layers: LayerState::default(),
+            theme: crate::theme::ThemeState::default(),
             redraw_dirty: true,
             // 開発用インスペクタ HUD (env で既定ON)。
             inspect: crate::env_flag("NEXUS_INSPECT"),
@@ -659,11 +660,65 @@ impl NexusState {
         }
     }
 
+    /// 指定出力の有効テーマ (global + その出力の patch) をsceneへ適用する。
+    ///
+    /// custom property は document ごとに解決されるため、出力ごとに独立した
+    /// document を持つ scene model が per-output テーマの土台になる。
+    /// 戻り値は「どこかの scene でテーマが変化したか」。
+    pub(crate) fn apply_theme_to_output(&mut self, output: &Output) -> bool {
+        let css = self.theme.effective(output.name().as_str()).css_variables();
+        let changed = self.ui_scenes.set_theme_css_for_output(output, &css);
+        if changed {
+            self.redraw_dirty = true;
+        }
+        changed
+    }
+
+    /// テーマ変更を全sceneへ反映する。
+    ///
+    /// global テーマを変えた場合は全出力へ、per-output パッチを変えた場合は
+    /// その出力のみへ適用する。
+    ///
+    /// global を変更しても **per-output パッチは上書きしない**。
+    /// 各 scene には「その出力の有効テーマ (global + その出力のpatch)」
+    /// を適用する (出力名は scene ごとに独立に持つ)。
+    pub(crate) fn apply_theme(&mut self, scope: Option<&str>) -> bool {
+        let mut changed = false;
+        match scope {
+            // 出力別パッチ: その出力だけへ適用する。
+            Some(name) => {
+                let css = self.theme.effective(name).css_variables();
+                changed |= self.ui_scenes.set_theme_css_for_output_name(name, &css);
+            }
+            // global テーマ: 全 scene へ、その出力の有効テーマを適用する。
+            None => {
+                let mut css_by_output = std::collections::BTreeMap::new();
+                for output in self.space.outputs() {
+                    css_by_output.insert(
+                        output.name().to_string(),
+                        self.theme.effective(output.name().as_str()).css_variables(),
+                    );
+                }
+                // 出力名が未知の scene (切断済みなど) には global を当てる。
+                let fallback = self.theme.global().css_variables();
+                changed |= self
+                    .ui_scenes
+                    .set_theme_css_by_output(&css_by_output, &fallback);
+            }
+        }
+        if changed {
+            self.redraw_dirty = true;
+        }
+        changed
+    }
+
     /// 指定出力のscene documentを現在のsource/sizeへ準備する。
     ///
     /// 戻り値はdocumentが差し替えられたか。差し替え時はscene-local DOM state
     /// が破棄されるため、focused scene のglobal focusも解除される。
     pub(crate) fn ensure_ui_scene_document(&mut self, output: &Output) -> bool {
+        // テーマの custom property を先に適用する (document 生成より前)。
+        self.apply_theme_to_output(output);
         // overlay sceneは出力transform適用前のmodeサイズをcanonical viewportとする。
         // DRM compositorがscene全体を後でtransformするため、prepare/render/hit testを
         // 同じ座標系へ揃える。
@@ -706,6 +761,9 @@ impl NexusState {
     pub(crate) fn ensure_layer_scenes(&mut self, output: &Output) -> bool {
         let specs = self.layers.effective_specs(output.name().as_str());
         let mut changed = false;
+
+        // テーマの custom property を先に適用する (document 生成より前)。
+        self.apply_theme_to_output(output);
 
         // policyに無いlayer sceneを破棄する。
         let existing: Vec<String> = self

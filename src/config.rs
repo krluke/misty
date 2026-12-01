@@ -60,6 +60,17 @@ pub(crate) fn apply_render_config(state: &mut NexusState, json: &str) {
             if let Some(kb) = cfg.keyboard {
                 apply_keyboard_config(state, kb);
             }
+            if let Some(theme) = cfg.theme {
+                match state.theme.set_global(&theme) {
+                    Ok(()) => {
+                        state.apply_theme(None);
+                        js::set_theme_snapshot(state.theme.to_json().to_string());
+                        js::emit_theme_changed("global", &state.theme.to_json());
+                        tracing::info!("theme: global theme updated via configure");
+                    }
+                    Err(e) => tracing::warn!("theme rejected: {e}"),
+                }
+            }
             if let Some(input) = cfg.input {
                 apply_input_device_config(state, input);
             }

@@ -54,6 +54,10 @@ pub enum JsRequest {
     /// `Nexus.setLayerFor(outputName, id, spec)` の出力専用layer定義 (JSON)。
     /// `spec` は空文字/"null" で出力専用定義を削除 (globalへ戻る)。
     LayerFor(String, String, String),
+    /// `Nexus.setTheme(patch)` のテーマ patch (JSON)。
+    Theme(String),
+    /// `Nexus.setThemeFor(output, patch)` の出力別テーマ patch (JSON)。
+    ThemeFor(String, String),
     /// `Nexus.dom.*` のDOM変更要求 (JSON: {op,selector,...})。
     /// 適用結果 (セレクタ一致/変化あり) を reply へ返す。
     Dom(String, tokio::sync::oneshot::Sender<bool>),
@@ -237,6 +241,10 @@ struct JsBridge {
     frame_stats_json: String,
     /// アニメーション設定・予算の統計JSON (compositorが更新)
     animation_json: String,
+    /// 現在のテーマの公開JSON (compositorが更新)。
+    ///
+    /// `{global:{...}, perOutput:{...}}` の形。
+    theme_json: String,
     /// SSE (/events) 配信先。切断済みは次回emit時に除去。
     sse: Vec<mpsc::Sender<String>>,
     /// JS例外のリングバッファ (新しいものが末尾、最大32件)
@@ -873,24 +881,48 @@ fn op_nexus_launch(#[string] id: String) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// theme (v1: 静的既定+購読の枠。実検出は将来)
+// theme (E-3: 共有テーマ + 出力別テーマ + CSS custom property)
 // ---------------------------------------------------------------------------
 
+/// 現在のテーマの公開JSON。
+///
+/// compositor がテーマを適用するたびに更新される (初期値は既定テーマ)。
 pub(crate) fn theme_json() -> String {
-    serde_json::to_string(&json!({
-        "dark": true,
-        "accent": "#5b6cff",
-        "fonts": {},
-        "reduceMotion": false,
-        "textScale": 1.0,
-    }))
-    .unwrap_or_else(|_| "{}".into())
+    let snapshot = bridge().theme_json.clone();
+    if snapshot.is_empty() {
+        crate::theme::ThemeState::default().to_json().to_string()
+    } else {
+        snapshot
+    }
+}
+
+/// compositor 側からのテーマスナップショット更新。
+pub fn set_theme_snapshot(json: String) {
+    bridge().theme_json = json;
 }
 
 #[op2]
 #[string]
 fn op_nexus_theme() -> String {
     theme_json()
+}
+
+/// `Nexus.setTheme(patch)` — 共有テーマを更新する。
+///
+/// patch は global テーマへの差分。適用はメインループで行う。
+#[op2(fast)]
+fn op_nexus_theme_set(#[string] json: String) -> bool {
+    bridge().requests.push(JsRequest::Theme(json));
+    true
+}
+
+/// `Nexus.setThemeFor(output, patch)` — 出力別テーマを更新する。
+///
+/// patch は global テーマへの相対差分 (global を変えても追従する)。
+#[op2(fast)]
+fn op_nexus_theme_set_for(#[string] output: String, #[string] json: String) -> bool {
+    bridge().requests.push(JsRequest::ThemeFor(output, json));
+    true
 }
 
 // ---------------------------------------------------------------------------
@@ -1418,6 +1450,8 @@ extension!(
         op_nexus_apps,
         op_nexus_launch,
         op_nexus_theme,
+        op_nexus_theme_set,
+        op_nexus_theme_set_for,
         op_nexus_stats_cpu,
         op_nexus_stats_memory,
         op_nexus_stats_battery,
@@ -1614,6 +1648,17 @@ pub fn emit_window_opened(id: u32, title: &str, app_id: &str, pid: i32, cmd: &st
     emit(
         json!({ "type": "window-opened", "id": id, "title": title, "appId": app_id, "pid": pid, "cmd": cmd }),
     );
+}
+
+/// テーマ変更を通知する (`Nexus.theme.on("changed", cb)` / `Nexus.on(...)`)。
+///
+/// `scope` は "global" または出力名。`theme` には現在のテーマ全体のJSON。
+pub fn emit_theme_changed(scope: &str, theme: &serde_json::Value) {
+    emit(json!({
+        "type": "theme-changed",
+        "scope": scope,
+        "theme": theme,
+    }));
 }
 
 pub fn emit_window_closed(id: u32) {
@@ -2647,6 +2692,8 @@ const KNOWN_NEXUS_MEMBERS: &[&str] = &[
     "relayout",
     "setOverlayFor",
     "setLayerFor",
+    "setTheme",
+    "setThemeFor",
     "setMarks",
     "setInspect",
     "saveState",

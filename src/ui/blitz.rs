@@ -58,6 +58,11 @@ pub struct BlitzEngine {
     hover: Option<NodeId>,
     /// 現在フォーカス中の要素 (focus/blur の差分検出用)。
     focus: Option<NodeId>,
+    /// テーマの CSS custom property 宣言 (document 先頭に注入する)。
+    ///
+    /// 空文字なら注入しない。変更すると既存 document は古くなるため、
+    /// `last_html` を落として次の `ensure_html` で作り直させる。
+    theme_css: String,
 }
 
 impl Default for BlitzEngine {
@@ -76,6 +81,7 @@ impl Default for BlitzEngine {
             renderer: None,
             hover: None,
             focus: None,
+            theme_css: String::new(),
         }
     }
 }
@@ -117,6 +123,27 @@ impl BlitzEngine {
             roots.push(t.dir);
         }
         roots
+    }
+
+    /// テーマの CSS custom property 宣言を設定する。
+    ///
+    /// 値は document 先頭に注入する HTML 断片 (通常は `<style>...</style>`)。
+    /// 変更された場合、既存 document は古いテーマの custom property を
+    /// 掴んだままになるため `last_html` を落として作り直しさせる。
+    /// 戻り値は「変更されたか」。
+    pub fn set_theme_css(&mut self, css: &str) -> bool {
+        if self.theme_css == css {
+            return false;
+        }
+        self.theme_css = css.to_string();
+        self.last_html = None;
+        true
+    }
+
+    /// 現在注入されているテーマ CSS (回帰テスト用)。
+    #[cfg(test)]
+    pub(crate) fn theme_css(&self) -> &str {
+        &self.theme_css
     }
 
     /// HTML と viewport が同じなら document を再利用して `false`、
@@ -807,6 +834,14 @@ impl UiEngine for BlitzEngine {
         let roots = self.resolve_asset_roots();
         // document を作り直すので、前の読み込み失敗記録は引き継がない。
         self.failures.clear();
+        // テーマの custom property 宣言を先頭に足す (scene は
+        // `var(--nexus-*)` で参照する)。document は出力ごとに独立なので、
+        // per-output テーマもそのまま効く。
+        let source = if self.theme_css.is_empty() {
+            html.to_string()
+        } else {
+            format!("{}{}", self.theme_css, html)
+        };
         let config = DocumentConfig {
             // 相対URLは `/ui/` 名前空間へ解決する (base 未設定時のフォールバック)。
             // base が無いとBlitzの `resolve_url` が data: URL に対してpanicする。
@@ -822,7 +857,7 @@ impl UiEngine for BlitzEngine {
             ..DocumentConfig::default()
         };
         let doc = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut doc = HtmlDocument::from_html(html, config);
+            let mut doc = HtmlDocument::from_html(&source, config);
             {
                 let inner: &mut BaseDocument = &mut doc;
                 inner.set_viewport(Viewport::new(

@@ -202,8 +202,23 @@
         return [...new Set(all.flatMap((a) => a.categories || []))].sort();
       },
     },
+    // 共有テーマを更新する (差分)。scene は `var(--nexus-*)` で参照する。
+    setTheme(patch) {
+      return post("/api/theme", patch ?? {});
+    },
+    // 出力別テーマを更新する (global への相対差分)。
+    setThemeFor(output, patch) {
+      return post("/api/theme-for", { output: String(output ?? ""), theme: patch ?? {} });
+    },
     theme: {
-      get: () => getJson("/api/theme", { dark: true }),
+      // 現在のテーマ。`{global:{...}, perOutput:{...}}` の形。
+      get: () => getJson("/api/theme", { global: { dark: true }, perOutput: {} }),
+      set(patch) {
+        return post("/api/theme", patch ?? {});
+      },
+      setFor(output, patch) {
+        return post("/api/theme-for", { output: String(output ?? ""), theme: patch ?? {} });
+      },
       on,
     },
     stats: {

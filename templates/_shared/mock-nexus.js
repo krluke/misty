@@ -129,15 +129,46 @@
         return [...new Set(all.flatMap((a) => a.categories || []))].sort();
       },
     },
+    setTheme(patch) {
+      console.log("[mock-nexus] setTheme:", JSON.stringify(patch ?? {}));
+      return Promise.resolve(true);
+    },
+    setThemeFor(output, patch) {
+      console.log("[mock-nexus] setThemeFor:", String(output ?? ""), JSON.stringify(patch ?? {}));
+      return Promise.resolve(true);
+    },
     theme: {
+      // 現在のテーマ。`{global:{...}, perOutput:{...}}` の形。
       get: () =>
         Promise.resolve({
-          dark: true,
-          accent: "#5b6cff",
-          fonts: {},
-          reduceMotion: false,
-          textScale: 1.0,
+          global: {
+            dark: true,
+            accent: "#5b6cff",
+            text: "#eaf2fb",
+            muted: "#8fa3b8",
+            background: "#0d1117",
+            panel: "#16202e",
+            panelAlt: "#1d2a3a",
+            border: "#2b3a4a",
+            radius: "10px",
+            font: "sans-serif",
+            fonts: {},
+            textScale: 1.0,
+          },
+          perOutput: {},
         }),
+      set(patch) {
+        console.log("[mock-nexus] theme.set:", JSON.stringify(patch ?? {}));
+        return Promise.resolve(true);
+      },
+      setFor(output, patch) {
+        console.log(
+          "[mock-nexus] theme.setFor:",
+          String(output ?? ""),
+          JSON.stringify(patch ?? {}),
+        );
+        return Promise.resolve(true);
+      },
       on,
     },
     stats: {

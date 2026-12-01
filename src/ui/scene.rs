@@ -1523,6 +1523,67 @@ impl UiSceneRegistry {
         }
     }
 
+    /// 指定出力に属する scene へテーマ CSS を適用する。
+    ///
+    /// custom property は document ごとに解決されるため、出力ごとに
+    /// 独立した document を持つ scene model が per-output テーマの土台になる。
+    /// 戻り値は「どこかの scene でテーマが変化したか」。
+    pub(crate) fn set_theme_css_for_output(&mut self, output: &Output, css: &str) -> bool {
+        let weak = output.downgrade();
+        let mut changed = false;
+        for scene in self.scenes.values_mut() {
+            if scene.output != weak {
+                continue;
+            }
+            if scene.engine.set_theme_css(css) {
+                scene.render.dirty = true;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// 指定出力名に属する scene へテーマ CSS を適用する。
+    ///
+    /// 出力名だけで対象を選ぶため、接続中/切断中を問わない。
+    pub(crate) fn set_theme_css_for_output_name(&mut self, output_name: &str, css: &str) -> bool {
+        let mut changed = false;
+        for scene in self.scenes.values_mut() {
+            if scene.output_name != output_name {
+                continue;
+            }
+            if scene.engine.set_theme_css(css) {
+                scene.render.dirty = true;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// 出力名ごとのテーマ CSS を scene へ適用する。
+    ///
+    /// scene は自身の出力名に対応する CSS を使う。map に無い出力名の scene は
+    /// `fallback` (global テーマ) を使う。global テーマの変更で per-output
+    /// テーマを上書きしないための経路。
+    pub(crate) fn set_theme_css_by_output(
+        &mut self,
+        css_by_output: &std::collections::BTreeMap<String, String>,
+        fallback: &str,
+    ) -> bool {
+        let mut changed = false;
+        for scene in self.scenes.values_mut() {
+            let css = css_by_output
+                .get(&scene.output_name)
+                .map(String::as_str)
+                .unwrap_or(fallback);
+            if scene.engine.set_theme_css(css) {
+                scene.render.dirty = true;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// いずれかの scene がアニメーション中か。
     pub(crate) fn any_animating(&self) -> bool {
         self.scenes.values().any(|scene| scene.render.animating)
@@ -1717,6 +1778,56 @@ mod tests {
                 .dom_focus_target(&a, SceneTarget::Overlay, "#b")
                 .changed
         );
+    }
+
+    /// 出力別のテーマ CSS が、global テーマの変更で上書きされないこと (E-3)。
+    ///
+    /// global を適用した後も「その出力の有効テーマ」を各 scene へ渡す。
+    /// 出力名を scene ごとに独立に持つことで per-output が保持される。
+    #[test]
+    fn per_output_theme_css_survives_a_global_theme_change() {
+        let a = output("A");
+        let b = output("B");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&a);
+        scenes.attach(&b);
+        scenes.ensure_document(&a, &input_html("a"), 100, 40, 1.0);
+        scenes.ensure_document(&b, &input_html("b"), 100, 40, 1.0);
+
+        let per_output = "<style>html{--nexus-accent:#00ff00;}</style>";
+        let global = "<style>html{--nexus-accent:#ff0000;}</style>";
+        let mut by_output = std::collections::BTreeMap::new();
+        by_output.insert("A".to_string(), per_output.to_string());
+        by_output.insert("B".to_string(), global.to_string());
+        assert!(scenes.set_theme_css_by_output(&by_output, global));
+        assert_eq!(scenes.scene_for_test(&a).engine.theme_css(), per_output);
+        assert_eq!(scenes.scene_for_test(&b).engine.theme_css(), global);
+
+        // global を差し替えても per-output 側は上書きされない。
+        let global2 = "<style>html{--nexus-accent:#0000ff;}</style>";
+        let mut by_output2 = std::collections::BTreeMap::new();
+        by_output2.insert("A".to_string(), per_output.to_string());
+        by_output2.insert("B".to_string(), global2.to_string());
+        assert!(scenes.set_theme_css_by_output(&by_output2, global2));
+        assert_eq!(scenes.scene_for_test(&a).engine.theme_css(), per_output);
+        assert_eq!(scenes.scene_for_test(&b).engine.theme_css(), global2);
+    }
+
+    /// 出力名を指定したテーマ適用は、その出力の scene だけを更新する (E-3)。
+    #[test]
+    fn theme_css_for_output_name_touches_only_that_output() {
+        let a = output("A");
+        let b = output("B");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&a);
+        scenes.attach(&b);
+        scenes.ensure_document(&a, &input_html("a"), 100, 40, 1.0);
+        scenes.ensure_document(&b, &input_html("b"), 100, 40, 1.0);
+
+        let css = "<style>html{--nexus-accent:#00ff00;}</style>";
+        assert!(scenes.set_theme_css_for_output_name("A", css));
+        assert_eq!(scenes.scene_for_test(&a).engine.theme_css(), css);
+        assert_eq!(scenes.scene_for_test(&b).engine.theme_css(), "");
     }
 
     #[test]

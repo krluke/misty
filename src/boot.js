@@ -338,6 +338,16 @@
     setInputPolicy(obj) {
       return immediate(ops.op_nexus_input_policy(JSON.stringify(obj ?? {})));
     },
+    // 共有テーマを更新する (差分)。scene は `var(--nexus-*)` で参照する。
+    setTheme(patch) {
+      return immediate(ops.op_nexus_theme_set(JSON.stringify(patch ?? {})));
+    },
+    // 出力別テーマを更新する (global への相対差分)。
+    setThemeFor(output, patch) {
+      return immediate(
+        ops.op_nexus_theme_set_for(String(output ?? ""), JSON.stringify(patch ?? {})),
+      );
+    },
     setInputCapture(obj) {
       return immediate(ops.op_nexus_input_capture(JSON.stringify(obj ?? {})));
     },
@@ -522,13 +532,31 @@
         return [...new Set(all.flatMap((a) => a.categories || []))].sort();
       },
     },
-    // -- 17. テーマ (v1: 静的既定+購読の枠) --
+    // -- 17. テーマ (共有テーマ + 出力別テーマ + CSS custom property) --
     theme: {
       get() {
         return immediate(JSON.parse(ops.op_nexus_theme()));
       },
+      // 共有テーマを更新する。patch は差分 (未指定の項目は現状維持)。
+      // 例: Nexus.theme.set({ accent: "#ff8a3d", dark: false })
+      set(patch) {
+        return immediate(ops.op_nexus_theme_set(JSON.stringify(patch ?? {})));
+      },
+      // 出力別テーマを更新する。global への相対差分なので、
+      // global を変えても出力別の上書きは追従する。
+      // 例: Nexus.theme.setFor("HDMI-1", { accent: "#7af" })
+      setFor(output, patch) {
+        return immediate(
+          ops.op_nexus_theme_set_for(String(output ?? ""), JSON.stringify(patch ?? {})),
+        );
+      },
       on(type, cb) {
         if (typeof cb !== "function") throw new TypeError("callback must be a function");
+        if (type === "changed") {
+          // テーマ変更は compositor 側の `theme-changed` イベントで通知される。
+          // `Nexus.on("theme-changed", ...)` と同じ配線を共有する。
+          return Nexus.on("theme-changed", cb);
+        }
         ((handlers[`theme:${type}`] ||= []).push(cb));
         return () => {
           const list = handlers[`theme:${type}`] || [];

@@ -1249,6 +1249,31 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
                 _ => err_json(stream, cors),
             }
         }
+        ("POST", "/api/theme") => {
+            // 共有テーマの patch (`Nexus.theme.set` 相当)。
+            // body は patch そのもの (オブジェクト)。
+            match serde_json::from_slice::<serde_json::Value>(&req.body) {
+                Ok(v) if v.is_object() => {
+                    js::push_request(JsRequest::Theme(v.to_string()));
+                    ok_json(stream, cors);
+                }
+                _ => err_json(stream, cors),
+            }
+        }
+        ("POST", "/api/theme-for") => {
+            // 出力別テーマの patch (`Nexus.theme.setFor` 相当)。
+            let v = body_json(&req.body);
+            match (
+                v.get("output").and_then(|v| v.as_str()),
+                v.get("theme").filter(|v| v.is_object()),
+            ) {
+                (Some(output), Some(theme)) => {
+                    js::push_request(JsRequest::ThemeFor(output.to_string(), theme.to_string()));
+                    ok_json(stream, cors);
+                }
+                _ => err_json(stream, cors),
+            }
+        }
         ("POST", "/api/configure") => {
             match serde_json::from_slice::<serde_json::Value>(&req.body) {
                 Ok(v) => {

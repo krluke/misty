@@ -181,6 +181,7 @@ mod state;
 mod stats;
 mod surface_tree;
 mod tearing;
+mod theme;
 mod timeline;
 mod ui;
 mod windows;
@@ -372,6 +373,8 @@ struct RenderConfigJson {
     window: Option<WindowConfigJson>,
     keyboard: Option<KeyboardJson>,
     input: Option<InputDeviceJson>,
+    /// `Nexus.configure({theme:{...}})` のテーマ patch。
+    theme: Option<serde_json::Value>,
 }
 
 /// キーボードのXKB設定とリピート。空文字は `XKB_DEFAULT_*` 環境変数へ委ねる。
@@ -1070,6 +1073,10 @@ struct NexusState {
     overlay: OverlayState,
     /// 出力別layer (バー/パネル) の source policy。
     layers: LayerState,
+    /// テーマ (E-3)。共有テーマ + 出力別 patch。
+    ///
+    /// config リロードでは破棄しない (テーマ切替は reload 後にも維持する)。
+    theme: theme::ThemeState,
     /// 何らかの視覚変化があり次フレームの描画が必要 (P2: 無変化時は描画スキップ)
     redraw_dirty: bool,
     /// 開発用インスペクタ HUD を表示中か (`NEXUS_INSPECT=1` / `Nexus.setInspect`)
@@ -1756,6 +1763,19 @@ fn state_status_json(
     };
     let asset_cache = ui::assets::cache_stats();
     let animation = state.animation_stats_json();
+    // テーマ (E-3)。global / 出力別patch / 出力ごとの有効テーマを公開する。
+    let theme_state = {
+        let mut effective = serde_json::Map::new();
+        for output in state.space.outputs() {
+            effective.insert(
+                output.name().to_string(),
+                state.theme.effective(output.name().as_str()).to_json(),
+            );
+        }
+        let mut value = state.theme.to_json();
+        value["effective"] = serde_json::Value::Object(effective);
+        value
+    };
     // 窓ごとの装飾定義 (解決済みの `__nexus_on_decoration` 戻り値)。
     let mut decorations: Vec<serde_json::Value> = state
         .windows
@@ -1818,6 +1838,7 @@ fn state_status_json(
             "maxPixels": asset_cache.max_pixels,
         },
         "animation": animation,
+        "theme": theme_state,
     })
     .to_string()
 }
@@ -3033,6 +3054,38 @@ fn pump_js(state: &mut NexusState, js: &mut js::NexusJs) -> bool {
                         state.ui_scenes.mark_dirty_output(&output);
                     } else {
                         state.ui_scenes.mark_dirty_output_name(&name);
+                    }
+                    state.redraw_dirty = true;
+                }
+                js::JsRequest::Theme(json) => {
+                    match serde_json::from_str::<serde_json::Value>(&json) {
+                        Ok(patch) => match state.theme.set_global(&patch) {
+                            Ok(()) => {
+                                state.apply_theme(None);
+                                js::set_theme_snapshot(state.theme.to_json().to_string());
+                                js::emit_theme_changed("global", &state.theme.to_json());
+                                tracing::info!("theme: global theme updated");
+                            }
+                            Err(e) => tracing::warn!("theme rejected: {e}"),
+                        },
+                        Err(e) => tracing::warn!("theme rejected: invalid JSON ({e})"),
+                    }
+                    state.redraw_dirty = true;
+                }
+                js::JsRequest::ThemeFor(name, json) => {
+                    match serde_json::from_str::<serde_json::Value>(&json) {
+                        Ok(patch) => match state.theme.set_for_output(&name, &patch) {
+                            Ok(()) => {
+                                state.apply_theme(Some(&name));
+                                js::set_theme_snapshot(state.theme.to_json().to_string());
+                                js::emit_theme_changed(&name, &state.theme.to_json());
+                                tracing::info!("theme: per-output theme updated: {name}");
+                            }
+                            Err(e) => tracing::warn!("theme rejected for {name}: {e}"),
+                        },
+                        Err(e) => {
+                            tracing::warn!("theme rejected for {name}: invalid JSON ({e})")
+                        }
                     }
                     state.redraw_dirty = true;
                 }

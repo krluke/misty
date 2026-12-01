@@ -112,6 +112,8 @@ fn sync_decoration_scenes(state: &mut NexusState) {
     for output in &outputs {
         let scale = crate::outputs::scale(output);
         let output_origin = crate::outputs::origin(state, output);
+        // テーマの custom property を先に適用する (document 生成より前)。
+        state.apply_theme_to_output(output);
         // 出力上の窓 (id / 位置 / サイズ) を先に集める (registry更新中は
         // state の可変借用が要るため)。
         let entries: Vec<DecorationWindow> = state
