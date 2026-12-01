@@ -77,6 +77,16 @@ jobs:
         # 表示環境不要。headlessバックエンドとCoreLoop共有を検証する。
         run: nix develop --command bash -euo pipefail -c './scripts/headless-smoke.sh'
 
+      - name: device-verify scripts (syntax)
+        # 実機計測スクリプトの構文だけを検査する (実行は実機のみ)。
+        # bash -n と python のコンパイルで、typo による measurement の
+        # 取りこぼしを CI で防ぐ。
+        run: |
+          nix develop --command bash -euo pipefail -c '
+            for f in scripts/device-verify/*.sh; do bash -n "$f"; done
+            for f in scripts/device-verify/*.py; do python3 -m py_compile "$f"; done
+          '
+
       - name: cargo test
         run: nix develop --command cargo test --locked
 
