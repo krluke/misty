@@ -65,8 +65,8 @@
 
 | 指標 | 値 |
 |---|---|
-| 構造的 unit テスト | 408 (default) / 426 (`--features drm`) |
-| E2E (実 compositor / 実ピクセル) | 393 項目 (0 failed) |
+| 構造的 unit テスト | 410 (default) / 428 (`--features drm`) |
+| E2E (実 compositor / 実ピクセル) | 395 項目 (0 failed) |
 | UiScene E2E | 27 項目 |
 | headless smoke | 5 項目 (0 failed) |
 | fmt / clippy (default + drm) | clean |
@@ -299,6 +299,8 @@ E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
 | R-5 | GPU テキスト | 未着手 | |
 | R-6 | occlusion 短絡 | 未着手 | |
 | R-7 | 描画 damage 規約 (dest-relative) | 実装済 (点滅修正) | Smithay の `RenderElement::draw` / `render_texture_from_to` は **dest原点基準** のdamageを期待する (upstream の `OutputDamageTracker` も `d.loc -= element_geometry.loc` を行う)。DRM backend は window を個別要素ではなく retained scene texture へ焼くため、compositor 自身が `dest_relative_damage()` で出力絶対→dest-relative 変換する。出力をそのまま渡すと GLES の `render_texture_from_to` が `loc` を dest サイズで constrain したあと `size` をクランプし、矩形が幅0へ潰れて要素が1pxも描画されない (部分更新フレームで内容が背景色へ点滅)。回帰テストは `src/render.rs` の `absolute_damage_collapses_the_gles_draw_rect` / `absolute_damage_matches_relative_damage_only_for_full_output_damage`。なお screencopy (`grim`) は frame damage を全画面へ強制するため、スクリーンショットでは pre-fix/post-fix の差分が原理的に出ない |
+| R-8 | 停止の確実性 (SIGTERM watchdog) | 実装済 (CI e2e フレーク修正) | winit backend は親 Wayland compositor の応答を待って block するため、親が DPMS off になるとメインループが `interrupted()` を確認できず、SIGTERM を処理できないまま動き続ける (CI の e2e が `kill` 後の `wait` で 14分43秒停止待ち→20分タイムアウト)。対策3点: (1) CI の weston に `--idle-time=0` を付けて DPMS off 自体を止める、(2) compositor 側は SIGINT/SIGTERM で猶予10秒の `setitimer` watchdog を起動し、block したままでも `_exit(0)` で必ず終了する、(3) テスト側は `stop_pid` / `wait_pid` で停止待ちを有界化 (上限後は SIGKILL)。回帰テストは `src/main.rs` の `watchdog_force_exits_a_blocked_process` (fork した子で block →
+watchdog 発火を検証) と `tests/e2e.sh` の `sigterm: exits within 20s` |
 | Q-1 | main.rs 分割 | ほぼ完了 | 残: `NexusState` struct 定義 と protocol global 初期化 |
 | Q-2 | DRM 自動 CI | 未着手 | headless smoke は CI で緑 |
 | Q-3 | fuzz | 未着手 | |
