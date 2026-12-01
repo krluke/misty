@@ -929,16 +929,16 @@ F5の1px既知制限を除くF1〜F4は自動回帰まで実装済みです。�
 
 ## P0自動回帰baseline (2026-12-01)
 
-現時点のbaselineはdefault unit **410**、DRM feature込みunit **428**、
-full integration E2E **395**です。実機の画面・vblank/page-flipは下の「実測結果」及
+現時点のbaselineはdefault unit **411**、DRM feature込みunit **429**、
+full integration E2E **398**です。実機の画面・vblank/page-flipは下の「実測結果」及
 ユーザー実施チェックと分離し、default/DRM release buildもbaselineとして確認済みです。
 
-- `cargo test --locked`: **410 passed / 0 failed**（default unit。確認済み）
-- `cargo test --locked --features drm`: **428 passed / 0 failed**（DRM feature込みの
+- `cargo test --locked`: **411 passed / 0 failed**（default unit。確認済み）
+- `cargo test --locked --features drm`: **429 passed / 0 failed**（DRM feature込みの
   構造的unit。確認済み）
-- `tests/e2e.sh`: **395 passed / 0 failed**（実compositor/pixelを含むfull
+- `tests/e2e.sh`: **398 passed / 0 failed**（実compositor/pixelを含むfull
   integration E2E。確認済み。CI 側は Alacritty が無い環境のため1項目が SKIP となる
-  → 394 passed / 1 skipped）。このうち対象UiScene E2Eは **27 passed / 0 failed** を
+  → 397 passed / 1 skipped）。このうち対象UiScene E2Eは **27 passed / 0 failed** を
   確認済みです。UiSceneはstartup/config-time scene ID、scene-local DOM、
   global focus/IME切替、focused input削除・disable、overlay disable cleanup、
   hotplug/resize orderingを検証します。virtual-keyboard routingは別セクションで

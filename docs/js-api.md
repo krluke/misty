@@ -91,7 +91,10 @@ v1は静的既定値を返す。実検出 (gsettings等) は将来拡張。
 await Nexus.spawn("foot");
 ```
 
-## Nexus.windows() -> [{id,x,y,w,h,active,title,appId,pid,cmd,x11,maximized,fullscreen,hidden,hiddenBy?,output,minimized,alwaysOnTop,workspace,floating}]
+## Nexus.windows() -> [{id,x,y,w,h,active,hovered,title,appId,pid,cmd,x11,maximized,fullscreen,hidden,hiddenBy?,output,minimized,alwaysOnTop,workspace,floating}]
+
+`hovered` はポインタがその窓上にあるか (装飾 scene の hover 連動と同じ状態)。
+`__nexus_on_decoration` に渡す窓JSONの `hovered` と一致する。
 
 直近スナップショットの配列。`x/y/w/h` は論理座標・サイズ。
 `title`/`appId` はxdg-shell (X11窓は `_NET_WM_NAME`/WM_CLASS) 由来 (未設定時は空文字)。
@@ -1556,7 +1559,7 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 | POST | `/api/configure` `{...}` | `Nexus.configure` 相当 |
 | POST | `/api/launch` `{"id"}` | アプリID指定起動 |
 | POST | `/api/keybinds` `[...]` | `Nexus.setKeybinds` 相当 |
-| POST | `/api/input` `{"type":...}` | 疑似入力 (`key`/`pointer-*`/`gesture-swipe-*`/`gesture-pinch-*`/`gesture-hold-*`)。`__nexus_on_input` と最小WM挙動、ジェスチャは `PointerHandle` へも配送。`pointer-motion` に `forward:true` を付けるとclientへ配送する実入力相当の経路を使う。`relative:true` + `dx`/`dy` はrelative motion、既定の `x`/`y` はabsolute motionで、absolute入力由来deltaもrelative-pointer eventとして検証できる (テスト・自動化用) |
+| POST | `/api/input` `{"type":...}` | 疑似入力 (`key`/`pointer-*`/`gesture-swipe-*`/`gesture-pinch-*`/`gesture-hold-*`)。`__nexus_on_input` と最小WM挙動、ジェスチャは `PointerHandle` へも配送。`pointer-motion` に `forward:true` を付けるとclientへ配送する実入力相当の経路を使う。`forward` は「protocol client へも流すか」だけを制御し、compositor 内部の状態 (scene の hover、装飾の hovered フラグ) は forward 無しでも実入力と同じ条件で更新される。`relative:true` + `dx`/`dy` はrelative motion、既定の `x`/`y` はabsolute motionで、absolute入力由来deltaもrelative-pointer eventとして検証できる (テスト・自動化用) |
 | POST | `/api/hit-test` `{"x","y"}` | `Nexus.hitTest` 相当 |
 | POST | `/api/overlay` `{"html"}` | `Nexus.setOverlay` 相当 |
 | POST | `/api/overlay-for` `{"output","html"}` | `Nexus.setOverlayFor` 相当 (`html` 空文字で解除) |
