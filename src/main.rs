@@ -22,8 +22,50 @@ mod signals {
 
     static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
+    /// graceful shutdown の猶予秒数。
+    ///
+    /// winitバックエンドは親Wayland compositorの応答を待ってblockする。親が
+    /// DPMS offになると応答が来ないため、メインループが `interrupted()` を
+    /// 確認できず、SIGTERMを処理できないまま動き続ける (CIのe2eが
+    /// 「kill 後の wait」で永久に待つ)。そこで猶予zeit.afterのwatchdogを
+    /// 鳴らし、blockしたままでも必ず終了できるようにする。
+    const GRACE_SECONDS: i64 = 10;
+
     extern "C" fn handle(_sig: libc::c_int) {
         INTERRUPTED.store(true, Ordering::Relaxed);
+        arm_watchdog(GRACE_SECONDS);
+    }
+
+    /// watchdogの期限切れ。メインループがblockしたままなら猶予zeit.afterでも
+    /// 抜けられないので、async-signal-safe な `_exit` で強制終了する。
+    extern "C" fn handle_alarm(_sig: libc::c_int) {
+        unsafe { libc::_exit(0) };
+    }
+
+    /// SIGALRMで強制終了するwatchdogを起動する。
+    ///
+    /// `signal` / `setitimer` はともに async-signal-safe なので、
+    /// シグナルハンドラ内から呼んでも安全。
+    ///
+    /// $1: 強制終了までの秒数
+    fn arm_watchdog(seconds: i64) {
+        unsafe {
+            libc::signal(
+                libc::SIGALRM,
+                handle_alarm as *const () as libc::sighandler_t,
+            );
+            let timer = libc::itimerval {
+                it_interval: libc::timeval {
+                    tv_sec: 0,
+                    tv_usec: 0,
+                },
+                it_value: libc::timeval {
+                    tv_sec: seconds,
+                    tv_usec: 0,
+                },
+            };
+            libc::setitimer(libc::ITIMER_REAL, &timer, std::ptr::null_mut());
+        }
     }
 
     pub(crate) fn install() {
@@ -35,6 +77,69 @@ mod signals {
 
     pub(crate) fn interrupted() -> bool {
         INTERRUPTED.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn grace_period_is_long_enough_to_flush_but_bounded() {
+            // 猶予zeit.afterは「gracefulに終了できない」場合の保険。
+            // 0秒だと即強制終了になり通常の終了経路を壊す。
+            // 逆に長すぎると停止判定が遅れる (CIのタイムアウトに間に合わない)。
+            //
+            // black_box で最適化による定数畳み込みを止め、clippyの
+            // `assertions_on_constants` に引っかからないようにする。
+            let grace = std::hint::black_box(GRACE_SECONDS);
+            assert!(
+                (5..=60).contains(&grace),
+                "猶予zeit.afterは 5〜60秒の範囲に収める (got={grace})"
+            );
+        }
+
+        #[test]
+        fn watchdog_force_exits_a_blocked_process() {
+            // forkした子で「メインループがblockしたままSIGTERMを受けた」状態
+            // を再現し、watchdogの期限で強制終了されることを確認する。
+            //
+            // 子は async-signal-safe な関数 (setitimer / pause / _exit) しか
+            // 呼ばないので、multithreadなテストプロセスでも安全。
+            let pid = unsafe { libc::fork() };
+            assert!(pid >= 0, "fork failed: {}", std::io::Error::last_os_error());
+            if pid == 0 {
+                // 子: 1秒のwatchdogを起動して永久に待つ。
+                arm_watchdog(1);
+                loop {
+                    unsafe { libc::pause() };
+                }
+            }
+            // 親: 子が強制終了した (exit 0) ことを待つ。
+            let mut status: libc::c_int = 0;
+            let mut waited_ms = 0;
+            loop {
+                let r = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+                if r == pid {
+                    break;
+                }
+                assert!(
+                    r >= 0,
+                    "waitpid failed: {}",
+                    std::io::Error::last_os_error()
+                );
+                assert!(
+                    waited_ms < 5000,
+                    "watchdog did not force-exit the blocked child within 5s"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                waited_ms += 50;
+            }
+            assert!(
+                libc::WIFEXITED(status),
+                "child should exit normally via _exit, raw status={status}"
+            );
+            assert_eq!(libc::WEXITSTATUS(status), 0);
+        }
     }
 }
 
