@@ -13,6 +13,9 @@
 #   2. 装飾の input を off にするとクリックしても増えない
 #   3. BAR BTN をクリック → アクセント色が切り替わる (layer scene のクリック)
 #   4. 窓へ hover → ring が緑 (#4ad07a) になる
+#   5. 装飾の BTN をクリックしても窓が blur されない (activeWindow が変わらない)
+#   6. 装飾の input が off のとき、同じ位置のクリックは background click として
+#      扱われ activeWindow が消える
 #
 # 合成入力について:
 #   `forward` は「protocol client へも流すか」だけを制御する。
@@ -67,6 +70,12 @@ click_at() {
 move_to() {
     inp "{\"type\":\"pointer-motion\",\"x\":$1,\"y\":$2}"
     sleep 0.5
+}
+
+# 現在 focus されている窓の id (無ければ 0)。
+active_window() {
+    curl -sf --max-time 5 -H "X-Nexus-Token: $TOKEN" "$BASE/api/state" \
+      | python3 -c 'import json,sys; print(json.load(sys.stdin).get("activeWindow") or 0)' 2>/dev/null
 }
 
 # --- 窓と出力の取得 ---
@@ -129,6 +138,62 @@ else
 fi
 ev "__v.decoInput(true)" >/dev/null
 sleep 1
+
+# --- 5) 装飾 BTN をクリックしても窓が blur されない ---
+# アクティブ窓の装飾 BTN をクリックする。input:true なら装飾が入力を受け、
+# background click にならないので activeWindow は変わらない。
+#
+# 判定前に必ず窓を focus する (activeWindow が 0 のままだと
+# 「変わらない」判定が成立 statewide してしまうため)。
+read -r ACT_ID ACT_X ACT_Y ACT_W ACT_H <<<"$(python3 - "$OUT/windows.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    wins = json.load(fh)
+active = [w for w in wins if w.get("active")]
+target = (active or wins)[0]
+print(target["id"], target["x"], target["y"], target["w"], target["h"])
+PY
+)"
+if [ "${ACT_ID:-0}" = "0" ]; then
+    ng "decoration BTN keeps the window focused (no window found)"
+else
+    ev "Nexus.focus($ACT_ID)" >/dev/null
+    sleep 1
+    focused="$(active_window)"
+    if [ "$focused" != "$ACT_ID" ]; then
+        ng "decoration BTN keeps the window focused (could not focus window $ACT_ID)"
+    else
+        A_VPX=$((ACT_X - INSET))
+        A_VPY=$((ACT_Y - INSET))
+        A_VPW=$((ACT_W + INSET * 2))
+        A_BTN_X=$((A_VPX + A_VPW - 8 - BTN_W + BTN_W / 2))
+        A_BTN_Y=$((A_VPY + 4 + BTN_H / 2))
+        click_at "$A_BTN_X" "$A_BTN_Y"
+        after_active="$(active_window)"
+        if [ "$after_active" = "$ACT_ID" ]; then
+            ok "decoration BTN click keeps the window focused ($after_active)"
+        else
+            ng "decoration BTN click keeps the window focused ($ACT_ID -> $after_active)"
+        fi
+
+        # --- 6) input:false なら background click として active window が消える ---
+        # 装飾 BTN は窓の外 (inset 内側) にあるので、装飾が入力を受けない場合は
+        # 背景のクリックになり、active window が消える。
+        ev "__v.decoInput(false)" >/dev/null
+        sleep 1
+        click_at "$A_BTN_X" "$A_BTN_Y"
+        blurred_active="$(active_window)"
+        ev "__v.decoInput(true)" >/dev/null
+        sleep 1
+        if [ "${blurred_active:-x}" = "0" ]; then
+            ok "decoration with input:false passes the click to the background (window blurred)"
+        else
+            ng "decoration with input:false passes the click to the background (active=$blurred_active)"
+        fi
+    fi
+fi
 
 # --- 3) BAR BTN クリック → アクセント色が切り替わる ---
 # BAR BTN は上端帯 (y<40) にある。ボタン背景色 (#23384f) の連続区間から
@@ -225,7 +290,10 @@ fi
 
 # --- 4) hover → ring が緑になる ---
 # 非アクティブな窓へ hover する (アクティブな窓は ring が橙色になる)。
-read -r HID HX HY <<<"$(python3 - "$OUT/windows.json" <<'PY'
+# 上の判定で active window が消えている可能性があるので、snapshot を取直す。
+curl -sf --max-time 5 -H "X-Nexus-Token: $TOKEN" "$BASE/api/windows" \
+    >"$OUT/windows-hover.json" || true
+read -r HID HX HY HW HH <<<"$(python3 - "$OUT/windows-hover.json" <<'PY'
 import json
 import sys
 
@@ -233,11 +301,11 @@ with open(sys.argv[1], encoding="utf-8") as fh:
     wins = json.load(fh)
 idle = [w for w in wins if not w.get("active")]
 target = (idle or wins)[0]
-print(target["id"], target["x"], target["y"])
+print(target["id"], target["x"], target["y"], target["w"], target["h"])
 PY
 )"
-HCX=$((HX + WW / 2))
-HCY=$((HY + WH / 2))
+HCX=$((HX + HW / 2))
+HCY=$((HY + HH / 2))
 move_to "$HCX" "$HCY"
 grim -o "$WOUT" -t ppm "$OUT/hover.ppm" 2>/dev/null
 ring="$(python3 - "$OUT/hover.ppm" "$HX" "$HY" <<'PY'
