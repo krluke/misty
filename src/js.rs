@@ -110,6 +110,13 @@ pub struct WindowGeom {
     pub hidden: bool,
     #[serde(default)]
     pub output: String,
+    /// ポインタがその窓上にあるか (装飾 scene の hover 連動と同じ状態)。
+    ///
+    /// `__nexus_on_decoration` に渡す窓JSONには既に `hovered` が含まれるが、
+    /// `Nexus.windows()` / `GET /api/windows` からは観測できなかった。
+    /// hover 連動を自動検証できるよう、ここでも公開する。
+    #[serde(default)]
+    pub hovered: bool,
     /// ネイティブ最小化 (`Nexus.setWindowFlags({minimized})`)
     #[serde(default)]
     pub minimized: bool,
@@ -3187,8 +3194,45 @@ impl NexusJs {
 mod tests {
     use super::{
         clean_exec, parse_desktop, parse_wireless_signal, split_argv, with_syntax_check_runtime,
-        Placement, ERROR_STATE_LOCK,
+        Placement, WindowGeom, ERROR_STATE_LOCK,
     };
+
+    /// `hovered` はスナップショット (Nexus.windows() / /api/windows) から
+    /// 観測できなければならない。装飾 hook が受け取る `hovered` と同じ状態を
+    /// 外部から追えることが、hover 連動の自動検証の前提になる。
+    #[test]
+    fn window_geom_exposes_the_hovered_flag() {
+        let geom = WindowGeom {
+            id: 7,
+            x: 10,
+            y: 20,
+            w: 300,
+            h: 200,
+            active: false,
+            title: "foot".to_string(),
+            app_id: "foot".to_string(),
+            pid: 42,
+            cmd: "foot".to_string(),
+            x11: false,
+            maximized: false,
+            fullscreen: false,
+            hidden: false,
+            output: "nexus-headless-0".to_string(),
+            hovered: true,
+            minimized: false,
+            always_on_top: false,
+            workspace: None,
+            floating: None,
+            hidden_by: None,
+        };
+        let value: serde_json::Value = serde_json::to_value(&geom).expect("window geom serializes");
+        assert_eq!(value.get("hovered").and_then(|v| v.as_bool()), Some(true));
+
+        // 偽なら false になる (省略はしない: キー自体の存在で契約を表す)。
+        let mut value = value;
+        value["hovered"] = serde_json::Value::Bool(false);
+        assert_eq!(value.get("hovered").and_then(|v| v.as_bool()), Some(false));
+    }
 
     /// 現在の設定エラーは再読込成功で解消し、履歴リングには残す。
     ///

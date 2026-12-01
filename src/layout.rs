@@ -331,7 +331,7 @@ fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
 /// スナップショット (JSのwindows()/outputs()・HTTPが読む) を作り直す。
 /// 可視窓 + 除外中(hidden)窓を含み、closing中は含まない。
 /// toplevel状態の変化があれば`window-updated`も配送する。
-fn refresh_snapshot(state: &mut NexusState) {
+pub(crate) fn refresh_snapshot(state: &mut NexusState) {
     let active_surface = state.active_window.as_ref().and_then(window_wl_surface);
     let mut geoms: Vec<js::WindowGeom> = state
         .space
@@ -375,6 +375,7 @@ fn refresh_snapshot(state: &mut NexusState) {
                 fullscreen,
                 hidden: false,
                 output,
+                hovered: state.hovered_window == Some(id),
                 minimized: flags.minimized,
                 always_on_top: flags.always_on_top,
                 workspace: flags.workspace,
@@ -425,6 +426,7 @@ fn refresh_snapshot(state: &mut NexusState) {
             fullscreen,
             hidden: true,
             output: String::new(),
+            hovered: false,
             minimized: flags.minimized,
             always_on_top: flags.always_on_top,
             workspace: flags.workspace,

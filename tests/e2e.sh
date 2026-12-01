@@ -5278,6 +5278,56 @@ else
     fail "decoration: pointer hover re-resolves the decoration hook ($decor_calls)"
 fi
 
+# `hovered` はスナップショット (Nexus.windows() / /api/windows) からも読める。
+# 装飾 hook と同じ状態を外部から観測できるようにする。
+decor_hover_flag=""
+for _ in $(seq 1 60); do
+    decor_hover_flag=$(decor_get "$DECOR_BASE/api/windows" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("yes" if any(w.get("hovered") is True for w in d) else "no")' 2>/dev/null)
+    [ "$decor_hover_flag" = "yes" ] && break
+    sleep 0.1
+done
+if [ "$decor_hover_flag" = "yes" ]; then
+    pass "decoration: windows snapshot exposes the hovered flag"
+else
+    fail "decoration: windows snapshot exposes the hovered flag ($decor_hover_flag)"
+fi
+
+# 合成入力 (forward 無し) でも hover が追従する。
+# `forward` は「protocol client へも流すか」だけを制御するため、
+# compositor 内部の hover 状態 (装飾色・hovered フラグ) は
+# forward 無しでも実入力と同じ条件で更新される。
+decor_post -d "{\"type\":\"pointer-motion\",\"x\":$((decor_wx - 40)),\"y\":$((decor_wy - 40))}" "$DECOR_BASE/api/input" >/dev/null
+decor_hover_off=0
+for _ in $(seq 1 60); do
+    decor_hover_flag=$(decor_get "$DECOR_BASE/api/windows" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("yes" if any(w.get("hovered") is True for w in d) else "no")' 2>/dev/null)
+    if [ "$decor_hover_flag" = "no" ]; then
+        decor_hover_off=1
+        break
+    fi
+    sleep 0.1
+done
+if [ "$decor_hover_off" = 1 ]; then
+    pass "decoration: synthetic pointer motion (no forward) clears the hovered flag"
+else
+    fail "decoration: synthetic pointer motion (no forward) clears the hovered flag ($decor_hover_flag)"
+fi
+
+decor_post -d "{\"type\":\"pointer-motion\",\"x\":$decor_cx,\"y\":$decor_cy}" "$DECOR_BASE/api/input" >/dev/null
+decor_hover_on=0
+for _ in $(seq 1 60); do
+    decor_hover_flag=$(decor_get "$DECOR_BASE/api/windows" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("yes" if any(w.get("hovered") is True for w in d) else "no")' 2>/dev/null)
+    if [ "$decor_hover_flag" = "yes" ]; then
+        decor_hover_on=1
+        break
+    fi
+    sleep 0.1
+done
+if [ "$decor_hover_on" = 1 ]; then
+    pass "decoration: synthetic pointer motion (no forward) sets the hovered flag"
+else
+    fail "decoration: synthetic pointer motion (no forward) sets the hovered flag ($decor_hover_flag)"
+fi
+
 # `Nexus.dom` の decoration 指定: 装飾 scene の DOM を直接操作できる。
 decor_post -d "{\"code\":\"Nexus.dom.request({op:'focus', selector:'#decor-input', decoration:$decor_wid})\"}" "$DECOR_BASE/api/eval" >/dev/null
 decor_focused=0

@@ -1410,6 +1410,30 @@ fn overlay_scroll(state: &mut NexusState, global: Point<f64, Logical>, dx: f64, 
     changed
 }
 
+/// カーソル下の窓 (hovered) を追跡する。
+///
+/// 装飾 scene の hover 連動 (`__nexus_on_decoration` の `hovered`) と
+/// `Nexus.windows()` の `hovered` はこの値を参照する。
+///
+/// 実入力 (`pointer_motion_at`) だけでなく **合成入力** (`/api/input`) からも
+/// 更新する。合成入力が実入力と hover 挙動を异的と、装飾の hover 連動を
+/// 自動検証できない (実測で ring が inactive-blue のままだった)。
+pub(crate) fn update_hovered_window(state: &mut NexusState, location: Point<f64, Logical>) {
+    let hovered_window = pointer_target(state, location).and_then(|target| {
+        let window = target.window()?;
+        let surface = crate::windows::window_wl_surface(window)?;
+        state.windows.window_ids.get(&surface).copied()
+    });
+    if hovered_window != state.hovered_window {
+        state.hovered_window = hovered_window;
+        state.decoration_dirty = true;
+        // `hovered` はスナップショット (Nexus.windows() / /api/windows) の
+        // 一項目なので、スナップショットも作り直す。hover 変化は窓の境界を
+        // 跨いだ時だけ起きるので、頻度とコストは許容範囲。
+        crate::layout::refresh_snapshot(state);
+    }
+}
+
 /// ポインタを `location` へ移動する共通処理 (絶対/相対入力で共用)。
 /// リサイズ中・タイルドラッグ中はクライアントへ流さずネイティブに処理する。
 #[allow(clippy::too_many_arguments)]
@@ -1536,15 +1560,7 @@ fn pointer_motion_at(
     // (closing中・光学ズーム時の逆スケールはpointer_targetが処理)
     let target = pointer_target(state, location);
     // カーソル下の窓 (hovered) を追跡する。装飾 scene の hover 連動に使う。
-    let hovered_window = target.as_ref().and_then(|target| {
-        let window = target.window()?;
-        let surface = crate::windows::window_wl_surface(window)?;
-        state.windows.window_ids.get(&surface).copied()
-    });
-    if hovered_window != state.hovered_window {
-        state.hovered_window = hovered_window;
-        state.decoration_dirty = true;
-    }
+    update_hovered_window(state, location);
     let relative_scale = constrained_focus
         .as_ref()
         .map(|(_, geometry)| geometry.scale())
@@ -1777,6 +1793,10 @@ pub(crate) fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJ
     if ty == "pointer-motion" {
         if let (Some(x), Some(y)) = (ev["x"].as_f64(), ev["y"].as_f64()) {
             state.pointer_pos = Point::from((x, y));
+            // hover 追従 (装飾色) も実入力と同じ条件で更新する。
+            // `forward` は「protocol client へも流すか」だけを制御し、
+            // compositor 内部の hover 状態とは無関係。
+            update_hovered_window(state, state.pointer_pos);
         }
     }
     if ty.starts_with("pointer") {
