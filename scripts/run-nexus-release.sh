@@ -88,9 +88,24 @@ stop_ime
 #   Error: drm device: Access(... Failed to disable connectors ... Permission denied)
 # で失敗する。compositor は SIGTERM を受けると猶予10秒の watchdog で必ず
 # 終了するが、固定 sleep ではなく「実際に終了するまで」を待つ。
+#
+# 判定は `pgrep` ではなく /proc の state で行う。`pgrep` は終了済み
+# (zombie) にも一致するので、init が回収するまでの間だけ待ってしまう。
+compositor_running() {
+    local pid state
+    for pid in $(pgrep -f "target/release/nexus-compositor" 2>/dev/null); do
+        [ -r "/proc/$pid/stat" ] || continue
+        # comm は "(" ")" を含むので、最後の ") " 以降の state を見る。
+        state="$(sed -e 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f1)"
+        # 'Z' = 終了済み (親が wait していないので zombie になっているだけ)
+        [ "$state" = "Z" ] && continue
+        return 0
+    done
+    return 1
+}
 pkill -f "target/release/nexus-compositor" 2>/dev/null || true
 for _ in $(seq 1 60); do
-    pgrep -f "target/release/nexus-compositor" >/dev/null 2>&1 || break
+    compositor_running || break
     sleep 0.25
 done
 pkill -9 -f "target/release/nexus-compositor" 2>/dev/null || true
