@@ -1,0 +1,253 @@
+#!/usr/bin/env bash
+# nexus-device-click-check — 実機で「クリック」「hover」の入力到達を客観検証する
+#
+#   bash scripts/device-verify/click-check.sh
+#
+# 前提:
+#   - compositor が scripts/device-verify/config.js で DRM 起動済み
+#   - bridge token が有効 (NEXUS_TOKEN / NEXUS_BASE で上書きできる)
+#   - 窓が 1つ以上開いている (foot 等)
+#
+# 判定する項目 (すべて合成入力 `POST /api/input` を使う):
+#   1. 装飾の BTN をクリック → `deco clicks` が増える (input:true)
+#   2. 装飾の input を off にするとクリックしても増えない
+#   3. BAR BTN をクリック → アクセント色が切り替わる (layer scene のクリック)
+#   4. 窓へ hover → ring が緑 (#4ad07a) になる
+#
+# 合成入力について:
+#   `forward` は「protocol client へも流すか」だけを制御する。
+#   compositor 内部の hover 状態 (装飾色・hovered フラグ) は forward 無しでも
+#   実入力と同じ条件で更新される。
+set -uo pipefail
+
+TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
+BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
+OUT="${OUT:-/tmp/opencode/click-check}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}"
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}"
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-nexus-0}"
+
+rm -rf "$OUT"
+mkdir -p "$OUT"
+
+FAILED=0
+ok() { echo "PASS: $1"; }
+ng() {
+    echo "FAIL: $1"
+    FAILED=1
+}
+
+ev() {
+    python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' "$1" \
+      | curl -sf -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: text/plain' \
+            --data-binary @- "$BASE/api/eval"
+}
+
+ev_num() {
+    ev "$1" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("result"))' 2>/dev/null
+}
+
+inp() {
+    curl -sf -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: application/json' \
+        -d "$1" "$BASE/api/input" >/dev/null
+}
+
+# ポインタを (x,y) へ移し、クリックする。
+click_at() {
+    inp "{\"type\":\"pointer-motion\",\"x\":$1,\"y\":$2}"
+    sleep 0.4
+    inp "{\"type\":\"pointer-button\",\"button\":272,\"pressed\":true}"
+    sleep 0.4
+    inp "{\"type\":\"pointer-button\",\"button\":272,\"pressed\":false}"
+    sleep 0.4
+}
+
+move_to() {
+    inp "{\"type\":\"pointer-motion\",\"x\":$1,\"y\":$2}"
+    sleep 0.5
+}
+
+# --- 窓と出力の取得 ---
+curl -sf --max-time 5 -H "X-Nexus-Token: $TOKEN" "$BASE/api/windows" \
+    >"$OUT/windows.json" || true
+read -r WID WX WY WW WH WOUT <<<"$(python3 - "$OUT/windows.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    wins = json.load(fh)
+if not wins:
+    print("0 0 0 0 0 nexus-drm-EmbeddedDisplayPort-1")
+else:
+    w = min(wins, key=lambda x: x["x"])
+    print(w["id"], w["x"], w["y"], w["w"], w["h"],
+          w.get("output") or "nexus-drm-EmbeddedDisplayPort-1")
+PY
+)"
+if [ "${WID:-0}" = "0" ]; then
+    echo "ERROR: 窓が無い (client を起動してください)"
+    exit 1
+fi
+echo "window id=$WID rect=($WX,$WY)-($((WX + WW)),$((WY + WH))) output=$WOUT"
+
+# 装飾 viewport = 窓 + inset*2。装飾 BTN は viewport 内の right:8 top:4
+# (幅48 高さ18) に置かれるので、その中心を算出する。
+INSET="${NEXUS_DECO_INSET:-32}"
+VPX=$((WX - INSET))
+VPY=$((WY - INSET))
+VPW=$((WW + INSET * 2))
+BTN_W=48
+BTN_H=18
+BTN_X=$((VPX + VPW - 8 - BTN_W + BTN_W / 2))
+BTN_Y=$((VPY + 4 + BTN_H / 2))
+echo "deco btn center=($BTN_X,$BTN_Y)"
+
+# --- 1) 装飾 BTN クリック → deco clicks が増える ---
+ev "__v.decoInput(true)" >/dev/null
+sleep 1
+before="$(ev_num 'globalThis.__decoClicks')"
+click_at "$BTN_X" "$BTN_Y"
+after="$(ev_num 'globalThis.__decoClicks')"
+if [ "${after:-0}" -gt "${before:-0}" ] 2>/dev/null; then
+    ok "decoration BTN click increments the counter ($before -> $after)"
+else
+    ng "decoration BTN click increments the counter ($before -> $after)"
+fi
+
+# --- 2) input:false では増えない ---
+ev "__v.decoInput(false)" >/dev/null
+sleep 1
+before="$(ev_num 'globalThis.__decoClicks')"
+click_at "$BTN_X" "$BTN_Y"
+after="$(ev_num 'globalThis.__decoClicks')"
+if [ "${after:-0}" = "${before:-0}" ] 2>/dev/null; then
+    ok "decoration with input:false does not receive the click ($before -> $after)"
+else
+    ng "decoration with input:false does not receive the click ($before -> $after)"
+fi
+ev "__v.decoInput(true)" >/dev/null
+sleep 1
+
+# --- 3) BAR BTN クリック → アクセント色が切り替わる ---
+# BAR BTN は上端帯 (y<40) にある。ボタン背景色 (#23384f) の連続区間から
+# 位置を推定する。
+grim -o "$WOUT" -t ppm "$OUT/bar.ppm" 2>/dev/null
+read -r BAR_X <<<"$(python3 - "$OUT/bar.ppm" <<'PY'
+import sys
+
+from ppm import read_ppm
+
+try:
+    w, h, d = read_ppm(sys.argv[1])
+except Exception:
+    print(0)
+    raise SystemExit(0)
+
+
+def px(x, y):
+    i = (y * w + x) * 3
+    return (d[i], d[i + 1], d[i + 2])
+
+
+# BAR BTN の background #23384f = (35,56,79)
+hits = []
+for x in range(0, min(w, 1200)):
+    c = px(x, 20)
+    if abs(c[0] - 35) < 12 and abs(c[1] - 56) < 12 and abs(c[2] - 79) < 16:
+        hits.append(x)
+# 最長区間を取る (背景色相似的が他要素も混ざるため)
+best = (0, 0, 0)
+start = None
+prev = None
+for x in hits:
+    if start is None:
+        start = prev = x
+        continue
+    if x == prev + 1:
+        prev = x
+        continue
+    if prev - start > best[0]:
+        best = (prev - start, start, prev)
+    start = prev = x
+if start is not None and prev - start > best[0]:
+    best = (prev - start, start, prev)
+print((best[1] + best[2]) // 2 if best[0] > 10 else 0)
+PY
+)"
+if [ "${BAR_X:-0}" -gt 0 ] 2>/dev/null; then
+    before="$(ev_num 'globalThis.__barAccent')"
+    click_at "$BAR_X" 20
+    after="$(ev_num 'globalThis.__barAccent')"
+    if [ "${before:-x}" != "${after:-x}" ]; then
+        ok "BAR BTN click toggles the accent ($before -> $after)"
+    else
+        ng "BAR BTN click toggles the accent ($before -> $after)"
+    fi
+else
+    ng "BAR BTN position could not be located"
+fi
+
+# --- 4) hover → ring が緑になる ---
+# 非アクティブな窓へ hover する (アクティブな窓は ring が橙色になる)。
+read -r HID HX HY <<<"$(python3 - "$OUT/windows.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    wins = json.load(fh)
+idle = [w for w in wins if not w.get("active")]
+target = (idle or wins)[0]
+print(target["id"], target["x"], target["y"])
+PY
+)"
+HCX=$((HX + WW / 2))
+HCY=$((HY + WH / 2))
+move_to "$HCX" "$HCY"
+grim -o "$WOUT" -t ppm "$OUT/hover.ppm" 2>/dev/null
+ring="$(python3 - "$OUT/hover.ppm" "$HX" "$HY" <<'PY'
+import sys
+
+from ppm import read_ppm
+
+try:
+    w, h, d = read_ppm(sys.argv[1])
+except Exception:
+    print("unknown")
+    raise SystemExit(0)
+
+hx, hy = int(sys.argv[2]), int(sys.argv[3])
+
+
+def px(x, y):
+    i = (y * w + x) * 3
+    return (d[i], d[i + 1], d[i + 2])
+
+
+# ring の左端は「窓左縁 - inset + border 内側」= 窓左縁 - 8。
+# 緑 (#4ad07a) なら hover 追従している。
+for dx in range(4, 24):
+    c = px(hx - dx, hy + 40)
+    if abs(c[0] - 74) < 10 and abs(c[1] - 208) < 12 and abs(c[2] - 122) < 12:
+        print("hover-green")
+        raise SystemExit(0)
+    if c == (58, 90, 138):
+        print("inactive-blue")
+        raise SystemExit(0)
+print("other")
+PY
+)"
+if [ "$ring" = "hover-green" ]; then
+    ok "hover turns the decoration ring green"
+else
+    ng "hover turns the decoration ring green (got=$ring)"
+fi
+
+echo
+if [ "$FAILED" = 0 ]; then
+    echo "RESULT: all checks passed"
+else
+    echo "RESULT: some checks failed"
+fi
+exit "$FAILED"

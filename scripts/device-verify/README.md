@@ -27,6 +27,8 @@ export WAYLAND_DISPLAY=wayland-nexus-0
 
 | スクリプト | 内容 | 判定 |
 |---|---|---|
+| `config.js` | 実機計測/目視確認用の総合 config | (実機の compositor をこの config で起動する) |
+| `click-check.sh` | 合成入力でクリック/hover の入力到達を検証 | 装飾 BTN 増加 / `input:false` で不変 / BAR BTN 反転 / hover で緑 ring |
 | `flicker-check.sh` | busy client 窓で背景色 (clear color) パッチを検出 | clear ピクセル **0** なら点滅なし |
 | `ppm-seq-diff.py` | 連続フレームの差分を汇总 | 差分が **client の文字領域だけ** に限定される |
 | `clear-patch.py` | 矩形内の clear 色ピクセル数を modal/max で報告 | spike が無いこと |
@@ -35,15 +37,53 @@ export WAYLAND_DISPLAY=wayland-nexus-0
 | `layer-dom-check.sh` | layer scene の DOM 反映を両出力で検証 | global = 両出力一致 / output指定 = その出力のみ |
 | `bar-state.py` | BAR 右端 (`#deco-state`) の描画ピクセルを数える | 両出力で同じ bbox |
 | `deco-dom-check.sh` | 装飾 scene の DOM 反映を窓単位で検証 | 対象窓だけ変化、他窓は 0px、復元も完全一致 |
+| `sigterm-measure.sh` | SIGTERM → 終了までの時間 | 10秒未満 (graceful 終了) |
 
 `deco-dom-check.sh` は基準キャプチャを「2枚連続が一致するまで」(ring の focus
 色の遷移アニメーションを待つ) 撮る。安定前に測ると色遷移を DOM 反映の差分と
 誤判定する。
-| `sigterm-measure.sh` | SIGTERM → 終了までの時間 | 10秒未満 (graceful 終了) |
+
+## 合成入力 (`POST /api/input`) によるクリック/hover 検証
+
+`click-check.sh` は **物理ポインタを使わず** に、合成入力だけでクリックと
+hover の到達を検証する。
+
+- `forward` は「protocol client へも流すか」だけを制御する。compositor 内部の
+  hover 状態 (装飾色・`hovered` フラグ) は **forward 無しでも** 実入力と同じ
+  条件で更新される。
+- `hovered` は `Nexus.windows()` / `GET /api/windows` から観測できる
+  (装飾 hook が受け取る `hovered` と同じ状態)。
+- 実機での検証 (2026-12-01): 装飾 BTN クリックで `deco clicks` が増える、
+  `input:false` で増えない、BAR BTN でアクセント色が反転する、
+  hover で ring が緑 `#4ad07a` になる。
+
+このため、装飾の入力到達・hover 連動・BAR の操作は **利用者による実操作を
+待たずに** 客観判定できる。
 
 ## 使い方
 
+実機の compositor は **この config** で起動する (出力名と layer の割り当てが
+計測スクリプトと一致する必要がある)。
+
 ```bash
+# 実機へ配置
+scp -r scripts/device-verify luke@192.168.3.3:/tmp/
+
+# compositor を検証 config で起動
+cd ~/Compositor
+NEXUS_CONFIG=/tmp/device-verify/config.js \
+  bash scripts/run-nexus-release.sh /tmp/device-verify/config.js
+
+# client を1つ以上起動 (窓が無いと計測できない)
+bash /tmp/spawn-device-clients.sh
+```
+
+計測:
+
+```bash
+# クリック/hover の入力到達 (物理ポインタ不要)
+bash scripts/device-verify/click-check.sh
+
 # 点滅 (部分damageフレーム中の背景色透過)
 bash scripts/device-verify/flicker-check.sh /tmp/opencode/flicker-run 24
 
