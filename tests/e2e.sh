@@ -122,6 +122,68 @@ need() {
     }
 }
 
+# プロセスが「まだ生きている」かどうか。
+#
+# `kill -0` は終了済み (zombie) にも成功するので /proc の state を見る。
+# $1: PID変数 (空文字列なら「死んでいる」扱い)
+pid_alive() {
+    local pid="${1:-}"
+    [ -n "$pid" ] || return 1
+    [ -r "/proc/$pid/stat" ] || return 1
+    local stat rest state
+    stat=$(< "/proc/$pid/stat")
+    # comm フィールドは "(" ")" を含むので、最後の ") " 以降を見る。
+    rest="${stat##*) }"
+    state="${rest%% *}"
+    [ "$state" != "Z" ]
+}
+
+# 子プロセスの終了を待ち、その終了コードを返す (上限つき)。
+#
+# 応答しないクライアントでハングしないよう、期限が来たらSIGKILLして
+# 128+SIGKILL (137) を返す。停止は `stop_pid` と違いSIGTERMを送らない
+# (自发終了を待つケース用)。
+wait_pid() {
+    local pid="${1:-}"
+    [ -n "$pid" ] || return 0
+    local i
+    for i in $(seq 1 300); do
+        pid_alive "$pid" || break
+        sleep 0.1
+    done
+    if pid_alive "$pid"; then
+        echo "WARN: pid $pid did not exit in 30s; sending SIGKILL" >&2
+        kill -9 "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        return 137
+    fi
+    wait "$pid"
+}
+
+# 子プロセスを有限時間内に停止する。
+#
+# 親westonがDPMS offになると子compositorは frame待ちでblockし、SIGTERMを
+# 処理できないまま `wait` が永久に返らない (CIのe2eが20分タイムアウト)。
+# compositor側は猶予zeit.afterのwatchdogで強制終了するが、テスト側の
+# 待機にも上限を設け、止まらないプロセスへSIGKILLを送って必ず回収する。
+#
+# $1: PID変数 (空文字列なら何もしない)
+stop_pid() {
+    local pid="${1:-}"
+    [ -n "$pid" ] || return 0
+    kill "$pid" 2>/dev/null || true
+    local i
+    for i in $(seq 1 150); do
+        pid_alive "$pid" || break
+        sleep 0.1
+    done
+    if pid_alive "$pid"; then
+        echo "WARN: pid $pid did not stop in 15s; sending SIGKILL" >&2
+        kill -9 "$pid" 2>/dev/null || true
+    fi
+    wait "$pid" 2>/dev/null || true
+}
+
 cleanup() {
     if [ -n "${HOT_CONFIG:-}" ]; then
         rm -f "$HOT_CONFIG"
@@ -142,16 +204,13 @@ cleanup() {
         rm -f "$CLOSE_CONFIG"
     fi
     if [ -n "${IME_PID:-}" ]; then
-        kill "$IME_PID" 2>/dev/null || true
-        wait "$IME_PID" 2>/dev/null || true
+        stop_pid "$IME_PID"
     fi
     if [ -n "${ORDER_CLIENT_PID:-}" ]; then
-        kill "$ORDER_CLIENT_PID" 2>/dev/null || true
-        wait "$ORDER_CLIENT_PID" 2>/dev/null || true
+        stop_pid "$ORDER_CLIENT_PID"
     fi
     if [ -n "${CLOSE_CLIENT_PID:-}" ]; then
-        kill "$CLOSE_CLIENT_PID" 2>/dev/null || true
-        wait "$CLOSE_CLIENT_PID" 2>/dev/null || true
+        stop_pid "$CLOSE_CLIENT_PID"
     fi
     if [ -n "${NEXUS_BRIDGE_SOCK:-}" ]; then
         rm -f "$NEXUS_BRIDGE_SOCK"
@@ -163,20 +222,16 @@ cleanup() {
         rm -f "$SESSION_FILE"
     fi
     if [ -n "${SWAYBG_PID:-}" ]; then
-        kill "$SWAYBG_PID" 2>/dev/null || true
-        wait "$SWAYBG_PID" 2>/dev/null || true
+        stop_pid "$SWAYBG_PID"
     fi
     if [ -n "${P0_CLIENT_PID:-}" ]; then
-        kill "$P0_CLIENT_PID" 2>/dev/null || true
-        wait "$P0_CLIENT_PID" 2>/dev/null || true
+        stop_pid "$P0_CLIENT_PID"
     fi
     if [ -n "${P0_PID:-}" ]; then
-        kill "$P0_PID" 2>/dev/null || true
-        wait "$P0_PID" 2>/dev/null || true
+        stop_pid "$P0_PID"
     fi
     if [ -n "${P0_DEADLINE_PID:-}" ]; then
-        kill "$P0_DEADLINE_PID" 2>/dev/null || true
-        wait "$P0_DEADLINE_PID" 2>/dev/null || true
+        stop_pid "$P0_DEADLINE_PID"
     fi
     for f in \
         "${P0_POINTER_STATE:-}" "${P0_POINTER_CONFINED_STATE:-}" \
@@ -212,23 +267,22 @@ cleanup() {
         rm -f "$RUNTIME_DIR/$P0_DEADLINE_SOCK" "$RUNTIME_DIR/$P0_DEADLINE_SOCK.lock"
     fi
     if [ -n "${NEXUS_PID:-}" ]; then
-        kill "$NEXUS_PID" 2>/dev/null || true
-        wait "$NEXUS_PID" 2>/dev/null || true
+        stop_pid "$NEXUS_PID"
+    fi
+    if [ -n "${SIG_PID:-}" ]; then
+        stop_pid "$SIG_PID"
     fi
     if [ -n "${MO_PID:-}" ]; then
-        kill "$MO_PID" 2>/dev/null || true
-        wait "$MO_PID" 2>/dev/null || true
+        stop_pid "$MO_PID"
     fi
     if [ -n "${MO_SOCK:-}" ]; then
         rm -f "$RUNTIME_DIR/$MO_SOCK" "$RUNTIME_DIR/$MO_SOCK.lock"
     fi
     if [ -n "${SCENE_IME_PID:-}" ]; then
-        kill "$SCENE_IME_PID" 2>/dev/null || true
-        wait "$SCENE_IME_PID" 2>/dev/null || true
+        stop_pid "$SCENE_IME_PID"
     fi
     if [ -n "${SCENE_PID:-}" ]; then
-        kill "$SCENE_PID" 2>/dev/null || true
-        wait "$SCENE_PID" 2>/dev/null || true
+        stop_pid "$SCENE_PID"
     fi
     if [ -n "${SCENE_SOCK:-}" ]; then
         rm -f "$RUNTIME_DIR/$SCENE_SOCK" "$RUNTIME_DIR/$SCENE_SOCK.lock"
@@ -242,23 +296,19 @@ cleanup() {
         rm -rf "$ASSET_ROOT"
     fi
     if [ -n "${ASSET_PID:-}" ]; then
-        kill "$ASSET_PID" 2>/dev/null || true
-        wait "$ASSET_PID" 2>/dev/null || true
+        stop_pid "$ASSET_PID"
     fi
     if [ -n "${ASSET_SOCK:-}" ]; then
         rm -f "$RUNTIME_DIR/$ASSET_SOCK" "$RUNTIME_DIR/$ASSET_SOCK.lock"
     fi
     if [ -n "${GRAB_ACTIVE_PID:-}" ]; then
-        kill "$GRAB_ACTIVE_PID" 2>/dev/null || true
-        wait "$GRAB_ACTIVE_PID" 2>/dev/null || true
+        stop_pid "$GRAB_ACTIVE_PID"
     fi
     if [ -n "${GRAB_SECOND_PID:-}" ]; then
-        kill "$GRAB_SECOND_PID" 2>/dev/null || true
-        wait "$GRAB_SECOND_PID" 2>/dev/null || true
+        stop_pid "$GRAB_SECOND_PID"
     fi
     if [ -n "${GRAB_PID:-}" ]; then
-        kill "$GRAB_PID" 2>/dev/null || true
-        wait "$GRAB_PID" 2>/dev/null || true
+        stop_pid "$GRAB_PID"
     fi
     if [ -n "${GRAB_SOCK:-}" ]; then
         rm -f "$RUNTIME_DIR/$GRAB_SOCK" "$RUNTIME_DIR/$GRAB_SOCK.lock"
@@ -268,16 +318,13 @@ cleanup() {
         [ -n "$f" ] && rm -f "$f"
     done
     if [ -n "${LIFECYCLE_CLIENT_PID:-}" ]; then
-        kill "$LIFECYCLE_CLIENT_PID" 2>/dev/null || true
-        wait "$LIFECYCLE_CLIENT_PID" 2>/dev/null || true
+        stop_pid "$LIFECYCLE_CLIENT_PID"
     fi
     if [ -n "${LIFECYCLE_IME_PID:-}" ]; then
-        kill "$LIFECYCLE_IME_PID" 2>/dev/null || true
-        wait "$LIFECYCLE_IME_PID" 2>/dev/null || true
+        stop_pid "$LIFECYCLE_IME_PID"
     fi
     if [ -n "${LIFECYCLE_PID:-}" ]; then
-        kill "$LIFECYCLE_PID" 2>/dev/null || true
-        wait "$LIFECYCLE_PID" 2>/dev/null || true
+        stop_pid "$LIFECYCLE_PID"
     fi
     if [ -n "${LIFECYCLE_SOCK:-}" ]; then
         rm -f "$RUNTIME_DIR/$LIFECYCLE_SOCK" "$RUNTIME_DIR/$LIFECYCLE_SOCK.lock"
@@ -287,16 +334,13 @@ cleanup() {
         [ -n "$f" ] && rm -f "$f"
     done
     if [ -n "${VK_APP_PID:-}" ]; then
-        kill "$VK_APP_PID" 2>/dev/null || true
-        wait "$VK_APP_PID" 2>/dev/null || true
+        stop_pid "$VK_APP_PID"
     fi
     if [ -n "${VK_IME_PID:-}" ]; then
-        kill "$VK_IME_PID" 2>/dev/null || true
-        wait "$VK_IME_PID" 2>/dev/null || true
+        stop_pid "$VK_IME_PID"
     fi
     if [ -n "${VK_PID:-}" ]; then
-        kill "$VK_PID" 2>/dev/null || true
-        wait "$VK_PID" 2>/dev/null || true
+        stop_pid "$VK_PID"
     fi
     if [ -n "${VK_SOCK:-}" ]; then
         rm -f "$RUNTIME_DIR/$VK_SOCK" "$RUNTIME_DIR/$VK_SOCK.lock"
@@ -616,7 +660,7 @@ PYEOF
         echo "SKIP: grim not installed (winit pending session-lock screencopy)"
     fi
 
-    wait "$wlock_pid"
+    wait_pid "$wlock_pid"
     wlock_rc=$?
     if [ "$wlock_rc" -eq 0 ] && \
         grep -q '^status=finished$' "$WLOCK_STATE" && \
@@ -838,8 +882,7 @@ if command -v swaybg >/dev/null 2>&1; then
     if [ "$ws" = "1" ]; then pass "swaybg layer geometry"; else fail "swaybg layer geometry"; fi
     lm=$(curl -sf --max-time 2 "$BASE/api/layers" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); v=d[0] if d else {}; print(1 if isinstance(v.get("margin"),dict) and isinstance(v.get("anchor"),dict) and "exclusive_zone" in v else 0)' 2>/dev/null)
     if [ "$lm" = "1" ]; then pass "swaybg layer anchor/margin"; else fail "swaybg layer anchor/margin"; fi
-    kill "$SWAYBG_PID" 2>/dev/null || true
-    wait "$SWAYBG_PID" 2>/dev/null || true
+    stop_pid "$SWAYBG_PID"
     SWAYBG_PID=""
     n=""
     for _ in $(seq 1 40); do
@@ -996,8 +1039,7 @@ else
 fi
 
 echo "== per-window style + input policy =="
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_CONFIG="$ROOT/examples/style-input-example.js" "$BIN" >>"$LOG" 2>&1 &
@@ -1051,8 +1093,7 @@ if [ "$act" = "False" ]; then pass "focusNewWindows=false (window inactive)"; el
 sleep 1
 
 echo "== raw input + hit-test =="
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_CONFIG="$ROOT/examples/input-example.js" "$BIN" >>"$LOG" 2>&1 &
@@ -1150,8 +1191,7 @@ fi
 sleep 1
 
 echo "== atlas config =="
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_TILES_ONLY=1 NEXUS_CONFIG="$ROOT/templates/atlas/config.js" "$BIN" >>"$LOG" 2>&1 &
@@ -1247,8 +1287,7 @@ if [ "$hid" = "True" ]; then pass "atlas menu hides all"; else fail "atlas menu 
 
 echo "== atlas tiles =="
 # ウィンドウの無い状態でタイル編集だけを検証するため再起動する
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 log_start=$(wc -l < "$LOG" 2>/dev/null || echo 0)
@@ -1755,8 +1794,7 @@ if [ "$na" = "1" ]; then pass "tile-window: exactly one focused window"; else fa
 
 echo "== atlas terminal tiles =="
 # 標準 (NEXUS_TILES_ONLY未設定) ではタイル追加で端末が起動し、そのタイルに載る。
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 log_start=$(wc -l < "$LOG" 2>/dev/null || echo 0)
@@ -1825,8 +1863,7 @@ if [ "$vis" = "True" ]; then pass "term-tile: terminal restored on WS return"; e
 
 echo "== atlas tile split =="
 # 標準モード: 端末タイルを分割すると両区画に端末が載り、カメラは動かない。
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 log_start=$(wc -l < "$LOG" 2>/dev/null || echo 0)
@@ -1902,8 +1939,7 @@ done
 if [ "$fchk" = "40 50 320 240 True" ]; then pass "term-tile: floating window not tiled"; else fail "term-tile: floating window not tiled ($fchk)"; fi
 
 echo "== window flags =="
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
@@ -2039,8 +2075,7 @@ done
 if [ "$ok" = "True" ]; then pass "wm: clear floating returns to tile"; else fail "wm: clear floating returns to tile ($(wmget 'w'))"; fi
 
 echo "== window rules / layout v2 =="
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
@@ -2104,8 +2139,7 @@ if [ "$ok" = "True" ]; then pass "layout v2: remove hides window"; else fail "la
 
 echo "== xwayland =="
 if command -v Xwayland >/dev/null 2>&1 && command -v xeyes >/dev/null 2>&1; then
-    kill "$NEXUS_PID" 2>/dev/null || true
-    wait "$NEXUS_PID" 2>/dev/null || true
+    stop_pid "$NEXUS_PID"
     sleep 1
     rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
     NEXUS_NO_FULLSCREEN=1 NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
@@ -2143,8 +2177,7 @@ if command -v Xwayland >/dev/null 2>&1 && command -v xeyes >/dev/null 2>&1; then
             got=$(DISPLAY="$xdisp" XAUTHORITY="$xauth" xclip -o -selection clipboard -target TEXT 2>/dev/null)
             [ "$got" = "nexus-clip-e2e" ] && break
         done
-        kill "$WLPID" 2>/dev/null || true
-        wait "$WLPID" 2>/dev/null || true
+        stop_pid "$WLPID"
         if [ "$got" = "nexus-clip-e2e" ]; then pass "xwayland: wayland->x clipboard"; else fail "xwayland: wayland->x clipboard (got='$got')"; fi
     else
         echo "SKIP: wl-copy/xclip not installed"
@@ -2163,8 +2196,7 @@ if command -v Xwayland >/dev/null 2>&1 && command -v xeyes >/dev/null 2>&1; then
                 --type 'text/plain;charset=utf-8' 2>/dev/null)
             [ "$got" = "x-to-way-clip" ] && break
         done
-        kill "$XPID" 2>/dev/null || true
-        wait "$XPID" 2>/dev/null || true
+        stop_pid "$XPID"
         if [ "$got" = "x-to-way-clip" ]; then pass "xwayland: x->wayland clipboard"; else fail "xwayland: x->wayland clipboard (got='$got')"; fi
     else
         echo "SKIP: xclip/wl-paste not installed"
@@ -2201,8 +2233,7 @@ else
 fi
 
 echo "== session restore =="
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 sleep 1
 SESSION_FILE="/tmp/nexus-e2e-session-$$.json"
 printf '%s\n' '{"activeWorkspace":2,"windows":[{"appId":"foot","title":"restored","cmd":"foot","argv":["foot","--title=nexus-argv-restored"],"floating":{"x":210,"y":130,"w":460,"h":300},"minimized":false,"alwaysOnTop":false,"workspace":2}]}' > "$SESSION_FILE"
@@ -2266,8 +2297,7 @@ fi
 rm -f "$badjs"
 
 echo "== ui pixel test =="
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 sleep 1
 rm -f /tmp/nexus-ui-test.png /tmp/nexus-ui-test-custom.png
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
@@ -2296,8 +2326,7 @@ if [ -s /tmp/nexus-ui-test-custom.png ]; then pass "ui pixel test (custom png)";
 echo "== overlay IME =="
 # オーバーレイの <input> に外部IME (input-method-v2) の確定文字列が
 # プロセス内 text-input-v3 クライアント経由で届くことを検証する。
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 IME_CONFIG="$(mktemp /tmp/nexus-ime-XXXXXX.js)"
@@ -2326,8 +2355,7 @@ if grep -aq 'overlay IME apply: Commit' "$LOG"; then
 else
     fail "overlay IME (external commit applied)"
 fi
-kill "$IME_PID" 2>/dev/null || true
-wait "$IME_PID" 2>/dev/null || true
+stop_pid "$IME_PID"
 unset IME_PID
 rm -f "$IME_CONFIG"
 unset IME_CONFIG
@@ -2410,14 +2438,11 @@ else
     fail "unavailable IME grab: regression setup"
 fi
 
-kill "${GRAB_ACTIVE_PID:-}" 2>/dev/null || true
-if [ -n "${GRAB_ACTIVE_PID:-}" ]; then wait "$GRAB_ACTIVE_PID" 2>/dev/null || true; fi
+stop_pid "${GRAB_ACTIVE_PID:-}"
 GRAB_ACTIVE_PID=""
-kill "${GRAB_SECOND_PID:-}" 2>/dev/null || true
-if [ -n "${GRAB_SECOND_PID:-}" ]; then wait "$GRAB_SECOND_PID" 2>/dev/null || true; fi
+stop_pid "${GRAB_SECOND_PID:-}"
 GRAB_SECOND_PID=""
-kill "${GRAB_PID:-}" 2>/dev/null || true
-if [ -n "${GRAB_PID:-}" ]; then wait "$GRAB_PID" 2>/dev/null || true; fi
+stop_pid "${GRAB_PID:-}"
 GRAB_PID=""
 rm -f "$RUNTIME_DIR/$GRAB_SOCK" "$RUNTIME_DIR/$GRAB_SOCK.lock"
 
@@ -2610,20 +2635,11 @@ else
     fail "text-input lifecycle: regression client became ready"
 fi
 
-kill "${LIFECYCLE_CLIENT_PID:-}" 2>/dev/null || true
-if [ -n "${LIFECYCLE_CLIENT_PID:-}" ]; then
-    wait "$LIFECYCLE_CLIENT_PID" 2>/dev/null || true
-fi
+stop_pid "${LIFECYCLE_CLIENT_PID:-}"
 LIFECYCLE_CLIENT_PID=""
-kill "${LIFECYCLE_IME_PID:-}" 2>/dev/null || true
-if [ -n "${LIFECYCLE_IME_PID:-}" ]; then
-    wait "$LIFECYCLE_IME_PID" 2>/dev/null || true
-fi
+stop_pid "${LIFECYCLE_IME_PID:-}"
 LIFECYCLE_IME_PID=""
-kill "${LIFECYCLE_PID:-}" 2>/dev/null || true
-if [ -n "${LIFECYCLE_PID:-}" ]; then
-    wait "$LIFECYCLE_PID" 2>/dev/null || true
-fi
+stop_pid "${LIFECYCLE_PID:-}"
 LIFECYCLE_PID=""
 rm -f "$RUNTIME_DIR/$LIFECYCLE_SOCK" "$RUNTIME_DIR/$LIFECYCLE_SOCK.lock" "$LIFECYCLE_BRIDGE_SOCK"
 
@@ -2973,14 +2989,11 @@ else
     fail "virtual keyboard routing: regression clients became ready"
 fi
 
-kill "${VK_APP_PID:-}" 2>/dev/null || true
-if [ -n "${VK_APP_PID:-}" ]; then wait "$VK_APP_PID" 2>/dev/null || true; fi
+stop_pid "${VK_APP_PID:-}"
 VK_APP_PID=""
-kill "${VK_IME_PID:-}" 2>/dev/null || true
-if [ -n "${VK_IME_PID:-}" ]; then wait "$VK_IME_PID" 2>/dev/null || true; fi
+stop_pid "${VK_IME_PID:-}"
 VK_IME_PID=""
-kill "${VK_PID:-}" 2>/dev/null || true
-if [ -n "${VK_PID:-}" ]; then wait "$VK_PID" 2>/dev/null || true; fi
+stop_pid "${VK_PID:-}"
 VK_PID=""
 rm -f "$RUNTIME_DIR/$VK_SOCK" "$RUNTIME_DIR/$VK_SOCK.lock" "$VK_BRIDGE_SOCK"
 
@@ -2989,8 +3002,7 @@ echo "== Nexus.dom / JS API =="
 #   true  = セレクタ一致 かつ 変化あり
 #   false = セレクタ不一致 / 変化なし
 # 適用はメインループで行うため、結果は次のフレームで確定する。
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 DOM_CONFIG="$(mktemp /tmp/nexus-dom-XXXXXX.js)"
@@ -3058,8 +3070,7 @@ echo "== frame pixel regression =="
 # 背景+方眼のみの決定的なシーンを grim で取得し golden と比較する。
 # UIテストのオーバーレイ等が残らないよう、素の設定で起動し直す。
 # golden 更新: UPDATE_GOLDEN=1 ./tests/e2e.sh
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 "$BIN" >>"$LOG" 2>&1 &
@@ -3151,8 +3162,7 @@ else
     esac
 fi
 
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 sleep 1
 
 echo "== surface tree draw order =="
@@ -3283,14 +3293,12 @@ PYEOF
         cat "$ORDER_STATE" 2>/dev/null || true
         cat "$ORDER_LOG" 2>/dev/null || true
     fi
-    kill "$ORDER_CLIENT_PID" 2>/dev/null || true
-    wait "$ORDER_CLIENT_PID" 2>/dev/null || true
+    stop_pid "$ORDER_CLIENT_PID"
     ORDER_CLIENT_PID=""
 else
     fail "surface tree pixel order (compositor/client unavailable)"
 fi
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 NEXUS_PID=""
 sleep 1
 
@@ -3665,14 +3673,12 @@ PYEOF
         cat "$CLOSE_LOG" 2>/dev/null || true
         tail -n 40 "$LOG" 2>/dev/null || true
     fi
-    kill "$CLOSE_CLIENT_PID" 2>/dev/null || true
-    wait "$CLOSE_CLIENT_PID" 2>/dev/null || true
+    stop_pid "$CLOSE_CLIENT_PID"
     CLOSE_CLIENT_PID=""
 else
     fail "closing window stack slot (compositor/client unavailable)"
 fi
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 NEXUS_PID=""
 sleep 1
 
@@ -3862,14 +3868,12 @@ PYEOF
         cat "$CLOSE_WINDOWS_JSON" 2>/dev/null || true
         cat "$CLOSE_STATE_JSON" 2>/dev/null || true
     fi
-    kill "$CLOSE_CLIENT_PID" 2>/dev/null || true
-    wait "$CLOSE_CLIENT_PID" 2>/dev/null || true
+    stop_pid "$CLOSE_CLIENT_PID"
     CLOSE_CLIENT_PID=""
 else
     fail "activation configure + closing active/topmost (compositor/client unavailable)"
 fi
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 NEXUS_PID=""
 sleep 1
 
@@ -3954,8 +3958,7 @@ if [ "$recovered" = "1" ] && [ "$cleared_current" = "1" ]; then
 else
     fail "hotreload: successful reload clears current error and keeps history (recovered=$recovered cleared=$cleared_current)"
 fi
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 sleep 1
 
 echo "== config hot reload (import) =="
@@ -3977,8 +3980,7 @@ if wait_log '\[hotimport\] lib v1'; then pass "hotimport: initial lib loaded"; e
 # メインファイルは触らず、ライブラリだけ書き換える。
 printf 'console.log("[hotimport] lib v2");\n' > "$HOT_DIR/lib.js"
 if wait_log '\[hotimport\] lib v2'; then pass "hotimport: lib change reloaded"; else fail "hotimport: lib change reloaded"; fi
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 rm -rf "$HOT_DIR"
 sleep 1
 
@@ -4141,8 +4143,7 @@ else
 fi
 code=$(post -o /dev/null -w '%{http_code}' -d '{"html":"x"}' "$BASE/api/overlay-for" 2>/dev/null)
 if [ "$code" = "400" ]; then pass "api/overlay-for invalid payload (400)"; else fail "api/overlay-for invalid payload (got $code)"; fi
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 sleep 1
 
 echo "== standard config =="
@@ -4194,13 +4195,11 @@ for _ in $(seq 1 50); do
     sleep 0.2
 done
 if [ "$vis" = "True" ]; then pass "standard: two windows tiled"; else fail "standard: two windows tiled ($vis)"; fi
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 sleep 1
 
 echo "== layout helpers =="
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 NEXUS_CONFIG="$ROOT/examples/layout-example.js" "$BIN" >>"$LOG" 2>&1 &
@@ -4236,8 +4235,7 @@ print(w[0]["x"], w[0]["w"], w[1]["x"], w[1]["w"])' 2>/dev/null)
 done
 if [ "$lok" = "True" ]; then pass "layout: columns side by side"; else fail "layout: columns side by side (x=$gx1/$gx2 w=$gw1/$gw2)"; fi
 # 後続節が compositor を再起動できるよう停止しておく。
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 NEXUS_PID=""
 
 echo "== multi-output (headless) =="
@@ -4275,8 +4273,7 @@ if [ "$mo_ov0" = "1" ] && [ "$mo_ov1" = "1" ]; then
 else
     fail "multi-output: per-output overlay applied to both outputs"
 fi
-kill "$MO_PID" 2>/dev/null || true
-wait "$MO_PID" 2>/dev/null || true
+stop_pid "$MO_PID"
 rm -f "$RUNTIME_DIR/$MO_SOCK" "$RUNTIME_DIR/$MO_SOCK.lock"
 
 # 出力別UiSceneはheadlessでもdocument/input routingを用意する。ここでは
@@ -4852,11 +4849,9 @@ else
     fail "UiScene: resize updates viewport before post-barrier input ($scene_state)"
 fi
 
-kill "$SCENE_IME_PID" 2>/dev/null || true
-wait "$SCENE_IME_PID" 2>/dev/null || true
+stop_pid "$SCENE_IME_PID"
 SCENE_IME_PID=""
-kill "$SCENE_PID" 2>/dev/null || true
-wait "$SCENE_PID" 2>/dev/null || true
+stop_pid "$SCENE_PID"
 SCENE_PID=""
 if [ -s "$SCENE_LOG" ]; then
     cp "$SCENE_LOG" /tmp/nexus-scene-last.log
@@ -5149,8 +5144,7 @@ else
     fail "layer: removing the global layer destroys its scenes ($layer_state)"
 fi
 
-kill "$LAYER_PID" 2>/dev/null || true
-wait "$LAYER_PID" 2>/dev/null || true
+stop_pid "$LAYER_PID"
 LAYER_PID=""
 if [ -s "$LAYER_LOG" ]; then
     cp "$LAYER_LOG" /tmp/nexus-layer-last.log
@@ -5366,8 +5360,7 @@ else
     fail "decoration: closing the window destroys the decoration scene ($decor_state)"
 fi
 
-kill "$DECOR_PID" 2>/dev/null || true
-wait "$DECOR_PID" 2>/dev/null || true
+stop_pid "$DECOR_PID"
 DECOR_PID=""
 if [ -s "$DECOR_LOG" ]; then
     cp "$DECOR_LOG" /tmp/nexus-decoration-last.log
@@ -5518,8 +5511,7 @@ else
     fail "asset: the compositor keeps running with a broken image ($asset_state)"
 fi
 
-kill "$ASSET_PID" 2>/dev/null || true
-wait "$ASSET_PID" 2>/dev/null || true
+stop_pid "$ASSET_PID"
 ASSET_PID=""
 if [ -s "$ASSET_LOG" ]; then
     cp "$ASSET_LOG" /tmp/nexus-asset-last.log
@@ -5790,8 +5782,7 @@ else
     fail "anim: the easing registry keeps the endpoints at 0 and 1 ($anim_ease)"
 fi
 
-kill "$ANIM_PID" 2>/dev/null || true
-wait "$ANIM_PID" 2>/dev/null || true
+stop_pid "$ANIM_PID"
 ANIM_PID=""
 if [ -s "$ANIM_LOG" ]; then
     cp "$ANIM_LOG" /tmp/nexus-anim-last.log
@@ -5865,8 +5856,7 @@ else
     fail "anim: reduceMotion applies the final value immediately and completes ($rm_probe / $rm_state)"
 fi
 
-kill "$RM_PID" 2>/dev/null || true
-wait "$RM_PID" 2>/dev/null || true
+stop_pid "$RM_PID"
 RM_PID=""
 if [ -s "$RM_LOG" ]; then
     cp "$RM_LOG" /tmp/nexus-animrm-last.log
@@ -5924,8 +5914,7 @@ if echo "$outs" | python3 -c 'import json,sys; d=json.load(sys.stdin); o=d[0] if
 else
     fail "scale: usable area follows resize ($outs)"
 fi
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 
 echo "== fractional scale: screencopy size =="
 # scale=1.5 のとき integer_scale() は 2 になる。screencopy が
@@ -5990,8 +5979,7 @@ sys.exit(0 if abs(w-ew)<=2 and abs(h-eh)<=2 else 1)' "$shot" "$phys_w" "$phys_h"
 else
     echo "SKIP: grim not installed"
 fi
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
 
 # P0 protocol lifecycleは、main E2Eの窓・lock状態を巻き込まないよう別の
 # headless compositorで検証する。debug buildと短い実protocol event列だけを
@@ -6121,7 +6109,7 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_POINTER_CONSTRAINTS_BIN" ]; then
         command curl -sf -X POST -H 'Content-Type: application/json' \
             -d '{"type":"pointer-motion","x":120,"y":120,"forward":true}' \
             "$P0_BASE/api/input" >/dev/null 2>&1
-        wait "$P0_CLIENT_PID"
+        wait_pid "$P0_CLIENT_PID"
         p0_pointer_rc=$?
         P0_CLIENT_PID=""
         if [ "$p0_locked" -eq 1 ] && [ "$p0_relative" -eq 1 ] && [ "$p0_pointer_rc" -eq 0 ] && \
@@ -6136,8 +6124,7 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_POINTER_CONSTRAINTS_BIN" ]; then
         fail "P0 pointer-constraints: request became ready"
         cat "$P0_POINTER_STATE" 2>/dev/null || true
         cat "$P0_POINTER_LOG" 2>/dev/null || true
-        kill "$P0_CLIENT_PID" 2>/dev/null || true
-        wait "$P0_CLIENT_PID" 2>/dev/null || true
+        stop_pid "$P0_CLIENT_PID"
         P0_CLIENT_PID=""
     fi
 fi
@@ -6184,7 +6171,7 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_POINTER_LEAF_BIN" ]; then
                 sleep 0.05
             done
         fi
-        wait "$P0_CLIENT_PID"
+        wait_pid "$P0_CLIENT_PID"
         p0_pointer_leaf_rc=$?
         P0_CLIENT_PID=""
         if [ "$p0_leaf_locked" -eq 1 ] && [ "$p0_pointer_leaf_rc" -eq 0 ] && \
@@ -6199,8 +6186,7 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_POINTER_LEAF_BIN" ]; then
         fail "P0 pointer-constraints: XDG subsurface request became ready"
         cat "$P0_POINTER_LEAF_STATE" 2>/dev/null || true
         cat "$P0_POINTER_LEAF_LOG" 2>/dev/null || true
-        kill "$P0_CLIENT_PID" 2>/dev/null || true
-        wait "$P0_CLIENT_PID" 2>/dev/null || true
+        stop_pid "$P0_CLIENT_PID"
         P0_CLIENT_PID=""
     fi
 fi
@@ -6254,7 +6240,7 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_POINTER_CONSTRAINTS_BIN" ]; then
                     "$P0_BASE/api/input" >/dev/null 2>&1
             fi
         fi
-        wait "$P0_CLIENT_PID"
+        wait_pid "$P0_CLIENT_PID"
         p0_pointer_unmap_rc=$?
         P0_CLIENT_PID=""
         if [ "$p0_unmap_locked" -eq 1 ] && [ "$p0_unmapped" -eq 1 ] && \
@@ -6270,8 +6256,7 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_POINTER_CONSTRAINTS_BIN" ]; then
         fail "P0 pointer-constraints: unmap request became ready"
         cat "$P0_POINTER_UNMAP_STATE" 2>/dev/null || true
         cat "$P0_POINTER_UNMAP_LOG" 2>/dev/null || true
-        kill "$P0_CLIENT_PID" 2>/dev/null || true
-        wait "$P0_CLIENT_PID" 2>/dev/null || true
+        stop_pid "$P0_CLIENT_PID"
         P0_CLIENT_PID=""
     fi
 fi
@@ -6334,7 +6319,7 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_POINTER_CONSTRAINTS_BIN" ]; then
                 -d '{"type":"pointer-motion","relative":true,"dx":1000,"dy":1000,"forward":true}' \
                 "$P0_BASE/api/input" >/dev/null 2>&1
         fi
-        wait "$P0_CLIENT_PID"
+        wait_pid "$P0_CLIENT_PID"
         p0_pointer_confined_rc=$?
         P0_CLIENT_PID=""
         if [ "$p0_confined" -eq 1 ] && [ "$p0_pointer_confined_rc" -eq 0 ] && \
@@ -6349,8 +6334,7 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_POINTER_CONSTRAINTS_BIN" ]; then
         fail "P0 pointer-constraints: confined request became ready"
         cat "$P0_POINTER_CONFINED_STATE" 2>/dev/null || true
         cat "$P0_POINTER_CONFINED_LOG" 2>/dev/null || true
-        kill "$P0_CLIENT_PID" 2>/dev/null || true
-        wait "$P0_CLIENT_PID" 2>/dev/null || true
+        stop_pid "$P0_CLIENT_PID"
         P0_CLIENT_PID=""
     fi
 fi
@@ -6374,7 +6358,7 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_BIN" ]; then
         fi
         sleep 0.05
     done
-    wait "$P0_CLIENT_PID"
+    wait_pid "$P0_CLIENT_PID"
     p0_session_retry_rc=$?
     P0_CLIENT_PID=""
     if [ "$p0_session_retry_rc" -eq 0 ] && \
@@ -6449,7 +6433,7 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_BIN" ]; then
         cat "$P0_SESSION_DENIED_CLIENT_LOG" 2>/dev/null || true
     fi
 
-    wait "$P0_CLIENT_PID"
+    wait_pid "$P0_CLIENT_PID"
     p0_denied_rc=$?
     P0_CLIENT_PID=""
     if [ "$p0_denied_rc" -eq 0 ] && \
@@ -6566,8 +6550,7 @@ if [ -x "$FAKE_SESSION_LOCK_BIN" ]; then
         cat "$P0_DEADLINE_STATE" 2>/dev/null || true
         tail -n 60 "$P0_DEADLINE_LOG" 2>/dev/null || true
     fi
-    kill "$P0_DEADLINE_PID" 2>/dev/null || true
-    wait "$P0_DEADLINE_PID" 2>/dev/null || true
+    stop_pid "$P0_DEADLINE_PID"
     P0_DEADLINE_PID=""
 fi
 
@@ -6591,7 +6574,7 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_BIN" ]; then
     else
         fail "P0 session-lock locked state ($p0_stats)"
     fi
-    wait "$P0_CLIENT_PID"
+    wait_pid "$P0_CLIENT_PID"
     p0_session_rc=$?
     P0_CLIENT_PID=""
     if [ "$p0_session_rc" -eq 0 ] && grep -q '^status=role-rejected$' "$P0_SESSION_STATE" && \
@@ -6786,8 +6769,7 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_OUTPUT_MGMT_BIN" ]; then
     done
 fi
 
-kill "$P0_PID" 2>/dev/null || true
-wait "$P0_PID" 2>/dev/null || true
+stop_pid "$P0_PID"
 P0_PID=""
 
 echo "== allowlist fail-closed =="
@@ -6819,8 +6801,37 @@ if command -v wayland-info >/dev/null 2>&1; then
 else
     echo "SKIP: wayland-info not installed"
 fi
-kill "$NEXUS_PID" 2>/dev/null || true
-wait "$NEXUS_PID" 2>/dev/null || true
+stop_pid "$NEXUS_PID"
+
+echo "== SIGTERM stops the compositor =="
+# SIGTERMを受けたcompositorは有限時間内に必ず終了する。
+#
+# winitバックエンドは親Wayland compositorの応答を待ってblockするため、親が
+# DPMS offになるとメインループが interrupted flag を確認できない。CIのe2eは
+# ここで「kill 後の wait」が永久に返らず、ジョブがタイムアウトしていた。
+# compositor側のwatchdog (猶予10秒で強制終了) の回帰。
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
+NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
+SIG_PID=$!
+sig_booted=0
+for _ in $(seq 1 60); do
+    if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then sig_booted=1; break; fi
+    if ! pid_alive "$SIG_PID"; then break; fi
+    sleep 0.2
+done
+if [ "$sig_booted" = "1" ]; then pass "sigterm: boot"; else fail "sigterm: boot"; fi
+kill -TERM "$SIG_PID" 2>/dev/null || true
+sig_stopped=0
+for _ in $(seq 1 200); do
+    if ! pid_alive "$SIG_PID"; then sig_stopped=1; break; fi
+    sleep 0.1
+done
+if [ "$sig_stopped" = "1" ]; then
+    pass "sigterm: exits within 20s"
+else
+    fail "sigterm: still running after 20s (watchdog did not fire)"
+fi
+stop_pid "$SIG_PID"
 
 # 親(weston headless)がno-opレンダラのとき、smithayのEGL初期化はDRI2プローブに
 # 一度失敗して benign な BAD_ALLOC をERRORログし、その後Wayland platformで成功する。
