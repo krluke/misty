@@ -1199,14 +1199,44 @@ SSH 経由の seat-less 直接 open (`NEXUS_DRM_NO_SEAT=1`) で実行。
 
 残作業は **利用者の実操作** (物理ポインタ / 物理ケーブル):
 
-- 装飾 BTN クリック → `deco clicks` が増える (`input:true`) /
-  `input:false` で増えず窓がblurされる
-- `BAR BTN: accent on` クリック → `accent off` ＋ 水色が緑になる (両出力同時)
-- hover で ring が緑 `#4ad07a` になる
 - BAR / VEIL / DOCK の位置と z-order の目視
 - 部分damage中に 10秒見つめて明滅しないことの目視
 - HDMI 抜挿 → DOCK/BAR の消滅と復帰、`layerSources.perOutput` の保持
 - E-2 (画像/SVG アセット) / E-4 (timeline) / reduceMotion
+
+> **更新 (2026-12-02)**: 上記のうち「装飾 BTN クリック」「`input:false` で
+> 増えない / 窓がblurされる」「BAR BTN のアクセント反転」「hover で ring が緑」
+> は **合成入力 (`POST /api/input`) で自動判定できる**  anymore
+> (`scripts/device-verify/click-check.sh`)。残るのは目視・物理ケーブルの項目のみ。
+> 詳細は下の「実測結果 (2026-12-02, 合成入力によるクリック/hover 判定)」。
+
+## 実測結果 (2026-12-02, 合成入力によるクリック/hover 判定)
+
+実機: nixos-btw / i915 / eDP-1 + HDMI-A-1 とも 1920x1080@60。
+`deployed` = `8ebfdab` (release build, `--features drm`)。
+物理ポインタを **一切使わず**、合成入力 (`POST /api/input`) のみで判定した。
+
+`scripts/device-verify/click-check.sh` の6判定:
+
+| # | 判定 | 結果 |
+|---|---|---|
+| 1 | 装飾 BTN クリック → `deco clicks` が増える (`input:true`) | PASS (0 → 1) |
+| 2 | `input:false` では増えない | PASS (1 → 1) |
+| 3 | 装飾 BTN をクリックしても窓が blur されない (`activeWindow` 不変) | PASS (window 1 のまま) |
+| 4 | `input:false` だと background click として窓が blur する | PASS (`activeWindow` → 0) |
+| 5 | BAR BTN クリック → アクセント色が反転する (layer scene) | PASS (`true` → `false`, x=370) |
+| 6 | hover で ring が緑 `#4ad07a` になる | PASS (リングピクセル (74,208,122)) |
+
+補足の事実:
+
+- `forward` は「protocol client へも流すか」だけを制御する。compositor 内部の
+  hover 状態 (装飾色・`hovered` フラグ) は **forward 無しでも** 実入力と同じ
+  条件で更新される。
+- `hovered` は `Nexus.windows()` / `GET /api/windows` から観測できる
+  (装飾 hook が受け取る `hovered` と同じ状態)。
+- BAR BTN の位置は `hit_json` が要素単位の hit を公開しないため、
+  ボタン背景色 `#23384f` の **複数行** 走査で検出する (テキスト行では背景が
+  文字で途切れる)。検出失敗時は粗探索にフォールバックする。
 
 ### 再現手順
 
@@ -1223,5 +1253,6 @@ bash /tmp/device-verify/flicker-check.sh /tmp/opencode/flicker-run 24
 bash /tmp/device-verify/ring-geometry.sh /tmp/opencode/ring-geo
 bash /tmp/device-verify/layer-dom-check.sh
 bash /tmp/device-verify/deco-dom-check.sh
+bash /tmp/device-verify/click-check.sh
 EOF
 ```

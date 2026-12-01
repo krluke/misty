@@ -28,7 +28,7 @@ export WAYLAND_DISPLAY=wayland-nexus-0
 | スクリプト | 内容 | 判定 |
 |---|---|---|
 | `config.js` | 実機計測/目視確認用の総合 config | (実機の compositor をこの config で起動する) |
-| `click-check.sh` | 合成入力でクリック/hover の入力到達を検証 | 装飾 BTN 増加 / `input:false` で不変 / BAR BTN 反転 / hover で緑 ring |
+| `click-check.sh` | 合成入力でクリック/hover の入力到達を検証 | 装飾 BTN 増加 / `input:false` で不変 / 窓が blur されない / `input:false` で blur する / BAR BTN 反転 / hover で緑 ring |
 | `flicker-check.sh` | busy client 窓で背景色 (clear color) パッチを検出 | clear ピクセル **0** なら点滅なし |
 | `ppm-seq-diff.py` | 連続フレームの差分を汇总 | 差分が **client の文字領域だけ** に限定される |
 | `clear-patch.py` | 矩形内の clear 色ピクセル数を modal/max で報告 | spike が無いこと |
@@ -54,11 +54,23 @@ hover の到達を検証する。
 - `hovered` は `Nexus.windows()` / `GET /api/windows` から観測できる
   (装飾 hook が受け取る `hovered` と同じ状態)。
 - 実機での検証 (2026-12-01): 装飾 BTN クリックで `deco clicks` が増える、
-  `input:false` で増えない、BAR BTN でアクセント色が反転する、
-  hover で ring が緑 `#4ad07a` になる。
+  `input:false` で増えない、装飾 BTN をクリックしても窓が blur されない、
+  `input:false` だと同じ位置のクリックが background click として窓を blur する、
+  BAR BTN でアクセント色が反転する、hover で ring が緑 `#4ad07a` になる。
 
-このため、装飾の入力到達・hover 連動・BAR の操作は **利用者による実操作を
-待たずに** 客観判定できる。
+このため、装飾の入力到達・hover 連動・BAR の操作・blur 挙動は **利用者による
+実操作を待たずに** 客観判定できる。
+
+判定は6項目:
+
+| # | 判定 | 観測 |
+|---|---|---|
+| 1 | 装飾 BTN クリックで `deco clicks` が増える | `globalThis.__decoClicks` |
+| 2 | `input:false` では増えない | 同上 |
+| 3 | 装飾 BTN をクリックしても窓が blur されない | `GET /api/state` の `activeWindow` |
+| 4 | `input:false` だと background click として窓が blur する | 同上 |
+| 5 | BAR BTN クリックでアクセント色が反転する | `globalThis.__barAccent` |
+| 6 | hover で ring が緑になる | ring のピクセル色 |
 
 ## 使い方
 

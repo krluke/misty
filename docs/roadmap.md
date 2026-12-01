@@ -61,7 +61,7 @@
 
 ---
 
-## 3. 現在の基準値 (2026-12-01)
+## 3. 現在の基準値 (2026-12-02)
 
 | 指標 | 値 |
 |---|---|
@@ -72,6 +72,7 @@
 | fmt / clippy (default + drm) | clean |
 | release build (default + drm) | 成功 |
 | CI | fmt / clippy / test / E2E (drm feature 含む) green |
+| 実機 objective 計測 | `scripts/device-verify/` (点滅・ring 幾何・layer/装飾 DOM・SIGTERM・**クリック/hover 6判定**) |
 
 **達成済み (WS-1〜5 の土台)**
 
@@ -268,7 +269,7 @@ E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
 
 ---
 
-## 9. 状態一覧 (2026-12-01)
+## 9. 状態一覧 (2026-12-02)
 
 | ID | 項目 | 状態 | 備考 |
 |---|---|---|---|
@@ -282,7 +283,7 @@ E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
 | D-8 | idle inhibit | 未着手 | suspend/蓋は logind 追従 |
 | E-1 | 統合 scene model | E-1a / E-1b 完了 | scene registry を `(出力, SceneSlot)` へ一般化し、overlay scene・layer scene・窓装飾 scene を同一のDOM/入力/IME契約で扱う。global focus はregistry全体で1つのまま |
 | E-1a | 出力別 layer scene (bar/panel) | 実装済 (実機客観計測済 / 目視は残) | `Nexus.setLayer` / `Nexus.setLayerFor` で anchor 4方向・per-output 指定・z-order・input可否を指定。layer scene は overlay より背面 (`background → window → layer → overlay`)。source policy はdetachで消さずreplugで再適用。`/api/state` の `layerSources` と `uiScenes[].layer` で観測。実機計測 (2026-12-01): global layer への DOM 反映は両出力で同一 (126px, bbox `(1805,14)-(1903,24)`)、`output` 指定は対象出力のみ変化 (95px, `(1841,...)`)、復元成功。layer scene への DOM 指定 (`layer` payload) は `a8a6d96` で修正済み |
-| E-1b | window decoration scene | 実装済 (実機客観計測済 / 目視は残) | `__nexus_on_decoration(win)` が窓ごとに `{html,inset,input}` を返し、`SceneSlot::Decoration` scene として生成。装飾は窓より背面 (`background → decoration → window → layer → overlay`)、viewport は「窓 + inset*2」(inset は logical px、0〜256 clamp)。装飾を持つ窓は server-side の dim/titlebar/border を無効化 (shadow は server-side が残る)。`input` 既定 false (client へ素通し)、true のときだけ pointer routing へ参加し、窓本体 (client 所有領域) は除外。focus/hover/title/レイアウト変化で `decoration_dirty` を立て再解決。窓を閉じると scene (DOM/texture/focus/hover) も破棄。`Nexus.dom.request({..., decoration: winId})` と `Nexus.timeline({tracks:[{decoration: winId}]})` で装飾 scene を直接操作可能。`/api/state` の `uiScenes[].decoration` と `decorations[]` で観測。document 差し替えは `redraw_dirty` を立て (layer scene と同じ扱い)、装飾テクスチャの再importは damage 矩形として明示するため DRM の部分更新でも古い frame が残らない。ring を窓へ密着させるには CSS `inset` を `inset - border幅` にする (`inset:32` + `border:8px` なら `inset:24px`)。2窓の装飾が重ならないよう layout の `gap` は `inset*2` 以上、`margin` は `inset` 以上にする。実機計測 (2026-12-01): ring 内端 = 窓縁 (隙間 0)、ring 外端どうしに 80px の背景帯 (重なりなし)、装飾 DOM は窓ごとに双方向に独立 (差し替え対象窓だけ変化、他窓は 0px、復元も完全一致)、viewport = 窓 + inset*2 |
+| E-1b | window decoration scene | 実装済 (実機客観計測済 / 目視は残) | `__nexus_on_decoration(win)` が窓ごとに `{html,inset,input}` を返し、`SceneSlot::Decoration` scene として生成。装飾は窓より背面 (`background → decoration → window → layer → overlay`)、viewport は「窓 + inset*2」(inset は logical px、0〜256 clamp)。装飾を持つ窓は server-side の dim/titlebar/border を無効化 (shadow は server-side が残る)。`input` 既定 false (client へ素通し)、true のときだけ pointer routing へ参加し、窓本体 (client 所有領域) は除外。focus/hover/title/レイアウト変化で `decoration_dirty` を立て再解決。窓を閉じると scene (DOM/texture/focus/hover) も破棄。`Nexus.dom.request({..., decoration: winId})` と `Nexus.timeline({tracks:[{decoration: winId}]})` で装飾 scene を直接操作可能。`/api/state` の `uiScenes[].decoration` と `decorations[]` で観測。document 差し替えは `redraw_dirty` を立て (layer scene と同じ扱い)、装飾テクスチャの再importは damage 矩形として明示するため DRM の部分更新でも古い frame が残らない。ring を窓へ密着させるには CSS `inset` を `inset - border幅` にする (`inset:32` + `border:8px` なら `inset:24px`)。2窓の装飾が重ならないよう layout の `gap` は `inset*2` 以上、`margin` は `inset` 以上にする。実機計測 (2026-12-01): ring 内端 = 窓縁 (隙間 0)、ring 外端どうしに 80px の背景帯 (重なりなし)、装飾 DOM は窓ごとに双方向に独立 (差し替え対象窓だけ変化、他窓は 0px、復元も完全一致)、viewport = 窓 + inset*2。**クリック/hover は合成入力で自動判定可能 (2026-12-02)**: `scripts/device-verify/click-check.sh` が6項目 (装飾 BTN クリックで `deco clicks` 増加 / `input:false` で不変 / 装飾 BTN で窓が blur されない / `input:false` で background click として blur する / BAR BTN のアクセント反転 / hover で緑 ring) を判定。`hovered` は `Nexus.windows()` / `GET /api/windows` から観測でき、合成 pointer-motion でも実入力と同じ条件で更新される (`forward` は client へ流すかのみ制御) |
 | E-2 | 画像・SVG アセット | 実装済 | `<img src>` / `background-image` / `/ui/` アセットローダを実装。読み込みバイトはプロセス共有LRUキャッシュ (1ファイル8MiB・全体32MiB・128エントリ)、decode済み画像はscene-local cache。ヘッダ寸法で16Mpxを超える画像は拒否。壊れた画像ではsceneが落ちない (`/api/state` の `uiScenes[].images` と `assetCache` で観測) |
 | E-3 | テーマ / CSS 変数 | 未着手 | |
 | E-4 | アニメーション拡張 | 実装済 (実機確認待ち) | Rust側 `src/timeline.rs` に timeline / frame budget / 動的品質を実装。`Nexus.timeline({tracks})` は overlay scene・layer scene・別出力のscene群を横断でき、完了は `timeline-done` イベント＋Promise解決で通知。`Nexus.cancelTimeline(id)` で中断。easingはRust側 `Easing` enumへ一括管理 (12種、既定 `cubic-out`、未知は `cubic-out`)。`animations.frameBudget` (1〜100ms、既定8ms) 超過分は次回フレームへ回し `overruns` として観測。アニメーション中はshadow簡略化 (`quality: reduced`)。`animations.reduceMotion` と `NEXUS_REDUCE_MOTION=1` (設定より優先) 有効時は最終値を即時適用して完了扱い。統計は `Nexus.animationState()` / `/api/state` の `animation` / `/api/stats/frame` の `animation` で観測 |
