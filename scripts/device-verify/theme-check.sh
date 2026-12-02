@@ -126,7 +126,10 @@ fi
 echo "=== 4) invalid color is rejected ==="
 # この時点の有効テーマは「global=#0000ff / eDP=#00ff88」。
 # 不正な patch は全体として拒否され、どちらも変わらないはず。
-REJECT_BEFORE=$(grep -c "theme rejected" "$LOG" 2>/dev/null || echo 0)
+# grep -c は 0件でも "0" を出して exit 1 になるので head で1行だけ取る
+# (`|| echo 0` を足すと "0\n0" になって整数比較に失敗する)。
+REJECT_BEFORE=$(grep -c "theme rejected" "$LOG" 2>/dev/null | head -1)
+REJECT_BEFORE=${REJECT_BEFORE:-0}
 post /api/theme '{"accent":"red;} body{display:none}"}'
 sleep 1
 shot invalid-edp "$EDP"
@@ -147,7 +150,8 @@ if [ "$API_ACCENT" = "#0000ff" ]; then
 else
     ng "the API keeps the previous theme after an invalid patch (accent=$API_ACCENT)"
 fi
-REJECT_AFTER=$(grep -c "theme rejected" "$LOG" 2>/dev/null || echo 0)
+REJECT_AFTER=$(grep -c "theme rejected" "$LOG" 2>/dev/null | head -1)
+REJECT_AFTER=${REJECT_AFTER:-0}
 if [ "${REJECT_AFTER:-0}" -gt "${REJECT_BEFORE:-0}" ]; then
     ok "the compositor logs the rejection"
 else
