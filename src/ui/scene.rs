@@ -96,6 +96,8 @@ pub(crate) struct SceneRef {
     pub(crate) decoration: Option<u32>,
     /// 通知 scene の対象通知 id。
     pub(crate) notification: Option<String>,
+    /// タイル scene の対象タイル id。
+    pub(crate) tile: Option<String>,
 }
 
 /// output detach の結果。
@@ -109,6 +111,8 @@ pub(crate) struct DetachResult {
     pub(crate) decoration: Option<u32>,
     /// 破棄された通知 scene の通知 id。其它なら None。
     pub(crate) notification: Option<String>,
+    /// 破棄されたタイル scene のタイル id。其它なら None。
+    pub(crate) tile: Option<String>,
     pub(crate) was_focused: bool,
     pub(crate) was_hovered: bool,
 }
@@ -147,6 +151,8 @@ pub(crate) enum SceneTarget<'a> {
     Layer(&'a str),
     /// 窓装飾 scene (window id)。
     Decoration(u32),
+    /// タイル scene (タイル id)。
+    Tile(&'a str),
 }
 
 /// `/api/debug` へ公開する scene summary。
@@ -160,6 +166,8 @@ pub(crate) struct UiSceneDebug {
     pub(crate) decoration: Option<u32>,
     /// 通知 scene の対象通知 id。其它なら None。
     pub(crate) notification: Option<String>,
+    /// タイル scene の対象タイル id。其它なら None。
+    pub(crate) tile: Option<String>,
     pub(crate) html_hash: u64,
     pub(crate) has_texture: bool,
     pub(crate) animating: bool,
@@ -177,12 +185,13 @@ pub(crate) struct UiSceneDebug {
 }
 
 /// scene の種別。出力ごとに overlay は1つ、layer は複数、窓装飾は窓ごと、
-/// 通知は通知ごと。
+/// 通知は通知ごと、タイル (E-1c) はタイルごと。
 ///
 /// overlay は出力全体を覆う。layer は出力の端に固定した帯/パネル。
 /// 窓装飾は窓の周囲に敷く frame。
 /// 通知 (E-5) は出力の右下に段積みする OSD で、**overlay より前面**。
-/// (z-order: `background → decoration → window → layer → overlay → notification`)
+/// タイル (E-1c) は JS が指定した矩形に置く HTML scene で、**窓より背面**。
+/// (z-order: `background → tile → decoration → window → layer → overlay → notification`)
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(crate) enum SceneSlot {
     /// 出力全体のオーバーレイ。
@@ -193,16 +202,16 @@ pub(crate) enum SceneSlot {
     Decoration(u32),
     /// 通知 scene (通知 id で識別)。
     Notification(String),
+    /// タイル scene (タイル id で識別)。
+    Tile(String),
 }
 
 impl SceneSlot {
-    /// layer の id。overlay / 窓装飾 / 通知なら None。
+    /// layer の id。overlay / 窓装飾 / 通知 / タイルなら None。
     pub(crate) fn layer_id(&self) -> Option<&str> {
         match self {
-            SceneSlot::Overlay => None,
             SceneSlot::Layer(id) => Some(id),
-            SceneSlot::Decoration(_) => None,
-            SceneSlot::Notification(_) => None,
+            _ => None,
         }
     }
 
@@ -210,6 +219,14 @@ impl SceneSlot {
     pub(crate) fn notification_id(&self) -> Option<&str> {
         match self {
             SceneSlot::Notification(id) => Some(id.as_str()),
+            _ => None,
+        }
+    }
+
+    /// タイルの id。其它なら None。
+    pub(crate) fn tile_id(&self) -> Option<&str> {
+        match self {
+            SceneSlot::Tile(id) => Some(id.as_str()),
             _ => None,
         }
     }
@@ -229,6 +246,7 @@ impl SceneSlot {
             layer: self.layer_id().map(str::to_string),
             decoration: self.decoration_window(),
             notification: self.notification_id().map(str::to_string),
+            tile: self.tile_id().map(str::to_string),
         }
     }
 }
@@ -347,6 +365,11 @@ impl UiSceneRegistry {
         self.attach_slot(output, SceneSlot::Notification(notification_id.to_string()))
     }
 
+    /// 出力へタイル scene を追加する。同じ (出力, タイル id) は idempotent。
+    pub(crate) fn attach_tile(&mut self, output: &Output, tile_id: &str) -> SceneId {
+        self.attach_slot(output, SceneSlot::Tile(tile_id.to_string()))
+    }
+
     fn attach_slot(&mut self, output: &Output, slot: SceneSlot) -> SceneId {
         let weak = output.downgrade();
         let key = SceneKey {
@@ -449,6 +472,26 @@ impl UiSceneRegistry {
         Some(scene.id)
     }
 
+    /// タイル scene を破棄する (指定出力分)。
+    ///
+    /// タイル定義が削除された时被る。DOM state / texture / focus / hover も
+    /// 同時に破棄される。
+    pub(crate) fn detach_tile(&mut self, output: &Output, tile_id: &str) -> Option<SceneId> {
+        let key = SceneKey {
+            output: output.downgrade(),
+            slot: SceneSlot::Tile(tile_id.to_string()),
+        };
+        let scene = self.scenes.remove(&key)?;
+        if self.focused.as_ref() == Some(&key) {
+            self.focused = None;
+            self.bump_focus_generation();
+        }
+        if self.hovered.as_ref() == Some(&key) {
+            self.hovered = None;
+        }
+        Some(scene.id)
+    }
+
     /// 窓装飾 scene を全出力から破棄する (窓が閉じた時)。
     ///
     /// 戻り値は破棄された scene の ID 一覧。
@@ -506,6 +549,7 @@ impl UiSceneRegistry {
                     layer: scene.slot.layer_id().map(str::to_string),
                     decoration: scene.slot.decoration_window(),
                     notification: scene.slot.notification_id().map(str::to_string),
+                    tile: scene.slot.tile_id().map(str::to_string),
                     was_focused,
                     was_hovered,
                 });
@@ -540,6 +584,7 @@ impl UiSceneRegistry {
             layer: None,
             decoration: None,
             notification: None,
+            tile: None,
             was_focused,
             was_hovered,
         })
@@ -639,6 +684,28 @@ impl UiSceneRegistry {
         })
     }
 
+    /// 指定出力のタイル scene 一覧 (作成順)。
+    pub(crate) fn tile_scenes(&self, output: &Output) -> Vec<(&str, &UiScene)> {
+        let weak = output.downgrade();
+        let mut scenes: Vec<(&str, &UiScene)> = self
+            .scenes
+            .iter()
+            .filter(|(key, _)| key.output == weak)
+            .filter_map(|(_, scene)| scene.slot.tile_id().map(|id| (id, scene)))
+            .collect();
+        scenes.sort_by_key(|(_, scene)| scene.seq);
+        scenes
+    }
+
+    /// 指定出力のタイル scene を読み取り参照する。
+    #[cfg(test)]
+    pub(crate) fn tile_scene(&self, output: &Output, tile_id: &str) -> Option<&UiScene> {
+        self.scenes.get(&SceneKey {
+            output: output.downgrade(),
+            slot: SceneSlot::Tile(tile_id.to_string()),
+        })
+    }
+
     /// 出力名から一意な live output を返す。
     ///
     /// 同名が複数ある場合は ambiguous として None を返す。
@@ -667,6 +734,24 @@ impl UiSceneRegistry {
             .scenes
             .values()
             .filter(|scene| scene.slot.layer_id() == Some(layer_id))
+            .filter(|scene| seen.insert(scene.output.clone()))
+            .filter_map(|scene| scene.output.upgrade())
+            .collect();
+        // 出力順は名前に規約化する (focus の対象が安定になるように)。
+        outputs.sort_by(|a, b| a.name().as_str().cmp(b.name().as_str()));
+        outputs
+    }
+
+    /// タイル id を持つ scene の出力一覧 (重複排除)。
+    ///
+    /// global タイルは全出力に生成されるため、複数出力が返ることがある。
+    /// `Nexus.dom.*` の `tile` 指定は、この出力一覧すべてへ適用する。
+    pub(crate) fn outputs_for_tile(&self, tile_id: &str) -> Vec<Output> {
+        let mut seen: HashSet<WeakOutput> = HashSet::new();
+        let mut outputs: Vec<Output> = self
+            .scenes
+            .values()
+            .filter(|scene| scene.slot.tile_id() == Some(tile_id))
             .filter(|scene| seen.insert(scene.output.clone()))
             .filter_map(|scene| scene.output.upgrade())
             .collect();
@@ -872,7 +957,7 @@ impl UiSceneRegistry {
     /// z-order で最初に見つかった interactive 要素の scene を返す。
     ///
     /// overlay が最前面のため overlay を先に判定し、interactive 要素が無ければ
-    /// layer (前面→背面) → 窓装飾 (前面→背面) の順に試す。
+    /// layer (前面→背面) → タイル (前面→背面) → 窓装飾 (前面→背面) の順に試す。
     fn interactive_scene_at(&self, output: &Output, px: f32, py: f32) -> Option<SceneKey> {
         let overlay_key = Self::overlay_key(output);
         if let Some(scene) = self.scenes.get(&overlay_key) {
@@ -902,6 +987,25 @@ impl UiSceneRegistry {
                 return Some(SceneKey {
                     output: output.downgrade(),
                     slot: SceneSlot::Layer(id.to_string()),
+                });
+            }
+        }
+        for (id, scene) in self.tile_scenes(output).into_iter().rev() {
+            if !scene.accepts_input {
+                continue;
+            }
+            let Some((lx, ly)) = scene.to_local(px, py) else {
+                continue;
+            };
+            if scene
+                .engine
+                .hit(lx, ly)
+                .map(|hit| hit.interactive)
+                .unwrap_or(false)
+            {
+                return Some(SceneKey {
+                    output: output.downgrade(),
+                    slot: SceneSlot::Tile(id.to_string()),
                 });
             }
         }
@@ -1024,6 +1128,10 @@ impl UiSceneRegistry {
                 output: output.downgrade(),
                 slot: SceneSlot::Decoration(window_id),
             },
+            SceneTarget::Tile(id) => SceneKey {
+                output: output.downgrade(),
+                slot: SceneSlot::Tile(id.to_string()),
+            },
         };
         let changed = {
             let Some(target) = self.scenes.get_mut(&target_key) else {
@@ -1065,7 +1173,8 @@ impl UiSceneRegistry {
 
     /// output-local 座標の hit test と scene context。
     ///
-    /// z-order (overlay → layer → 窓装飾) で最初に見つかった interactive 要素を返す。
+    /// z-order (overlay → layer → タイル → 窓装飾) で最初に見つかった
+    /// interactive 要素を返す。
     pub(crate) fn hit_context(&self, output: &Output, px: f32, py: f32) -> Option<UiSceneHit> {
         let overlay_key = Self::overlay_key(output);
         if let Some(scene) = self.scenes.get(&overlay_key) {
@@ -1082,6 +1191,25 @@ impl UiSceneRegistry {
             }
         }
         for (_id, scene) in self.layer_scenes(output).into_iter().rev() {
+            if !scene.accepts_input {
+                continue;
+            }
+            let Some((lx, ly)) = scene.to_local(px, py) else {
+                continue;
+            };
+            let Some(hit) = scene.engine.hit(lx, ly) else {
+                continue;
+            };
+            if !hit.interactive {
+                continue;
+            }
+            return Some(UiSceneHit {
+                output: scene.output_name.clone(),
+                scene_id: scene.id,
+                hit,
+            });
+        }
+        for (_id, scene) in self.tile_scenes(output).into_iter().rev() {
             if !scene.accepts_input {
                 continue;
             }
@@ -1207,6 +1335,25 @@ impl UiSceneRegistry {
                 });
             }
         }
+        for (id, scene) in self.tile_scenes(output).into_iter().rev() {
+            if !scene.accepts_input {
+                continue;
+            }
+            let Some((lx, ly)) = scene.to_local(px, py) else {
+                continue;
+            };
+            if scene
+                .engine
+                .hit(lx, ly)
+                .map(|hit| hit.interactive)
+                .unwrap_or(false)
+            {
+                return Some(SceneKey {
+                    output: output.downgrade(),
+                    slot: SceneSlot::Tile(id.to_string()),
+                });
+            }
+        }
         for (window_id, scene) in self.decoration_scenes(output).into_iter().rev() {
             if !scene.accepts_input {
                 continue;
@@ -1315,7 +1462,7 @@ impl UiSceneRegistry {
 
     /// DOM mutationを対象 scene へ適用する。
     ///
-    /// overlay / layer / 窓装飾のどれでも同じ pipeline を通す。
+    /// overlay / layer / 窓装飾 / タイルのどれでも同じ pipeline を通す。
     pub(crate) fn apply_dom_mutation_target(
         &mut self,
         output: &Output,
@@ -1331,6 +1478,10 @@ impl UiSceneRegistry {
             SceneTarget::Decoration(window_id) => SceneKey {
                 output: output.downgrade(),
                 slot: SceneSlot::Decoration(window_id),
+            },
+            SceneTarget::Tile(id) => SceneKey {
+                output: output.downgrade(),
+                slot: SceneSlot::Tile(id.to_string()),
             },
         };
         let was_focused = self.focused.as_ref() == Some(&key);
@@ -1480,6 +1631,32 @@ impl UiSceneRegistry {
             self.attach_notification(output, notification_id);
         }
         self.ensure_scene_document(&key, html, rect, None, scale, false)
+    }
+
+    /// タイル scene の document を必要時だけ生成・更新する (E-1c)。
+    ///
+    /// viewport はタイルの描画領域 (source physical px)。document が差し替え
+    /// られると scene-local DOM state は破棄される。
+    ///
+    /// `accepts_input` は spec の `input` フラグ (既定 false)。タイルは
+    /// 背景に徹するため、窓のクリックを奪わない。
+    pub(crate) fn ensure_tile_document(
+        &mut self,
+        output: &Output,
+        tile_id: &str,
+        html: &str,
+        rect: Rectangle<i32, Physical>,
+        scale: f64,
+        accepts_input: bool,
+    ) -> bool {
+        let key = SceneKey {
+            output: output.downgrade(),
+            slot: SceneSlot::Tile(tile_id.to_string()),
+        };
+        if !self.scenes.contains_key(&key) {
+            self.attach_tile(output, tile_id);
+        }
+        self.ensure_scene_document(&key, html, rect, None, scale, accepts_input)
     }
 
     /// 窓装飾 scene の document 差し替えを観測して消費する。
@@ -1797,6 +1974,25 @@ impl UiSceneRegistry {
         })
     }
 
+    /// render 中に registry からタイル scene を取り出す (E-1c)。
+    pub(crate) fn take_tile_scene(&mut self, output: &Output, tile_id: &str) -> Option<UiScene> {
+        self.scenes.remove(&SceneKey {
+            output: output.downgrade(),
+            slot: SceneSlot::Tile(tile_id.to_string()),
+        })
+    }
+
+    /// render 後にタイル scene を registry へ戻す (E-1c)。
+    pub(crate) fn put_tile_scene(&mut self, scene: UiScene) {
+        self.scenes.insert(
+            SceneKey {
+                output: scene.output.clone(),
+                slot: scene.slot.clone(),
+            },
+            scene,
+        );
+    }
+
     /// render 後に通知 scene を registry へ戻す (E-5)。
     pub(crate) fn put_notification_scene(&mut self, scene: UiScene) {
         self.scenes.insert(
@@ -1821,6 +2017,7 @@ impl UiSceneRegistry {
                         layer: scene.slot.layer_id().map(str::to_string),
                         decoration: scene.slot.decoration_window(),
                         notification: scene.slot.notification_id().map(str::to_string),
+                        tile: scene.slot.tile_id().map(str::to_string),
                         html_hash: scene.render.html_hash,
                         has_texture: scene.render.tex.is_some(),
                         animating: scene.render.animating,
@@ -1846,6 +2043,7 @@ impl UiSceneRegistry {
                 .then_with(|| a.layer.cmp(&b.layer))
                 .then_with(|| a.decoration.cmp(&b.decoration))
                 .then_with(|| a.notification.cmp(&b.notification))
+                .then_with(|| a.tile.cmp(&b.tile))
         });
         scenes
     }
@@ -2499,6 +2697,9 @@ mod tests {
     const LAYER_BUTTON: &str = r#"<style>body{margin:0}button{width:40px;height:20px}</style>
            <button id="layer-button" data-nexus="layer-button"></button>"#;
 
+    const TILE_BUTTON: &str = r#"<style>body{margin:0}button{width:40px;height:20px}</style>
+           <button id="tile-button" data-nexus="tile-button"></button>"#;
+
     #[test]
     fn layer_scene_is_separate_from_overlay_scene() {
         let out = output("A");
@@ -3082,6 +3283,96 @@ mod tests {
             .iter()
             .any(|d| d.notification.as_deref() == Some("n1") && d.scene_id == scene_id));
         assert!(scenes.notification_scenes(&out).is_empty());
+    }
+
+    #[test]
+    fn tile_scenes_are_independent_per_output_and_tile() {
+        // タイル1つ = 出力ごとに1つの scene。タイル id が違えば別 scene。
+        let out = output("A");
+        let other = output("B");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        scenes.attach(&other);
+        let rect = Rectangle::new((20, 30).into(), (120, 80).into());
+        let html = "<style>body{margin:0}</style><div class=\"badge\"></div>";
+
+        assert!(scenes.ensure_tile_document(&out, "tile:0", html, rect, 1.0, false));
+        assert!(scenes.ensure_tile_document(&out, "tile:1", html, rect, 1.0, false));
+        assert!(scenes.ensure_tile_document(&other, "tile:0", html, rect, 1.0, false));
+        assert_eq!(scenes.tile_scenes(&out).len(), 2);
+        assert_eq!(scenes.tile_scenes(&other).len(), 1);
+        assert!(scenes.tile_scene(&out, "tile:0").is_some());
+
+        // 既定 (input=false) のタイルは入力を受け付けない (窓のクリックを奪わない)。
+        let scene = scenes.tile_scene(&out, "tile:0").expect("scene");
+        assert!(!scene.accepts_input);
+
+        // 破棄すると registry から消える (タイル削除の回帰)。
+        assert!(scenes.detach_tile(&out, "tile:0").is_some());
+        assert_eq!(scenes.tile_scenes(&out).len(), 1);
+        assert!(scenes.tile_scene(&out, "tile:0").is_none());
+        // 同じタイル id でも別出力の scene は残る。
+        assert_eq!(scenes.tile_scenes(&other).len(), 1);
+    }
+
+    #[test]
+    fn tile_scene_without_input_does_not_receive_pointer() {
+        // タイル (input=false) は背景として通り、窓のクリックを奪わない。
+        let out = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        let rect = Rectangle::new((0, 0).into(), (200, 120).into());
+        scenes.ensure_tile_document(&out, "tile:0", TILE_BUTTON, rect, 1.0, false);
+        assert!(scenes.hit_context(&out, 10.0, 10.0).is_none());
+    }
+
+    #[test]
+    fn tile_scene_with_input_receives_pointer_before_decoration() {
+        // input=true のタイルは decorator より手前 (z-order: layer → tile → decoration)。
+        let out = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        let rect = Rectangle::new((0, 0).into(), (200, 120).into());
+        scenes.ensure_tile_document(&out, "tile:0", TILE_BUTTON, rect, 1.0, true);
+        let hit = scenes.hit_context(&out, 10.0, 10.0).expect("hit");
+        assert!(hit.hit.interactive);
+        assert_eq!(hit.hit.id.as_deref(), Some("tile-button"));
+    }
+
+    #[test]
+    fn outputs_for_tile_lists_every_output_that_has_the_tile() {
+        let out = output("A");
+        let other = output("B");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        scenes.attach(&other);
+        let rect = Rectangle::new((0, 0).into(), (200, 120).into());
+        let html = "<style>body{margin:0}</style><div></div>";
+        scenes.ensure_tile_document(&out, "tile:0", html, rect, 1.0, false);
+        scenes.ensure_tile_document(&other, "tile:0", html, rect, 1.0, false);
+        scenes.ensure_tile_document(&other, "tile:1", html, rect, 1.0, false);
+
+        let outputs = scenes.outputs_for_tile("tile:0");
+        assert_eq!(outputs.len(), 2);
+        assert!(scenes.outputs_for_tile("tile:1").len() == 1);
+        assert!(scenes.outputs_for_tile("nope").is_empty());
+    }
+
+    #[test]
+    fn sync_outputs_removes_tile_scenes_with_the_output() {
+        let out = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        let rect = Rectangle::new((0, 0).into(), (200, 120).into());
+        let html = "<style>body{margin:0}</style><div></div>";
+        scenes.ensure_tile_document(&out, "tile:0", html, rect, 1.0, false);
+        let scene_id = scenes.tile_scene(&out, "tile:0").expect("scene").id;
+
+        let detached = scenes.sync_outputs(&[]);
+        assert!(detached
+            .iter()
+            .any(|d| d.tile.as_deref() == Some("tile:0") && d.scene_id == scene_id));
+        assert!(scenes.tile_scenes(&out).is_empty());
     }
 
     #[test]

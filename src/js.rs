@@ -54,6 +54,12 @@ pub enum JsRequest {
     /// `Nexus.setLayerFor(outputName, id, spec)` の出力専用layer定義 (JSON)。
     /// `spec` は空文字/"null" で出力専用定義を削除 (globalへ戻る)。
     LayerFor(String, String, String),
+    /// `Nexus.setTile(id, spec)` のタイル定義 (JSON)。
+    /// `spec` は空文字/"null" でタイル削除。
+    Tile(String, String),
+    /// `Nexus.setTileFor(outputName, id, spec)` の出力専用タイル定義 (JSON)。
+    /// `spec` は空文字/"null" で出力専用定義を削除 (globalへ戻る)。
+    TileFor(String, String, String),
     /// `Nexus.setTheme(patch)` のテーマ patch (JSON)。
     Theme(String),
     /// `Nexus.setThemeFor(output, patch)` の出力別テーマ patch (JSON)。
@@ -253,6 +259,10 @@ struct JsBridge {
     ///
     /// `{items:[...], count:N, maxVisiblePerOutput:M}` の形。
     notifications_json: String,
+    /// 現在のタイル定義一覧の公開JSON (compositorが更新)。
+    ///
+    /// `{items:[...], count:N, maxTilesPerOutput:M}` の形。
+    tiles_json: String,
     /// SSE (/events) 配信先。切断済みは次回emit時に除去。
     sse: Vec<mpsc::Sender<String>>,
     /// JS例外のリングバッファ (新しいものが末尾、最大32件)
@@ -562,6 +572,7 @@ pub(crate) fn capabilities_json() -> String {
         "layout",
         "overlay",
         "layer",
+        "tile",
         "configure",
         "keybinds",
         "keyboard",
@@ -1421,6 +1432,26 @@ fn op_nexus_layer_set_for(
     true
 }
 
+/// カスタムタイルの設定 (`Nexus.setTile(id, spec)`)。
+///
+/// `spec` はJSON文字列。空文字/"null" はタイル削除を意味する。
+#[op2(fast)]
+fn op_nexus_tile_set(#[string] id: String, #[string] spec: String) -> bool {
+    bridge().requests.push(JsRequest::Tile(id, spec));
+    true
+}
+
+/// 出力専用タイルの設定 (`Nexus.setTileFor(output, id, spec)`)。
+#[op2(fast)]
+fn op_nexus_tile_set_for(
+    #[string] output: String,
+    #[string] id: String,
+    #[string] spec: String,
+) -> bool {
+    bridge().requests.push(JsRequest::TileFor(output, id, spec));
+    true
+}
+
 /// `Nexus.setKeybinds([...])` を受け取り、そのままRust側へ渡す。
 /// 解釈 (mods/code/action) はcompositor側。不正は警告して無視。
 #[op2(fast)]
@@ -1491,6 +1522,8 @@ extension!(
         op_nexus_overlay_set_for,
         op_nexus_layer_set,
         op_nexus_layer_set_for,
+        op_nexus_tile_set,
+        op_nexus_tile_set_for,
         op_nexus_keybinds,
         op_nexus_relayout,
         op_nexus_timeline,
@@ -1578,6 +1611,61 @@ pub fn layers_json() -> String {
     } else {
         b.layers_json.clone()
     }
+}
+
+// ---------------------------------------------------------------------------
+// tile (E-1c: カスタムタイル)
+// ---------------------------------------------------------------------------
+
+/// 直近のタイル定義一覧を更新する。
+pub(crate) fn set_tiles_snapshot(json: String) {
+    bridge().tiles_json = json;
+}
+
+/// 現在のタイル定義一覧 (未初期化時は空)。
+pub(crate) fn tiles_json() -> String {
+    let b = bridge();
+    if b.tiles_json.is_empty() {
+        r#"{"items":[],"count":0}"#.to_string()
+    } else {
+        b.tiles_json.clone()
+    }
+}
+
+/// タイル定義の公開JSON (観測用)。
+pub(crate) fn tile_specs_json(state: &crate::NexusState) -> String {
+    let mut items: Vec<Value> = Vec::new();
+    for (id, spec) in state.tiles.global_specs() {
+        items.push(tile_spec_json(id, spec, None));
+    }
+    for (output, map) in state.tiles.per_output_specs() {
+        for (id, spec) in map {
+            items.push(tile_spec_json(id, spec, Some(output)));
+        }
+    }
+    json!({
+        "items": items,
+        "count": items.len(),
+        "maxTilesPerOutput": crate::tile::MAX_TILES,
+    })
+    .to_string()
+}
+
+/// タイル定義1件のJSON。
+fn tile_spec_json(id: &str, spec: &crate::tile::TileSpec, output: Option<&str>) -> Value {
+    json!({
+        "id": id,
+        "output": output,
+        "html": spec.html,
+        "rect": {
+            "x": spec.rect.x,
+            "y": spec.rect.y,
+            "w": spec.rect.w,
+            "h": spec.rect.h,
+        },
+        "input": spec.input,
+        "z": spec.z,
+    })
 }
 
 /// 直近シーンから `(x,y)` を含む最前面の窓と名前付きMarkを返す。
@@ -2770,6 +2858,8 @@ const KNOWN_NEXUS_MEMBERS: &[&str] = &[
     "relayout",
     "setOverlayFor",
     "setLayerFor",
+    "setTile",
+    "setTileFor",
     "setTheme",
     "setThemeFor",
     "notify",

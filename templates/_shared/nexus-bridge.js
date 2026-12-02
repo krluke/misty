@@ -177,6 +177,18 @@
     setOverlay(html) {
       return post("/api/overlay", { html: String(html ?? "") });
     },
+    // カスタムタイル (E-1c)。spec=null で削除。
+    setTile(id, spec) {
+      return post("/api/tile", { id: String(id ?? ""), spec: spec ?? null });
+    },
+    // 出力名ごとの専用タイル (マルチモニタ)。spec=null で専用定義を削除。
+    setTileFor(output, id, spec) {
+      return post("/api/tile-for", {
+        output: String(output ?? ""),
+        id: String(id ?? ""),
+        spec: spec ?? null,
+      });
+    },
     relayout() {
       return post("/api/relayout", {});
     },

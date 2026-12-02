@@ -10,6 +10,7 @@ pub(crate) fn reset_applied_state(state: &mut NexusState) {
     state.keybinds.clear();
     state.overlay.reset();
     state.layers.reset();
+    state.tiles.reset();
     state.ui_scenes.clear_all_focus();
     state.ui_scenes.mark_dirty();
     state.sync_overlay_ime();

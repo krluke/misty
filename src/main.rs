@@ -183,6 +183,7 @@ mod stats;
 mod surface_tree;
 mod tearing;
 mod theme;
+mod tile;
 mod timeline;
 mod ui;
 mod windows;
@@ -209,6 +210,7 @@ use protocols::Protocols;
 pub(crate) use render::NexusRenderElement;
 use render::RenderError;
 use stats::{advance_frame_deadline, FrameStats};
+use tile::{TileSpec, TileState};
 use windows::{
     window_send_close, window_title_appid, window_wl_surface, ClosingFade, StackKey, StackSerial,
     WindowRegistry,
@@ -859,6 +861,83 @@ fn parse_layer_spec(id: &str, json: &str) -> Result<Option<LayerSpec>, String> {
     Ok(Some(LayerState::normalize(spec)))
 }
 
+/// `Nexus.setTile` / `Nexus.setTileFor` のタイル定義JSONを解釈する。
+///
+/// - `Ok(None)`: タイル削除 (空文字 / `null`)
+/// - `Ok(Some(spec))`: 有効なタイル定義
+/// - `Err(msg)`: 不正な定義 (呼び出し元が警告して無視する)
+fn parse_tile_spec(id: &str, json: &str) -> Result<Option<TileSpec>, String> {
+    let id = id.trim();
+    if id.is_empty() {
+        return Err("tile id is empty".into());
+    }
+    if id.len() > 64 {
+        return Err("tile id is too long (max 64)".into());
+    }
+    let trimmed = json.trim();
+    if trimmed.is_empty() || trimmed == "null" {
+        return Ok(None);
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(trimmed).map_err(|e| format!("invalid tile spec JSON: {e}"))?;
+    let serde_json::Value::Object(obj) = value else {
+        return Err("tile spec must be an object or null".into());
+    };
+    let html = match obj.get("html") {
+        None | Some(serde_json::Value::Null) => String::new(),
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(_) => return Err("tile html must be a string".into()),
+    };
+    let rect_value = obj.get("rect").cloned().unwrap_or(serde_json::Value::Null);
+    let rect = match &rect_value {
+        serde_json::Value::Null => return Err("tile rect is required".into()),
+        serde_json::Value::Object(r) => {
+            let num = |key: &str, default: f64| -> Result<f64, String> {
+                match r.get(key) {
+                    None | Some(serde_json::Value::Null) => Ok(default),
+                    Some(serde_json::Value::Number(n)) => n
+                        .as_f64()
+                        .ok_or_else(|| format!("tile rect {key} must be a number")),
+                    Some(_) => Err(format!("tile rect {key} must be a number")),
+                }
+            };
+            let x = num("x", 0.0)?
+                .round()
+                .clamp(i32::MIN as f64, i32::MAX as f64) as i32;
+            let y = num("y", 0.0)?
+                .round()
+                .clamp(i32::MIN as f64, i32::MAX as f64) as i32;
+            let w = num("w", 0.0)?.round().clamp(0.0, u32::MAX as f64) as u32;
+            let h = num("h", 0.0)?.round().clamp(0.0, u32::MAX as f64) as u32;
+            tile::TileRect::new(x, y, w, h)
+        }
+        _ => return Err("tile rect must be an object".into()),
+    };
+    let input = match obj.get("input") {
+        None | Some(serde_json::Value::Null) => false,
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(_) => return Err("tile input must be a boolean".into()),
+    };
+    let z = match obj.get("z") {
+        None | Some(serde_json::Value::Null) => 0i32,
+        Some(serde_json::Value::Number(n)) => {
+            n.as_f64()
+                .ok_or_else(|| "tile z must be a number".to_string())?
+                .round()
+                .clamp(i32::MIN as f64, i32::MAX as f64) as i32
+        }
+        Some(_) => return Err("tile z must be a number".into()),
+    };
+    let spec = TileSpec {
+        id: id.to_string(),
+        html,
+        rect,
+        input,
+        z,
+    };
+    Ok(Some(TileState::normalize(spec)))
+}
+
 /// `setMarks` のペイロード。旧形式 (配列のみ) と新形式 (`{marks,camera}`) の両対応。
 fn parse_marks_message(json: &str) -> (Vec<Mark>, Option<anim::Affine>) {
     let v: serde_json::Value = match serde_json::from_str(json) {
@@ -1074,6 +1153,11 @@ struct NexusState {
     overlay: OverlayState,
     /// 出力別layer (バー/パネル) の source policy。
     layers: LayerState,
+    /// カスタムタイル (E-1c) の source policy。
+    ///
+    /// JS が矩形を指定する HTML scene。出力の detach では破棄しない
+    /// (layer scene と同じ source policy の持ち方)。
+    tiles: TileState,
     /// テーマ (E-3)。共有テーマ + 出力別 patch。
     ///
     /// config リロードでは破棄しない (テーマ切替は reload 後にも維持する)。
@@ -1631,6 +1715,7 @@ fn state_status_json(
                 layer: scene.layer.clone(),
                 decoration: scene.decoration,
                 notification: scene.notification.clone(),
+                tile: scene.tile.clone(),
             };
             let images = scene_images.get(&scene_ref).cloned().unwrap_or_default();
             serde_json::json!({
@@ -1639,6 +1724,7 @@ fn state_status_json(
                 "layer": scene.layer,
                 "decoration": scene.decoration,
                 "notification": scene.notification,
+                "tile": scene.tile,
                 "focused": scene.focused,
                 "hovered": scene.hovered,
                 "wantsKeyboard": scene.wants_keyboard,
@@ -1798,6 +1884,41 @@ fn state_status_json(
     decorations.sort_by_key(|value| value["window"].as_u64().unwrap_or_default());
     // 通知 (E-5)。件数と各通知の要約を公開する。
     let notifications_state = state.notifications.to_json();
+    // タイル (E-1c)。source policy と各出力の有効定義を公開する。
+    let tile_outputs: Vec<serde_json::Value> = state
+        .space
+        .outputs()
+        .map(|output| {
+            let name = output.name();
+            let tiles: Vec<serde_json::Value> = state
+                .tiles
+                .effective_specs(name.as_str())
+                .into_iter()
+                .map(|spec| {
+                    serde_json::json!({
+                        "id": spec.id,
+                        "rect": {
+                            "x": spec.rect.x,
+                            "y": spec.rect.y,
+                            "w": spec.rect.w,
+                            "h": spec.rect.h,
+                        },
+                        "input": spec.input,
+                        "z": spec.z,
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "output": name,
+                "tiles": tiles,
+            })
+        })
+        .collect();
+    let tile_policy = serde_json::json!({
+        "global": state.tiles.global_ids(),
+        "perOutput": state.tiles.per_output_ids(),
+        "outputs": tile_outputs,
+    });
     serde_json::json!({
         "appliedSeq": state.applied_seq,
         "js": js::js_runtime_ok(),
@@ -1824,6 +1945,7 @@ fn state_status_json(
             "perOutput": state.overlay.per_output_names(),
         },
         "layerSources": layer_policy,
+        "tileSources": tile_policy,
         "overlayIme": {
             "active": state.overlay_ime_active,
             "target": overlay_ime_target,
@@ -2606,6 +2728,7 @@ impl CoreLoop {
             js::set_config_status(config_snapshot_json(state, cfg_path));
             js::set_ime_status(ime::status_json(state).to_string());
             js::set_layers_status(layer_shell::status_json(state));
+            js::set_tiles_snapshot(js::tile_specs_json(state));
         }
 
         let windows_now = state.space.elements().count();
@@ -2679,6 +2802,7 @@ fn dom_target_outputs(
     request: &serde_json::Value,
     decoration: Option<u32>,
     layer: Option<&str>,
+    tile: Option<&str>,
 ) -> Vec<Output> {
     let explicit = request
         .get("output")
@@ -2686,6 +2810,23 @@ fn dom_target_outputs(
         .and_then(|name| state.ui_scenes.output_by_name(name));
     if let Some(window_id) = decoration {
         return decoration_output(state, window_id).into_iter().collect();
+    }
+    if let Some(tile_id) = tile {
+        if let Some(output) = explicit {
+            return vec![output];
+        }
+        let outputs = state.ui_scenes.outputs_for_tile(tile_id);
+        if !outputs.is_empty() {
+            return outputs;
+        }
+        // タイル scene が無ければ focused → active output を試す
+        // (対象sceneが無いので no-op になる)。
+        return state
+            .ui_scenes
+            .focused_output()
+            .or_else(|| crate::outputs::focused(state))
+            .into_iter()
+            .collect();
     }
     if let Some(layer_id) = layer {
         if let Some(output) = explicit {
@@ -2713,15 +2854,17 @@ fn dom_target_outputs(
 
 /// style update (timeline / DOM) の対象scene種別を解決する。
 ///
-/// `decoration` (window id) が最優先で、次に `layer`、無ければ overlay。
-fn style_update_target(
+/// `decoration` (window id) が最優先で、次に `tile`、`layer`、無ければ overlay。
+fn style_update_target<'a>(
     decoration: Option<u32>,
-    layer: Option<&str>,
-) -> crate::ui::scene::SceneTarget<'_> {
-    match (decoration, layer) {
-        (Some(window_id), _) => crate::ui::scene::SceneTarget::Decoration(window_id),
-        (None, Some(layer)) => crate::ui::scene::SceneTarget::Layer(layer),
-        (None, None) => crate::ui::scene::SceneTarget::Overlay,
+    tile: Option<&'a str>,
+    layer: Option<&'a str>,
+) -> crate::ui::scene::SceneTarget<'a> {
+    match (decoration, tile, layer) {
+        (Some(window_id), _, _) => crate::ui::scene::SceneTarget::Decoration(window_id),
+        (None, Some(tile), _) => crate::ui::scene::SceneTarget::Tile(tile),
+        (None, None, Some(layer)) => crate::ui::scene::SceneTarget::Layer(layer),
+        (None, None, None) => crate::ui::scene::SceneTarget::Overlay,
     }
 }
 
@@ -2747,7 +2890,11 @@ fn apply_timeline_update(state: &mut NexusState, update: &timeline::StyleUpdate)
     let Some(output) = timeline_target_output(state, update) else {
         return false;
     };
-    let target = style_update_target(update.decoration, update.layer.as_deref());
+    let target = style_update_target(
+        update.decoration,
+        update.tile.as_deref(),
+        update.layer.as_deref(),
+    );
     let changed = state
         .ui_scenes
         .apply_dom_mutation_target(&output, target, |engine| {
@@ -2822,20 +2969,25 @@ fn apply_dom(state: &mut NexusState, json: &str) -> bool {
         .get("layer")
         .and_then(|s| s.as_str())
         .filter(|id| !id.is_empty());
-    let outputs = dom_target_outputs(state, &v, decoration, layer);
+    // カスタムタイル scene を対象にする場合は tile (タイル id) を指定する。
+    let tile = v
+        .get("tile")
+        .and_then(|s| s.as_str())
+        .filter(|id| !id.is_empty());
+    let outputs = dom_target_outputs(state, &v, decoration, layer, tile);
     if outputs.is_empty() {
         return false;
     }
     // source変更直後のDOM requestでも対象sceneの現行documentへ適用する。
     let had_focus = state.ui_scenes.focused_id();
-    if decoration.is_none() && layer.is_none() {
+    if decoration.is_none() && layer.is_none() && tile.is_none() {
         state.ensure_ui_scene_document(&outputs[0]);
     }
     if had_focus.is_some() && state.ui_scenes.focused_id().is_none() {
         state.sync_overlay_ime();
     }
 
-    let target = style_update_target(decoration, layer);
+    let target = style_update_target(decoration, tile, layer);
 
     // focus は global focus が一つしか無いため、最初の出力だけを対象にする。
     let targets: &[Output] = if op == "focus" {
@@ -3119,6 +3271,60 @@ fn pump_js(state: &mut NexusState, js: &mut js::NexusJs) -> bool {
                     }
                     state.redraw_dirty = true;
                 }
+                js::JsRequest::Tile(id, spec_json) => {
+                    match parse_tile_spec(&id, &spec_json) {
+                        Ok(None) => {
+                            state.tiles.set_global(&id, None);
+                            tracing::info!("tile removed: {id}");
+                        }
+                        Ok(Some(spec)) => {
+                            tracing::info!(
+                                "tile set: id={} rect={},{} {}x{} input={} z={} ({} bytes)",
+                                spec.id,
+                                spec.rect.x,
+                                spec.rect.y,
+                                spec.rect.w,
+                                spec.rect.h,
+                                spec.input,
+                                spec.z,
+                                spec.html.len()
+                            );
+                            state.tiles.set_global(&id, Some(spec));
+                        }
+                        Err(e) => tracing::warn!("tile rejected: {e}"),
+                    }
+                    state.ui_scenes.mark_dirty();
+                    state.redraw_dirty = true;
+                }
+                js::JsRequest::TileFor(name, id, spec_json) => {
+                    match parse_tile_spec(&id, &spec_json) {
+                        Ok(None) => {
+                            state.tiles.set_for_output(&name, &id, None);
+                            tracing::info!("per-output tile cleared: {name} id={id}");
+                        }
+                        Ok(Some(spec)) => {
+                            tracing::info!(
+                                "per-output tile set: output={} id={} rect={},{} {}x{} input={} z={}",
+                                name,
+                                spec.id,
+                                spec.rect.x,
+                                spec.rect.y,
+                                spec.rect.w,
+                                spec.rect.h,
+                                spec.input,
+                                spec.z
+                            );
+                            state.tiles.set_for_output(&name, &id, Some(spec));
+                        }
+                        Err(e) => tracing::warn!("per-output tile rejected: {e}"),
+                    }
+                    if let Some(output) = state.ui_scenes.output_by_name(&name) {
+                        state.ui_scenes.mark_dirty_output(&output);
+                    } else {
+                        state.ui_scenes.mark_dirty_output_name(&name);
+                    }
+                    state.redraw_dirty = true;
+                }
                 js::JsRequest::Theme(json) => {
                     match serde_json::from_str::<serde_json::Value>(&json) {
                         Ok(patch) => match state.theme.set_global(&patch) {
@@ -3303,19 +3509,36 @@ mod scene_target_tests {
     #[test]
     fn decoration_target_wins_over_layer_and_overlay() {
         assert!(matches!(
-            style_update_target(Some(7), None),
+            style_update_target(Some(7), None, None),
             SceneTarget::Decoration(7)
         ));
         assert!(matches!(
-            style_update_target(Some(7), Some("bar")),
+            style_update_target(Some(7), None, Some("bar")),
             SceneTarget::Decoration(7)
+        ));
+        assert!(matches!(
+            style_update_target(Some(7), Some("tile"), Some("bar")),
+            SceneTarget::Decoration(7)
+        ));
+    }
+
+    #[test]
+    fn tile_target_is_used_without_decoration() {
+        assert!(matches!(
+            style_update_target(None, Some("tile"), None),
+            SceneTarget::Tile("tile")
+        ));
+        // tile は layer より優先する。
+        assert!(matches!(
+            style_update_target(None, Some("tile"), Some("bar")),
+            SceneTarget::Tile("tile")
         ));
     }
 
     #[test]
     fn layer_target_is_used_without_decoration() {
         assert!(matches!(
-            style_update_target(None, Some("bar")),
+            style_update_target(None, None, Some("bar")),
             SceneTarget::Layer("bar")
         ));
     }
@@ -3323,7 +3546,7 @@ mod scene_target_tests {
     #[test]
     fn overlay_is_the_default_target() {
         assert!(matches!(
-            style_update_target(None, None),
+            style_update_target(None, None, None),
             SceneTarget::Overlay
         ));
     }

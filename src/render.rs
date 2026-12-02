@@ -566,6 +566,73 @@ fn physical_texture_element(
     )
 }
 
+/// タイル scene (E-1c) のテクスチャ (出力local物理pxの矩形つき)。
+type TileTexture = (GlesTexture, Rectangle<i32, Physical>);
+
+/// タイル scene (E-1c) をテクスチャ化する。
+///
+/// 戻り値は (texture, 描画矩形) の列表と、テクスチャが差し替わった矩形
+/// (出力local物理px) の列表。
+///
+/// タイルは **窓より背面** に描画するため、要素化は window loop より前に
+/// 行う (marks 塗り → タイル → 窓装飾 → 窓 の順)。
+fn render_tile_textures(
+    state: &mut NexusState,
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    scale: Scale<f64>,
+) -> (Vec<TileTexture>, Vec<Rectangle<i32, Physical>>) {
+    let mut textures = Vec::new();
+    let mut damage = Vec::new();
+    let specs = state.tiles.effective_specs(output.name().as_str());
+    for spec in specs {
+        let Some(mut scene) = state.ui_scenes.take_tile_scene(output, &spec.id) else {
+            // scene はまだ用意されていない (prepare_ui_scenes の前)。
+            // 次フレームで registry が用意する。
+            continue;
+        };
+        let mut ov = std::mem::take(&mut scene.render);
+        ov.frame += 1;
+        let rect = scene.rect;
+        let size = Size::<i32, Physical>::from((rect.size.w.max(1), rect.size.h.max(1)));
+        let periodic = ov.frame.is_multiple_of(60);
+        let new_pixmap = update_output_overlay(
+            &mut ov,
+            &mut scene.engine,
+            &spec.html,
+            size,
+            scale.x,
+            periodic,
+            false,
+        );
+        let mut imported = false;
+        if let Some(pixmap) = new_pixmap {
+            let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
+            match renderer.import_memory(pixmap.data(), Fourcc::Abgr8888, (pw, ph).into(), false) {
+                Ok(tex) => {
+                    ov.tex = Some(tex);
+                    imported = true;
+                    state.stats.overlay_ms += scene.engine.last_render_ms();
+                    state.stats.overlay_renders += 1;
+                }
+                Err(e) => tracing::warn!("tile texture import failed: {e:?}"),
+            }
+        }
+        if let Some(tex) = ov.tex.clone() {
+            if imported {
+                // テクスチャが差し替わったので、この矩形を再描画領域として
+                // 明示する (commit差分がないため要素単位のdamage収集では
+                // 検出できない)。
+                damage.push(rect);
+            }
+            textures.push((tex, rect));
+        }
+        scene.render = ov;
+        state.ui_scenes.put_tile_scene(scene);
+    }
+    (textures, damage)
+}
+
 /// 1フレームぶんの描画データ (フレームバッファに依存しない)。
 /// winit と DRM の両バックエンドが `draw_main_scene` で共有する。
 struct Prepared {
@@ -1009,6 +1076,15 @@ fn prepare_scene(
             .into_iter()
             .map(NexusRenderElement::Surface),
         );
+        // タイル scene (E-1c) は **窓より背面** に描く。
+        // (z-order: background → tile → decoration → window → layer → overlay)
+        let (tile_textures, tile_damage) = render_tile_textures(state, renderer, output, scale);
+        for (tex, rect) in tile_textures {
+            elements.push(NexusRenderElement::Cursor(physical_texture_element(
+                renderer, tex, rect.size, rect.loc, scale, 1.0,
+            )));
+        }
+        decoration_damage.extend(tile_damage);
         for entry in &ordered_windows {
             let window = match entry {
                 StackEntry::Live(window) => window,

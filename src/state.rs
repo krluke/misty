@@ -614,6 +614,7 @@ impl NexusState {
             overlay_ime_target: None,
             overlay: OverlayState::default(),
             layers: LayerState::default(),
+            tiles: crate::tile::TileState::default(),
             theme: crate::theme::ThemeState::default(),
             notifications: crate::notification::NotificationState::default(),
             redraw_dirty: true,
@@ -860,6 +861,59 @@ impl NexusState {
         changed
     }
 
+    /// タイル scene (E-1c) を現在の定義/矩形へ準備する。
+    ///
+    /// - policy に無いタイル scene は破棄し、在るタイルは document と
+    ///   viewport を揃える。
+    /// - 出力の detach では policy を保持するため、replug で同じタイルが
+    ///   再適用される (layer scene と同じ扱い)。
+    /// - タイルは窓より背面に描画される (z-order:
+    ///   `background → tile → decoration → window → layer → overlay`)。
+    pub(crate) fn ensure_tile_scenes(&mut self, output: &Output) -> bool {
+        let specs = self.tiles.effective_specs(output.name().as_str());
+        let mut changed = false;
+
+        // テーマの custom property を先に適用する (document 生成より前)。
+        self.apply_theme_to_output(output);
+
+        // policy に無いタイル scene を破棄する。
+        let existing: Vec<String> = self
+            .ui_scenes
+            .tile_scenes(output)
+            .into_iter()
+            .map(|(id, _)| id.to_string())
+            .collect();
+        for id in existing {
+            if !specs.iter().any(|spec| spec.id == id) {
+                if let Some(scene_id) = self.ui_scenes.detach_tile(output, &id) {
+                    tracing::info!(
+                        "ui tile scene detached: output={} tile={} scene={}",
+                        output.name(),
+                        id,
+                        scene_id.value()
+                    );
+                }
+                changed = true;
+            }
+        }
+
+        let physical = crate::outputs::overlay_physical_size(output);
+        let scale = crate::outputs::scale(output);
+        for spec in specs {
+            let Some(rect) = crate::tile::tile_rect(&spec, physical, scale) else {
+                // 出力から1画面以上外れたタイルは scene を作らない。
+                continue;
+            };
+            changed |= self
+                .ui_scenes
+                .ensure_tile_document(output, &spec.id, &spec.html, rect, scale, spec.input);
+        }
+        if changed {
+            self.redraw_dirty = true;
+        }
+        changed
+    }
+
     /// live出力と UI scene registry を同期し、各sceneのdocumentを準備する。
     ///
     /// headless backend は physical render を行わないため、同じ処理でDOM APIと
@@ -891,12 +945,13 @@ impl NexusState {
         }
         for result in detached {
             tracing::info!(
-                "ui scene detached: output={} scene={} layer={:?} decoration={:?} notification={:?} focused={} hovered={}",
+                "ui scene detached: output={} scene={} layer={:?} decoration={:?} notification={:?} tile={:?} focused={} hovered={}",
                 result.output_name,
                 result.scene_id.value(),
                 result.layer,
                 result.decoration,
                 result.notification,
+                result.tile,
                 result.was_focused,
                 result.was_hovered
             );
@@ -905,6 +960,7 @@ impl NexusState {
         for output in &outputs {
             self.ensure_ui_scene_document(output);
             self.ensure_layer_scenes(output);
+            self.ensure_tile_scenes(output);
             self.ensure_notification_scenes(output);
         }
 

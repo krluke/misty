@@ -100,6 +100,19 @@
       console.log("[mock-nexus] setOverlay:", String(html ?? "").length, "bytes");
       return Promise.resolve(true);
     },
+    setTile(id, spec) {
+      console.log("[mock-nexus] setTile:", String(id ?? ""), JSON.stringify(spec ?? null));
+      return Promise.resolve(true);
+    },
+    setTileFor(output, id, spec) {
+      console.log(
+        "[mock-nexus] setTileFor:",
+        String(output ?? ""),
+        String(id ?? ""),
+        JSON.stringify(spec ?? null),
+      );
+      return Promise.resolve(true);
+    },
     relayout() {
       return Promise.resolve(true);
     },

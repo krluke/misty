@@ -39,6 +39,8 @@ pub struct StyleTarget {
     pub output: Option<String>,
     /// 対象layer ID。未指定なら overlay scene。
     pub layer: Option<String>,
+    /// 対象タイル ID (E-1c)。未指定なら overlay / layer scene。
+    pub tile: Option<String>,
     /// 対象窓装飾の window ID。未指定なら overlay / layer scene。
     pub decoration: Option<u32>,
     /// CSSセレクタ。
@@ -50,6 +52,7 @@ pub struct StyleTarget {
 pub struct StyleUpdate {
     pub output: Option<String>,
     pub layer: Option<String>,
+    pub tile: Option<String>,
     pub decoration: Option<u32>,
     pub selector: String,
     pub prop: String,
@@ -90,6 +93,7 @@ impl TimelineTrack {
             target: StyleTarget {
                 output: spec.output.clone().filter(|s| !s.trim().is_empty()),
                 layer: spec.layer.clone().filter(|s| !s.trim().is_empty()),
+                tile: spec.tile.clone().filter(|s| !s.trim().is_empty()),
                 decoration: spec.decoration,
                 selector: selector.to_string(),
             },
@@ -123,6 +127,7 @@ impl TimelineTrack {
         StyleUpdate {
             output: self.target.output.clone(),
             layer: self.target.layer.clone(),
+            tile: self.target.tile.clone(),
             decoration: self.target.decoration,
             selector: self.target.selector.clone(),
             prop: self.prop.clone(),
@@ -161,6 +166,9 @@ pub struct TrackSpec {
     pub output: Option<String>,
     #[serde(default)]
     pub layer: Option<String>,
+    /// 対象タイル ID (E-1c)。
+    #[serde(default)]
+    pub tile: Option<String>,
     /// 対象窓装飾の window ID。
     #[serde(default)]
     pub decoration: Option<u32>,

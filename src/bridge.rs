@@ -1045,6 +1045,7 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
         ("GET", "/api/layers") => respond_json(stream, cors, js::layers_json()),
         ("GET", "/api/apps") => respond_json(stream, cors, js::apps_json()),
         ("GET", "/api/theme") => respond_json(stream, cors, js::theme_json()),
+        ("GET", "/api/tiles") => respond_json(stream, cors, js::tiles_json()),
         ("GET", "/api/notifications") => respond_json(stream, cors, js::notifications_json()),
         ("GET", "/api/stats/cpu") => respond_json(stream, cors, js::stats_cpu_json()),
         ("GET", "/api/stats/memory") => respond_json(stream, cors, js::stats_memory_json()),
@@ -1270,6 +1271,40 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
             ) {
                 (Some(output), Some(theme)) => {
                     js::push_request(JsRequest::ThemeFor(output.to_string(), theme.to_string()));
+                    ok_json(stream, cors);
+                }
+                _ => err_json(stream, cors),
+            }
+        }
+        ("POST", "/api/tile") => {
+            // 共有タイルの定義 (`Nexus.setTile` 相当)。
+            // body は {id, spec}。spec は null で削除。
+            let v = body_json(&req.body);
+            match (
+                v.get("id").and_then(|v| v.as_str()),
+                v.get("spec").filter(|s| s.is_object() || s.is_null()),
+            ) {
+                (Some(id), Some(spec)) if !id.is_empty() => {
+                    js::push_request(JsRequest::Tile(id.to_string(), spec.to_string()));
+                    ok_json(stream, cors);
+                }
+                _ => err_json(stream, cors),
+            }
+        }
+        ("POST", "/api/tile-for") => {
+            // 出力専用タイルの定義 (`Nexus.setTileFor` 相当)。
+            let v = body_json(&req.body);
+            match (
+                v.get("output").and_then(|v| v.as_str()),
+                v.get("id").and_then(|v| v.as_str()),
+                v.get("spec").filter(|s| s.is_object() || s.is_null()),
+            ) {
+                (Some(output), Some(id), Some(spec)) if !id.is_empty() => {
+                    js::push_request(JsRequest::TileFor(
+                        output.to_string(),
+                        id.to_string(),
+                        spec.to_string(),
+                    ));
                     ok_json(stream, cors);
                 }
                 _ => err_json(stream, cors),

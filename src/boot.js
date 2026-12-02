@@ -335,6 +335,21 @@
       const body = spec === null || spec === undefined ? "null" : JSON.stringify(spec);
       return immediate(ops.op_nexus_layer_set_for(String(output ?? ""), key, body));
     },
+    // -- カスタムタイル (E-1c) --
+    // spec: { html, rect: {x, y, w, h}, input, z }
+    //   rect は出力 local の logical px。タイルは窓より背面に描画される。
+    //   input 既定 false (窓のクリックを奪わない)。spec=null で削除。
+    setTile(id, spec) {
+      const key = String(id ?? "");
+      const body = spec === null || spec === undefined ? "null" : JSON.stringify(spec);
+      return immediate(ops.op_nexus_tile_set(key, body));
+    },
+    // 出力名ごとの専用タイル (マルチモニタ)。spec=null で専用定義を削除し global へ戻る。
+    setTileFor(output, id, spec) {
+      const key = String(id ?? "");
+      const body = spec === null || spec === undefined ? "null" : JSON.stringify(spec);
+      return immediate(ops.op_nexus_tile_set_for(String(output ?? ""), key, body));
+    },
     setInputPolicy(obj) {
       return immediate(ops.op_nexus_input_policy(JSON.stringify(obj ?? {})));
     },
