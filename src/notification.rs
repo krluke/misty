@@ -59,7 +59,7 @@ pub(crate) struct NotificationSpec {
     pub(crate) title: Option<String>,
     /// 既定 toast の本文 (プレーンテキスト)。
     pub(crate) body: Option<String>,
-    /// 対象出力名。`None` はアクティブ出力。
+    /// 対象出力名。`None` はアクティブ出力 (追加時に固定される)。
     pub(crate) output: Option<String>,
     /// 優先度。大きいほど前面。
     pub(crate) priority: i32,
@@ -184,7 +184,7 @@ pub(crate) struct Notification {
     pub(crate) id: String,
     /// 描画する HTML。
     pub(crate) html: String,
-    /// 対象出力名。`None` はアクティブ出力。
+    /// 対象出力名。`None` は出力を解決できない (出力未接続)。
     pub(crate) output: Option<String>,
     /// 優先度。大きいほど前面。
     pub(crate) priority: i32,
@@ -333,8 +333,9 @@ impl NotificationState {
 
     /// 通知の target 出力名を解決する。
     ///
-    /// 明示的な `output` があればそれを、無ければアクティブ出力を使う。
-    /// どちらも無ければ `None` (出力未接続)。
+    /// 通常は `resolve_target_output` で追加時に固定済みなので
+    /// `item.output` がそのまま使われる。`None` (出力未接続時に追加された
+    /// 通知) のときだけアクティブ出力へフォールバックする。
     pub(crate) fn target_output(
         &self,
         item: &Notification,
