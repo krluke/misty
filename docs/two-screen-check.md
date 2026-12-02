@@ -599,6 +599,11 @@ curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" 
 6. 通知は **クリックできない** (背景の窓 click を奪わない)。
 7. テーマ (E-3) を切り替えると通知の見た目 (アクセント色・パネル色) も追従する。
 
+objective 計測 (物理ポインタ・目視不要) は
+`scripts/device-verify/notification-check.sh` が 1〜5 と 7 を自動判定する
+(2026-12-02 の実機で8判定すべて PASS)。残るのは 6 (入力を奪わないこと) の
+体感だけ。
+
 ### 実機IMEの起動条件 (許可リスト / 起動順)
 
 日本語入力が効かない場合は、まず **外部IMEが compositor に接続できているか**
