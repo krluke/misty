@@ -40,6 +40,7 @@ export WAYLAND_DISPLAY=wayland-nexus-0
 | `bar-state.py` | BAR 右端 (`#deco-state`) の描画ピクセルを数える | 両出力で同じ bbox |
 | `deco-dom-check.sh` | 装飾 scene の DOM 反映を窓単位で検証 | 対象窓だけ変化、他窓は 0px、復元も完全一致 |
 | `theme-check.sh` / `theme-chip.py` | テーマ (E-3 / CSS custom property) を両出力で検証 | global 変更が両出力に効く / per-output は対象出力だけ / global を変えても per-output は保持 / 不正値は拒否 / 空patchで解除 |
+| `notification-check.sh` / `notification-chip.py` | 通知 / OSD (E-5) を実ピクセルで検証 | 右下に出る / 出力指定はその出力だけ / 未指定は active へ固定 / 3件上限+queue / dismissで昇格 / TTL切れ / overlay前面 / テーマ追従 |
 | `sigterm-measure.sh` | SIGTERM → 終了までの時間 | 10秒未満 (graceful 終了) |
 
 `deco-dom-check.sh` は基準キャプチャを「2枚連続が一致するまで」(ring の focus
@@ -112,6 +113,9 @@ bash scripts/device-verify/deco-dom-check.sh
 # テーマ (E-3 / CSS custom property)
 bash scripts/device-verify/theme-check.sh
 
+# 通知 / OSD (E-5)
+bash scripts/device-verify/notification-check.sh
+
 # SIGTERM 停止時間 (compositor を停止する点に注意)
 bash scripts/device-verify/sigterm-measure.sh
 ```
@@ -139,6 +143,33 @@ bash scripts/device-verify/sigterm-measure.sh
 
 テーマ変更は scene document の作り直しを伴うため、入力値を持つ scene では
 DOM state が消える (既知の副作用)。
+
+## 通知 / OSD (E-5) の客観検証
+
+`notification-check.sh` は通知の toast を **実ピクセル** で読み、通知の
+表示位置・色・前面性を判定する。通知の左端にある4pxのアクセントバー
+(`var(--nexus-accent)`) をサンプルするのが要で、BAR の `#theme-chip` も同じ
+アクセント色なので、探索領域は **右下象限** (BARより下・画面中央より右) に
+限定している。
+
+| # | 判定 | 観測 |
+|---|---|---|
+| 1 | 通知が **出力の右下** に出る | アクセントバーの bbox / 下端からの距離 (margin 16) |
+| 2 | `output` 指定は **その出力だけ** に出る | アクセントピクセル数 (HDMI) + 通知scene数 (両出力) |
+| 3 | 出力未指定の通知は **アクティブ出力** へ固定される | `GET /api/notifications` の `output` |
+| 4 | 出力あたり **3件** まで表示し4件目は queue | state の件数 vs 通知scene数 |
+| 5 | 前面の通知を消すと queue の通知が **昇格** する | 通知sceneの id 一覧 |
+| 6 | `ttlMs` 切れで通知が state から消える | `GET /api/notifications` の `count` |
+| 7 | 通知は **overlay より前面** に描画される | 通知位置のアクセント色 / 画面中央は overlay の赤 |
+| 8 | 通知のアクセント色は **テーマ** に追従する | テーマ切替前後のアクセント色 |
+
+実機での検証 (2026-12-02): 8判定すべて PASS。eDP 1920x1080 で通知の
+アクセントバー bbox = `(1559,1019,4,26)` (期待 `(1558,1018)`)、下端から16px、
+panel は `#16202e`、overlay 全面赤のときでも通知位置はアクセント色のまま、
+テーマを `#ff8a3d` にすると `255,138,61` へ追従した。
+
+スクリプトは通知を全部消してから既定のアクセント色へ戻し、overlay も
+透明へ戻す (恒久的な状態変更はしない)。
 
 ## screencopy の制約
 
