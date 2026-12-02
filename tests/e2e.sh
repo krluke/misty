@@ -4956,6 +4956,158 @@ else
     fail "theme: an empty per-output patch clears the override ($scene_theme)"
 fi
 
+# 通知 / OSD (E-5): 通知の追加・出力指定・queue昇格・dismiss・TTL を、
+# headless 2出力で「件数 (state)」と「通知sceneの数」の両面から検証する。
+echo "== notification (E-5) =="
+notif_count() {
+    scene_get "$SCENE_BASE/api/notifications" | python3 -c 'import json,sys; print(int(json.load(sys.stdin).get("count") or 0))' 2>/dev/null || echo 0
+}
+# 指定出力の通知scene数 (通知は出力ごとに独立したsceneになる)。
+notif_scenes() {
+    scene_get "$SCENE_BASE/api/state" | OUT="$1" python3 -c 'import json,os,sys; out=os.environ.get("OUT",""); s=(json.load(sys.stdin).get("uiScenes") or []); print(sum(1 for x in s if x.get("notification") and x.get("output")==out))' 2>/dev/null || echo 0
+}
+# 全出力の通知scene数。
+notif_scenes_all() {
+    scene_get "$SCENE_BASE/api/state" | python3 -c 'import json,sys; s=(json.load(sys.stdin).get("uiScenes") or []); print(sum(1 for x in s if x.get("notification")))' 2>/dev/null || echo 0
+}
+# 通知追加を待つ (count / 指定出力のscene数 / 全scene数が条件を満たすまで)。
+wait_notif() {
+    local want_count="$1" want_main="$2" want_other="$3" want_all="$4"
+    local c=0 m=0 o=0 a=0
+    for _ in $(seq 1 60); do
+        c=$(notif_count)
+        m=$(notif_scenes "$scene_out_main")
+        o=$(notif_scenes "$scene_out_other")
+        a=$(notif_scenes_all)
+        if [ "$c" = "$want_count" ] && [ "$m" = "$want_main" ] && \
+           [ "$o" = "$want_other" ] && [ "$a" = "$want_all" ]; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    return 1
+}
+# 通知を追加する (specはそのままJSのオブジェクトリテラルになる)。
+# JSへ渡すため、spec内のクォートはJSONとして正しくエスケープする。
+notif_add() {
+    notif_payload=$(printf '%s' "$1" | python3 -c 'import json,sys; print(json.dumps({"code": "Nexus.notify(" + sys.stdin.read() + ")"}))' 2>/dev/null)
+    scene_post -d "$notif_payload" "$SCENE_BASE/api/eval" >/dev/null
+}
+
+# 1) 通知を追加すると件数とsceneが増える (出力指定は その出力だけ)。
+notif_add "{id: \"e5-a\", title: \"hello\", body: \"world\", output: \"$scene_out_main\"}"
+if wait_notif 1 1 0 1; then
+    pass "notification: adding a notification creates one scene on the target output"
+else
+    fail "notification: adding a notification creates one scene on the target output (count=$(notif_count) main=$(notif_scenes "$scene_out_main") other=$(notif_scenes "$scene_out_other"))"
+fi
+
+# 2) 別の出力へ出すと出力ごとに独立する。
+notif_add "{id: \"e5-b\", title: \"other\", output: \"$scene_out_other\"}"
+if wait_notif 2 1 1 2; then
+    pass "notification: notifications are isolated per output"
+else
+    fail "notification: notifications are isolated per output (count=$(notif_count) main=$(notif_scenes "$scene_out_main") other=$(notif_scenes "$scene_out_other"))"
+fi
+
+# 3) dismiss すると state と scene の両方が破棄される。
+scene_post -d '{"code":"Nexus.dismissNotification(\"e5-a\")"}' "$SCENE_BASE/api/eval" >/dev/null
+if wait_notif 1 0 1 1; then
+    pass "notification: dismiss removes the notification and its scene"
+else
+    fail "notification: dismiss removes the notification and its scene (count=$(notif_count) main=$(notif_scenes "$scene_out_main") other=$(notif_scenes "$scene_out_other"))"
+fi
+
+# 4) 出力あたりの上限 (3件) を超えた分は queue で待つ。
+notif_add "{id: \"e5-q1\", title: \"q1\", output: \"$scene_out_main\"}"
+notif_add "{id: \"e5-q2\", title: \"q2\", output: \"$scene_out_main\"}"
+notif_add "{id: \"e5-q3\", title: \"q3\", output: \"$scene_out_main\"}"
+notif_add "{id: \"e5-q4\", title: \"q4\", output: \"$scene_out_main\"}"
+if wait_notif 5 3 1 4; then
+    pass "notification: more than three notifications queue instead of overflowing"
+else
+    fail "notification: more than three notifications queue instead of overflowing (count=$(notif_count) main=$(notif_scenes "$scene_out_main") other=$(notif_scenes "$scene_out_other") all=$(notif_scenes_all))"
+fi
+
+# 5) 前面の通知を消すと queue の通知が昇格する。
+scene_post -d '{"code":"Nexus.dismissNotification(\"e5-q1\")"}' "$SCENE_BASE/api/eval" >/dev/null
+if wait_notif 4 3 1 4; then
+    pass "notification: dismissing a visible notification promotes the queued one"
+else
+    fail "notification: dismissing a visible notification promotes the queued one (count=$(notif_count) main=$(notif_scenes "$scene_out_main") all=$(notif_scenes_all))"
+fi
+
+# 6) TTL切れで通知とsceneが消える。
+notif_add "{id: \"e5-ttl\", title: \"ttl\", output: \"$scene_out_main\", ttlMs: 300}"
+if wait_notif 5 3 1 4; then
+    pass "notification: a notification with a ttl is added"
+else
+    fail "notification: a notification with a ttl is added (count=$(notif_count) main=$(notif_scenes "$scene_out_main"))"
+fi
+sleep 1.2
+if wait_notif 4 3 1 4; then
+    pass "notification: an expired notification is removed from the state"
+else
+    fail "notification: an expired notification is removed from the state (count=$(notif_count) main=$(notif_scenes "$scene_out_main") all=$(notif_scenes_all))"
+fi
+
+# 7) 不正なspecは拒否され、件数もscene数も変わらない。
+notif_add "{}"
+sleep 0.5
+if [ "$(notif_count)" = "4" ] && [ "$(notif_scenes_all)" = "4" ]; then
+    pass "notification: an invalid spec is rejected without changing the state"
+else
+    fail "notification: an invalid spec is rejected without changing the state (count=$(notif_count) all=$(notif_scenes_all))"
+fi
+
+# 8) HTTP APIでも同じ操作ができる。
+scene_post -d '{"title":"http","output":"'"$scene_out_main"'"}' "$SCENE_BASE/api/notify" >/dev/null
+if wait_notif 5 3 1 4; then
+    pass "notification: POST /api/notify adds a notification"
+else
+    fail "notification: POST /api/notify adds a notification (count=$(notif_count) main=$(notif_scenes "$scene_out_main"))"
+fi
+scene_post -d '{"id":"e5-b"}' "$SCENE_BASE/api/notify/dismiss" >/dev/null
+if wait_notif 4 3 0 3; then
+    pass "notification: POST /api/notify/dismiss removes a notification"
+else
+    fail "notification: POST /api/notify/dismiss removes a notification (count=$(notif_count) main=$(notif_scenes "$scene_out_main") other=$(notif_scenes "$scene_out_other"))"
+fi
+
+# 9) 出力未指定の通知はアクティブ出力へ固定される。
+# アクティブ出力は pointer/フォーカスの位置で変わるので、/api/outputs の
+# active フラグから実測して判定する (固定でmainと決め打ちしない)。
+# 出力は **追加した時点** で固定される (ポインタ移動で画面間を移らない)。
+#
+# 先に既存の通知を全部消して、两出力とも空にする。空きが無いと queue に
+# 入ってsceneが作られず、表示先の判定ができないため。
+for _id in $(scene_get "$SCENE_BASE/api/notifications" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(" ".join(str(i.get("id")) for i in (d.get("items") or [])))' 2>/dev/null); do
+    scene_post -d "{\"id\":\"$_id\"}" "$SCENE_BASE/api/notify/dismiss" >/dev/null
+done
+for _ in $(seq 1 60); do
+    [ "$(notif_count)" = "0" ] && [ "$(notif_scenes_all)" = "0" ] && break
+    sleep 0.1
+done
+notif_active=$(scene_get "$SCENE_BASE/api/outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); print(next((x.get("name") for x in o if x.get("active")), ""))' 2>/dev/null)
+notif_add "{id: \"e5-auto\", title: \"auto\"}"
+notif_auto_ok=0
+notif_auto_out=""
+for _ in $(seq 1 60); do
+    notif_auto_out=$(scene_get "$SCENE_BASE/api/notifications" | python3 -c 'import json,sys; d=json.load(sys.stdin); x=next((i for i in (d.get("items") or []) if i.get("id")=="e5-auto"), None); print((x or {}).get("output") or "")' 2>/dev/null)
+    if [ -n "$notif_active" ] && [ "$notif_auto_out" = "$notif_active" ] && \
+       [ "$(notif_count)" = "1" ] && [ "$(notif_scenes "$notif_active")" = "1" ] && \
+       [ "$(notif_scenes_all)" = "1" ]; then
+        notif_auto_ok=1
+        break
+    fi
+    sleep 0.1
+done
+if [ "$notif_auto_ok" = 1 ]; then
+    pass "notification: a notification without an output is pinned to the active output ($notif_active)"
+else
+    fail "notification: a notification without an output is pinned to the active output (active=$notif_active pinned=$notif_auto_out count=$(notif_count) main=$(notif_scenes "$scene_out_main") other=$(notif_scenes "$scene_out_other") all=$(notif_scenes_all))"
+fi
+
 stop_pid "$SCENE_IME_PID"
 SCENE_IME_PID=""
 stop_pid "$SCENE_PID"
@@ -4965,6 +5117,137 @@ if [ -s "$SCENE_LOG" ]; then
 fi
 rm -f "$RUNTIME_DIR/$SCENE_SOCK" "$RUNTIME_DIR/$SCENE_SOCK.lock" "$SCENE_BRIDGE_SOCK"
 rm -f "$SCENE_CONTROL" "$SCENE_RESIZE_CONTROL" "$SCENE_CONFIG" "$SCENE_PROBE" "$SCENE_LOG" "$SCENE_IME_LOG"
+
+# 通知が overlay より前面で描画されることは、実ピクセルで確認する。
+# overlayを全面赤にして、通知のアクセントバー (緑) が赤を覆う = 通知が前面。
+echo "== notification pixel order (E-5) =="
+if ! command -v grim >/dev/null 2>&1; then
+    echo "SKIP: grim not installed"
+else
+    NOTIF_CONFIG=$(mktemp /tmp/nexus-notif-config-XXXXXX.js)
+    NOTIF_PPM="/tmp/nexus-notif-$$-$RANDOM.ppm"
+    cat >"$NOTIF_CONFIG" <<'NOTIF_JS'
+Nexus.configure({overlay:true,cursor:false,effects:{enabled:false}});
+Nexus.setOverlay('<style>html,body{margin:0;background:#ff0000}</style><div style="position:absolute;left:0;top:0;width:100%;height:100%;background:#ff0000"></div>');
+Nexus.theme.set({accent:"#00ff00"});
+NOTIF_JS
+    rm -f "$NOTIF_PPM"
+    rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+    NEXUS_CONFIG="$NOTIF_CONFIG" "$BIN" >>"$LOG" 2>&1 &
+    NEXUS_PID=$!
+    notif_booted=0
+    for _ in $(seq 1 125); do
+        if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then
+            notif_booted=1
+            break
+        fi
+        if ! kill -0 "$NEXUS_PID" 2>/dev/null; then break; fi
+        sleep 0.2
+    done
+    if [ "$notif_booted" = 1 ]; then
+        # 出力が確定してから通知を出す (通知位置は出力サイズに追従する)。
+        wait_output_stable || true
+        post -d '{"code":"Nexus.notify({id:\"px\", title:\"PIXEL\", width:360, height:64})"}' \
+            "$BASE/api/eval" >/dev/null 2>&1
+        sleep 0.8
+        notif_out=$(curl -sf --max-time 2 "$BASE/api/outputs" 2>/dev/null)
+        notif_capture=0
+        if [ -n "$notif_out" ]; then
+            if timeout 10s env WAYLAND_DISPLAY="$SOCK" grim -o nexus-winit-0 -t ppm \
+                "$NOTIF_PPM" >/dev/null 2>&1 && [ -s "$NOTIF_PPM" ]; then
+                notif_capture=1
+            fi
+        fi
+        if [ "$notif_capture" = 1 ]; then
+            notif_result=$(NOTIF_PPM="$NOTIF_PPM" NOTIF_OUT="$notif_out" python3 - <<'PYEOF' 2>/dev/null
+import json
+import os
+import sys
+
+def read_ppm(path):
+    data = open(path, 'rb').read()
+    if not data.startswith(b'P6'):
+        raise ValueError('not p6')
+    pos = 2
+    values = []
+    while len(values) < 3:
+        while pos < len(data) and data[pos:pos+1].isspace():
+            pos += 1
+        if data[pos:pos+1] == b'#':
+            while data[pos:pos+1] != b'\n':
+                pos += 1
+            continue
+        start = pos
+        while pos < len(data) and not data[pos:pos+1].isspace():
+            pos += 1
+        values.append(int(data[start:pos]))
+    pos += 1
+    width, height, max_value = values
+    if max_value != 255:
+        raise ValueError('max value')
+    pixels = data[pos:pos + width * height * 3]
+    if len(pixels) != width * height * 3:
+        raise ValueError('short pixels')
+    return width, height, pixels
+
+try:
+    outputs = json.loads(os.environ['NOTIF_OUT'])
+    if not outputs:
+        raise ValueError('no outputs')
+    output = outputs[0]
+    scale = float(output.get('scale') or 1.0)
+    out_w = int(round(float(output['w']) * scale))
+    out_h = int(round(float(output['h']) * scale))
+    width, height, pixels = read_ppm(os.environ['NOTIF_PPM'])
+    if (width, height) != (out_w, out_h):
+        raise ValueError(f'size {width}x{height} != {out_w}x{out_h}')
+    # 通知は出力の右下 (margin 16) に 360x64 で出る。
+    margin = 16 * scale
+    notif_w = 360 * scale
+    notif_h = 64 * scale
+    notif_x = int(round(out_w - margin - notif_w))
+    notif_y = int(round(out_h - margin - notif_h))
+    # アクセントバー = border 1px + padding 14px の位置、縦は中央。
+    accent = (int(round(notif_x + 15 * scale)), int(round(notif_y + 32 * scale)))
+    # 通知のパネル部分 (テキストの無い右側)。
+    panel = (int(round(notif_x + 300 * scale)), int(round(notif_y + 8 * scale)))
+    # 通知の外側 (overlay の赤が見えるはず)。
+    outside = (int(round(out_w / 2)), int(round(out_h / 2)))
+
+    def sample(point):
+        offset = (point[1] * width + point[0]) * 3
+        return tuple(pixels[offset:offset + 3])
+
+    got_accent = sample(accent)
+    got_panel = sample(panel)
+    got_outside = sample(outside)
+    if got_accent != (0, 255, 0):
+        raise ValueError(f'accent {got_accent} != (0,255,0)')
+    if got_panel != (22, 32, 46):
+        raise ValueError(f'panel {got_panel} != (22,32,46)')
+    if got_outside != (255, 0, 0):
+        raise ValueError(f'outside {got_outside} != (255,0,0)')
+except Exception as error:
+    print(f'error:{error}')
+    sys.exit(0)
+print('ok:notification-in-front-of-overlay')
+PYEOF
+)
+            case "$notif_result" in
+                ok:*) pass "notification pixel order ($notif_result)" ;;
+                *) fail "notification pixel order (${notif_result:-no-result})" ;;
+            esac
+        else
+            fail "notification pixel order (grim capture failed)"
+        fi
+    else
+        fail "notification pixel order (compositor did not boot)"
+    fi
+    stop_pid "$NEXUS_PID"
+    NEXUS_PID=""
+    rm -f "$NOTIF_CONFIG" "$NOTIF_PPM"
+    sleep 1
+fi
 
 echo "== output layer scenes (headless) =="
 # 出力別layer (バー/パネル) の source policy・scene生成・入力 routing・
