@@ -1682,6 +1682,21 @@ impl UiSceneRegistry {
             .any(|(_, scene)| scene.render.dirty || scene.render.animating)
     }
 
+    /// 指定出力のタイル scene のうち、テクスチャの再描画が必要な scene があるか。
+    ///
+    /// タイルのテクスチャは scene cache 内の要素として作られるため、内容が
+    /// 変わる (document 差し替え / CSSアニメ / DOM更新) ときは scene cache
+    /// を再利用しない。そうしないと古いテクスチャのまま残る。
+    /// 窓装飾 scene (`decoration_needs_render`) と同じ扱い。
+    pub(crate) fn tile_needs_render(&self, output: &Output) -> bool {
+        let weak = output.downgrade();
+        self.scenes
+            .iter()
+            .filter(|(key, _)| key.output == weak)
+            .filter(|(_, scene)| scene.slot.tile_id().is_some())
+            .any(|(_, scene)| scene.render.dirty || scene.render.animating)
+    }
+
     fn ensure_scene_document(
         &mut self,
         key: &SceneKey,
@@ -3477,6 +3492,33 @@ mod tests {
         assert!(scenes.decoration_needs_render(&out));
     }
 
+    #[test]
+    fn tile_needs_render_tracks_the_tile_texture_state() {
+        // タイルのテクスチャは scene cache 内の要素として作られるため、
+        // dirty / animating の間は cache を再利用しない (古いテクスチャ防止)。
+        let out = output("A");
+        let other = output("B");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&out);
+        scenes.attach(&other);
+        let rect = Rectangle::new((0, 0).into(), (200, 120).into());
+        let html = "<style>body{margin:0}</style><div></div>";
+        scenes.ensure_tile_document(&out, "tile:0", html, rect, 1.0, false);
+        // document 生成直後は dirty (テクスチャ未作成)。
+        assert!(scenes.tile_needs_render(&out));
+        // テクスチャが焼いて dirty が落ちたら再描画不要。
+        scenes.tile_scene_mut_for_test(&out, "tile:0").render.dirty = false;
+        assert!(!scenes.tile_needs_render(&out));
+        // 別出力のタイルは影響しない。
+        assert!(!scenes.tile_needs_render(&other));
+        // CSSアニメ中は animating が立ったままになる。
+        scenes
+            .tile_scene_mut_for_test(&out, "tile:0")
+            .render
+            .animating = true;
+        assert!(scenes.tile_needs_render(&out));
+    }
+
     impl UiSceneRegistry {
         fn scene_for_test(&self, output: &Output) -> &UiScene {
             self.scene(output).expect("scene")
@@ -3510,6 +3552,15 @@ mod tests {
                     slot: SceneSlot::Decoration(window_id),
                 })
                 .expect("decoration scene")
+        }
+
+        fn tile_scene_mut_for_test(&mut self, output: &Output, tile_id: &str) -> &mut UiScene {
+            self.scenes
+                .get_mut(&SceneKey {
+                    output: output.downgrade(),
+                    slot: SceneSlot::Tile(tile_id.to_string()),
+                })
+                .expect("tile scene")
         }
     }
 }

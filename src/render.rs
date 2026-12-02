@@ -596,15 +596,21 @@ fn render_tile_textures(
         let rect = scene.rect;
         let size = Size::<i32, Physical>::from((rect.size.w.max(1), rect.size.h.max(1)));
         let periodic = ov.frame.is_multiple_of(60);
-        let new_pixmap = update_output_overlay(
-            &mut ov,
-            &mut scene.engine,
-            &spec.html,
-            size,
-            scale.x,
-            periodic,
-            false,
-        );
+        let mut new_pixmap = None;
+        if state.render_flags.draw_overlay {
+            new_pixmap = update_output_overlay(
+                &mut ov,
+                &mut scene.engine,
+                &spec.html,
+                size,
+                scale.x,
+                periodic,
+                false,
+            );
+        } else {
+            // overlay無効化中は描画しない (layer scene と同じ扱い)。
+            ov.tex = None;
+        }
         let mut imported = false;
         if let Some(pixmap) = new_pixmap {
             let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
@@ -919,9 +925,12 @@ fn prepare_scene(
     // いる (document 差し替え / CSSアニメ / DOM更新) ときは cache を再利用して
     // いると古いテクスチャのままになるため、再構築させる。
     let decoration_needs_render = state.ui_scenes.decoration_needs_render(output);
+    // タイル scene (E-1c) も同じ扱い (document 差し替え / CSSアニメ / DOM更新)。
+    let tile_needs_render = state.ui_scenes.tile_needs_render(output);
     let reuse_scene = !state.redraw_dirty
         && !scene_time_dependent
         && !decoration_needs_render
+        && !tile_needs_render
         && scene_cache.key == Some(scene_key);
     if reuse_scene {
         scene_cache.hits += 1;
