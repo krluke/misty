@@ -5,9 +5,11 @@ DRM 実機 (2画面) で **客観的に** 判定できる項目を計測する�
 抜挿) はここに含めず、`docs/two-screen-check.md` のユーザー実施チェックに
 残す。
 
-すべてのスクリプトは read-only である (compositor の状態を変更しない。
-DOM を書き換える `layer-dom-check.sh` / `deco-dom-check.sh` だけは、
-検証用の config が持つテキストを推移させ、途中で元に戻す)。
+すべてのスクリプトは **元に戻す** 前提である (恒久的な状態変更はしない。
+DOM を書き換える `layer-dom-check.sh` / `deco-dom-check.sh` は検証用の config が
+持つテキストを推移させ、途中で元に戻す。テーマを差し替える `theme-check.sh` は
+global/per-output のテーマを書き換えたうえで、既定のアクセント色と
+per-output なしの状態へ戻す)。
 
 ## 前提
 
