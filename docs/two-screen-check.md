@@ -651,6 +651,15 @@ curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" 
 6. Atlas テンプレート (既定) の WS モードで、タイル左上に **番号バッジ** が出る
    (`NEXUS_TILES_ONLY=1` の空タイルモードで clearest)。
 
+objective 計測 (物理ポインタ・目視不要) は
+`scripts/device-verify/tile-check.sh` が 1〜7 を自動判定する
+(2026-12-02 の実機で7判定すべて PASS: global タイルは両出力で指定矩形の
+bbox と一致 / per-output は eDP のみで HDMI には 0px / 窓の周囲の帯には
+タイル色があり窓の本体には 0px / DOM 変更はタイル矩形内だけ / 合成クリック
+後も tile scene は focused でない / 削除で scene も消える / 不透明 overlay
+下ではタイル色が出ない)。残るのは 4・5・8 の体感 (physical pointer と
+HDMI 抜挿) だけ。
+
 ### 実機IMEの起動条件 (許可リスト / 起動順)
 
 日本語入力が効かない場合は、まず **外部IMEが compositor に接続できているか**

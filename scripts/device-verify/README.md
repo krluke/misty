@@ -41,6 +41,7 @@ export WAYLAND_DISPLAY=wayland-nexus-0
 | `deco-dom-check.sh` | 装飾 scene の DOM 反映を窓単位で検証 | 対象窓だけ変化、他窓は 0px、復元も完全一致 |
 | `theme-check.sh` / `theme-chip.py` | テーマ (E-3 / CSS custom property) を両出力で検証 | global 変更が両出力に効く / per-output は対象出力だけ / global を変えても per-output は保持 / 不正値は拒否 / 空patchで解除 |
 | `notification-check.sh` / `notification-chip.py` | 通知 / OSD (E-5) を実ピクセルで検証 | 右下に出る / 出力指定はその出力だけ / 未指定は active へ固定 / 3件上限+queue / dismissで昇格 / TTL切れ / overlay前面 / テーマ追従 |
+| `tile-check.sh` / `tile-check.py` | カスタムタイル (E-1c) を実ピクセルで検証 | global は各出力の指定矩形に出る / per-output はその出力だけ / 窓より背面 / DOM変更はタイルだけ / 入力奪取なし / 削除でscene破棄 / overlayより背面 |
 | `sigterm-measure.sh` | SIGTERM → 終了までの時間 | 10秒未満 (graceful 終了) |
 
 `deco-dom-check.sh` は基準キャプチャを「2枚連続が一致するまで」(ring の focus
@@ -116,6 +117,9 @@ bash scripts/device-verify/theme-check.sh
 # 通知 / OSD (E-5)
 bash scripts/device-verify/notification-check.sh
 
+# カスタムタイル (E-1c)
+bash scripts/device-verify/tile-check.sh
+
 # SIGTERM 停止時間 (compositor を停止する点に注意)
 bash scripts/device-verify/sigterm-measure.sh
 ```
@@ -170,6 +174,36 @@ panel は `#16202e`、overlay 全面赤のときでも通知位置はアクセ�
 
 スクリプトは通知を全部消してから既定のアクセント色へ戻し、overlay も
 透明へ戻す (恒久的な状態変更はしない)。
+
+## カスタムタイル (E-1c) の客観検証
+
+`tile-check.sh` は `Nexus.setTile` / `Nexus.setTileFor` で置いたタイルを
+**実ピクセル** で読み、タイルの位置・分離・z-order を判定する。タイルの色は
+CSS の hex (`#204080` 等) で指定し、同じ色を RGB 三つ組 (`32,64,128`) でも
+持つ (ピクセル照合用)。
+
+判定に使う空き位置は `tile-check.py free-rect` が **窓 (と装飾の inset) と
+layer (BAR / DOCK / VEIL) に隠れない** 場所を探す。窓が多いときは
+120x60 → 40x30 へ大きさを順に小さくして試す。
+
+| # | 判定 | 観測 |
+|---|---|---|
+| 1 | global タイルは **各出力の指定矩形** に出る | タイル色の bbox = 指定矩形 (logical×scale) |
+| 2 | per-output タイルは **その出力だけ** に出る | 対象出力のタイル色あり / 別出力は 0px |
+| 3 | タイルは **窓より背面** | 窓の周囲の帯にはタイル色あり / 窓の本体には 0px |
+| 4 | タイル scene の DOM 変更は **タイルだけ** に効く | タイル矩形内の差分あり / overlay の同名要素は 0px |
+| 5 | 既定 `input:false` のタイルは **クリックを奪わない** | 合成入力後も tile scene が focused でない |
+| 6 | タイルを削除すると **scene も消える** | `uiScenes[].tile` と `GET /api/tiles` |
+| 7 | タイルは **overlay より背面** | 透明 overlay 下では見える / 不透明 overlay 下では出ない |
+
+実機での検証 (2026-12-02, 2画面 DRM / eDP=kitty 窓あり): **全判定 PASS**。
+global タイルは両出力で bbox `(43,48,60,40)` (期待どおり)、per-output
+タイルは eDP のみで HDMI には 0px、窓の左の帯 (1847px) にはタイル色があり
+窓の本体 (1680x840) には 0px、DOM 変更でタイル矩形内 475px だけ変化し
+overlay 領域は 0px、削除で scene と `GET /api/tiles` から消えた。
+
+出力1台だけ接続されているときは「2枚目の出力に現れない」判定を SKIP する
+(HDMI 抜挿中など)。スクリプトは最後に overlay を透明へ戻す。
 
 ## screencopy の制約
 
