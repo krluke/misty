@@ -1361,6 +1361,27 @@ post -d '{"name":"tile-add"}' "$BASE/api/emit" >/dev/null 2>&1
 sleep 0.3
 n=$(wait_fills 2)
 if [ "$n" = "2" ]; then pass "tiles: 2 tall tiles side by side"; else fail "tiles: 2 tall tiles (got $n)"; fi
+# E-1c: Atlas のタイルは HTML scene (tile scene) として生成される。
+# 矩形は Marks と同じ (出力local logical px)、入力は奪わない。
+atlas_tile_state=""
+for _ in $(seq 1 60); do
+    atlas_tile_state=$(curl -sf --max-time 2 "$BASE/api/state" 2>/dev/null)
+    if echo "$atlas_tile_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; sys.exit(0 if len([x for x in s if x.get("tile")])>=2 else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.2
+done
+if echo "$atlas_tile_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("uiScenes") or []; ts=[x for x in s if x.get("tile")]; p=d.get("tileSources") or {}; po=p.get("perOutput") or {}; ok=(len(ts)>=2 and all(x.get("hasDocument") for x in ts) and all(x.get("focused") is False for x in ts) and any("tile:0" in (v or []) for v in po.values())); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "tiles: atlas tiles are exposed as html tile scenes"
+else
+    fail "tiles: atlas tiles are exposed as html tile scenes ($atlas_tile_state)"
+fi
+# タイル scene の viewport はタイル矩形 (Marks の幅) と一致する。
+if echo "$atlas_tile_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("uiScenes") or []; ts=[x for x in s if x.get("tile")]; rects={}; [rects.__setitem__(t.get("id"), t.get("rect") or {}) for o in ((d.get("tileSources") or {}).get("outputs") or []) for t in (o.get("tiles") or [])]; ok=(len(ts)>=2 and all((x.get("viewport") or {}).get("width")==(rects.get(x.get("tile")) or {}).get("w") and (x.get("viewport") or {}).get("height")==(rects.get(x.get("tile")) or {}).get("h") for x in ts)); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "tiles: atlas tile scene viewport matches the tile rectangle"
+else
+    fail "tiles: atlas tile scene viewport matches the tile rectangle ($atlas_tile_state)"
+fi
 # 2x2表示なので各タイルは出力の半幅・全高から窓余白ぶん内側 (窓と同じ形)。
 # カメラ移動アニメ中は中間サイズになるため、期待値へ収束するまで待つ。
 wait_output_stable
@@ -5541,6 +5562,171 @@ if [ -s "$LAYER_LOG" ]; then
 fi
 rm -f "$RUNTIME_DIR/$LAYER_SOCK" "$RUNTIME_DIR/$LAYER_SOCK.lock" "$LAYER_BRIDGE_SOCK"
 rm -f "$LAYER_CONTROL" "$LAYER_CONFIG" "$LAYER_PROBE" "$LAYER_LOG"
+
+echo "== custom tile scenes (E-1c, headless) =="
+# カスタムタイル (E-1c) の source policy・scene生成・viewport・入力非奪取・
+# per-output分離・DOM指定・削除を、headless 2出力で検証する。
+TILE_SOCK="wayland-nexus-tile-$$-$RANDOM"
+TILE_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+TILE_BASE="http://127.0.0.1:$TILE_PORT"
+TILE_CONTROL=$(mktemp /tmp/nexus-tile-hotplug-XXXXXX.control)
+TILE_CONFIG=$(mktemp /tmp/nexus-tile-config-XXXXXX.js)
+TILE_PROBE=$(mktemp /tmp/nexus-tile-probe-XXXXXX.js)
+TILE_LOG=$(mktemp /tmp/nexus-tile-XXXXXX.log)
+TILE_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-tile-$$-$RANDOM.sock"
+printf '2\n' >"$TILE_CONTROL"
+cat >"$TILE_CONFIG" <<'JS'
+// 既定overlayのclock barがタイルと重ならないよう、透明なoverlayへ差し替える。
+const blankOverlay = '<div style="width:100%;height:100%"></div>';
+Nexus.setOverlayFor("nexus-headless-0", blankOverlay);
+Nexus.setOverlayFor("nexus-headless-1", blankOverlay);
+const tileStyle = '<style>html,body{margin:0;width:100%;height:100%;background:transparent}.box{position:absolute;inset:0;background:#204080}#tile-label{position:absolute;left:4px;top:4px;color:#ffffff;font:12px sans-serif}</style>';
+// 全出力共通のタイル (100x60 の logical px)。
+globalThis.__tileGlobal = Nexus.setTile("tile:global", {
+  html: tileStyle + '<div class="box"></div><span id="tile-label">TILE</span>',
+  rect: { x: 40, y: 50, w: 100, h: 60 },
+  input: false,
+  z: 0,
+});
+// 出力1専用のタイル。
+globalThis.__tileFor = Nexus.setTileFor("nexus-headless-1", "tile:dock", {
+  html: tileStyle + '<div class="box"></div><span id="tile-label">DOCK</span>',
+  rect: { x: 200, y: 100, w: 120, h: 80 },
+  input: false,
+  z: 3,
+});
+JS
+tile_get() {
+    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+}
+tile_post() {
+    command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+}
+NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=2 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
+    NEXUS_HEADLESS_HOTPLUG_CONTROL="$TILE_CONTROL" \
+    NEXUS_CONFIG="$TILE_CONFIG" \
+    NEXUS_SOCKET="$TILE_SOCK" NEXUS_BRIDGE_PORT="$TILE_PORT" \
+    NEXUS_BRIDGE_SOCK="$TILE_BRIDGE_SOCK" \
+    "$BIN" >"$TILE_LOG" 2>&1 &
+TILE_PID=$!
+tile_booted=0
+for _ in $(seq 1 100); do
+    if tile_get "$TILE_BASE/api/outputs" >/dev/null 2>&1; then
+        tile_booted=1
+        break
+    fi
+    if ! kill -0 "$TILE_PID" 2>/dev/null; then break; fi
+    sleep 0.1
+done
+if [ "$tile_booted" = 1 ]; then pass "tile: headless boot"; else fail "tile: headless boot"; fi
+
+tile_state=""
+for _ in $(seq 1 80); do
+    tile_state=$(tile_get "$TILE_BASE/api/state")
+    if echo "$tile_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; sys.exit(0 if any(x.get("tile")=="tile:global" for x in s) and any(x.get("tile")=="tile:dock" for x in s) else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+# global tile は全出力、per-output tile は専用出力だけに生成される。
+if echo "$tile_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; by={}; [by.setdefault(x.get("output"),set()).add(x.get("tile")) for x in s]; ok=(by.get("nexus-headless-0")=={"tile:global",None} and by.get("nexus-headless-1")=={"tile:global","tile:dock",None}); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "tile: global and per-output tiles are separated per output"
+else
+    fail "tile: global and per-output tiles are separated per output ($tile_state)"
+fi
+# タイル viewport は指定矩形そのもの (出力local logical px = 物理px @ scale 1)。
+if echo "$tile_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; g=[x for x in s if x.get("tile")=="tile:global"]; d=[x for x in s if x.get("tile")=="tile:dock"]; vg=[(x.get("viewport") or {}) for x in g]; vd=[(x.get("viewport") or {}) for x in d]; ok=(len(vg)==2 and all(v.get("width")==100 and v.get("height")==60 for v in vg) and len(vd)==1 and vd[0].get("width")==120 and vd[0].get("height")==80); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "tile: tile viewport follows the requested rectangle"
+else
+    fail "tile: tile viewport follows the requested rectangle ($tile_state)"
+fi
+# source policy は /api/state から観測できる。
+if echo "$tile_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); p=d.get("tileSources") or {}; g=p.get("global") or []; po=p.get("perOutput") or {}; outs={x.get("output"):[t.get("id") for t in (x.get("tiles") or [])] for x in (p.get("outputs") or [])}; ok=(g==["tile:global"] and po.get("nexus-headless-1")==["tile:dock"] and outs.get("nexus-headless-0")==["tile:global"] and outs.get("nexus-headless-1")==["tile:global","tile:dock"]); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "tile: state exposes the tile source policy"
+else
+    fail "tile: state exposes the tile source policy ($tile_state)"
+fi
+# /api/tiles にも定義が出る。
+tile_api=$(tile_get "$TILE_BASE/api/tiles")
+if echo "$tile_api" | python3 -c 'import json,sys; d=json.load(sys.stdin); items=d.get("items") or []; ids=sorted(x.get("id") or "" for x in items); ok=(ids==["tile:dock","tile:global"] and any(x.get("output")=="nexus-headless-1" for x in items)); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "tile: /api/tiles lists the tile definitions"
+else
+    fail "tile: /api/tiles lists the tile definitions ($tile_api)"
+fi
+# 既定 input=false のタイルはクリックを奪わない (窓のクリックを優先する)。
+tile_post -d '{"type":"pointer-motion","x":60,"y":70}' "$TILE_BASE/api/input" >/dev/null
+tile_post -d '{"type":"pointer-button","button":272,"pressed":true,"x":60,"y":70}' "$TILE_BASE/api/input" >/dev/null
+for _ in $(seq 1 40); do
+    tile_state=$(tile_get "$TILE_BASE/api/state")
+    if echo "$tile_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; sys.exit(0 if not any(x.get("focused") is True and x.get("tile") for x in s) else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$tile_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; sys.exit(0 if not any(x.get("focused") is True and x.get("tile") for x in s) else 1)' 2>/dev/null; then
+    pass "tile: a tile without input does not steal pointer focus"
+else
+    fail "tile: a tile without input does not steal pointer focus ($tile_state)"
+fi
+# `Nexus.dom.request` の tile 指定: tile scene の DOM を直接操作できる。
+tile_post -d '{"code":"globalThis.__tileDom=`pending`; Nexus.dom.request({op:`setText`, selector:`#tile-label`, text:`TILE-SETTEXT`, tile:`tile:global`}).then(v=>{globalThis.__tileDom=v?`applied`:`not-applied`;}).catch(()=>{globalThis.__tileDom=`error`;})"}' "$TILE_BASE/api/eval" >/dev/null
+tile_dom="pending"
+for _ in $(seq 1 60); do
+    tile_dom=$(tile_post -d '{"code":"globalThis.__tileDom"}' "$TILE_BASE/api/eval" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("result") or "")' 2>/dev/null)
+    [ "$tile_dom" = "applied" ] && break
+    [ "$tile_dom" = "not-applied" ] && break
+    [ "$tile_dom" = "error" ] && break
+    sleep 0.1
+done
+if [ "$tile_dom" = "applied" ]; then
+    pass "tile: Nexus.dom request with tile targets the tile scene"
+else
+    fail "tile: Nexus.dom request with tile targets the tile scene ($tile_dom)"
+fi
+# 存在しないタイル id は no-op (false) を返す。
+tile_post -d '{"code":"globalThis.__tileDomMissing=`pending`; Nexus.dom.request({op:`setText`, selector:`#tile-label`, text:`X`, tile:`no-such-tile`}).then(v=>{globalThis.__tileDomMissing=v?`applied`:`not-applied`;}).catch(()=>{globalThis.__tileDomMissing=`error`;})"}' "$TILE_BASE/api/eval" >/dev/null
+tile_dom_missing="pending"
+for _ in $(seq 1 60); do
+    tile_dom_missing=$(tile_post -d '{"code":"globalThis.__tileDomMissing"}' "$TILE_BASE/api/eval" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("result") or "")' 2>/dev/null)
+    [ "$tile_dom_missing" = "applied" ] && break
+    [ "$tile_dom_missing" = "not-applied" ] && break
+    [ "$tile_dom_missing" = "error" ] && break
+    sleep 0.1
+done
+if [ "$tile_dom_missing" = "not-applied" ]; then
+    pass "tile: Nexus.dom request with an unknown tile is a no-op"
+else
+    fail "tile: Nexus.dom request with an unknown tile is a no-op ($tile_dom_missing)"
+fi
+# タイルを削除すると scene も消える。
+cat >"$TILE_PROBE" <<'JS'
+(async () => {
+  globalThis.__tileRemove = { removed: Nexus.setTile("tile:global", null) };
+})()
+JS
+tile_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.read()}))' <"$TILE_PROBE")
+tile_post -d "$tile_payload" "$TILE_BASE/api/eval" >/dev/null
+for _ in $(seq 1 60); do
+    tile_state=$(tile_get "$TILE_BASE/api/state")
+    if echo "$tile_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; sys.exit(0 if not any(x.get("tile")=="tile:global" for x in s) else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$tile_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("uiScenes") or []; p=d.get("tileSources") or {}; ok=(not any(x.get("tile")=="tile:global" for x in s) and (p.get("global") or [])==[]); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "tile: removing a tile destroys its scenes"
+else
+    fail "tile: removing a tile destroys its scenes ($tile_state)"
+fi
+
+stop_pid "$TILE_PID"
+TILE_PID=""
+if [ -s "$TILE_LOG" ]; then
+    cp "$TILE_LOG" /tmp/nexus-tile-last.log
+fi
+rm -f "$RUNTIME_DIR/$TILE_SOCK" "$RUNTIME_DIR/$TILE_SOCK.lock" "$TILE_BRIDGE_SOCK"
+rm -f "$TILE_CONTROL" "$TILE_CONFIG" "$TILE_PROBE" "$TILE_LOG"
 
 echo "== window decoration scenes (headless) =="
 # 窓ごとの decoration HTML (`__nexus_on_decoration`) の解決、scene生成、

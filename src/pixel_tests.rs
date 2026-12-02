@@ -362,3 +362,72 @@ fn notification_scene_renders_as_its_own_document() {
     assert_eq!(scenes.notification_scenes(&out).len(), 0);
     assert!(scenes.detach_notification(&out, "n1").is_none());
 }
+
+/// カスタムタイル (E-1c) の scene が矩形内に HTML を描画すること。
+///
+/// タイル scene は overlay / 通知と別の document を持つため、タイルの
+/// HTML を差し替えても他の scene へ影響しない。
+#[test]
+fn tile_scene_renders_html_in_its_own_rect() {
+    use crate::ui::scene::UiSceneRegistry;
+    use smithay::output::{Output, PhysicalProperties, Subpixel};
+
+    let out = Output::new(
+        "tile-test".to_string(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Nexus".into(),
+            model: "Test".into(),
+        },
+    );
+    let mut scenes = UiSceneRegistry::default();
+    scenes.attach(&out);
+    let rect = smithay::utils::Rectangle::new((20, 30).into(), (120, 80).into());
+    let html = "<style>html,body{margin:0;background:transparent}.box{position:absolute;inset:8px;background:#ff0000}</style><div class=\"box\"></div>";
+    assert!(scenes.ensure_tile_document(&out, "tile:0", html, rect, 1.0, false));
+    // 同じ HTML なら document は作り直さない。
+    assert!(!scenes.ensure_tile_document(&out, "tile:0", html, rect, 1.0, false));
+
+    let mut scene = scenes.take_tile_scene(&out, "tile:0").expect("tile scene");
+    let pm = scene.engine.render_current().expect("tile render");
+    // viewport はタイル矩形そのもの。
+    assert_eq!((pm.width(), pm.height()), (120, 80));
+    assert_eq!(golden_pixel(&pm, 20, 40), [255, 0, 0, 255]);
+    // 矩形の外周 (inset 8px の外側) は透明。
+    assert_eq!(golden_pixel(&pm, 2, 2), [0, 0, 0, 0]);
+    check_golden("tile_scene_120x80.rgba", &pm);
+    scenes.put_tile_scene(scene);
+
+    // タイル scene は1件だけ。破棄すると registry から消える。
+    assert_eq!(scenes.tile_scenes(&out).len(), 1);
+    assert!(scenes.detach_tile(&out, "tile:0").is_some());
+    assert_eq!(scenes.tile_scenes(&out).len(), 0);
+    assert!(scenes.detach_tile(&out, "tile:0").is_none());
+}
+
+/// タイル矩形 (E-1c) は出力 local logical px でtaken、scale で物理pxへ変換される。
+#[test]
+fn tile_rect_uses_output_local_logical_pixels() {
+    use crate::tile::{tile_rect, TileRect, TileSpec};
+    use smithay::utils::{Physical, Size};
+
+    let spec = TileSpec {
+        id: "tile:0".to_string(),
+        html: "<b>x</b>".to_string(),
+        rect: TileRect::new(100, 200, 400, 300),
+        input: false,
+        z: 0,
+    };
+    let physical = Size::<i32, Physical>::from((1920, 1080));
+    let rect = tile_rect(&spec, physical, 1.0).expect("tile");
+    assert_eq!(rect.loc.x, 100);
+    assert_eq!(rect.loc.y, 200);
+    assert_eq!((rect.size.w, rect.size.h), (400, 300));
+
+    // scale 2 の出力では logical px が2倍になる。
+    let rect2 = tile_rect(&spec, physical, 2.0).expect("tile");
+    assert_eq!(rect2.loc.x, 200);
+    assert_eq!(rect2.loc.y, 400);
+    assert_eq!((rect2.size.w, rect2.size.h), (800, 600));
+}
