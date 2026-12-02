@@ -129,6 +129,31 @@ Compositor 側のテーマ (E-3) は、各scene document の **先頭** に
   観測は `Nexus.theme.get()`。詳細は
   [`js-api.md`](js-api.md#nexussetthemepatch--nexussetthemeforoutputname-patch) を参照。
 
+### 通知 (E-5) の toast
+
+`Nexus.notify({title, body})` の既定 toast は、通知 scene の document に
+描画される。テーマの custom property を使うので、テーマを切り替えると
+通知の見た目も追従する。
+
+```css
+/* 既定 toast が使う変数 (そのまま借用できる) */
+.toast {
+  background: var(--nexus-panel);
+  color: var(--nexus-text);
+  border: 1px solid var(--nexus-border);
+  border-radius: var(--nexus-radius);
+}
+.accent { background: var(--nexus-accent); }
+.body { color: var(--nexus-muted); }
+```
+
+- 既定 toast の **表題・本文はプレーンテキスト** として扱われ、埋め込み時に
+  エスケープされる (`<` → `&#60;`)。通知内容経由の markup injection は起こらない。
+- 自前の見た目が要るときは `Nexus.notify({html: "..."})` を渡す
+  (このとき `html` はそのまま使われ、エスケープされない)。
+- 通知は出力の **右下** に段積みし、**overlay より前面** に描画される。
+  通知 scene は入力を受け付けない (背景を奪わない)。
+
 ---
 
 ## 2. 外部ブラウザ Web UI (フル HTML/CSS/JS/動画)

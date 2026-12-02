@@ -97,6 +97,80 @@ Nexus.theme.on("changed", cb);// テーマ変更通知 (Nexus.on("theme-changed"
 
 詳細は [`Nexus.setTheme(patch) / Nexus.setThemeFor(outputName, patch)`](#nexussetthemepatch--nexussetthemeforoutputname-patch) 節。
 
+## 18. 通知 / OSD
+
+```js
+await Nexus.notify(spec);        // 通知を1件表示する
+await Nexus.dismissNotification(id); // 通知を消す
+await Nexus.notifications();     // {items:[...], count, maxVisiblePerOutput}
+```
+
+正本は **Rust 側の `NotificationState`**。JS/HTTP は追加・消去を要求して
+メインループが適用する (他 API と同じ non-blocking 契約)。
+
+### spec のフィールド
+
+| フィールド | 型 | 既定 | 説明 |
+|---|---|---|---|
+| `title` | string | - | 既定 toast の表題 (プレーンテキスト) |
+| `body` | string | - | 既定 toast の本文 (プレーンテキスト) |
+| `html` | string | - | 生 HTML (`title`/`body` より優先) |
+| `output` | string | アクティブ出力 | 表示する出力名 (**追加した時点** で固定) |
+| `priority` | number | `0` | 大きいほど前面。表示順は priority → 作成順 (古いほど前面) |
+| `ttlMs` (別名 `ttl`) | number | `0` | 表示時間 (ms)。`0` は自動消滅しない。上限10分 |
+| `width` | number | `360` | 幅 (logical px) |
+| `height` | number | `64` | 高さ (logical px) |
+
+- `output` を省略した通知は、**追加した時点** のアクティブ出力へ固定される。
+  ポインタを別画面へ動かしても通知が画面間を移動することはない。
+- `title`/`body` のどちらか (または `html`) が無いと **拒否** される。
+- `title`/`body` は **プレーンテキスト** として扱い、既定 toast の HTML に
+  埋め込むときにエスケープする (`<` → `&#60;` など)。通知内容経由の
+  markup injection は起こらない。
+- 既定 toast はテーマ (E-3) の custom property を使う
+  (`var(--nexus-panel)` / `var(--nexus-accent)` / `var(--nexus-text)` / ...)。
+
+### 決まった振舞い
+
+- 通知1件 = 出力ごとに **1つの scene** (`SceneSlot::Notification(id)`)。
+  scene は出力ごとに独立した document を持つので、per-output テーマもそのまま
+  解決される。出力未指定の通知は **追加した時点** のアクティブ出力へ固定され、
+  ポインタ移動で画面間を移動することはない。
+- 同じ出力には同時に **3件** (`MAX_VISIBLE_PER_OUTPUT`) まで表示し、残りは
+  **queue** で待つ。前面の通知が dismiss / TTL切れになると queue の通知が
+  昇格する。
+- 通知は出力の **右下** に段積みする (下段から上へ)。`margin` 16px、
+  `gap` 8px。
+- 通知は **overlay より前面** に描画する (OSD として常に手前に出す)。
+- 通知 scene は **入力を受け付けない** (`accepts_input=false`)。背景を奪わず、
+  dismiss は API からのみ。
+- compositor 全体で保持する通知は **32件** まで。上限を超えた場合は
+  「優先度が最も低く、かつ最も古い」ものを捨てる (`notification-dismissed`
+  イベント reason=`dropped`)。
+- TTL切れ / dismiss / 上限超過で state から消え、scene も破棄される。
+
+### 通知イベント
+
+```js
+Nexus.on("notification-added", (e) => {
+  // {type:"notification-added", id, output, priority}
+});
+Nexus.on("notification-dismissed", (e) => {
+  // {type:"notification-dismissed", id, reason:"dismissed"|"expired"|"dropped"}
+});
+```
+
+### HTTP
+
+| メソッド | パス | body | 返り値 |
+|---|---|---|---|
+| `POST` | `/api/notify` | spec (オブジェクト) | `{"ok":true}` |
+| `POST` | `/api/notify/dismiss` | `{"id":"..."}` | `{"ok":true}` |
+| `GET` | `/api/notifications` | - | `{items:[...], count, maxVisiblePerOutput}` |
+
+`GET /api/state` の `notifications` にも同じ件数と要約が出る。
+`uiScenes` の各要素には `notification` (通知 id) が付く。
+
 起動時に `src/boot.js` が `globalThis.Nexus` を定義し、次に設定ファイルを実行する。
 設定ファイルは `Nexus.on(...)` 購読・`__nexus_on_layout` 定義・各種設定呼び出しを行う場所。
 

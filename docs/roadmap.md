@@ -65,9 +65,9 @@
 
 | 指標 | 値 |
 |---|---|
-| 構造的 unit テスト | 427 (default) / 445 (`--features drm`) |
-| E2E (実 compositor / 実ピクセル) | 405 項目 (0 failed / CI は Alacritty 不在で1項目 SKIP → 404 passed) |
-| UiScene E2E | 27 項目 (＋ テーマ 7 項目) |
+| 構造的 unit テスト | 448 (default) / 466 (`--features drm`) |
+| E2E (実 compositor / 実ピクセル) | 417 項目 (0 failed / CI は Alacritty 不在で1項目 SKIP → 416 passed) |
+| UiScene E2E | 27 項目 (＋ テーマ 7 項目 ＋ 通知 12 項目) |
 | headless smoke | 5 項目 (0 failed) |
 | fmt / clippy (default + drm) | clean |
 | release build (default + drm) | 成功 |
@@ -89,7 +89,7 @@
 - DRM hardware mode / physical output disable / 実 monitor transform 変更。
 - 実機入力経路の一部 (absolute input、multi-device、click grab + DnD、XDG popup 親子 menu、layer-shell / IME popup)。
 - GPU renderer、dirty 領域再描画、explicit-sync、direct scanout、GPU テキスト。
-- tile の scene 化、通知/OSD、アクセシビリティ、テーマ/CSS 変数。
+- tile の scene 化、アクセシビリティ。
 - DRM 自動 CI (vkms / VM) と fuzz。
 
 ---
@@ -191,7 +191,7 @@ ID 体系: `D` = daily driver、`E` = expression (表現力)、`R` = renderer/pl
 
 ### Wave 1 — 表現力の中核 (P1)
 
-E-1b (window decoration、**実装済**) → E-3 (theme、**実装済**) → E-1c (custom tile) → E-5 (通知/OSD)。
+E-1b (window decoration、**実装済**) → E-3 (theme、**実装済**) → E-5 (通知/OSD、**実装済**) → E-1c (custom tile)。
 scene model を 1 つに統一することで以後の追加が「scene 追加」だけになる。
 
 **Wave 1 exit**: 設定 JS だけで「出力別 bar + 窓装飾 + タイル + 通知」が出る。
@@ -287,7 +287,7 @@ E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
 | E-2 | 画像・SVG アセット | 実装済 | `<img src>` / `background-image` / `/ui/` アセットローダを実装。読み込みバイトはプロセス共有LRUキャッシュ (1ファイル8MiB・全体32MiB・128エントリ)、decode済み画像はscene-local cache。ヘッダ寸法で16Mpxを超える画像は拒否。壊れた画像ではsceneが落ちない (`/api/state` の `uiScenes[].images` と `assetCache` で観測) |
 | E-3 | テーマ / CSS 変数 | 実装済 (実機客観計測済 / 目視は残) | Rust側 `src/theme.rs` に `Theme` / `ThemeState` を実装。共有テーマ (global) と出力別 patch (`perOutput`) を保持し、**出力別 patch は global への相対差分** として保存するため global を変えても追従する。patch は差分適用で、色は `#rgb`/`#rgba`/`#rrggbb`/`#rrggbbaa` と許可キーワードのみ (CSS injection attempt を含む **1項目でも不正なら patch 全体を拒否** してテーマは前の状態のまま = atomic)、フォント宣言も安全文字のみ許可。`Theme::css_variables()` が `<style>html{--nexus-*}</style>` を返し、各出力のscene document 先頭に注入する (scene は出力ごとに独立documentなので per-output がそのまま効く)。JS API は `Nexus.setTheme(patch)` / `Nexus.setThemeFor(output, patch)` と `Nexus.theme.set` / `Nexus.theme.setFor` (空patchで解除)、`Nexus.theme.get()` は `{global,perOutput}`、`Nexus.theme.on("changed", cb)` は `theme-changed` イベントを購読。HTTP は `POST /api/theme` (patch本体) / `POST /api/theme-for` (`{output,theme}`)、`GET /api/theme`、`GET /api/state` の `theme` (`{global,perOutput,effective}`)。`Nexus.configure({theme:{...}})` も対応。回帰テストは `src/theme.rs` の unit 11件、`src/pixel_tests.rs` の `theme_custom_properties_resolve_in_a_scene` / `theme_change_rebuilds_the_document_and_updates_the_pixels` (var() 解決と document 再構築)、`src/ui/scene.rs` の `per_output_theme_css_survives_a_global_theme_change` / `theme_css_for_output_name_touches_only_that_output` (global 変更で per-output の scene CSS を上書きしない)、`tests/e2e.sh` の `theme (E-3)` 7項目 (API公開/global set/per-output限定/相対追従/不正色拒否/changeイベント/空patch解除)。実機客観計測は `scripts/device-verify/theme-check.sh` / `theme-chip.py` (BAR 左端の `#theme-chip` が `var(--nexus-accent)` を使う): 2026-12-02 の実機 (2画面 DRM) で7判定すべて PASS (global=#ff8a3d → 両出力 `255,138,61`、eDP だけ `#00ff88` → eDP `0,255,136` / HDMI `255,138,61`、global を `#0000ff` に変えても eDP は `0,255,136` のまま、`accent:"red;} body{display:none}"` は `theme rejected` で拒否され両出力とも不変、空 patch で eDP が `0,0,255` へ復帰) |
 | E-4 | アニメーション拡張 | 実装済 (実機確認待ち) | Rust側 `src/timeline.rs` に timeline / frame budget / 動的品質を実装。`Nexus.timeline({tracks})` は overlay scene・layer scene・別出力のscene群を横断でき、完了は `timeline-done` イベント＋Promise解決で通知。`Nexus.cancelTimeline(id)` で中断。easingはRust側 `Easing` enumへ一括管理 (12種、既定 `cubic-out`、未知は `cubic-out`)。`animations.frameBudget` (1〜100ms、既定8ms) 超過分は次回フレームへ回し `overruns` として観測。アニメーション中はshadow簡略化 (`quality: reduced`)。`animations.reduceMotion` と `NEXUS_REDUCE_MOTION=1` (設定より優先) 有効時は最終値を即時適用して完了扱い。統計は `Nexus.animationState()` / `/api/state` の `animation` / `/api/stats/frame` の `animation` で観測 |
-| E-5 | 通知 / OSD | 未着手 | |
+| E-5 | 通知 / OSD | 実装済 (実機確認待ち) | Rust側 `src/notification.rs` に `NotificationSpec` / `Notification` / `NotificationState` を実装。正本は Rust 側の state で、JS/HTTP は追加・消去を要求してメインループが適用する (他 API と同じ non-blocking 契約)。通知1件 = 出力ごとに **1つの scene** (`SceneSlot::Notification(id)`) で、scene は出力ごとに独立した document を持つため per-output テーマもそのまま解決される。出力指定 (`output`、省略時は **追加した時点の** アクティブ出力へ固定。ポインタ移動で通知が画面間を移動しない)、優先度 (`priority`、大きいほど前面、同優先度なら作成順=古いほど前面)、`ttlMs` (既定0=自動消滅しない・上限10分)、`dismiss`、**queue** (出力ごとに `MAX_VISIBLE_PER_OUTPUT=3` 件まで表示、残りは待ち。前面が dismiss/期限切れで昇格) をサポート。表示位置は出力の**右下**の段積み (既定 360x64 logical px、margin 16、gap 8)。既定 toast は `title`/`body` から組み、**プレーンテキスト** として数値文字参照へエスケープ (`&#60;` 等) するので通知内容経由の markup injection は起きない。テーマ (E-3) の `var(--nexus-*)` を使うのでテーマ切替に追従する。通知は **overlay より前面** に描画 (`background → decoration → window → layer → overlay → notification`)、入力は受け付けない (`accepts_input=false`、OSD として背景を奪わない)。通知 scene の document は registry が **出力ごとのテーマ CSS を引き継いで** 生成するため、生成直後フレームだけ既定テーマで描画されない (layer scene の同種バグも解消)。全体上限 `MAX_NOTIFICATIONS=32` (超過時は優先度が最も低く最も古いものを drop)。JS API は `Nexus.notify(spec)` / `Nexus.dismissNotification(id)` / `Nexus.notifications()`、イベントは `notification-added` / `notification-dismissed` (reason: dismissed/expired/dropped)。HTTP は `POST /api/notify` (spec本体) / `POST /api/notify/dismiss` (`{id}`) / `GET /api/notifications`。`GET /api/state` の `notifications` と `uiScenes[].notification` で観測 |
 | E-6 | 入力表現 | 一部 | 疑似ジェスチャ API は存在。実 absolute/gesture 未検証 |
 | E-7 | クリップボード/選択 | 一部 | data-control は対応済 (allowlist 必須) |
 | E-8 | アクセシビリティ | 未着手 | reducedMotion のみ |

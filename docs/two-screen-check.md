@@ -559,6 +559,46 @@ bash scripts/device-verify/theme-check.sh
 残るのは **目視** 項目 (7のイベント通知が実際に届くこと、シーン側の見た目が
 壊れないこと、テーマ変更で focus/IME が外れることの体感) だけ。
 
+### 5i. 通知 / OSD の実操作確認
+
+通知 (E-5) は Rust 側の `NotificationState` が正本です。`Nexus.notify(spec)` /
+`POST /api/notify` で追加し、`Nexus.dismissNotification(id)` /
+`POST /api/notify/dismiss` で消します。通知1件は出力ごとに1つの scene になり、
+出力の **右下** に段積みして **overlay より前面** に描画されます。
+`output` を省略した通知は **追加した時点** のアクティブ出力へ固定されます
+(ポインタを別画面へ動かしても通知は移動しません)。
+
+```bash
+TOKEN=<NEXUS_BRIDGE_TOKEN>
+BASE=http://127.0.0.1:3940
+
+# 通知を1件出す (出力省略時はアクティブ出力)
+curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" \
+  -d '{"title":"Nexus","body":"通知テスト"}' "$BASE/api/notify"
+
+# 現在の通知一覧 (件数と要約)
+curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/notifications"
+
+# 通知 scene の状態 (通知は overlay scene と別物として並ぶ)
+curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/state" \
+  | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["notifications"]["count"]); print([s.get("notification") for s in d["uiScenes"]])'
+
+# 消す (消した通知の scene も破棄される)
+curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" \
+  -d '{"id":"n1"}' "$BASE/api/notify/dismiss"
+```
+
+実機で確認する項目:
+
+1. 通知が **出力の右下** に現れ、**BAR やオーバーレイより手前** に描画される。
+2. `output` を指定すると **その出力だけ** に出る (省略時はアクティブ出力)。
+3. 出力あたり **3件** まで表示され、それ以上は **queue** で待つ
+   (4件目を出しても画面には3件しか出ない)。
+4. 前面の通知を消すと、queue に積まれていた通知が **昇格** して表示される。
+5. `ttlMs` を付けた通知は時間後に **自動で消える** (scene も破棄される)。
+6. 通知は **クリックできない** (背景の窓 click を奪わない)。
+7. テーマ (E-3) を切り替えると通知の見た目 (アクセント色・パネル色) も追従する。
+
 ### 実機IMEの起動条件 (許可リスト / 起動順)
 
 日本語入力が効かない場合は、まず **外部IMEが compositor に接続できているか**
@@ -994,8 +1034,9 @@ runtime hotplug通知は無効です。
 | 23 | transform contract | 広告transformとpointer/DOM/IME routingが一致、90/270で寸法交換、Winitのrenderer-only flipは広告へ混在しない。physical hardware transformは別途未検証 |
 | 24 | external IME virtual-key routing | focused sceneのEnglish/Shift/Japaneseは各1回だけ入力、releaseで文字が増えない。logical inputの境界はpress/releaseの対なので、同一timestampのrelease/press対も別入力として1文字ずつ挿入する (Fcitx 5.1.23のauto-repeat相当)。press無しの孤立release (IME消費経路) はapplication listenerへ漏らさない。timestampが異なるrepeat pressは複数文字を維持する。左右sceneへfocus移動しても値とfocus inputを保持し、focus解除後のvirtual keyはapplication focusへlogical inputごとにpress/release各1回だけfallbackする。scene UI (interactive要素) のclickはbackground clickとしてwindowをblurせず、application keyboard focusを保持する |
 | 25 | テーマ (E-3) | global変更が即時反映、出力別patchは対象出力だけ、global変更後もper-outputは相対追従、空patchで解除、不正色は拒否、`/api/theme` と `/api/state` の `theme.effective` が整合、`theme-changed` イベントが届く |
+| 26 | 通知 / OSD (E-5) | 通知は出力の**右下**に段積みされて**overlay より前面**に描画される、`output`指定は対象出力だけ・省略時は**追加した時点の**アクティブ出力へ固定 (ポインタ移動で画面間を移らない)、出力あたり3件まで表示し余りはqueue (前面を消すと昇格)、`ttlMs`切れでstateとsceneの両方が消える、不正specは拒否、通知は入力を奪わない、テーマ切替にアクセント色が追従する |
 
-#1〜#25がclearなら、このchecklistのP0 protocol/DOM/UiScene項目は完了です。
+#1〜#26がclearなら、このchecklistのP0 protocol/DOM/UiScene項目は完了です。
 ただしphysical connector hotplug、DRM hardware mode切替、physical output disable、
 実monitorの90/270度transform変更は別項目で未検証であり、ここをclearしただけで
 「physical 2画面検証完了」とは記録しません。1つでも落ちた項目は
