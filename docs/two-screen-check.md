@@ -536,6 +536,29 @@ curl -sf -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3940/api/state \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["theme"]["effective"])'
 ```
 
+#### 客観計測 (自動)
+
+1〜4 と 6 は `scripts/device-verify/theme-check.sh` で **客観的に** 判定できる
+(BAR 左端の `#theme-chip` が `var(--nexus-accent)` を使うため、ピクセル色で
+観測できる)。実機 (2画面 DRM) での結果は **2026-12-02 に7判定すべて PASS**。
+
+```bash
+cd ~/Compositor
+bash scripts/device-verify/theme-check.sh
+```
+
+| # | 判定 | 実機での観測 (2026-12-02) |
+|---|---|---|
+| 1 | global 変更 → 両出力 | `#ff8a3d` で両出力 `255,138,61` |
+| 2 | per-output → 対象出力だけ | eDP `#00ff88` → eDP `0,255,136` / HDMI `255,138,61` |
+| 3 | global を変えても per-output は保持 | global `#0000ff` → eDP `0,255,136` / HDMI `0,0,255` |
+| 4 | 不正値は拒否 | `theme rejected` ログ＋両出力とも不変 |
+| 5 | 空 patch で解除 | eDP が `0,0,255` へ復帰 |
+| 6 | 既定色へ戻せる | eDP `91,108,255` |
+
+残るのは **目視** 項目 (7のイベント通知が実際に届くこと、シーン側の見た目が
+壊れないこと、テーマ変更で focus/IME が外れることの体感) だけ。
+
 ### 実機IMEの起動条件 (許可リスト / 起動順)
 
 日本語入力が効かない場合は、まず **外部IMEが compositor に接続できているか**
