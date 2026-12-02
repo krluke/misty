@@ -58,6 +58,10 @@ pub enum JsRequest {
     Theme(String),
     /// `Nexus.setThemeFor(output, patch)` の出力別テーマ patch (JSON)。
     ThemeFor(String, String),
+    /// `Nexus.notify(spec)` の通知定義 (JSON)。
+    Notify(String),
+    /// `Nexus.dismissNotification(id)` の通知 id。
+    NotifyDismiss(String),
     /// `Nexus.dom.*` のDOM変更要求 (JSON: {op,selector,...})。
     /// 適用結果 (セレクタ一致/変化あり) を reply へ返す。
     Dom(String, tokio::sync::oneshot::Sender<bool>),
@@ -245,6 +249,10 @@ struct JsBridge {
     ///
     /// `{global:{...}, perOutput:{...}}` の形。
     theme_json: String,
+    /// 現在の通知一覧の公開JSON (compositorが更新)。
+    ///
+    /// `{items:[...], count:N, maxVisiblePerOutput:M}` の形。
+    notifications_json: String,
     /// SSE (/events) 配信先。切断済みは次回emit時に除去。
     sse: Vec<mpsc::Sender<String>>,
     /// JS例外のリングバッファ (新しいものが末尾、最大32件)
@@ -560,6 +568,7 @@ pub(crate) fn capabilities_json() -> String {
         "sleep",
         "apps",
         "theme",
+        "notification",
         "stats",
         "battery",
         "network",
@@ -923,6 +932,51 @@ fn op_nexus_theme_set(#[string] json: String) -> bool {
 fn op_nexus_theme_set_for(#[string] output: String, #[string] json: String) -> bool {
     bridge().requests.push(JsRequest::ThemeFor(output, json));
     true
+}
+
+// ---------------------------------------------------------------------------
+// notification (E-5: 通知 / OSD)
+// ---------------------------------------------------------------------------
+
+/// 現在の通知一覧の公開JSON。
+///
+/// compositor が通知状態を変えたたびに更新される (初期値は空)。
+pub(crate) fn notifications_json() -> String {
+    let snapshot = bridge().notifications_json.clone();
+    if snapshot.is_empty() {
+        r#"{"items":[],"count":0}"#.to_string()
+    } else {
+        snapshot
+    }
+}
+
+/// compositor 側からの通知スナップショット更新。
+pub fn set_notifications_snapshot(json: String) {
+    bridge().notifications_json = json;
+}
+
+/// `Nexus.notify(spec)` — 通知を1件表示する。
+///
+/// spec は `{title, body, html, output, priority, ttlMs, width, height}`。
+/// 適用はメインループで行う (他 API と同じ non-blocking 契約)。
+#[op2(fast)]
+fn op_nexus_notify(#[string] json: String) -> bool {
+    bridge().requests.push(JsRequest::Notify(json));
+    true
+}
+
+/// `Nexus.dismissNotification(id)` — 通知を消す。
+#[op2(fast)]
+fn op_nexus_notify_dismiss(#[string] id: String) -> bool {
+    bridge().requests.push(JsRequest::NotifyDismiss(id));
+    true
+}
+
+/// `Nexus.notifications()` — 現在の通知一覧。
+#[op2]
+#[string]
+fn op_nexus_notifications() -> String {
+    notifications_json()
 }
 
 // ---------------------------------------------------------------------------
@@ -1452,6 +1506,9 @@ extension!(
         op_nexus_theme,
         op_nexus_theme_set,
         op_nexus_theme_set_for,
+        op_nexus_notify,
+        op_nexus_notify_dismiss,
+        op_nexus_notifications,
         op_nexus_stats_cpu,
         op_nexus_stats_memory,
         op_nexus_stats_battery,
@@ -1663,6 +1720,27 @@ pub fn emit_theme_changed(scope: &str, theme: &serde_json::Value) {
 
 pub fn emit_window_closed(id: u32) {
     emit(json!({ "type": "window-closed", "id": id }));
+}
+
+/// 通知の追加を通知する (`Nexus.on("notification-added", cb)`)。
+pub fn emit_notification_added(id: &str, output: Option<&str>, priority: i32) {
+    emit(json!({
+        "type": "notification-added",
+        "id": id,
+        "output": output,
+        "priority": priority,
+    }));
+}
+
+/// 通知の消滅を通知する (`Nexus.on("notification-dismissed", cb)`)。
+///
+/// `reason` は "dismissed" (API) / "expired" (TTL) / "dropped" (上限超過)。
+pub fn emit_notification_dismissed(id: &str, reason: &str) {
+    emit(json!({
+        "type": "notification-dismissed",
+        "id": id,
+        "reason": reason,
+    }));
 }
 
 /// キーバインド `emit:<name>` の配送 (`Nexus.on("key", e => ...)` で受ける)。
@@ -2694,6 +2772,9 @@ const KNOWN_NEXUS_MEMBERS: &[&str] = &[
     "setLayerFor",
     "setTheme",
     "setThemeFor",
+    "notify",
+    "dismissNotification",
+    "notifications",
     "setMarks",
     "setInspect",
     "saveState",

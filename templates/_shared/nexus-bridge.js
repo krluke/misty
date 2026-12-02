@@ -221,6 +221,16 @@
       },
       on,
     },
+    // 通知 / OSD (E-5)。
+    notify(spec) {
+      return post("/api/notify", spec ?? {});
+    },
+    dismissNotification(id) {
+      return post("/api/notify/dismiss", { id: String(id ?? "") });
+    },
+    notifications() {
+      return getJson("/api/notifications", { items: [], count: 0 });
+    },
     stats: {
       cpu: () => getJson("/api/stats/cpu", { usage: 0 }),
       memory: () => getJson("/api/stats/memory", { totalKb: 0, availKb: 0 }),

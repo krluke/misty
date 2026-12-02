@@ -372,6 +372,8 @@ fn draw_main_scene(
     // 古い順 (背面) → 新しい順 (前面)。
     layer_draws: &[(GlesTexture, i32, i32)],
     overlay: Option<&GlesTexture>,
+    // 通知 (E-5)。overlay より前面、Marks の背面。
+    notification_draws: &[(GlesTexture, i32, i32)],
     mark_draws: &[(GlesTexture, i32, i32)],
     cursor_elements: &[NexusRenderElement],
     cursor: &[NexusRenderElement],
@@ -415,6 +417,25 @@ fn draw_main_scene(
     // 内蔵HTMLオーバーレイ (窓・layerの上、Marks・カーソルの下)
     if let Some(tex) = overlay {
         draw_physical_texture(frame, tex, damage, 1.0)?;
+    }
+
+    // 通知 (E-5): overlay より前面 (OSD として常に手前に出す)。
+    // 通知テクスチャは通知矩形の物理pxサイズで生成済みなので等倍描画する。
+    for (tex, x, y) in notification_draws {
+        let dest = texture_at_dest(tex.size(), (*x, *y), Scale::from(1.0));
+        let rel = dest_relative_damage(damage, dest);
+        frame
+            .render_texture_at(
+                tex,
+                (*x, *y).into(),
+                1,
+                Scale::from(1.0),
+                Transform::Normal,
+                &rel,
+                &[],
+                1.0,
+            )
+            .map_err(|e| RenderError::Other(anyhow::anyhow!("notification draw: {e:?}")))?;
     }
 
     // Marks縁 (注釈。オーバーレイの上・カーソルの下)
@@ -557,6 +578,10 @@ struct Prepared {
     /// 出力別layer (バー/パネル) のテクスチャと出力local物理座標。
     /// 古い順 (背面) → 新しい順 (前面)。
     layer_draws: Vec<(GlesTexture, i32, i32)>,
+    /// 通知 (E-5) のテクスチャと出力local物理座標。
+    ///
+    /// 段積みの下段 (index 0) から順に並べる。**overlay より前面**に描く。
+    notification_draws: Vec<(GlesTexture, i32, i32)>,
     mark_draws: Vec<(GlesTexture, i32, i32)>,
     /// 窓装飾テクスチャの再importで書き換わる矩形 (出力local物理px)。
     ///
@@ -1388,6 +1413,68 @@ fn prepare_scene(
         state.ui_scenes.put_layer_scene(layer_scene);
     }
 
+    // 通知 (E-5) のテクスチャ化。
+    // 出力ごとに queue から可視分 (最大 MAX_VISIBLE_PER_OUTPUT 件) を取り出し、
+    // 右下へ段積みした順に描画する。overlay より前面。
+    let mut notification_draws: Vec<(GlesTexture, i32, i32)> = Vec::new();
+    let active_output = crate::layout::active_output(state).map(|o| o.name().to_string());
+    let visible_notifications: Vec<(String, String)> = if state.notifications.is_empty() {
+        Vec::new()
+    } else {
+        state
+            .notifications
+            .visible_for(out_name.as_str(), active_output.as_deref())
+            .into_iter()
+            .map(|n| (n.id.clone(), n.html.clone()))
+            .collect()
+    };
+    for (notification_id, notification_html) in visible_notifications {
+        let Some(mut notification_scene) = state
+            .ui_scenes
+            .take_notification_scene(output, &notification_id)
+        else {
+            // scene はまだ用意されていない (prepare_ui_scenes の前)。
+            // 次フレームで registry が用意する。
+            continue;
+        };
+        let mut notification_ov = std::mem::take(&mut notification_scene.render);
+        notification_ov.frame += 1;
+        let rect = notification_scene.rect;
+        let mut new_pixmap = None;
+        if state.render_flags.draw_overlay {
+            let periodic = notification_ov.frame.is_multiple_of(60);
+            new_pixmap = update_output_overlay(
+                &mut notification_ov,
+                &mut notification_scene.engine,
+                &notification_html,
+                smithay::utils::Size::<i32, Physical>::from((rect.size.w, rect.size.h)),
+                ov_scale,
+                periodic,
+                false,
+            );
+        } else {
+            notification_ov.tex = None;
+        }
+        if let Some(pixmap) = new_pixmap {
+            let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
+            match renderer.import_memory(pixmap.data(), Fourcc::Abgr8888, (pw, ph).into(), false) {
+                Ok(tex) => {
+                    notification_ov.tex = Some(tex);
+                    // 通知の描画結果が変わるので全画面を再描画する。
+                    overlay_changed = true;
+                    state.stats.overlay_ms += notification_scene.engine.last_render_ms();
+                    state.stats.overlay_renders += 1;
+                }
+                Err(e) => tracing::warn!("notification texture import failed: {e:?}"),
+            }
+        }
+        if let Some(tex) = notification_ov.tex.clone() {
+            notification_draws.push((tex, rect.loc.x, rect.loc.y));
+        }
+        notification_scene.render = notification_ov;
+        state.ui_scenes.put_notification_scene(notification_scene);
+    }
+
     // Marks縁・方眼テクスチャの準備 (frame生成前にimportを済ませる)
     let mut mark_draws: Vec<(GlesTexture, i32, i32)> = Vec::new();
     for (i, m) in state.marks.iter().enumerate() {
@@ -1572,6 +1659,7 @@ fn prepare_scene(
         grid_draw,
         overlay: overlay_tex,
         layer_draws,
+        notification_draws,
         mark_draws,
         decoration_damage,
         cursor_elements,
@@ -2123,6 +2211,7 @@ pub(crate) fn render_drm_frame(
         let grid = prepared.grid_draw.as_ref();
         let layer_draws = &prepared.layer_draws;
         let overlay = prepared.overlay.as_ref();
+        let notification_draws = &prepared.notification_draws;
         let marks = &prepared.mark_draws;
         let cursor_layer = &prepared.cursor_elements;
         let cursor = &prepared.cursor;
@@ -2140,6 +2229,7 @@ pub(crate) fn render_drm_frame(
                     scene_elements,
                     layer_draws,
                     overlay,
+                    notification_draws,
                     marks,
                     cursor_layer,
                     cursor,
@@ -2228,6 +2318,7 @@ pub(crate) fn render(
                         scene_elements,
                         &prepared.layer_draws,
                         prepared.overlay.as_ref(),
+                        &prepared.notification_draws,
                         &prepared.mark_draws,
                         &prepared.cursor_elements,
                         &prepared.cursor,
@@ -2274,6 +2365,7 @@ pub(crate) fn render(
                 scene_elements,
                 &prepared.layer_draws,
                 prepared.overlay.as_ref(),
+                &prepared.notification_draws,
                 &prepared.mark_draws,
                 &prepared.cursor_elements,
                 &prepared.cursor,

@@ -348,6 +348,22 @@
         ops.op_nexus_theme_set_for(String(output ?? ""), JSON.stringify(patch ?? {})),
       );
     },
+    // -- 通知 / OSD (E-5) --
+    // spec: { title, body, html, output, priority, ttlMs, width, height }
+    //   title/body はプレーンテキスト (既定 toast はエスケープして描画する)。
+    //   output を省略すると、**追加した時点** のアクティブ出力へ出す。
+    //   ttlMs は ms (0 / 省略は自動消滅しない)。
+    notify(spec) {
+      return immediate(ops.op_nexus_notify(JSON.stringify(spec ?? {})));
+    },
+    // 通知を消す (消えた通知の scene も破棄される)。
+    dismissNotification(id) {
+      return immediate(ops.op_nexus_notify_dismiss(String(id ?? "")));
+    },
+    // 現在の通知一覧 (件数と各通知の要約)。
+    notifications() {
+      return immediate(JSON.parse(ops.op_nexus_notifications()));
+    },
     setInputCapture(obj) {
       return immediate(ops.op_nexus_input_capture(JSON.stringify(obj ?? {})));
     },

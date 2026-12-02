@@ -164,6 +164,7 @@ mod keybinds;
 mod layer;
 mod layer_shell;
 mod layout;
+mod notification;
 mod output_management;
 mod outputs;
 mod overlay;
@@ -1077,6 +1078,8 @@ struct NexusState {
     ///
     /// config リロードでは破棄しない (テーマ切替は reload 後にも維持する)。
     theme: theme::ThemeState,
+    /// 通知 / OSD (E-5)。queue と期限を管理する。
+    notifications: notification::NotificationState,
     /// 何らかの視覚変化があり次フレームの描画が必要 (P2: 無変化時は描画スキップ)
     redraw_dirty: bool,
     /// 開発用インスペクタ HUD を表示中か (`NEXUS_INSPECT=1` / `Nexus.setInspect`)
@@ -1627,6 +1630,7 @@ fn state_status_json(
                 output: scene.output.clone(),
                 layer: scene.layer.clone(),
                 decoration: scene.decoration,
+                notification: scene.notification.clone(),
             };
             let images = scene_images.get(&scene_ref).cloned().unwrap_or_default();
             serde_json::json!({
@@ -1634,6 +1638,7 @@ fn state_status_json(
                 "sceneId": scene.scene_id,
                 "layer": scene.layer,
                 "decoration": scene.decoration,
+                "notification": scene.notification,
                 "focused": scene.focused,
                 "hovered": scene.hovered,
                 "wantsKeyboard": scene.wants_keyboard,
@@ -1791,6 +1796,8 @@ fn state_status_json(
         })
         .collect();
     decorations.sort_by_key(|value| value["window"].as_u64().unwrap_or_default());
+    // 通知 (E-5)。件数と各通知の要約を公開する。
+    let notifications_state = state.notifications.to_json();
     serde_json::json!({
         "appliedSeq": state.applied_seq,
         "js": js::js_runtime_ok(),
@@ -1839,6 +1846,7 @@ fn state_status_json(
         },
         "animation": animation,
         "theme": theme_state,
+        "notifications": notifications_state,
     })
     .to_string()
 }
@@ -2492,6 +2500,17 @@ impl CoreLoop {
             state.redraw_dirty = true;
         }
 
+        // 通知のTTL切れも描画バックエンドから独立して回収する (headlessでも動く)。
+        let expired_notifications = state.notifications.expire(std::time::Instant::now());
+        if !expired_notifications.is_empty() {
+            for id in &expired_notifications {
+                tracing::info!("notification expired: id={id}");
+                js::emit_notification_dismissed(id, "expired");
+            }
+            js::set_notifications_snapshot(state.notifications.to_json().to_string());
+            state.redraw_dirty = true;
+        }
+
         // ホットキーの自前repeat: 長押し中なら間隔ごとに再実行する。
         let repeat_due = state.held_hotkey.as_ref().and_then(|h| {
             if h.repeat && std::time::Instant::now() >= h.next {
@@ -2912,6 +2931,49 @@ fn apply_dom_op(
     }
 }
 
+/// `Nexus.notify(spec)` / `POST /api/notify` の要求を適用する (E-5)。
+///
+/// 不正な spec は **拒否して前の状態を保つ** (テーマの atomic patch と同じ契約)。
+fn apply_notification_request(state: &mut NexusState, json: &str) {
+    let value = match serde_json::from_str::<serde_json::Value>(json) {
+        Ok(value) => value,
+        Err(e) => {
+            tracing::warn!("notification rejected: invalid JSON ({e})");
+            return;
+        }
+    };
+    let mut spec = match notification::NotificationSpec::from_json(&value) {
+        Ok(spec) => spec,
+        Err(e) => {
+            tracing::warn!("notification rejected: {e}");
+            return;
+        }
+    };
+    // 出力未指定の通知は、**追加した時点** のアクティブ出力へ固定する。
+    // (毎フレーム解決すると、ポインタ移動で通知が画面間を移動してしまう)
+    let active = crate::layout::active_output(state).map(|o| o.name().to_string());
+    notification::resolve_target_output(&mut spec, active.as_deref());
+    match state.notifications.push(&spec) {
+        Ok(outcome) => {
+            tracing::info!(
+                "notification added: id={} output={:?} priority={}",
+                outcome.id,
+                spec.output,
+                spec.priority
+            );
+            js::set_notifications_snapshot(state.notifications.to_json().to_string());
+            js::emit_notification_added(&outcome.id, spec.output.as_deref(), spec.priority);
+            if let Some(dropped) = outcome.dropped.as_deref() {
+                // 上限超過で捨てられた通知は消えたのと同じ扱いにする。
+                tracing::warn!("notification dropped (limit reached): id={dropped}");
+                js::emit_notification_dismissed(dropped, "dropped");
+            }
+            state.redraw_dirty = true;
+        }
+        Err(e) => tracing::warn!("notification rejected: {e}"),
+    }
+}
+
 /// JS→Rustの要求 (spawn/config/keybinds等) を1回分適用する。
 /// 戻り値は設定が適用されたか (appliedSeqを進める判定に使う)。
 fn pump_js(state: &mut NexusState, js: &mut js::NexusJs) -> bool {
@@ -3088,6 +3150,19 @@ fn pump_js(state: &mut NexusState, js: &mut js::NexusJs) -> bool {
                         }
                     }
                     state.redraw_dirty = true;
+                }
+                js::JsRequest::Notify(json) => {
+                    apply_notification_request(state, &json);
+                }
+                js::JsRequest::NotifyDismiss(id) => {
+                    if state.notifications.dismiss(&id) {
+                        tracing::info!("notification dismissed: id={id}");
+                        js::set_notifications_snapshot(state.notifications.to_json().to_string());
+                        js::emit_notification_dismissed(&id, "dismissed");
+                        state.redraw_dirty = true;
+                    } else {
+                        tracing::warn!("notification dismiss: unknown id={id}");
+                    }
                 }
                 js::JsRequest::ReloadConfig => {}
                 js::JsRequest::Inspect(on) => {
