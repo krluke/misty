@@ -154,6 +154,38 @@ Compositor 側のテーマ (E-3) は、各scene document の **先頭** に
 - 通知は出力の **右下** に段積みし、**overlay より前面** に描画される。
   通知 scene は入力を受け付けない (背景を奪わない)。
 
+### カスタムタイル (E-1c)
+
+`Nexus.setTile(id, {html, rect, input, z})` で指定した矩形には、overlay と
+別の document を持つ **HTML scene** が描画される。タイル scene は
+**窓より背面** (`background → tile → decoration → window → layer → overlay`)
+なので、矩形の中に窓があると窓に隠れない余白部分だけがvisibleになる。
+空タイルなら矩形全体がそのまま見える。
+
+```css
+/* タイル scene の viewport はタイル矩形そのもの (% / px で配置する) */
+.tile-badge {
+  position: absolute;
+  left: 10px;
+  top: 8px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(6, 6, 6, .78);
+  border: 1px solid rgba(255, 255, 255, .14);
+  color: #8d8d8d;
+  font: 10px sans-serif;
+}
+```
+
+- 矩形の `x`/`y`/`w`/`h` は **出力 local logical px** (layerの厚み、装飾の
+  insetと同じ単位)。物理pxへの変換は出力scaleで行う。
+- タイル scene のdocumentにもテーマの custom property (`--nexus-*`) が注入される。
+- 既定 `input:false` のタイルはクリックを奪わない (背景に徹する)。
+  `input:true` にすると `overlay → layer → tile → decoration` の順で
+  interactive要素のhit対象になる。
+- 詳細は [`js-api.md`](js-api.md#nexussettileid-spec--nexussettileforoutputname-id-spec)
+  を参照。
+
 ---
 
 ## 2. 外部ブラウザ Web UI (フル HTML/CSS/JS/動画)

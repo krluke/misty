@@ -604,6 +604,53 @@ objective 計測 (物理ポインタ・目視不要) は
 (2026-12-02 の実機で8判定すべて PASS)。残るのは 6 (入力を奪わないこと) の
 体感だけ。
 
+### 5j. カスタムタイル (E-1c) の実操作確認
+
+`Nexus.setTile(id, spec)` / `Nexus.setTileFor(output, id, spec)` で
+**出力内の任意矩形** に HTML scene を置きます。矩形は出力local **logical px**
+(layerの厚み、装飾のinsetと同じ単位)、物理px変換は出力scaleです。
+タイルは **窓より背面** (`background → tile → decoration → window → layer →
+overlay`) に描画されるため、矩形の中に窓があると窓に隠れない余白部分だけが
+visibleになり、空タイルなら矩形全体がそのまま見えます。
+
+```bash
+TOKEN=<NEXUS_BRIDGE_TOKEN>
+BASE=http://127.0.0.1:3940
+
+# 全出力共通のタイル (100x60 logical px)
+curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" \
+  -d '{"id":"tile:test","spec":{"html":"<style>html,body{margin:0;background:transparent}.b{position:absolute;left:10px;top:8px;padding:4px 10px;border-radius:999px;background:#204080;color:#fff;font:12px sans-serif}</style><div class=b>TILE</div>","rect":{"x":40,"y":50,"w":100,"h":60},"input":false,"z":0}}' \
+  "$BASE/api/tile"
+
+# 出力1専用のタイル (専用定義はglobalを上書き)
+curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" \
+  -d '{"output":"nexus-drm-EmbeddedDisplayPort-1","id":"tile:dock","spec":{"html":"<div>DOCK</div>","rect":{"x":1200,"y":700,"w":360,"h":200}}}' \
+  "$BASE/api/tile-for"
+
+# 定義一覧 / scene の状態
+curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/tiles"
+curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/state" \
+  | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["tileSources"]); print([(s.get("output"),s.get("tile"),s.get("viewport")) for s in d["uiScenes"] if s.get("tile")])'
+
+# 削除 (global を消すと出力専用定義へ戻る / 専用定義を消すとglobalへ戻る)
+curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" \
+  -d '{"id":"tile:test","spec":null}' "$BASE/api/tile"
+```
+
+実機で確認する項目:
+
+1. タイルの HTML が **指定矩形の位置と大きさ** に描画される
+   (出力scale 1.0 なら logical px = 物理px)。
+2. `Nexus.setTileFor` のタイルは **その出力だけ** に現れる
+   (global タイルは全出力に出る)。
+3. タイルは **窓より背面**。窓がその矩形を覆うとタイルは隠れる
+   (窓に隠れない余白部分だけがvisible)。
+4. 既定 `input:false` のタイルは **クリックを奪わない** (窓のクリックが通る)。
+5. 出力の unplug/replug で **source policy は保持**され、同じ出力名へ戻ると
+   タイルが再適用される。
+6. Atlas テンプレート (既定) の WS モードで、タイル左上に **番号バッジ** が出る
+   (`NEXUS_TILES_ONLY=1` の空タイルモードで clearest)。
+
 ### 実機IMEの起動条件 (許可リスト / 起動順)
 
 日本語入力が効かない場合は、まず **外部IMEが compositor に接続できているか**

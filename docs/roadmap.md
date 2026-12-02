@@ -65,9 +65,9 @@
 
 | 指標 | 値 |
 |---|---|
-| 構造的 unit テスト | 448 (default) / 466 (`--features drm`) |
-| E2E (実 compositor / 実ピクセル) | 417 項目 (0 failed / CI は Alacritty 不在で1項目 SKIP → 416 passed) |
-| UiScene E2E | 27 項目 (＋ テーマ 7 項目 ＋ 通知 12 項目) |
+| 構造的 unit テスト | 466 (default) / 484 (`--features drm`) |
+| E2E (実 compositor / 実ピクセル) | 428 項目 (0 failed / CI は Alacritty 不在で1項目 SKIP → 427 passed) |
+| UiScene E2E | 27 項目 (＋ テーマ 7 項目 ＋ 通知 12 項目 ＋ タイル 9 項目 ＋ Atlas タイル 2 項目) |
 | headless smoke | 5 項目 (0 failed) |
 | fmt / clippy (default + drm) | clean |
 | release build (default + drm) | 成功 |
@@ -89,7 +89,7 @@
 - DRM hardware mode / physical output disable / 実 monitor transform 変更。
 - 実機入力経路の一部 (absolute input、multi-device、click grab + DnD、XDG popup 親子 menu、layer-shell / IME popup)。
 - GPU renderer、dirty 領域再描画、explicit-sync、direct scanout、GPU テキスト。
-- tile の scene 化、アクセシビリティ。
+- アクセシビリティ。
 - DRM 自動 CI (vkms / VM) と fuzz。
 
 ---
@@ -122,7 +122,7 @@ ID 体系: `D` = daily driver、`E` = expression (表現力)、`R` = renderer/pl
 | **E-1** | **統合 scene model** (旧 Phase B2) | overlay / layer / window decoration / tile を **1 つの UiScene パイプライン**へ統一。scene-local DOM + global focus 1 つの維持 | `Nexus.setLayer` / 装飾 scene / tile scene が overlay と同じ DOM/入力/IME 契約で動く | scene lifecycle unit ＋ headless E2E (hotplug/focus/IME) | — |
 | **E-1a** | 出力別 **layer** (bar/panel) | 出力固定・anchor 付き HTML/CSS シーン | anchor 4 方向、per-output 指定、layer-shell client との共存 | pixel golden ＋ headless E2E | E-1 |
 | **E-1b** | **window decoration scene** | server-side 固定装飾を HTML/CSS frame に置換 or 並走 | 窓ごとの decoration HTML、focus/hover 連動、closure 時破棄 | unit ＋ pixel golden | E-1 |
-| **E-1c** | **カスタムタイル** (Atlas) | タイルの内容を HTML/CSS で描画 | Atlas の tile が HTML scene を表示し、click/focus が既存の tile 選択と整合 | E2E (Atlas) ＋ pixel golden | E-1 |
+| **E-1c** | **カスタムタイル** (Atlas) | タイルの内容を HTML/CSS で描画。`Nexus.setTile` / `setTileFor` が出力local矩形にHTML sceneを置く (窓より背面、既定 input=false) | Atlas の tile が HTML scene を表示し、click/focus が既存の tile 選択と整合 | E2E (Atlas) ＋ pixel golden | E-1 |
 | **E-2** | **画像・SVG アセット** (旧 Phase B) | `<img src>` / `background-image` / `/ui/` アセットローダ / LRU cache / サイズ上限 | 画像 decode が scene-local cache に入り、壊れた画像で scene が落ちない | unit (decode/cache) ＋ pixel golden | — |
 | **E-3** | **テーマ / CSS 変数** | 共有テーマ、per-output theme、CSS custom property | テーマ切替が scene 単位で即時反映、reload 後維持 | headless E2E ＋ pixel golden | E-1 |
 | **E-4** | **アニメーション拡張** | timeline / easing 一括管理、`reduceMotion` 連動、frame budget、動的品質 (アニメ中は shadow 簡略化) | `Nexus.tween` 相当が scene 群を横断し、予算超過時に品質を落とす | unit (budget) ＋ stats API 観測 | — |
@@ -191,7 +191,7 @@ ID 体系: `D` = daily driver、`E` = expression (表現力)、`R` = renderer/pl
 
 ### Wave 1 — 表現力の中核 (P1)
 
-E-1b (window decoration、**実装済**) → E-3 (theme、**実装済**) → E-5 (通知/OSD、**実装済**) → E-1c (custom tile)。
+E-1b (window decoration、**実装済**) → E-3 (theme、**実装済**) → E-5 (通知/OSD、**実装済**) → E-1c (custom tile、**実装済**)。
 scene model を 1 つに統一することで以後の追加が「scene 追加」だけになる。
 
 **Wave 1 exit**: 設定 JS だけで「出力別 bar + 窓装飾 + タイル + 通知」が出る。
@@ -281,9 +281,10 @@ E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
 | D-6 | 実機入力検証 (F1–F4) | 手順確定 (実機実施待ち) | [docs/input-verification.md](input-verification.md) に IV-1〜IV-8 の再現手順と期待結果を定義。`/api/state` の `inputDevices` と `scripts/input-devices.sh` で接続deviceとconnector関連付けを観測可能。IME/HDMI unplug-replug は検証済 |
 | D-7 | 複数 monitor 運用モデル | 一部 | per-output overlay source policy は hotplug 保持で実装済 |
 | D-8 | idle inhibit | 未着手 | suspend/蓋は logind 追従 |
-| E-1 | 統合 scene model | E-1a / E-1b 完了 | scene registry を `(出力, SceneSlot)` へ一般化し、overlay scene・layer scene・窓装飾 scene を同一のDOM/入力/IME契約で扱う。global focus はregistry全体で1つのまま |
+| E-1 | 統合 scene model | E-1a / E-1b / E-1c 完了 | scene registry を `(出力, SceneSlot)` へ一般化し、overlay scene・layer scene・窓装飾 scene・タイル scene を同一のDOM/入力/IME契約で扱う。global focus はregistry全体で1つのまま |
 | E-1a | 出力別 layer scene (bar/panel) | 実装済 (実機客観計測済 / 目視は残) | `Nexus.setLayer` / `Nexus.setLayerFor` で anchor 4方向・per-output 指定・z-order・input可否を指定。layer scene は overlay より背面 (`background → window → layer → overlay`)。source policy はdetachで消さずreplugで再適用。`/api/state` の `layerSources` と `uiScenes[].layer` で観測。実機計測 (2026-12-01): global layer への DOM 反映は両出力で同一 (126px, bbox `(1805,14)-(1903,24)`)、`output` 指定は対象出力のみ変化 (95px, `(1841,...)`)、復元成功。layer scene への DOM 指定 (`layer` payload) は `a8a6d96` で修正済み |
 | E-1b | window decoration scene | 実装済 (実機客観計測済 / 目視は残) | `__nexus_on_decoration(win)` が窓ごとに `{html,inset,input}` を返し、`SceneSlot::Decoration` scene として生成。装飾は窓より背面 (`background → decoration → window → layer → overlay`)、viewport は「窓 + inset*2」(inset は logical px、0〜256 clamp)。装飾を持つ窓は server-side の dim/titlebar/border を無効化 (shadow は server-side が残る)。`input` 既定 false (client へ素通し)、true のときだけ pointer routing へ参加し、窓本体 (client 所有領域) は除外。focus/hover/title/レイアウト変化で `decoration_dirty` を立て再解決。窓を閉じると scene (DOM/texture/focus/hover) も破棄。`Nexus.dom.request({..., decoration: winId})` と `Nexus.timeline({tracks:[{decoration: winId}]})` で装飾 scene を直接操作可能。`/api/state` の `uiScenes[].decoration` と `decorations[]` で観測。document 差し替えは `redraw_dirty` を立て (layer scene と同じ扱い)、装飾テクスチャの再importは damage 矩形として明示するため DRM の部分更新でも古い frame が残らない。ring を窓へ密着させるには CSS `inset` を `inset - border幅` にする (`inset:32` + `border:8px` なら `inset:24px`)。2窓の装飾が重ならないよう layout の `gap` は `inset*2` 以上、`margin` は `inset` 以上にする。実機計測 (2026-12-01): ring 内端 = 窓縁 (隙間 0)、ring 外端どうしに 80px の背景帯 (重なりなし)、装飾 DOM は窓ごとに双方向に独立 (差し替え対象窓だけ変化、他窓は 0px、復元も完全一致)、viewport = 窓 + inset*2。**クリック/hover は合成入力で自動判定可能 (2026-12-02)**: `scripts/device-verify/click-check.sh` が6項目 (装飾 BTN クリックで `deco clicks` 増加 / `input:false` で不変 / 装飾 BTN で窓が blur されない / `input:false` で background click として blur する / BAR BTN のアクセント反転 / hover で緑 ring) を判定。`hovered` は `Nexus.windows()` / `GET /api/windows` から観測でき、合成 pointer-motion でも実入力と同じ条件で更新される (`forward` は client へ流すかのみ制御) |
+| E-1c | カスタムタイル (Atlas) | 実装済 (実機確認待ち) | Rust側 `src/tile.rs` に `TileSpec` / `TileRect` / `TileState` を実装。**出力内の任意矩形** に置く HTML scene で、矩形は出力local **logical px** (layerの厚み、装飾のinsetと同じ単位)、物理px変換は出力scale。`Nexus.setTile(id, spec)` / `Nexus.setTileFor(output, id, spec)` で global / 出力専用を定義 (専用はglobalを上書き、解除でglobalへ戻る)。`spec` は `{html, rect:{x,y,w,h}, input, z}` で、`input` 既定 **false** (タイルは背景に徹して窓のクリックを奪わない)、`z` はタイル同士の前後。描画順は `background → tile → decoration → window → layer → overlay` (**窓より背面**。矩形内に窓があれば窓に隠れない余白だけvisible、空タイルなら矩形全体がvisible)、入力順は `overlay → layer → tile → decoration`。出力から1画面以上外れたタイルはculling (marksと同じ挙動)。上限は出力ごとに16タイル / 矩形 16384 logical px。source policy はdetachで消さずreplugで再適用 (layer/通知と同じ持ち方)。`Nexus.dom.request({..., tile: "..."})` と `Nexus.timeline({tracks:[{tile:"..."}]})` でタイル scene を直接操作可能。HTTP は `POST /api/tile` (`{id,spec}`) / `POST /api/tile-for` (`{output,id,spec}`) / `GET /api/tiles`。`/api/state` の `tileSources` (`global`/`perOutput`/`outputs`) と `uiScenes[].tile` で観測。Atlas テンプレート (`templates/atlas/lib/menu.js`) は `updateBar()` で各タイルの矩形から `Nexus.setTileFor(出力, "tile:<i>", {...})` を呼び、タイル主要内容 (番号バッジ) を tile scene として描画する (Marks による既存のクリック経路 `mark` → `tile:<i>` 選択は維持)。回帰テストは `src/tile.rs` の unit 10件、`src/ui/scene.rs` の `tile_scenes_are_independent_per_output_and_tile` / `tile_scene_without_input_does_not_receive_pointer` / `tile_scene_with_input_receives_pointer_before_decoration` / `outputs_for_tile_lists_every_output_that_has_the_tile` / `sync_outputs_removes_tile_scenes_with_the_output`、`src/pixel_tests.rs` の `tile_scene_renders_html_in_its_own_rect` (golden) / `tile_rect_uses_output_local_logical_pixels`、`tests/e2e.sh` の `custom tile scenes (E-1c, headless)` 9項目 (global/per-output分離・viewport・source policy・`/api/tiles`・入力非奪取・DOM指定・未知id no-op・削除でscene破棄) と `atlas tiles` の Atlas 統合 2項目 (tile scene生成・viewport一致) |
 | E-2 | 画像・SVG アセット | 実装済 | `<img src>` / `background-image` / `/ui/` アセットローダを実装。読み込みバイトはプロセス共有LRUキャッシュ (1ファイル8MiB・全体32MiB・128エントリ)、decode済み画像はscene-local cache。ヘッダ寸法で16Mpxを超える画像は拒否。壊れた画像ではsceneが落ちない (`/api/state` の `uiScenes[].images` と `assetCache` で観測) |
 | E-3 | テーマ / CSS 変数 | 実装済 (実機客観計測済 / 目視は残) | Rust側 `src/theme.rs` に `Theme` / `ThemeState` を実装。共有テーマ (global) と出力別 patch (`perOutput`) を保持し、**出力別 patch は global への相対差分** として保存するため global を変えても追従する。patch は差分適用で、色は `#rgb`/`#rgba`/`#rrggbb`/`#rrggbbaa` と許可キーワードのみ (CSS injection attempt を含む **1項目でも不正なら patch 全体を拒否** してテーマは前の状態のまま = atomic)、フォント宣言も安全文字のみ許可。`Theme::css_variables()` が `<style>html{--nexus-*}</style>` を返し、各出力のscene document 先頭に注入する (scene は出力ごとに独立documentなので per-output がそのまま効く)。JS API は `Nexus.setTheme(patch)` / `Nexus.setThemeFor(output, patch)` と `Nexus.theme.set` / `Nexus.theme.setFor` (空patchで解除)、`Nexus.theme.get()` は `{global,perOutput}`、`Nexus.theme.on("changed", cb)` は `theme-changed` イベントを購読。HTTP は `POST /api/theme` (patch本体) / `POST /api/theme-for` (`{output,theme}`)、`GET /api/theme`、`GET /api/state` の `theme` (`{global,perOutput,effective}`)。`Nexus.configure({theme:{...}})` も対応。回帰テストは `src/theme.rs` の unit 11件、`src/pixel_tests.rs` の `theme_custom_properties_resolve_in_a_scene` / `theme_change_rebuilds_the_document_and_updates_the_pixels` (var() 解決と document 再構築)、`src/ui/scene.rs` の `per_output_theme_css_survives_a_global_theme_change` / `theme_css_for_output_name_touches_only_that_output` (global 変更で per-output の scene CSS を上書きしない)、`tests/e2e.sh` の `theme (E-3)` 7項目 (API公開/global set/per-output限定/相対追従/不正色拒否/changeイベント/空patch解除)。実機客観計測は `scripts/device-verify/theme-check.sh` / `theme-chip.py` (BAR 左端の `#theme-chip` が `var(--nexus-accent)` を使う): 2026-12-02 の実機 (2画面 DRM) で7判定すべて PASS (global=#ff8a3d → 両出力 `255,138,61`、eDP だけ `#00ff88` → eDP `0,255,136` / HDMI `255,138,61`、global を `#0000ff` に変えても eDP は `0,255,136` のまま、`accent:"red;} body{display:none}"` は `theme rejected` で拒否され両出力とも不変、空 patch で eDP が `0,0,255` へ復帰) |
 | E-4 | アニメーション拡張 | 実装済 (実機確認待ち) | Rust側 `src/timeline.rs` に timeline / frame budget / 動的品質を実装。`Nexus.timeline({tracks})` は overlay scene・layer scene・別出力のscene群を横断でき、完了は `timeline-done` イベント＋Promise解決で通知。`Nexus.cancelTimeline(id)` で中断。easingはRust側 `Easing` enumへ一括管理 (12種、既定 `cubic-out`、未知は `cubic-out`)。`animations.frameBudget` (1〜100ms、既定8ms) 超過分は次回フレームへ回し `overruns` として観測。アニメーション中はshadow簡略化 (`quality: reduced`)。`animations.reduceMotion` と `NEXUS_REDUCE_MOTION=1` (設定より優先) 有効時は最終値を即時適用して完了扱い。統計は `Nexus.animationState()` / `/api/state` の `animation` / `/api/stats/frame` の `animation` で観測 |

@@ -138,6 +138,12 @@ Nexus 本体 (Rust) は「窓ID と配置の適用」だけを担い、**タイ�
 4. [完了] Atlas JS: tile named mark (`tile:<i>`) + drag-drop ハンドラ
    - 空きタイルへ移動、占有タイルとは窓を交換、無ければ1x1タイル生成
 5. [完了] e2e: 合成整合・窓割当・フォーカス往復の検証
+6. [完了] E-1c: Atlas のタイル内容を **HTML scene** (カスタムタイル) として描画
+   - `templates/atlas/lib/menu.js` の `updateBar()` が各タイルの矩形から
+     `Nexus.setTileFor(出力, "tile:<i>", {html, rect, input:false})` を呼ぶ
+   - タイル主要内容 (番号バッジ) が tile scene として描画される
+   - クリック/選択は従来どおり Marks (`tile:<i>`) が担う (tile scene は
+     `input:false` なので背景として通り、窓のクリックを奪わない)
 
 ### 実装上の注意
 - `cs/rs` は表示サイズ (ズームで `applyTilesFit` が上限clamp)、

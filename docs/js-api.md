@@ -355,6 +355,7 @@ await Nexus.timeline({
 | --- | --- | --- | --- |
 | `output` | string? | focused scene → active output | 対象出力名 |
 | `layer` | string? | `null` (overlay scene) | 対象layer ID (`Nexus.setLayer` の id) |
+| `tile` | string? | `null` | 対象タイル ID (`Nexus.setTile` の id, E-1c) |
 | `decoration` | number? | `null` | 対象窓装飾の window ID (`__nexus_on_decoration` の窓) |
 | `selector` | string | 必須 | CSSセレクタ |
 | `prop` | string | 必須 | CSS property 名 |
@@ -365,10 +366,10 @@ await Nexus.timeline({
 | `easing` | string? | 全体の設定 (`cubic-out`) | トラック単位のeasing |
 
 - `selector` か `prop` が無いトラックは丢弃される。
-- 1つのtimelineは **overlay scene / layer scene / 窓装飾 scene / 異なる出力のscene** を横断できる。
+- 1つのtimelineは **overlay scene / layer scene / タイル scene / 窓装飾 scene / 異なる出力のscene** を横断できる。
 - `output` を省略した track は、適用時の focused scene → active output の順で解決する。
   `decoration` を指定した track は、その窓が載っている出力へ適用する。
-- `decoration` と `layer` を同時に指定した場合は `decoration` が優先される。
+- `decoration` > `tile` > `layer` の順に優先される。
 
 ### 完了通知
 
@@ -753,6 +754,66 @@ Nexus.setLayerFor("HDMI-1", "dock", null);
 - 既存の **layer-shell protocol** (`zwlr_layer_shell_v1`) とは別物。
   layer-shellは外部clientのsurface、本APIは内蔵HTMLの帯。
 
+## 19. Nexus.setTile(id, spec) / Nexus.setTileFor(outputName, id, spec)
+
+出力内の **任意矩形** に置く HTML scene (カスタムタイル) を定義する。
+layerは出力の端に固定する帯、窓装飾は窓に追従する frame だが、タイルは
+**JS が矩形を指定する** ので、タイルWM (Atlas) のセルやダッシュボードの
+ウィジェットなど、格子に紐付かない用途にも使える。
+
+```js
+// 全出力共通のタイル (出力local logical px の矩形)
+Nexus.setTile("tile:0", {
+  html: '<div class="badge">1</div>',
+  rect: { x: 40, y: 50, w: 320, h: 180 },
+  input: false,   // 既定 false。タイルは背景に徹して窓のクリックを奪わない
+  z: 0,           // z-order (大きいほど前面。同zならid順)
+});
+
+// 出力1専用のタイル (専用定義はglobalを上書きする)
+Nexus.setTileFor("HDMI-1", "tile:dock", {
+  html: '<div class="badge">DOCK</div>',
+  rect: { x: 1200, y: 700, w: 360, h: 200 },
+  input: true,
+  z: 5,
+});
+
+// 削除: global タイルを削除 / 出力専用定義を削除 (globalへ戻る)
+Nexus.setTile("tile:0", null);
+Nexus.setTileFor("HDMI-1", "tile:dock", null);
+```
+
+### spec のフィールド
+
+| フィールド | 型 | 既定値 | 説明 |
+|---|---|---|---|
+| `html` | string | `""` | タイルのHTML。空文字だと **その出力では描画しない** (無効化) |
+| `rect` | object | 必須 | `{x, y, w, h}`。出力local **logical px** (layerの厚み、装飾のinsetと同じ単位) |
+| `input` | boolean | `false` | `false` だと描画だけ。配下のクリックを奪わない |
+| `z` | number | `0` | z-order。大きいほど前面。同zならid順 |
+
+- 戻り値は `Promise<boolean>` (要求を受け取ったこと。適用は次のフレーム)。
+- タイル数は出力ごとに上限16。矩形の幅/高は上限 16384 logical px。
+- `rect` の座標は **出力 local**。物理pxへの変換は出力scaleで行う
+  (例: scale 1.5 なら 100 logical px = 150 物理px)。
+- 出力から1画面以上外れたタイルは描かない (culling)。marksと同じ挙動。
+- **描画順**: `background → tile → decoration → window → layer → overlay`。
+  タイルは **窓より背面** なので、矩形の中に窓があると窓に隠れない余白部分
+  だけがvisible。空タイルなら矩形全体がそのまま見える。
+- **入力順**: `overlay → layer → tile → decoration` の順で最初のinteractive要素が
+  勝つ。既定 `input:false` のタイルはクリックを奪わない。
+- **detachで消えません**。layerのsource policyと同じく、出力を抜いても
+  source policyは保持され、同じ出力名へ replug すると再適用される
+  (scene/DOM/textureは破棄される)。現在のsource policyは
+  `GET /api/state` の `tileSources` (`global`/`perOutput`/`outputs`) で確認できる。
+- `GET /api/tiles` で定義一覧 (`items`/`count`/`maxTilesPerOutput`)。
+- `GET /api/state` の `uiScenes[]` に tile scene が混在して並ぶ。
+  `tile` フィールドが `null` なら overlay / layer / 装飾 scene、
+  文字列ならそのタイルの scene (`sceneId` もタイルごとに独立)。
+- タイル scene の DOM は `Nexus.dom.request({..., tile: "tile:0"})` で直接操作できる。
+  `tile` 指定が無い場合は overlay scene への操作になる。
+  timelineも `Nexus.timeline({tracks:[{tile:"tile:0", ...}]})` で対象にできる。
+
 ## Nexus.setTheme(patch) / Nexus.setThemeFor(outputName, patch)
 
 テーマ (配色・フォント・角丸・文字サイズ倍率) を **CSS custom property** として
@@ -1002,6 +1063,16 @@ await Nexus.dom.request({
   layer: "bar",
   output: "eDP-1",
 });
+
+// カスタムタイル scene (E-1c) を対象にする場合は payload に tile (タイル id) を書く。
+// global タイルは全出力に生成されるため、出力を省略するとそのタイルを持つ
+// 出力すべてへ適用される。
+await Nexus.dom.request({
+  op: "setText",
+  selector: "#tile-label",
+  text: "TILE 1",
+  tile: "tile:0",
+});
 ```
 
 - `setText(selector, value)`は`value`を**literal text**として扱い、単一text nodeは
@@ -1033,7 +1104,13 @@ await Nexus.dom.request({
   出力すべてへ適用される。`output` を指定するとその出力だけを対象にする。
   `decoration` と `layer` を同時に指定した場合は `decoration` が優先される。
   対象sceneが無い場合は `false` (no-op) を返す。
-- `op:"focus"` は global focus が一つしか無いため、layer 指定でも
+- `tile` (タイル id) を指定すると、対象は**カスタムタイル scene**になる。
+  overlay / layer / 窓装飾 scene とは別 document なので、同じセレクタでも
+  干渉しない。global タイルは全出力に生成されるため、出力を省略すると
+  そのタイルを持つ出力すべてへ適用される。`output` を指定するとその出力だけを
+  対象にする。`decoration` > `tile` > `layer` の順に優先される。
+  対象sceneが無い場合は `false` (no-op) を返す。
+- `op:"focus"` は global focus が一つしか無いため、layer / tile 指定でも
   出力は1つ (出力名の順で最初) だけを対象にする。
 
 ## __nexus_on_element(ev) -> {handled?} | null
@@ -1729,6 +1806,7 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 | GET | `/api/capabilities` | 機能一覧 |
 | GET | `/api/apps` | `Nexus.apps.list()` と同内容 |
 | GET | `/api/theme` | `Nexus.theme.get()` と同内容 (`{global,perOutput}`) |
+| GET | `/api/tiles` | タイル定義一覧 `{items:[{id,output,html,rect,input,z}],count,maxTilesPerOutput}` |
 | GET | `/api/stats/cpu` | `{usage,total,idle}` |
 | GET | `/api/stats/memory` | `{totalKb,availKb}` |
 | GET | `/api/stats/battery` | `{present,capacity,status,ac}` |
@@ -1754,6 +1832,8 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 | POST | `/api/overlay-for` `{"output","html"}` | `Nexus.setOverlayFor` 相当 (`html` 空文字で解除) |
 | POST | `/api/theme` `{...patch}` | `Nexus.setTheme` 相当 (bodyはpatch本体) |
 | POST | `/api/theme-for` `{"output","theme":{...}}` | `Nexus.setThemeFor` 相当 (`theme` 空オブジェクトで解除) |
+| POST | `/api/tile` `{"id","spec"}` | `Nexus.setTile` 相当 (`spec` null で削除) |
+| POST | `/api/tile-for` `{"output","id","spec"}` | `Nexus.setTileFor` 相当 (`spec` null で出力専用定義を解除) |
 | POST | `/api/window/flags` `{"id",...}` | `Nexus.setWindowFlags` 相当 |
 | POST | `/api/window/rules` `[...]` | `Nexus.setWindowRules` 相当 (不正は400) |
 | POST | `/api/workspace` `{"index"}` | `Nexus.setWorkspace` 相当 |
@@ -1786,9 +1866,14 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 - `layerSources`: 出力別layerのsource policy。`global` はglobal layerのid一覧、
   `perOutput` は出力名 → 専用layerのid一覧、`outputs[]` は出力ごとの有効layer
   (`id`/`anchor`/`size`/`input`/`z`)。detach済み出力のentryも残ります。
+- `tileSources`: カスタムタイル (E-1c) のsource policy。`global` はglobal
+  タイルのid一覧、`perOutput` は出力名 → 専用タイルのid一覧、`outputs[]` は
+  出力ごとの有効タイル (`id`/`rect`/`input`/`z`)。detach済み出力のentryも残ります。
 - `uiScenes[].layer`: overlay sceneなら `null`、layer sceneならそのlayerのid。
 - `uiScenes[].decoration`: overlay / layer sceneなら `null`、窓装飾 sceneなら
   対象windowのid。
+- `uiScenes[].tile`: overlay / layer / 窓装飾 sceneなら `null`、タイル sceneなら
+  対象タイルのid。
 - `decorations[]`: 解決済みの窓装飾定義 (`window`/`inset`/`input`/`htmlLength`)。
   `__nexus_on_decoration` の戻り値をキャッシュした状態。窓が無くなれば
   entryも消える。
