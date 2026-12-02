@@ -49,6 +49,85 @@
 
   let lastMenuHtml = "";
 
+  // ---- カスタムタイル (E-1c) ----
+  //
+  // タイル主要内容 (番号バッジ) を **HTML scene** として描画する。
+  // タイル scene は「窓より背面」に描画されるため、窓を持たないタイル
+  // (NEXUS_TILES_ONLY=1 の空タイル) で見える。クリック/選択は従来どおり
+  // Marks (`tile:<i>`) が担うので、tile scene は input をopseしない。
+  //
+  // state:
+  // - tileSceneOut: 最後にタイル scene を置いた出力名
+  // - tileScenes:  id -> 署名 (矩形/選択状態が変わったら再送する)
+  let tileSceneOut = "";
+  let tileScenes = new Map();
+
+  const activeOutputName = () => {
+    const list = Nexus.outputs() || [];
+    const active = list.find((o) => o && o.active) || list[0];
+    return active && active.name ? String(active.name) : "";
+  };
+
+  // タイル主要内容 (番号バッジ)。タイル矩形 == viewport なので %/px で配置する。
+  const tileBadgeHtml = (index, selected) => {
+    const fg = selected ? "#f2f2f2" : "#8d8d8d";
+    const dot = selected ? "#f2f2f2" : "#565656";
+    const ring = selected ? "rgba(242,242,242,.55)" : "rgba(255,255,255,.14)";
+    return (
+      `<style>html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;}` +
+      `.badge{position:absolute;left:10px;top:8px;display:flex;flex-direction:row;align-items:center;gap:5px;` +
+      `padding:3px 8px;border-radius:999px;background:rgba(6,6,6,.78);border:1px solid ${ring};` +
+      `color:${fg};font:10px sans-serif;letter-spacing:.5px;line-height:12px;}` +
+      `.dot{width:5px;height:5px;border-radius:50%;background:${dot};}</style>` +
+      `<div class="badge"><span class="dot"></span><span>${index + 1}</span></div>`
+    );
+  };
+
+  // タイル scene の削除 (出力別定義を消して global へ戻す)。
+  const dropTileScene = (outName, id) => {
+    if (outName) Nexus.setTileFor(outName, id, null);
+    else Nexus.setTile(id, null);
+  };
+
+  // 出力からタイル scene を全消去する (メニューへ戻る / タイル削除時)。
+  const clearTileScenes = () => {
+    for (const id of tileScenes.keys()) dropTileScene(tileSceneOut, id);
+    tileScenes.clear();
+  };
+
+  // タイル scene を現在のタイル状態へ同期する。
+  // `list` は {id, index, selected, rect:{x,y,w,h}} の配列。
+  const syncTileScenes = (list) => {
+    const outName = activeOutputName();
+    if (outName !== tileSceneOut) {
+      // 出力が変わったら前出力のタイル scene を消す。
+      for (const id of tileScenes.keys()) dropTileScene(tileSceneOut, id);
+      tileScenes.clear();
+      tileSceneOut = outName;
+    }
+    const seen = new Set();
+    for (const t of list) {
+      seen.add(t.id);
+      const r = t.rect;
+      const sig = `${r.x},${r.y},${r.w},${r.h},${t.selected ? 1 : 0},${t.index}`;
+      if (tileScenes.get(t.id) === sig) continue;
+      tileScenes.set(t.id, sig);
+      const spec = {
+        html: tileBadgeHtml(t.index, t.selected),
+        rect: { x: r.x, y: r.y, w: r.w, h: r.h },
+        input: false,
+        z: 0,
+      };
+      if (outName) Nexus.setTileFor(outName, t.id, spec);
+      else Nexus.setTile(t.id, spec);
+    }
+    for (const id of Array.from(tileScenes.keys())) {
+      if (seen.has(id)) continue;
+      tileScenes.delete(id);
+      dropTileScene(outName, id);
+    }
+  };
+
   // 直近にMarksを登録したときのカメラ。カメラ移動時に前フレーム位置へ戻すための
   // 変換 (affine) を Rust に渡し、全タイルをまとめて補間させる。
   let marksCam = null;
@@ -203,6 +282,8 @@
     });
     Nexus.setMarks(marks);
     marksCam = null;
+    // メニュー画面ではタイル scene を消す (WS 入場時に作り直す)。
+    clearTileScenes();
   };
 
   // 作業空間ではバー非表示。タイル基盤を描く。
@@ -216,12 +297,15 @@
     if (tiles.length === 0) {
       Nexus.setMarks([]);
       marksCam = null;
+      clearTileScenes();
       return;
     }
     const wins = Nexus.windows();
     const cw = out.w / vw();
     const ch = out.h / vh();
     const marks = [];
+    // カスタムタイル (E-1c) の scene 一覧。矩形は Marks と同じ (出力local logical px)。
+    const tileSceneList = [];
     tiles.forEach((t, ti) => {
       // 標準モードではタイル=端末。空きタイルの基盤は描かない。
       if (!TILE_ONLY && t.win == null) return;
@@ -264,6 +348,7 @@
           m.fill_alpha = 1.0;
         }
       }
+      let selected = false;
       if (ti === sel) {
         // フロート/全画面/最大化の窓には枠を出さない (実体とズレるため)。
         const sw = t.win != null ? wins.find((x) => x.id === t.win) : null;
@@ -278,10 +363,19 @@
           }
           m.border = "#ffffff";
           m.border_width = 3;
+          selected = true;
         }
       }
       marks.push(m);
+      // タイル scene (E-1c) は **Marks の矩形そのまま** を使う (窓より背面)。
+      tileSceneList.push({
+        id: "tile:" + ti,
+        index: ti,
+        selected,
+        rect: { x, y, w, h },
+      });
     });
+    syncTileScenes(tileSceneList);
     // 前回Marks登録時からのカメラ変化をアフィン変換にして渡す (全タイル一括補間)。
     // 単位変換 (移動なし) やカメラ未確定のときは渡さずスナップさせる。
     let camera = null;
