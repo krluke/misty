@@ -37,6 +37,7 @@ export WAYLAND_DISPLAY=wayland-nexus-0
 | `layer-dom-check.sh` | layer scene の DOM 反映を両出力で検証 | global = 両出力一致 / output指定 = その出力のみ |
 | `bar-state.py` | BAR 右端 (`#deco-state`) の描画ピクセルを数える | 両出力で同じ bbox |
 | `deco-dom-check.sh` | 装飾 scene の DOM 反映を窓単位で検証 | 対象窓だけ変化、他窓は 0px、復元も完全一致 |
+| `theme-check.sh` / `theme-chip.py` | テーマ (E-3 / CSS custom property) を両出力で検証 | global 変更が両出力に効く / per-output は対象出力だけ / global を変えても per-output は保持 / 不正値は拒否 / 空patchで解除 |
 | `sigterm-measure.sh` | SIGTERM → 終了までの時間 | 10秒未満 (graceful 終了) |
 
 `deco-dom-check.sh` は基準キャプチャを「2枚連続が一致するまで」(ring の focus
@@ -106,9 +107,36 @@ bash scripts/device-verify/ring-geometry.sh /tmp/opencode/ring-geo
 bash scripts/device-verify/layer-dom-check.sh
 bash scripts/device-verify/deco-dom-check.sh
 
+# テーマ (E-3 / CSS custom property)
+bash scripts/device-verify/theme-check.sh
+
 # SIGTERM 停止時間 (compositor を停止する点に注意)
 bash scripts/device-verify/sigterm-measure.sh
 ```
+
+## テーマ (E-3) の客観検証
+
+`theme-check.sh` は `config.js` の BAR 左端にある `#theme-chip` (背景色が
+`var(--nexus-accent)`) のピクセル色を読み、テーマの切替を **物理ポインタも
+目視も使わずに** 判定する。
+
+| # | 判定 | 観測 |
+|---|---|---|
+| 1 | global テーマの変更 → 両出力の chip が新しい色 | chip のピクセル色 |
+| 2 | per-output テーマの変更 → 対象出力の chip だけが変わる | 同上 (2出力) |
+| 3 | global を変えると per-output の chip は上書きされない | 同上 (相対差分の追従) |
+| 4 | 不正な色 (CSS injection attempt) は拒否される | ピクセル + `GET /api/theme` + compositor ログの `theme rejected` |
+| 5 | 空 patch で per-output を解除 → global へ戻る | chip のピクセル色 |
+| 6 | 既定のアクセント色へ戻せる | chip のピクセル色 |
+
+実機での検証 (2026-12-02): 7判定すべて PASS。global=#ff8a3d で両出力の chip が
+`255,138,61`、eDP だけ `#00ff88` で `0,255,136` / HDMI は `255,138,61`、global を
+`#0000ff` に変えても eDP は `0,255,136` のまま、`accent:"red;} body{display:none}"`
+は `theme rejected` として拒否され両出力とも不変、空 patch で eDP が
+`0,0,255` へ戻った。
+
+テーマ変更は scene document の作り直しを伴うため、入力値を持つ scene では
+DOM state が消える (既知の副作用)。
 
 ## screencopy の制約
 
