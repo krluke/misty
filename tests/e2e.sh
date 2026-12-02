@@ -1639,6 +1639,12 @@ geom() {
 border_y() {
     curl -sf --max-time 2 "$BASE/api/marks" 2>/dev/null | python3 -c 'import json,sys; m=[x for x in json.load(sys.stdin) if x.get("fill") and x.get("border")]; print(m[0]["y"] if m else -1)'
 }
+# emit (WS作成 → タイル追加 → 縮小 → タイル追加) はJSへ非同期に届き、
+# 反映はメインループの Dispatch に左右される。固定 sleep 後に比較すると
+# 低速ランナーでは「まだタイル1つ」の状態を比較対象にして
+# "camera moved" に誤判定する (2026-12-02 CIで発生)。
+# 比較対象のタイル (WS作成直後の1つ + 縮小後の1つ = 2つ) が揃うまで待つ。
+nf=$(wait_fills 2)
 # カメラアニメーション中は途中座標を掴むため、位置が落ち着くまで待ってから比較する。
 g0=""; prev=""
 for _ in $(seq 1 50); do
@@ -1650,12 +1656,18 @@ done
 g0=$(geom)
 by0=$(border_y)
 post -d '{"name":"tile-up"}' "$BASE/api/emit" >/dev/null 2>&1
-sleep 0.6
+# フォーカス移動も非同期なので、枠が上へ動くまで待ってから比較する
+# (動かない場合は上限待ちで fail になる)。
+for _ in $(seq 1 50); do
+    cur=$(border_y)
+    if [ -n "$cur" ] && [ "$cur" != "$by0" ]; then break; fi
+    sleep 0.2
+done
 g1=$(geom)
 by1=$(border_y)
-if [ -n "$g0" ] && [ "$g0" = "$g1" ]; then pass "normal move: camera stays ($g0)"; else fail "normal move: camera moved ($g0 -> $g1)"; fi
+if [ -n "$g0" ] && [ "$g0" = "$g1" ]; then pass "normal move: camera stays ($g0)"; else fail "normal move: camera moved ($g0 -> $g1, tiles=$nf)"; fi
 ok=$(python3 -c "print(${by1:--1} < ${by0:--1})" 2>/dev/null)
-if [ "$ok" = "True" ]; then pass "normal move: focus moved up ($by0->$by1)"; else fail "normal move: focus ($by0->$by1)"; fi
+if [ "$ok" = "True" ]; then pass "normal move: focus moved up ($by0->$by1)"; else fail "normal move: focus ($by0->$by1, tiles=$nf)"; fi
 
 echo "== atlas camera anim =="
 # カメラ移動 (パン) でタイル基盤 (Marks) が名前で補間される
