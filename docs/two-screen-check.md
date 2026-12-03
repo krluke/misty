@@ -640,6 +640,9 @@ curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" 
 objective 計測 (目視不要) は `scripts/device-verify/notification-zone-check.sh`
 が 1〜3 を自動判定する (枠の ON/OFF フレーム差分から、1pxの輪郭であることと
 アクセント色への追従を実ピクセルで検証する)。
+2026-12-03 の実機 (2画面 DRM) で全判定 PASS: 差分 868px (= 輪郭の長さ
+2*(360+64)=848 程度。塗りつぶしなら矩形面積 23040px になる)、差分 bbox は
+`(1544,1000) 360x64` で公開矩形と完全一致、復元色 `#5766f3`。
 
 ### 5j. カスタムタイル (E-1c) の実操作確認
 
@@ -728,6 +731,9 @@ objective 計測 (物理ポインタ・目視不要) は
 `scripts/device-verify/cursor-check.sh` が 1〜3 を自動判定する
 (合成入力でポインタを画面外へ動かし、`GET /api/state` の `pointer` で
 丸められた位置を観測する。4 は体感)。
+2026-12-03 の実機 (2画面 DRM / eDP=0,0 1920x1080 + HDMI=1920,0 1920x1080)
+で全判定 PASS: 上下は y=0 / y=1079 で停止、外周は x=0 / x=3839 で停止、
+eDP と HDMI の境界 (x=1920) は横断できた。
 
 ### 実機IMEの起動条件 (許可リスト / 起動順)
 

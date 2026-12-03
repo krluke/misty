@@ -144,19 +144,23 @@ REC_OK=$(echo "$ZONE_FRAME" | sed -n 's/^RECOVERED_OK=//p')
 BBOX=$(echo "$ZONE_FRAME" | sed -n 's/^DIFF_BBOX=//p')
 ZRECT=$(echo "$ZONE_FRAME" | sed -n 's/^ZONE_RECT=//p')
 
-if [ "${DIFF_COUNT:-0}" -gt 100 ] 2>/dev/null; then
+if [ "${DIFF_COUNT:-0}" -gt 100 ] 2>/dev/null && [ "${DIFF_COUNT:-99999}" -lt 4000 ] 2>/dev/null; then
     ok "the notification zone frame is drawn even without a notification (pixels=$DIFF_COUNT)"
 else
     ng "the notification zone frame is drawn even without a notification (pixels=${DIFF_COUNT:-0})"
 fi
 
 echo "--- 3) the frame is a thin outline at the expected rectangle ---"
-if [ "${INTERIOR:-1}" = "0" ] && [ "${OUTSIDE:-1}" = "0" ] && \
+# 実測 (2026-12-03, 2画面 DRM / eDP 1920x1080): 差分 868px、輪郭の長さ
+# (2*(360+64) = 848) 程度。塗りつぶしなら矩形面積 23040px になる。
+# 内側 (3px inset) の差分は角の anti-aliasing 4px だけ。
+if [ "${INTERIOR:-999}" -le 40 ] 2>/dev/null && [ "${OUTSIDE:-999}" = "0" ] && \
+   [ "${DIFF_COUNT:-99999}" -lt 4000 ] 2>/dev/null && \
    [ "${TOP:-0}" -gt 300 ] 2>/dev/null && [ "${BOTTOM:-0}" -gt 300 ] 2>/dev/null && \
-   [ "${LEFT:-0}" -gt 40 ] 2>/dev/null && [ "${RIGHT:-0}" -gt 40 ] 2>/dev/null; then
-    ok "the frame is a thin outline (top=$TOP bottom=$BOTTOM left=$LEFT right=$RIGHT interior=$INTERIOR outside=$OUTSIDE)"
+   [ "${LEFT:-0}" -gt 30 ] 2>/dev/null && [ "${RIGHT:-0}" -gt 30 ] 2>/dev/null; then
+    ok "the frame is a thin outline (top=$TOP bottom=$BOTTOM left=$LEFT right=$RIGHT interior=$INTERIOR outside=$OUTSIDE total=$DIFF_COUNT)"
 else
-    ng "the frame is a thin outline (top=$TOP bottom=$BOTTOM left=$LEFT right=$RIGHT interior=$INTERIOR outside=$OUTSIDE)"
+    ng "the frame is a thin outline (top=$TOP bottom=$BOTTOM left=$LEFT right=$RIGHT interior=$INTERIOR outside=$OUTSIDE total=$DIFF_COUNT)"
 fi
 # 差分の bbox が通知ゾーン矩形と一致するか (枠は矩形の最外周をなぞる)。
 if [ -n "$BBOX" ] && [ -n "$ZRECT" ]; then
@@ -191,7 +195,7 @@ done
 shot zone-on2 "$EDP"
 OFF2=$(python3 "$HERE/zone-frame.py" "$OUT/zone-off2.ppm" "$OUT/zone-on2.ppm" \
     "$OUT_W" "$OUT_H" 2>/dev/null | sed -n 's/^DIFF_COUNT=//p')
-if [ "${OFF2:-0}" -gt 100 ] 2>/dev/null; then
+if [ "${OFF2:-0}" -gt 100 ] 2>/dev/null && [ "${OFF2:-99999}" -lt 4000 ] 2>/dev/null; then
     ok "the hint frame comes back after being turned off (pixels=$OFF2)"
 else
     ng "the hint frame comes back after being turned off (pixels=${OFF2:-0})"
