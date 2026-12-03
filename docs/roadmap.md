@@ -61,18 +61,18 @@
 
 ---
 
-## 3. 現在の基準値 (2026-12-02)
+## 3. 現在の基準値 (2026-12-03)
 
 | 指標 | 値 |
 |---|---|
-| 構造的 unit テスト | 467 (default) / 485 (`--features drm`) |
-| E2E (実 compositor / 実ピクセル) | 428 項目 (0 failed / CI は Alacritty 不在で1項目 SKIP → 427 passed) |
-| UiScene E2E | 27 項目 (＋ テーマ 7 項目 ＋ 通知 12 項目 ＋ タイル 9 項目 ＋ Atlas タイル 2 項目) |
+| 構造的 unit テスト | 480 (default) / 498 (`--features drm`) |
+| E2E (実 compositor / 実ピクセル) | 443 項目 (0 failed / CI は Alacritty 不在で1項目 SKIP → 442 passed) |
+| UiScene E2E | 27 項目 (＋ テーマ 7 項目 ＋ 通知 12 項目 ＋ 通知ゾーン 8 項目 ＋ タイル 9 項目 ＋ Atlas タイル 2 項目 ＋ カーソル拘束 7 項目) |
 | headless smoke | 5 項目 (0 failed) |
 | fmt / clippy (default + drm) | clean |
 | release build (default + drm) | 成功 |
 | CI | fmt / clippy / test / E2E (drm feature 含む) green |
-| 実機 objective 計測 | `scripts/device-verify/` (点滅・ring 幾何・layer/装飾 DOM・SIGTERM・**クリック/hover 6判定**・**テーマ 7判定**・**通知 8判定**・**タイル 7判定**) |
+| 実機 objective 計測 | `scripts/device-verify/` (点滅・ring 幾何・layer/装飾 DOM・SIGTERM・**クリック/hover 6判定**・**テーマ 7判定**・**通知 8判定**・**通知ゾーン 6判定**・**タイル 7判定**・**カーソル拘束 7判定**) |
 
 **達成済み (WS-1〜5 の土台)**
 
@@ -91,6 +91,10 @@
 - GPU renderer、dirty 領域再描画、explicit-sync、direct scanout、GPU テキスト。
 - アクセシビリティ。
 - DRM 自動 CI (vkms / VM) と fuzz。
+- JS API と HTTP API の **入力契約の等価性 (parity)** は現状手動同期 (`POST /api/configure` の
+  許可キーと `RenderConfigJson` の実受理キーが別管理)。2026-12-02 の実機計測で
+  `notifications` / `theme` が片方だけ拒否される不具合を発見・修正済みだが、
+  同じ (Q-6) 経路を体系的に保証する仕組みは未実装。
 
 ---
 
@@ -205,7 +209,8 @@ D-4 (session-lock recovery)、D-5 (XWayland HiDPI)、D-7 (複数 monitor 運用�
 
 ### Wave 3 — 性能と検証 (P2 + Q)
 
-R-1 (dirty 領域再描画) → Q-2 (vkms/VM CI) → Q-3 (fuzz) → R-3 (explicit-sync)。
+R-1 (dirty 領域再描画) → Q-2 (vkms/VM CI) → Q-3 (fuzz) → R-3 (explicit-sync)、
+Q-6 (JS/HTTP API の parity 自動化、既存 API の入力を表で固定)。
 
 **Wave 3 exit**: idle 時の overlay 再描画が 0、DRM smoke が nightly CI で緑。
 
@@ -269,7 +274,7 @@ E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
 
 ---
 
-## 9. 状態一覧 (2026-12-02)
+## 9. 状態一覧 (2026-12-03)
 
 | ID | 項目 | 状態 | 備考 |
 |---|---|---|---|
@@ -309,6 +314,7 @@ watchdog 発火を検証) と `tests/e2e.sh` の `sigterm: exits within 20s` |
 | Q-3 | fuzz | 未着手 | |
 | Q-4 | release channel / bisect | 未着手 | |
 | Q-5 | 観測 API 拡張 | 一部 | `/api/state` `/api/stats` `/api/errors` は存在 |
+| Q-6 | JS/HTTP API の parity 自動化 | 未着手 | `POST /api/configure` の許可キーと `RenderConfigJson` の実受理キーが手動同期で、片方だけが通る不具合を実機計測で発見 (2026-12-02 修正済み)。API ごとの入力契約を 1箇所へ集約し、parity テスト (表駆動) で固定する |
 | X-1〜X-6 | 外部連携 | 未着手 | optional |
 
 ---
