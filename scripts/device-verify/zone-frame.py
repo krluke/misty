@@ -14,18 +14,25 @@ tiny_skia 生成なので、**通知が無い出力でも** 常設する。
   off = bg
   ⇒   off + (on - off) / a = accent
 
-が成り立つので、背景色 Essa不由に accent を取り出せる。
+が成り立つので、背景色によらず accent を取り出せる。
+
+**差分の解析は通知ゾーン矩形の近傍 (SEARCH_MARGIN) に限定する。**
+画面全体を比較すると、窓の内容が repaint した差分が混ざって判定が
+ぶれるため (実機で一度この事象があった)。枠の位置・形・色は
+近傍だけで完結して判定できるので、遠い所の変化は情報として出すだけ。
 
   zone-frame.py <off.ppm> <on.ppm> <out_w> <out_h> [scale]
 
 出力:
   ZONE_RECT=x,y,w,h     期待する通知ゾーン矩形 (物理px)
-  DIFF_COUNT=n          差分ピクセルの総数
-  DIFF_BBOX=x,y,w,h     差分ピクセルの bounding box
-  INTERIOR_DIFF=n       矩形を3px内側にinsetした領域の差分数 (0が正)
+  DIFF_COUNT=n          通知ゾーン近傍の差分ピクセルの数
+  DIFF_BBOX=x,y,w,h     近傍の差分ピクセルの bounding box
+  INTERIOR_DIFF=n       矩形を3px内側にinsetした領域の差分数 (角の
+                         anti-aliasing だけ数えるので 0 にならない)
   TOP_DIFF=n / BOTTOM_DIFF=n / LEFT_DIFF=n / RIGHT_DIFF=n
                          枠の上端・下端・左端・右端の行/列の差分数
-  OUTSIDE_DIFF=n        期待矩形の外側 (余裕2px) の差分数 (0が正)
+  OUTSIDE_DIFF=n        近傍のうち通知ゾーン矩形の外側の差分数
+  SCREEN_DIFF=n         画面全体の差分数 (情報。窓の repaint 等を含む)
   RECOVERED_RGB=r,g,b   差分から復元した枠の色 (accent のはず)
   RECOVERED_OK=0|1      復元色が accent に近いか
 """
@@ -43,6 +50,12 @@ ZONE_ALPHA = 72 / 255.0
 DEFAULT_ACCENT = (0x5B, 0x6C, 0xFF)
 # 復元色の許容差 (premultiplied 丸めと背景の量子化を考慮)。
 RECOVERED_TOL = 46
+# 差分を解析する領域 (通知ゾーン矩形の周囲何pxまで見るか)。
+# ここを絞るのは、窓の repaint などの無関係な差分が混ざらないように
+# するため。
+SEARCH_MARGIN = 4
+# 内側の inset (角の anti-aliasing を数えないための余裕)。
+INTERIOR_INSET = 3
 
 
 def main() -> int:
@@ -75,18 +88,36 @@ def main() -> int:
         print("ERROR: the output is too small for the notification zone")
         return 1
 
-    total = width * height
-    diff = bytearray(total)
+    # 探索領域 (通知ゾーン近傍)。
+    sx0 = max(0, zx - SEARCH_MARGIN)
+    sy0 = max(0, zy - SEARCH_MARGIN)
+    sx1 = min(width, zx + zone_w + SEARCH_MARGIN)
+    sy1 = min(height, zy + zone_h + SEARCH_MARGIN)
+
+    screen_diff = 0
     count = 0
-    minx, miny, maxx, maxy = width, height, -1, -1
+    minx, miny, maxx, maxy = sx1, sy1, sx0 - 1, sy0 - 1
     rec_sum = [0.0, 0.0, 0.0]
     rec_n = 0
-    for i in range(total):
-        o = i * 3
-        if off[o] != on[o] or off[o + 1] != on[o + 1] or off[o + 2] != on[o + 2]:
-            diff[i] = 1
+    interior = 0
+    outside = 0
+    top = bottom = left = right = 0
+
+    for y in range(height):
+        row = y * width
+        near = sy0 <= y < sy1
+        for x in range(width):
+            o = (row + x) * 3
+            if (
+                off[o] == on[o]
+                and off[o + 1] == on[o + 1]
+                and off[o + 2] == on[o + 2]
+            ):
+                continue
+            screen_diff += 1
+            if not near or not (sx0 <= x < sx1):
+                continue
             count += 1
-            y, x = divmod(i, width)
             if x < minx:
                 minx = x
             if x > maxx:
@@ -95,35 +126,27 @@ def main() -> int:
                 miny = y
             if y > maxy:
                 maxy = y
+            inx = zx <= x < zx + zone_w
+            iny = zy <= y < zy + zone_h
+            if not (inx and iny):
+                outside += 1
+                continue
             for c in range(3):
                 rec_sum[c] += off[o + c] + (on[o + c] - off[o + c]) / ZONE_ALPHA
             rec_n += 1
-
-    interior = 0
-    outside = 0
-    top = bottom = left = right = 0
-    inset = 3
-    for y in range(height):
-        row = y * width
-        for x in range(width):
-            if not diff[row + x]:
-                continue
-            inx = zx <= x < zx + zone_w
-            iny = zy <= y < zy + zone_h
-            if inx and iny:
-                if zx + inset <= x < zx + zone_w - inset and zy + inset <= y < zy + zone_h - inset:
-                    interior += 1
-                if y == zy:
-                    top += 1
-                elif y == zy + zone_h - 1:
-                    bottom += 1
-                if x == zx:
-                    left += 1
-                elif x == zx + zone_w - 1:
-                    right += 1
-            # 期待矩形の外側 (余裕2px) も差分があれば «別の変化» なので数える。
-            if not (zx - 2 <= x <= zx + zone_w + 1 and zy - 2 <= y <= zy + zone_h + 1):
-                outside += 1
+            if (
+                zx + INTERIOR_INSET <= x < zx + zone_w - INTERIOR_INSET
+                and zy + INTERIOR_INSET <= y < zy + zone_h - INTERIOR_INSET
+            ):
+                interior += 1
+            if y == zy:
+                top += 1
+            elif y == zy + zone_h - 1:
+                bottom += 1
+            if x == zx:
+                left += 1
+            elif x == zx + zone_w - 1:
+                right += 1
 
     recovered = (
         tuple(int(round(v / rec_n)) for v in rec_sum) if rec_n else (0, 0, 0)
@@ -140,12 +163,14 @@ def main() -> int:
     print(f"off={off_path}")
     print(f"on={on_path}")
     print(f"  expected zone rect = ({zx},{zy}) {zone_w}x{zone_h}")
-    print(f"  diff pixels = {count}")
+    print(f"  search region = ({sx0},{sy0}) .. ({sx1},{sy1})")
+    print(f"  diff pixels (near zone) = {count}")
     if count:
         print(f"  diff bbox = ({minx},{miny}) {maxx - minx + 1}x{maxy - miny + 1}")
-    print(f"  interior diff (inset {inset}px) = {interior}")
+    print(f"  interior diff (inset {INTERIOR_INSET}px) = {interior}")
     print(f"  frame edges: top={top} bottom={bottom} left={left} right={right}")
-    print(f"  outside diff = {outside}")
+    print(f"  outside diff (near zone) = {outside}")
+    print(f"  screen diff (whole output, informational) = {screen_diff}")
     print(
         "  recovered color = "
         f"#{recovered[0]:02x}{recovered[1]:02x}{recovered[2]:02x} {recovered}"
@@ -160,6 +185,7 @@ def main() -> int:
     print(f"LEFT_DIFF={left}")
     print(f"RIGHT_DIFF={right}")
     print(f"OUTSIDE_DIFF={outside}")
+    print(f"SCREEN_DIFF={screen_diff}")
     print(f"RECOVERED_RGB={recovered[0]},{recovered[1]},{recovered[2]}")
     print(f"RECOVERED_OK={rec_ok}")
     return 0

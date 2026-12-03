@@ -136,6 +136,7 @@ echo "$ZONE_FRAME" | sed -n 's/^/  /p'
 DIFF_COUNT=$(echo "$ZONE_FRAME" | sed -n 's/^DIFF_COUNT=//p')
 INTERIOR=$(echo "$ZONE_FRAME" | sed -n 's/^INTERIOR_DIFF=//p')
 OUTSIDE=$(echo "$ZONE_FRAME" | sed -n 's/^OUTSIDE_DIFF=//p')
+SCREEN=$(echo "$ZONE_FRAME" | sed -n 's/^SCREEN_DIFF=//p')
 TOP=$(echo "$ZONE_FRAME" | sed -n 's/^TOP_DIFF=//p')
 BOTTOM=$(echo "$ZONE_FRAME" | sed -n 's/^BOTTOM_DIFF=//p')
 LEFT=$(echo "$ZONE_FRAME" | sed -n 's/^LEFT_DIFF=//p')
@@ -154,6 +155,8 @@ echo "--- 3) the frame is a thin outline at the expected rectangle ---"
 # 実測 (2026-12-03, 2画面 DRM / eDP 1920x1080): 差分 868px、輪郭の長さ
 # (2*(360+64) = 848) 程度。塗りつぶしなら矩形面積 23040px になる。
 # 内側 (3px inset) の差分は角の anti-aliasing 4px だけ。
+# 差分は通知ゾーン近傍だけを見る (窓の repaint などの無関係な差分で
+# 判定がぶれないように)。
 if [ "${INTERIOR:-999}" -le 40 ] 2>/dev/null && [ "${OUTSIDE:-999}" = "0" ] && \
    [ "${DIFF_COUNT:-99999}" -lt 4000 ] 2>/dev/null && \
    [ "${TOP:-0}" -gt 300 ] 2>/dev/null && [ "${BOTTOM:-0}" -gt 300 ] 2>/dev/null && \
@@ -163,6 +166,7 @@ else
     ng "the frame is a thin outline (top=$TOP bottom=$BOTTOM left=$LEFT right=$RIGHT interior=$INTERIOR outside=$OUTSIDE total=$DIFF_COUNT)"
 fi
 # 差分の bbox が通知ゾーン矩形と一致するか (枠は矩形の最外周をなぞる)。
+# 近傍之外的差分 (窓の repaint 等) は集計に含めない。
 if [ -n "$BBOX" ] && [ -n "$ZRECT" ]; then
     if [ "$BBOX" = "$ZRECT" ]; then
         ok "the frame sits exactly on the published zone rectangle ($BBOX)"
