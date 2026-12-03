@@ -43,6 +43,7 @@ export WAYLAND_DISPLAY=wayland-nexus-0
 | `notification-check.sh` / `notification-chip.py` | 通知 / OSD (E-5) を実ピクセルで検証 | 右下に出る / 出力指定はその出力だけ / 未指定は active へ固定 / 3件上限+queue / dismissで昇格 / TTL切れ / overlay前面 / テーマ追従 |
 | `notification-zone-check.sh` / `zone-frame.py` | 通知ゾーン表示 (通知が出る場所) を実ピクセル差分で検証 | 矩形が公開される / 通知が無くても枠が常設 / 1pxの輪郭 / アクセント色 / OFF・ONで出し入れ |
 | `cursor-check.sh` | カーソルの画面外防止を客観検証 | 出力内はそのまま / 上下・左右の外周で止まる / 隣接出力の境界は横断できる |
+| `config-parity-check.sh` | JS/HTTP API の入力契約 (parity, Q-6) を客観検証 | HTTP が `layout.preset`・`keybinds.when` を受け付ける / 同じキーが JS 経路でも効く / HTTP は未知キーを400 / JS は無視＋警告ログ |
 | `tile-check.sh` / `tile-check.py` | カスタムタイル (E-1c) を実ピクセルで検証 | global は各出力の指定矩形に出る / per-output はその出力だけ / 窓より背面 / DOM変更はタイルだけ / 入力奪取なし / 削除でscene破棄 / overlayより背面 |
 | `sigterm-measure.sh` | SIGTERM → 終了までの時間 | 10秒未満 (graceful 終了) |
 
@@ -126,6 +127,9 @@ bash scripts/device-verify/notification-zone-check.sh
 
 # カーソルの画面外防止
 bash scripts/device-verify/cursor-check.sh
+
+# JS/HTTP API の入力契約 (parity, Q-6)
+bash scripts/device-verify/config-parity-check.sh
 
 # カスタムタイル (E-1c)
 bash scripts/device-verify/tile-check.sh
