@@ -41,6 +41,8 @@ export WAYLAND_DISPLAY=wayland-nexus-0
 | `deco-dom-check.sh` | 装飾 scene の DOM 反映を窓単位で検証 | 対象窓だけ変化、他窓は 0px、復元も完全一致 |
 | `theme-check.sh` / `theme-chip.py` | テーマ (E-3 / CSS custom property) を両出力で検証 | global 変更が両出力に効く / per-output は対象出力だけ / global を変えても per-output は保持 / 不正値は拒否 / 空patchで解除 |
 | `notification-check.sh` / `notification-chip.py` | 通知 / OSD (E-5) を実ピクセルで検証 | 右下に出る / 出力指定はその出力だけ / 未指定は active へ固定 / 3件上限+queue / dismissで昇格 / TTL切れ / overlay前面 / テーマ追従 |
+| `notification-zone-check.sh` / `zone-frame.py` | 通知ゾーン表示 (通知が出る場所) を実ピクセル差分で検証 | 矩形が公開される / 通知が無くても枠が常設 / 1pxの輪郭 / アクセント色 / OFF・ONで出し入れ |
+| `cursor-check.sh` | カーソルの画面外防止を客観検証 | 出力内はそのまま / 上下・左右の外周で止まる / 隣接出力の境界は横断できる |
 | `tile-check.sh` / `tile-check.py` | カスタムタイル (E-1c) を実ピクセルで検証 | global は各出力の指定矩形に出る / per-output はその出力だけ / 窓より背面 / DOM変更はタイルだけ / 入力奪取なし / 削除でscene破棄 / overlayより背面 |
 | `sigterm-measure.sh` | SIGTERM → 終了までの時間 | 10秒未満 (graceful 終了) |
 
@@ -87,8 +89,10 @@ hover の到達を検証する。
 scp -r scripts/device-verify luke@192.168.3.3:/tmp/
 
 # compositor を検証 config で起動
+# NEXUS_ALLOW_EVAL=1 を付けると compositor にも引き継がれる
+# (通知の追加などは eval 経由。任意JS実行なので既定は無効)。
 cd ~/Compositor
-NEXUS_CONFIG=/tmp/device-verify/config.js \
+NEXUS_CONFIG=/tmp/device-verify/config.js NEXUS_ALLOW_EVAL=1 \
   bash scripts/run-nexus-release.sh /tmp/device-verify/config.js
 
 # client を1つ以上起動 (窓が無いと計測できない)
@@ -116,6 +120,12 @@ bash scripts/device-verify/theme-check.sh
 
 # 通知 / OSD (E-5)
 bash scripts/device-verify/notification-check.sh
+
+# 通知ゾーン表示 (通知が出る場所)
+bash scripts/device-verify/notification-zone-check.sh
+
+# カーソルの画面外防止
+bash scripts/device-verify/cursor-check.sh
 
 # カスタムタイル (E-1c)
 bash scripts/device-verify/tile-check.sh
@@ -174,6 +184,54 @@ panel は `#16202e`、overlay 全面赤のときでも通知位置はアクセ�
 
 スクリプトは通知を全部消してから既定のアクセント色へ戻し、overlay も
 透明へ戻す (恒久的な状態変更はしない)。
+
+## 通知ゾーン表示 (通知が出る場所) の客観検証
+
+`notification-zone-check.sh` は **通知が無い出力でも常設する控えめな枠**
+(通知 toast と同じ場所 = 出力の右下 360x64, margin 16、1px の角丸枠、
+アクセント色・低アルファ) を **実ピクセル差分** で判定する。
+
+判定の方法は「枠を消したフレーム」と「枠を出したフレーム」の差分。
+背景色には依存しない:
+
+```
+on  = accent * a + bg * (1 - a)     (a = 72/255)
+off = bg
+⇒   off + (on - off) / a = accent
+```
+
+なので、差分から枠の色 (アクセント色) を復元できる。
+
+| # | 判定 | 観測 |
+|---|---|---|
+| 1 | 通知ゾーンの矩形が API で公開される | `GET /api/notification-zone` の出力ごとの矩形 |
+| 2 | 通知が無い出力でも **枠が常設** する | 枠 ON/OFF のフレーム差分が 100px 超 |
+| 3 | 枠は **1px の輪郭** (塗りつぶしでない) | 内側 (3px inset) の差分 0 / 上下端の差分多数 |
+| 4 | 枠の色は **アクセント色** | 差分から復元した色 ≈ `#5b6cff` |
+| 5 | `zoneHint:false` で消え、`true` で戻る | OFF→ON の差分が再び現れる |
+
+スクリプトは最後に `zoneHint` を既定 (表示) へ戻し、通知も全部消す
+(恒久的な状態変更はしない)。
+
+## カーソルの画面外防止の客観検証
+
+`cursor-check.sh` は合成入力 (`POST /api/input` の `pointer-motion`) で
+ポインタを動かし、`GET /api/state` の `pointer` で観測する。物理ポインタも
+目視も不要。
+
+| # | 判定 | 観測 |
+|---|---|---|
+| 1 | 出力矩形の内側ならポインタはそのまま | `pointer` が要求位置と一致 |
+| 2 | 上端の外側へ出ると上端 (y=0) で止まる | 同上 |
+| 3 | 下端の外側へ出ると下端 (y=h-1) で止まる | 同上 |
+| 4 | 左端の外側へ出ると左端 (x=0) で止まる | 同上 |
+| 5 | 右端の外側へ出ると右端 (x=w-1) で止まる | 同上 |
+| 6 | 隣接する出力の **境界** は横断できる | 境界で引っかからない |
+| 7 | 2枚目の中は自由に移動できる | 同上 |
+
+期待値は `src/outputs.rs` の `confine_to_layout()` と同じ算法
+(出力矩形 union + 最も近い縁への丸め) で Python 側で計算する。
+スクリプトは最後にポインタを最初の出力の左上へ戻す。
 
 ## カスタムタイル (E-1c) の客観検証
 

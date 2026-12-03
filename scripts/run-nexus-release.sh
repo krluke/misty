@@ -60,6 +60,15 @@ SESSION_LOCK_CLIENTS="${NEXUS_SESSION_LOCK_CLIENTS:-$ROOT/target/debug/examples/
 # compositor は nix closure 内の libEGL が必要なので runtime shell 内で起動する。
 NIX_BIN="${NIX_BIN:-$(command -v nix || echo /run/current-system/sw/bin/nix)}"
 
+# `NEXUS_ALLOW_EVAL=1` は「任意JSを実行できる」ので既定では無効。
+# 実機計測 (scripts/device-verify/*) は eval 経由の操作を使うため、
+# 呼び出し側が明示したときだけ compositor へ引き継ぐ。
+EVAL_ENV=()
+if [ -n "${NEXUS_ALLOW_EVAL:-}" ]; then
+    EVAL_ENV=(NEXUS_ALLOW_EVAL="$NEXUS_ALLOW_EVAL")
+    echo "run-nexus-release: eval is ENABLED (NEXUS_ALLOW_EVAL=$NEXUS_ALLOW_EVAL)"
+fi
+
 export WAYLAND_DISPLAY="$WAYLAND_SOCKET"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export XMODIFIERS=@im=fcitx
@@ -123,6 +132,7 @@ nohup "$NIX_BIN" develop .#runtime -c env \
     NEXUS_SOCKET="$WAYLAND_SOCKET" \
     NEXUS_BRIDGE_PORT="$BRIDGE_PORT" \
     NEXUS_BRIDGE_TOKEN="$BRIDGE_TOKEN" \
+    ${EVAL_ENV[@]+"${EVAL_ENV[@]}"} \
     RUST_LOG="${RUST_LOG:-nexus_compositor=debug,smithay=debug}" \
     "$BIN" >>"$LOG" 2>&1 &
 echo "compositor pid=$! config=$CONFIG"

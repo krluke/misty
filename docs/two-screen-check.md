@@ -632,6 +632,10 @@ curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" 
    `true` で戻る。
 3. テーマの accent 色を替えると枠の色も追従する。
 
+objective 計測 (目視不要) は `scripts/device-verify/notification-zone-check.sh`
+が 1〜3 を自動判定する (枠の ON/OFF フレーム差分から、1pxの輪郭であることと
+アクセント色への追従を実ピクセルで検証する)。
+
 ### 5j. カスタムタイル (E-1c) の実操作確認
 
 `Nexus.setTile(id, spec)` / `Nexus.setTileFor(output, id, spec)` で
@@ -714,6 +718,11 @@ curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/state" \
 3. eDP と HDMI の **境界 (eDP右端 = HDMI左端) は横断できる**
    (境界で引っかからない)。
 4. マウスを rapidly に振ってもカーソルが消えない (描画位置が壊れない)。
+
+objective 計測 (物理ポインタ・目視不要) は
+`scripts/device-verify/cursor-check.sh` が 1〜3 を自動判定する
+(合成入力でポインタを画面外へ動かし、`GET /api/state` の `pointer` で
+丸められた位置を観測する。4 は体感)。
 
 ### 実機IMEの起動条件 (許可リスト / 起動順)
 
