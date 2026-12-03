@@ -40,6 +40,63 @@ pub(crate) fn local_point(
     global - output_origin
 }
 
+/// 出力layoutの矩形一覧 (グローバル論理座標)。
+///
+/// 隣接した出力は辺を共有するため、カーソルは境界を横断できる
+/// (矩形は **union** として扱う)。
+pub(crate) fn layout_rects(state: &NexusState) -> Vec<Rectangle<f64, Logical>> {
+    state
+        .space
+        .outputs()
+        .map(|o| {
+            let (w, h) = logical_size(o);
+            Rectangle::new(
+                origin(state, o),
+                Size::<f64, Logical>::from((w as f64, h as f64)),
+            )
+        })
+        .collect()
+}
+
+/// ポインタ位置を出力layoutのunionへ収める (純関数)。
+///
+/// - いずれかの出力矩形の **内側** ならそのまま (隣接出力の境界を横断できる)。
+/// - 外側なら最も近い出力の縁へ丸める (上下と外周はブロックされる)。
+/// - 出力矩形が1つも無い (未接続) なら位置を変えない。
+pub(crate) fn confine_to_layout(
+    rects: &[Rectangle<f64, Logical>],
+    pos: Point<f64, Logical>,
+) -> Point<f64, Logical> {
+    if rects.is_empty() {
+        return pos;
+    }
+    // 出力内 (境界を含む) ならそのまま。隣接出力の横断を許すため。
+    if rects.iter().any(|r| r.contains(pos)) {
+        return pos;
+    }
+    // 外側なら最も近い出力の縁へ丸める。
+    let mut best: Option<(f64, Point<f64, Logical>)> = None;
+    for rect in rects {
+        // 右端/下端は「その出力の最後のピクセル」まで許す (カーソルは画面内)。
+        let max_x = (rect.loc.x + rect.size.w - 1.0).max(rect.loc.x);
+        let max_y = (rect.loc.y + rect.size.h - 1.0).max(rect.loc.y);
+        let x = pos.x.clamp(rect.loc.x, max_x);
+        let y = pos.y.clamp(rect.loc.y, max_y);
+        let dist = (x - pos.x) * (x - pos.x) + (y - pos.y) * (y - pos.y);
+        if best.map(|(d, _)| dist < d).unwrap_or(true) {
+            best = Some((dist, Point::from((x, y))));
+        }
+    }
+    best.map(|(_, p)| p).unwrap_or(pos)
+}
+
+/// ポインタを画面内 (出力layoutのunion) へ拘束する。
+///
+/// 出力がないとき (未接続) は位置を変えない。
+pub(crate) fn confine_pointer(state: &NexusState, pos: Point<f64, Logical>) -> Point<f64, Logical> {
+    confine_to_layout(&layout_rects(state), pos)
+}
+
 /// 排他ゾーンを除いた利用可能領域をグローバル論理座標で返す。
 pub(crate) fn usable_area(state: &NexusState, output: &Output) -> Rectangle<i32, Logical> {
     global_usable_area(origin(state, output), layer_shell::usable_area(output))
@@ -317,6 +374,93 @@ mod tests {
             local_point(global, origin),
             Point::<f64, Logical>::from((80.0, 300.0))
         );
+    }
+
+    /// 出力layoutの矩形をテスト用に作る。
+    fn rect(x: f64, y: f64, w: f64, h: f64) -> Rectangle<f64, Logical> {
+        Rectangle::new(
+            Point::<f64, Logical>::from((x, y)),
+            Size::<f64, Logical>::from((w, h)),
+        )
+    }
+
+    #[test]
+    fn pointer_inside_the_layout_is_not_moved() {
+        let rects = [
+            rect(0.0, 0.0, 1920.0, 1080.0),
+            rect(1920.0, 0.0, 1920.0, 1080.0),
+        ];
+        let inside = Point::<f64, Logical>::from((100.0, 200.0));
+        assert_eq!(confine_to_layout(&rects, inside), inside);
+    }
+
+    #[test]
+    fn pointer_crosses_the_shared_output_border() {
+        // eDP (0..1920) と HDMI (1920..3840) の境界は横断できる。
+        let rects = [
+            rect(0.0, 0.0, 1920.0, 1080.0),
+            rect(1920.0, 0.0, 1920.0, 1080.0),
+        ];
+        let border = Point::<f64, Logical>::from((1920.0, 500.0));
+        assert_eq!(confine_to_layout(&rects, border), border);
+        let on_hdmi = Point::<f64, Logical>::from((2500.0, 500.0));
+        assert_eq!(confine_to_layout(&rects, on_hdmi), on_hdmi);
+    }
+
+    #[test]
+    fn pointer_is_blocked_above_and_below_the_layout() {
+        let rects = [
+            rect(0.0, 0.0, 1920.0, 1080.0),
+            rect(1920.0, 0.0, 1920.0, 1080.0),
+        ];
+        let above = Point::<f64, Logical>::from((500.0, -40.0));
+        assert_eq!(
+            confine_to_layout(&rects, above),
+            Point::<f64, Logical>::from((500.0, 0.0))
+        );
+        let below = Point::<f64, Logical>::from((500.0, 1200.0));
+        assert_eq!(
+            confine_to_layout(&rects, below),
+            Point::<f64, Logical>::from((500.0, 1079.0))
+        );
+    }
+
+    #[test]
+    fn pointer_is_blocked_at_the_outer_edges_of_the_layout() {
+        let rects = [
+            rect(0.0, 0.0, 1920.0, 1080.0),
+            rect(1920.0, 0.0, 1920.0, 1080.0),
+        ];
+        let left = Point::<f64, Logical>::from((-30.0, 500.0));
+        assert_eq!(
+            confine_to_layout(&rects, left),
+            Point::<f64, Logical>::from((0.0, 500.0))
+        );
+        let right = Point::<f64, Logical>::from((3900.0, 500.0));
+        assert_eq!(
+            confine_to_layout(&rects, right),
+            Point::<f64, Logical>::from((3839.0, 500.0))
+        );
+    }
+
+    #[test]
+    fn pointer_stops_at_the_nearest_edge_when_outputs_have_a_gap() {
+        // 出力間に隙間があれば、隙間へは入れず最も近い出力の縁で止まる。
+        let rects = [
+            rect(0.0, 0.0, 1920.0, 1080.0),
+            rect(2000.0, 0.0, 1920.0, 1080.0),
+        ];
+        let in_gap = Point::<f64, Logical>::from((1950.0, 500.0));
+        assert_eq!(
+            confine_to_layout(&rects, in_gap),
+            Point::<f64, Logical>::from((1919.0, 500.0))
+        );
+    }
+
+    #[test]
+    fn pointer_is_not_moved_without_any_output() {
+        let pos = Point::<f64, Logical>::from((123.0, 456.0));
+        assert_eq!(confine_to_layout(&[], pos), pos);
     }
 
     #[test]

@@ -208,7 +208,8 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
                 let time = event.time() as u32;
                 let delta = event.delta();
                 let delta_unaccel = event.delta_unaccel();
-                let location = state.pointer_pos + delta;
+                // lock中もカーソルは画面内 (出力layoutのunion) に収める。
+                let location = crate::outputs::confine_pointer(state, state.pointer_pos + delta);
                 state.pointer_pos = location;
                 let target = pointer_target(state, location);
                 let focus = target.as_ref().map(|t| (t.surface.clone(), t.origin));
@@ -240,6 +241,8 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
                 let Some(location) = absolute_location(&event, &context) else {
                     return;
                 };
+                // lock中もカーソルは画面内 (出力layoutのunion) に収める。
+                let location = crate::outputs::confine_pointer(state, location);
                 state.pointer_pos = location;
                 let target = pointer_target(state, location);
                 let focus = target.as_ref().map(|t| (t.surface.clone(), t.origin));
@@ -1481,6 +1484,14 @@ fn pointer_motion_at(
             }
         }
     }
+    // 画面外へ出たカーソルは出力layoutのunionへ丸める (上下・外周はブロック、
+    // 隣接出力の境界は横断可)。protocol拘束 (locked/confined) が有効なときは
+    // protocol側の拘束を優先して丸めない。
+    let location = if constrained_focus.is_some() {
+        location
+    } else {
+        crate::outputs::confine_pointer(state, location)
+    };
     state.pointer_pos = location;
     let (capture, grab) = (
         state.input_capture.pointer,
@@ -1792,7 +1803,9 @@ pub(crate) fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJ
     }
     if ty == "pointer-motion" {
         if let (Some(x), Some(y)) = (ev["x"].as_f64(), ev["y"].as_f64()) {
-            state.pointer_pos = Point::from((x, y));
+            // 実入力と同じく画面外へ出ないよう丸める。
+            let requested = Point::from((x, y));
+            state.pointer_pos = crate::outputs::confine_pointer(state, requested);
             // hover 追従 (装飾色) も実入力と同じ条件で更新する。
             // `forward` は「protocol client へも流すか」だけを制御し、
             // compositor 内部の hover 状態とは無関係。

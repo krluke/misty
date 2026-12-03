@@ -4306,6 +4306,74 @@ if [ "$mo_ov0" = "1" ] && [ "$mo_ov1" = "1" ]; then
 else
     fail "multi-output: per-output overlay applied to both outputs"
 fi
+# ポインタが画面外へ出ないこと。
+# 上下と外周はブロックし、隣接する出力の境界 (x=800) は横断できる。
+mo_move() {
+    command curl -sf --max-time 5 -X POST -H 'Content-Type: application/json' \
+        -d "{\"type\":\"pointer-motion\",\"x\":$1,\"y\":$2}" \
+        "http://127.0.0.1:$MO_PORT/api/input" >/dev/null 2>&1
+}
+# ポインタ位置を /api/state から読む (スナップショット更新は最大250ms間隔)。
+mo_pointer_at() {
+    for _ in $(seq 1 40); do
+        if command curl -sf --max-time 2 "http://127.0.0.1:$MO_PORT/api/state" 2>/dev/null | python3 -c '
+import json,sys
+try:
+    d = json.load(sys.stdin).get("pointer") or {}
+    ok = (abs(float(d.get("x", -1)) - float(sys.argv[1])) < 0.01
+          and abs(float(d.get("y", -1)) - float(sys.argv[2])) < 0.01)
+except Exception:
+    ok = False
+print("ok" if ok else "no")
+' "$1" "$2" 2>/dev/null | grep -q '^ok$'; then
+            return 0
+        fi
+        sleep 0.05
+    done
+    return 1
+}
+mo_move 100 100
+if mo_pointer_at 100 100; then
+    pass "multi-output: pointer stays where it was moved"
+else
+    fail "multi-output: pointer stays where it was moved"
+fi
+mo_move 100 -40
+if mo_pointer_at 100 0; then
+    pass "multi-output: pointer is blocked above the outputs"
+else
+    fail "multi-output: pointer is blocked above the outputs"
+fi
+mo_move 100 700
+if mo_pointer_at 100 599; then
+    pass "multi-output: pointer is blocked below the outputs"
+else
+    fail "multi-output: pointer is blocked below the outputs"
+fi
+mo_move -30 100
+if mo_pointer_at 0 100; then
+    pass "multi-output: pointer is blocked at the left outer edge"
+else
+    fail "multi-output: pointer is blocked at the left outer edge"
+fi
+mo_move 1700 100
+if mo_pointer_at 1599 100; then
+    pass "multi-output: pointer is blocked at the right outer edge"
+else
+    fail "multi-output: pointer is blocked at the right outer edge"
+fi
+mo_move 800 100
+if mo_pointer_at 800 100; then
+    pass "multi-output: pointer crosses the border between two outputs"
+else
+    fail "multi-output: pointer crosses the border between two outputs"
+fi
+mo_move 1200 100
+if mo_pointer_at 1200 100; then
+    pass "multi-output: pointer moves freely on the second output"
+else
+    fail "multi-output: pointer moves freely on the second output"
+fi
 stop_pid "$MO_PID"
 rm -f "$RUNTIME_DIR/$MO_SOCK" "$RUNTIME_DIR/$MO_SOCK.lock"
 

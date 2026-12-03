@@ -1940,6 +1940,10 @@ fn state_status_json(
         }),
         "uiScenes": ui_scenes,
         "decorations": decorations,
+        "pointer": {
+            "x": state.pointer_pos.x,
+            "y": state.pointer_pos.y,
+        },
         "overlaySources": {
             "global": state.overlay.custom.is_some(),
             "perOutput": state.overlay.per_output_names(),

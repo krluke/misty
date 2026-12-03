@@ -660,6 +660,33 @@ bbox と一致 / per-output は eDP のみで HDMI には 0px / 窓の周囲の�
 下ではタイル色が出ない)。残るのは 4・5・8 の体感 (physical pointer と
 HDMI 抜挿) だけ。
 
+### 5k. カーソルの画面外防止
+
+ポインタは **出力layoutのunion** (全出力矩形の和集合) の内側に収めます。
+
+- いずれかの出力矩形の内側ならそのまま (隣接する出力の **境界は横断できる**)。
+- 外側なら最も近い出力の縁で止まる (**上下と外周はブロック**)。
+- 出力が1つも無い (未接続) 時は位置を変えない。
+- protocol拘束 (`zwp_pointer_constraints_v1` の locked/confined) が有効なときは
+  protocol側の拘束を優先して丸めない。
+
+```bash
+TOKEN=<NEXUS_BRIDGE_TOKEN>
+BASE=http://127.0.0.1:3940
+
+# 現在のポインタ位置 (global logical px)
+curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/state" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["pointer"])'
+```
+
+実機で確認する項目:
+
+1. 上下の端までカーソルを動かしても **画面外へ出ない** (縁で止まる)。
+2. 左右の外周 (eDPの左端 / HDMIの右端) でも **画面外へ出ない**。
+3. eDP と HDMI の **境界 (eDP右端 = HDMI左端) は横断できる**
+   (境界で引っかからない)。
+4. マウスを rapidly に振ってもカーソルが消えない (描画位置が壊れない)。
+
 ### 実機IMEの起動条件 (許可リスト / 起動順)
 
 日本語入力が効かない場合は、まず **外部IMEが compositor に接続できているか**
@@ -853,6 +880,8 @@ DRM hardware mode切替、physical output disableは引き続き未検証です�
 - `swaybg -o <出力名>` を各出力へ1枚ずつ起動し(layer-shell)、左右それぞれへ
   置かれること。Top/Overlay barも出力境界をまたいで描かないこと。
 - cursorを左右境界来回移動し、表示位置が1 monitor分だけ飛ばないこと。
+- cursorは **画面外へ出ない** (上下と外周はブロック)。左右 monitor の
+  境界 (eDP右端 = HDMI左端) は **横断できる**。
 - IME候補窓 (fcitx5) を出力境界上で開いたとき、候補窓がcursorのglobal座標へ
   追従し、別monitorの左上や表示座標0へ戻らないこと。xdg toplevel popup、
   layer-shell popup、subsurfaceをparentにした候補窓でも同じparent-origin解決が

@@ -294,6 +294,7 @@ E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
 | E-8 | アクセシビリティ | 未着手 | reducedMotion のみ |
 | E-9 | 外部 browser content | 未着手 | 手動起動は可能 (Wayland client として) |
 | E-10 | 観測 HUD 拡張 | 一部 | inspect HUD / `/api/state` / `/api/errors` は存在 |
+| E-11 | カーソルの画面外防止 | 実装済 (実機確認待ち) | ポインタを出力layoutの **union** (全出力矩形の和集合) の内側に収める (`src/outputs.rs` の `layout_rects()` / `confine_to_layout()` / `confine_pointer()`)。いずれかの出力矩形内ならそのまま (隣接出力の **境界は横断できる**)、外側なら最も近い出力の縁で止まる (**上下と外周はブロック**)、出力が1つも無ければ位置不変。実入力 (absolute/relative)、session-lock 中の motion、合成入力 (`/api/input`) の全経路へ適用。protocol拘束 (`zwp_pointer_constraints_v1` の locked/confined) が有効なときは protocol 側の拘束を優先して丸めない。`GET /api/state` の `pointer` (`{x,y}`) で観測。回帰テストは `src/outputs.rs` の unit 6件 (矩形内/境界横断/上下ブロック/外周ブロック/隙間/出力0件) と `tests/e2e.sh` の `multi-output` 7項目 (2出力 800x600 で上下・外周ブロックと境界横断) |
 | R-1 | dirty 領域再描画 (overlay) | 未着手 | 部分再描画は DRM client commit 単位で実装済 |
 | R-2 | GPU renderer migration | 未着手 | CPU 版 (release 1080p 約 1.8ms/frame) を維持 |
 | R-3 | explicit-sync | 未着手 | dmabuf v4 feedback は実装済 |
