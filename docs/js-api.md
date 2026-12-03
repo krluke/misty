@@ -1910,6 +1910,13 @@ unplugのcleanupをAPIから確認できます。
 も適用前に同じ規則で検証し、不正な入力は `400 {ok:false,errors[]}` を返す。`/api/close` は
 `id` 省略時のみアクティブ窓を閉じ、不正な `id` は400。
 
+`POST /api/configure` の body は `Nexus.configure(obj)` と同じ形
+(`{"notifications":{"zoneHint":false}}` など)。検証で受け付けられるキーは
+`cursor` / `overlay` / `animations` / `effects` / `layout` / `grid` / `window` /
+`keyboard` / `input` / `notifications` / `theme`。未知のキーは
+`400 {ok:false,errors[]}` になる (タイポ検出のため、`JS API` 側では
+前方互換のため無視される)。
+
 127.0.0.1のみ。`/api/*` と `/events` は読み取りも含めてトークン必須
 (`X-Nexus-Token` / `Authorization: Bearer`。`?token=` は不可)。
 読み取り系GETと `/events` はCookie (`nexus_token`) も使える (EventSource用)。

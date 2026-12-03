@@ -5307,6 +5307,43 @@ if [ "$notif_zone_hint" = "1" ]; then
 else
     fail "notification: the notification zone hint can be turned on"
 fi
+# HTTP 経路 (POST /api/configure) でも同じ設定が効くこと。
+# JS API と HTTP の片方だけが通るのは「API ごとに挙動が違う」状態なので、
+# 両方を通す。
+scene_post -d '{"notifications":{"zoneHint":false}}' "$SCENE_BASE/api/configure" >/dev/null
+notif_zone_hint=0
+for _ in $(seq 1 40); do
+    notif_zone_hint=$(notif_zone_json | python3 -c 'import json,sys; print(1 if json.load(sys.stdin).get("hint") is False else 0)' 2>/dev/null || echo 0)
+    [ "$notif_zone_hint" = "1" ] && break
+    sleep 0.1
+done
+if [ "$notif_zone_hint" = "1" ]; then
+    pass "notification: POST /api/configure can turn the notification zone hint off"
+else
+    fail "notification: POST /api/configure can turn the notification zone hint off"
+fi
+scene_post -d '{"notifications":{"zoneHint":true}}' "$SCENE_BASE/api/configure" >/dev/null
+notif_zone_hint=0
+for _ in $(seq 1 40); do
+    notif_zone_hint=$(notif_zone_json | python3 -c 'import json,sys; print(1 if json.load(sys.stdin).get("hint") is True else 0)' 2>/dev/null || echo 0)
+    [ "$notif_zone_hint" = "1" ] && break
+    sleep 0.1
+done
+if [ "$notif_zone_hint" = "1" ]; then
+    pass "notification: POST /api/configure can turn the notification zone hint on"
+else
+    fail "notification: POST /api/configure can turn the notification zone hint on"
+fi
+# 不正なキーは HTTP の検証で弾かれる (タイポ検出)。
+# 400 を返すので `-f` を使わず body を読む。
+if command curl -s --max-time 5 -X POST -H 'Content-Type: text/plain' \
+    -H "X-Nexus-Token: $TOKEN" \
+    -d '{"notifications":{"zoneHintt":false}}' "$SCENE_BASE/api/configure" \
+    | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("ok") is False else 1)' 2>/dev/null; then
+    pass "notification: POST /api/configure rejects a misspelled zone hint key"
+else
+    fail "notification: POST /api/configure rejects a misspelled zone hint key"
+fi
 
 stop_pid "$SCENE_IME_PID"
 SCENE_IME_PID=""

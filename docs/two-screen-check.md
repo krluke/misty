@@ -624,6 +624,11 @@ curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" 
   -d '{"notifications":{"zoneHint":false}}' "$BASE/api/configure"
 ```
 
+> `POST /api/configure` は `Nexus.configure(obj)` と同じ形を受け取る。
+> 検証で受け付けられるキーは `cursor` / `overlay` / `animations` / `effects` /
+> `layout` / `grid` / `window` / `keyboard` / `input` / `notifications` /
+> `theme` で、未知のキーは `400` になる。
+
 実機で確認する項目:
 
 1. 通知が無い出力でも **右下に控えめな枠** が見え、通知がその枠の位置に

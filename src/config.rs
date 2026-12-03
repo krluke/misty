@@ -479,8 +479,19 @@ pub(crate) fn validate_config_json(raw: &str) -> serde_json::Value {
                     | "window"
                     | "keyboard"
                     | "input"
+                    | "notifications"
+                    | "theme"
             ) {
                 errors.push(format!("configure.{key}: unknown key"));
+            }
+        }
+        if let Some(v) = cfg.get("notifications") {
+            check_unknown_keys(v, &["zoneHint"], "configure.notifications", &mut errors);
+        }
+        if let Some(v) = cfg.get("theme") {
+            // テーマ patch はオブジェクトのみ (中身はテーマ側の検証に任せる)。
+            if !v.is_object() {
+                errors.push("configure.theme: expected an object".into());
             }
         }
         if let Some(v) = cfg.get("keyboard") {
@@ -729,5 +740,38 @@ mod tests {
                 .any(|e| e.as_str().unwrap().contains("accelProfile")),
             "{v}"
         );
+    }
+
+    /// `POST /api/configure` は検証を通過해야実際に適用される。
+    ///
+    /// 通知ゾーン表示 (`notifications.zoneHint`) とテーマ (`theme`) は
+    /// JS API (`Nexus.configure`) では動くが、HTTP の検証で弾かれると
+    /// 「API ごとに挙動が違う」状態になる。
+    #[test]
+    fn validate_accepts_notification_zone_and_theme() {
+        let v = validate_config_json(
+            r##"{"configure":{"notifications":{"zoneHint":false},"theme":{"accent":"#ff8a3d"}}}"##,
+        );
+        assert_eq!(v["ok"], true, "{v}");
+    }
+
+    #[test]
+    fn validate_rejects_notification_zone_typos() {
+        let v = validate_config_json(r#"{"configure":{"notifications":{"zoneHintt":false}}}"#);
+        assert_eq!(v["ok"], false, "{v}");
+        let errs = v["errors"].as_array().unwrap();
+        assert!(
+            errs.iter().any(|e| e
+                .as_str()
+                .unwrap()
+                .contains("configure.notifications.zoneHintt")),
+            "{v}"
+        );
+    }
+
+    #[test]
+    fn validate_rejects_a_non_object_theme() {
+        let v = validate_config_json(r##"{"configure":{"theme":"#ff8a3d"}}"##);
+        assert_eq!(v["ok"], false, "{v}");
     }
 }
