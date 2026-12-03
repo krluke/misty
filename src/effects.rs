@@ -80,29 +80,25 @@ impl Default for EffectsConfig {
     }
 }
 
-/// `effects` キーのJSON形。すべて省略可。
-#[derive(Debug, Default, serde::Deserialize)]
-pub struct EffectsConfigJson {
-    pub enabled: Option<bool>,
-    pub shadows: Option<bool>,
-    pub dim: Option<bool>,
-    #[serde(rename = "dimStrength")]
-    pub dim_strength: Option<f32>,
-    pub radius: Option<i32>,
-    #[serde(rename = "shadowColor")]
-    pub shadow_color: Option<String>,
-    #[serde(rename = "shadowOpacity")]
-    pub shadow_opacity: Option<f32>,
-    #[serde(rename = "shadowBlur")]
-    pub shadow_blur: Option<i32>,
-    #[serde(rename = "shadowOffsetX")]
-    pub shadow_offset_x: Option<i32>,
-    #[serde(rename = "shadowOffsetY")]
-    pub shadow_offset_y: Option<i32>,
-    #[serde(rename = "borderWidth")]
-    pub border_width: Option<i32>,
-    #[serde(rename = "borderColor")]
-    pub border_color: Option<String>,
+crate::schema::json_schema! {
+    /// `effects` キーのJSON形。すべて省略可。
+    ///
+    /// 受理キーの正本は [`EffectsConfigJson::KEYS`] (検証側 `src/config.rs` が参照)。
+    #[derive(Debug, Default, serde::Deserialize)]
+    pub struct EffectsConfigJson {
+        pub enabled: Option<bool> => "enabled",
+        pub shadows: Option<bool> => "shadows",
+        pub dim: Option<bool> => "dim",
+        pub dim_strength: Option<f32> => "dimStrength",
+        pub radius: Option<i32> => "radius",
+        pub shadow_color: Option<String> => "shadowColor",
+        pub shadow_opacity: Option<f32> => "shadowOpacity",
+        pub shadow_blur: Option<i32> => "shadowBlur",
+        pub shadow_offset_x: Option<i32> => "shadowOffsetX",
+        pub shadow_offset_y: Option<i32> => "shadowOffsetY",
+        pub border_width: Option<i32> => "borderWidth",
+        pub border_color: Option<String> => "borderColor",
+    }
 }
 
 impl EffectsConfig {

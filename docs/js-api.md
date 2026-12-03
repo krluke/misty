@@ -455,6 +455,7 @@ Nexus.cancelTimeline("intro"); // 最終値は適用しない
 ## Nexus.configure(obj)
 
 描画機能トグル。省略時は現状維持、未知キーは無視 (将来互換)。
+ただし未知キー (タイポ) は **警告ログ** に出ます (HTTP 経路は 400)。
 
 ```js
 Nexus.configure({ cursor: false });  // クライアントカーソル非描画
@@ -1916,6 +1917,27 @@ unplugのcleanupをAPIから確認できます。
 `keyboard` / `input` / `notifications` / `theme`。未知のキーは
 `400 {ok:false,errors[]}` になる (タイポ検出のため、`JS API` 側では
 前方互換のため無視される)。
+
+### JS API と HTTP API の入力契約 (parity)
+
+同じJSONを whichever の経路で送っても、**受け付けるキーは同じ**です。
+受理キーの正本は Rust 側の型定義 (`src/schema.rs` の `json_schema!`) で、
+検証 (`/api/config/validate`, `POST /api/*`) はその表だけを参照します。
+「実装が動くキーなのに HTTP では 400」になる drift は構造的に起きません
+(実際に `layout.preset` と `keybinds[].when` で发生过했고、固定済みです)。
+
+経路ごとの違いは次の2点だけ:
+
+| | 未知キー | 型不正 |
+|---|---|---|
+| HTTP (`POST /api/configure` 等) | `400 {ok:false,errors[]}` | `400` |
+| JS (`Nexus.configure` 等) | 無視 (前方互換) ＋ **警告ログ** | 設定全体を適用せず無視 (警告ログ) |
+
+- JS 経路でも未知キーはログに `configure: <ctx>.<key>: unknown key (ignored on the JS path)`
+  と出ます。設定ファイルのタイポに気づけます。
+- 適用前に形だけ確かめたい場合は `POST /api/config/validate` を使います
+  (状態は変更しません)。
+
 
 127.0.0.1のみ。`/api/*` と `/events` は読み取りも含めてトークン必須
 (`X-Nexus-Token` / `Authorization: Bearer`。`?token=` は不可)。

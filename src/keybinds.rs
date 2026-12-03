@@ -2,6 +2,7 @@
 //! main.rs から分離した純粋な移動 (挙動は不変)。
 
 use super::*;
+use crate::schema::json_schema;
 
 /// 設定リロード時に、旧設定が適用したRust側状態を初期化する (P0-6)。
 /// 新設定の要求は次回pumpで再適用される。
@@ -98,47 +99,46 @@ pub(crate) fn resolve_hotkey(
     Some((action, repeat))
 }
 
-#[derive(Debug, serde::Deserialize)]
-pub(crate) struct KeybindJson {
-    #[serde(default)]
-    mods: Vec<String>,
-    code: u32,
-    action: String,
-    /// 長押しrepeat可否 (省略時true)
-    #[serde(default = "default_true")]
-    repeat: bool,
-    /// 発火条件 (省略時は無条件)
-    #[serde(default)]
-    when: Option<KeybindWhen>,
+json_schema! {
+    /// JS宣言キーバインド1件のJSON (`Nexus.setKeybinds` / `/api/keybinds`)。
+    ///
+    /// 受理キーの正本は [`KeybindJson::KEYS`]。
+    #[derive(Debug, serde::Deserialize)]
+    pub(crate) struct KeybindJson {
+        #[serde(default)]
+        mods: Vec<String> => "mods",
+        code: u32 => "code",
+        action: String => "action",
+        /// 長押しrepeat可否 (省略時true)
+        #[serde(default = "default_true")]
+        repeat: bool => "repeat",
+        /// 発火条件 (省略時は無条件)
+        #[serde(default)]
+        when: Option<KeybindWhen> => "when",
+    }
 }
 
 fn default_true() -> bool {
     true
 }
 
-/// JSキーバインドの発火条件。指定した項目だけをアクティブ窓に対して評価する。
-#[derive(Debug, Clone, Default, serde::Deserialize)]
-pub(crate) struct KeybindWhen {
-    /// appIdの完全一致
-    #[serde(rename = "appId", default)]
-    app_id: Option<String>,
-    /// titleの部分一致
-    #[serde(default)]
-    title: Option<String>,
-    /// cmd (実行ファイル名) の完全一致
-    #[serde(default)]
-    cmd: Option<String>,
-    /// 表示ワークスペース (窓にWS指定が無ければ現在WS)
-    #[serde(default)]
-    workspace: Option<u32>,
-    #[serde(default)]
-    floating: Option<bool>,
-    #[serde(default)]
-    minimized: Option<bool>,
-    #[serde(default)]
-    fullscreen: Option<bool>,
-    #[serde(default)]
-    maximized: Option<bool>,
+json_schema! {
+    /// JSキーバンドの発火条件。指定した項目だけをアクティブ窓に対して評価する。
+    #[derive(Debug, Clone, Default, serde::Deserialize)]
+    pub(crate) struct KeybindWhen {
+        /// appIdの完全一致
+        app_id: Option<String> => "appId",
+        /// titleの部分一致
+        title: Option<String> => "title",
+        /// cmd (実行ファイル名) の完全一致
+        cmd: Option<String> => "cmd",
+        /// 表示ワークスペース (窓にWS指定が無ければ現在WS)
+        workspace: Option<u32> => "workspace",
+        floating: Option<bool> => "floating",
+        minimized: Option<bool> => "minimized",
+        fullscreen: Option<bool> => "fullscreen",
+        maximized: Option<bool> => "maximized",
+    }
 }
 
 impl KeybindWhen {

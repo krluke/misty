@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+use crate::schema::json_schema;
+
 /// フロート窓の矩形 (グローバル論理px)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct FloatRect {
@@ -15,6 +17,28 @@ pub(crate) struct FloatRect {
     pub y: i32,
     pub w: i32,
     pub h: i32,
+}
+
+impl FloatRect {
+    /// `floating` が受け付けるキー名 (単一正本)。
+    pub(crate) const KEYS: &'static [&'static str] = &["x", "y", "w", "h"];
+}
+
+json_schema! {
+    /// `Nexus.setWindowFlags({...})` / `/api/window/flags` の入力形。
+    ///
+    /// `floating` / `workspace` の `null` は「解除」を意味する (値としては
+    /// `Option` の外側だけを見るため、適用側では生のJSONも参照する)。
+    #[derive(Debug, Default, serde::Deserialize)]
+    pub(crate) struct WindowFlagsPatchJson {
+        id: Option<u32> => "id",
+        floating: Option<FloatRect> => "floating",
+        minimized: Option<bool> => "minimized",
+        always_on_top: Option<bool> => "alwaysOnTop",
+        /// `always_on_top` は `alwaysOnTop` の別名 (旧API互換)。
+        always_on_top_alias: Option<bool> => "always_on_top",
+        workspace: Option<u32> => "workspace",
+    }
 }
 
 /// 窓ごとの管理フラグ。`workspace: None` は全ワークスペースで表示。
@@ -90,39 +114,37 @@ impl WmState {
 
     /// `{"id":n, ...}` のパッチを適用する。省略キーは現状維持、
     /// `floating`/`workspace` の `null` は解除。
+    ///
+    /// 受理キーの正本は [`WindowFlagsPatchJson::KEYS`]。
     pub(crate) fn patch(&mut self, json: &str) -> Result<u32, String> {
-        let v: Value = serde_json::from_str(json).map_err(|e| format!("json: {e}"))?;
-        let id = v
-            .get("id")
-            .and_then(Value::as_u64)
-            .ok_or("id is required")?;
-        let id = u32::try_from(id).map_err(|_| "id out of range")?;
+        let raw: Value = serde_json::from_str(json).map_err(|e| format!("json: {e}"))?;
+        let p: WindowFlagsPatchJson =
+            serde_json::from_value(raw.clone()).map_err(|e| format!("patch: {e}"))?;
+        let id = p.id.ok_or("id is required")?;
         let mut f = self.get(id);
-        if let Some(val) = v.get("floating") {
+        if let Some(val) = raw.get("floating") {
             if val.is_null() {
                 f.floating = None;
             } else {
-                let r: FloatRect =
-                    serde_json::from_value(val.clone()).map_err(|e| format!("floating: {e}"))?;
+                let r = p.floating.ok_or("floating: expected an object")?;
                 if r.w < 1 || r.h < 1 {
                     return Err("floating: w/h must be >= 1".into());
                 }
                 f.floating = Some(r);
             }
         }
-        if let Some(val) = v.get("minimized") {
-            f.minimized = val.as_bool().ok_or("minimized must be bool")?;
+        if let Some(v) = p.minimized {
+            f.minimized = v;
         }
-        if let Some(val) = v.get("alwaysOnTop").or_else(|| v.get("always_on_top")) {
-            f.always_on_top = val.as_bool().ok_or("alwaysOnTop must be bool")?;
+        if let Some(v) = p.always_on_top.or(p.always_on_top_alias) {
+            f.always_on_top = v;
         }
-        if let Some(val) = v.get("workspace") {
-            f.workspace = if val.is_null() {
-                None
+        if let Some(val) = raw.get("workspace") {
+            if val.is_null() {
+                f.workspace = None;
             } else {
-                let n = val.as_u64().ok_or("workspace must be number|null")?;
-                Some(u32::try_from(n).map_err(|_| "workspace out of range")?)
-            };
+                f.workspace = Some(p.workspace.ok_or("workspace must be number|null")?);
+            }
         }
         self.flags.insert(id, f);
         self.touched.insert(id);

@@ -716,6 +716,52 @@ done
 if [ "$kb" = "us" ]; then pass "keyboard layout applied (us)"; else fail "keyboard layout applied (got '$kb')"; fi
 cfg=$(curl -sf --max-time 2 "$BASE/api/config" 2>/dev/null)
 if echo "$cfg" | python3 -c 'import json,sys; d=json.load(sys.stdin); k=d.get("keyboard",{}); i=d.get("inputDevices",{}); sys.exit(0 if k.get("layout")=="us" and k.get("repeatDelay")==250 and i.get("tapToClick") is True and i.get("accelProfile")=="flat" else 1)' 2>/dev/null; then pass "api/config keyboard/input snapshot"; else fail "api/config keyboard/input snapshot ($cfg)"; fi
+# --- Q-6: JS/HTTP API の parity (入力契約の単一正本) ---
+# 実装が受理するキーは HTTP の検証でも受理されること。
+# `layout.preset` は実装済みだったが HTTP では 400 になっていた drift の回帰。
+code=$(post -o /dev/null -w '%{http_code}' -d '{"layout":{"preset":"columns","gap":12}}' "$BASE/api/configure" 2>/dev/null)
+if [ "$code" = "200" ]; then pass "api/configure accepts layout.preset"; else fail "api/configure accepts layout.preset (got $code)"; fi
+layout_preset() {
+    curl -sf --max-time 2 "$BASE/api/config" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("layout",{}).get("preset",""))' 2>/dev/null
+}
+preset=""
+for _ in $(seq 1 40); do
+    preset=$(layout_preset)
+    [ "$preset" = "columns" ] && break
+    sleep 0.1
+done
+if [ "$preset" = "columns" ]; then pass "layout.preset applied (columns)"; else fail "layout.preset applied (got '$preset')"; fi
+# 同じキーを JS 経路 (`Nexus.configure`) でも指定できる (parity)。
+post -d '{"code":"Nexus.configure({layout:{preset:\"rows\"}}); \"ok\""}' "$BASE/api/eval" >/dev/null 2>&1
+preset=""
+for _ in $(seq 1 40); do
+    preset=$(layout_preset)
+    [ "$preset" = "rows" ] && break
+    sleep 0.1
+done
+if [ "$preset" = "rows" ]; then pass "JS configure applies layout.preset too"; else fail "JS configure applies layout.preset (got '$preset')"; fi
+# keybinds の発火条件 (`when`) も HTTP で受け付けられる (JS のみ可だった drift)。
+code=$(post -o /dev/null -w '%{http_code}' -d '[{"code":24,"action":"close","when":{"appId":"foot"}}]' "$BASE/api/keybinds" 2>/dev/null)
+if [ "$code" = "200" ]; then pass "api/keybinds accepts when"; else fail "api/keybinds accepts when (got $code)"; fi
+# 未知キーは HTTP では 400 (タイポ検出)。
+code=$(post -o /dev/null -w '%{http_code}' -d '{"layout":{"presett":"columns"}}' "$BASE/api/configure" 2>/dev/null)
+if [ "$code" = "400" ]; then pass "api/configure rejects an unknown key (400)"; else fail "api/configure rejects an unknown key (got $code)"; fi
+# JS 経路は前方互換のため未知キーは無視するが、警告ログに出す (タイポ検出)。
+post -d '{"code":"Nexus.configure({layout:{presett:\"rows\"}}); \"ok\""}' "$BASE/api/eval" >/dev/null 2>&1
+if wait_log 'configure\.layout\.presett: unknown key'; then
+    pass "JS configure warns about an unknown key"
+else
+    fail "JS configure warns about an unknown key"
+fi
+# 検証 (状態を変えない) でも同じ受理キーになる。
+v=$(post -d '{"configure":{"layout":{"preset":"columns","gap":12}}}' "$BASE/api/config/validate" 2>/dev/null)
+if echo "$v" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("ok") is True else 1)' 2>/dev/null; then
+    pass "api/config/validate accepts layout.preset"
+else
+    fail "api/config/validate accepts layout.preset ($v)"
+fi
+# テスト後の状態を戻す (以降のgroupの前提を壊さない)。
+post -d '{"layout":{"gap":8,"margin":0,"preset":"grid"}}' "$BASE/api/configure" >/dev/null 2>&1
 # 不正なidはCloseActiveへフォールバックせず400
 code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST \
     -H "X-Nexus-Token: $TOKEN" -d '{"id":"not-a-number"}' "$BASE/api/close" 2>/dev/null)

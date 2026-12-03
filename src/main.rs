@@ -175,6 +175,7 @@ mod privileged;
 mod protocols;
 mod render;
 mod rules;
+mod schema;
 mod screencopy;
 mod session;
 mod session_lock;
@@ -209,6 +210,7 @@ pub(crate) use pointer::*;
 use protocols::Protocols;
 pub(crate) use render::NexusRenderElement;
 use render::RenderError;
+use schema::json_schema;
 use stats::{advance_frame_deadline, FrameStats};
 use tile::{TileSpec, TileState};
 use windows::{
@@ -367,30 +369,35 @@ impl RenderFlags {
     }
 }
 
-/// `Nexus.configure()` が受け付けるJSONの形。省略可フィールドのみ。
-#[derive(Debug, Default, serde::Deserialize)]
-struct RenderConfigJson {
-    cursor: Option<bool>,
-    overlay: Option<bool>,
-    animations: Option<anim::AnimConfigJson>,
-    effects: Option<effects::EffectsConfigJson>,
-    layout: Option<LayoutPolicyJson>,
-    grid: Option<GridConfigJson>,
-    window: Option<WindowConfigJson>,
-    keyboard: Option<KeyboardJson>,
-    input: Option<InputDeviceJson>,
-    /// `Nexus.configure({notifications:{...}})` の通知設定。
-    notifications: Option<NotificationConfigJson>,
-    /// `Nexus.configure({theme:{...}})` のテーマ patch。
-    theme: Option<serde_json::Value>,
+json_schema! {
+    /// `Nexus.configure()` が受け付けるJSONの形。省略可フィールドのみ。
+    ///
+    /// 受理キーの正本は [`RenderConfigJson::KEYS`] (検証側 `src/config.rs` が参照)。
+    #[derive(Debug, Default, serde::Deserialize)]
+    struct RenderConfigJson {
+        cursor: Option<bool> => "cursor",
+        overlay: Option<bool> => "overlay",
+        animations: Option<anim::AnimConfigJson> => "animations",
+        effects: Option<effects::EffectsConfigJson> => "effects",
+        layout: Option<LayoutPolicyJson> => "layout",
+        grid: Option<GridConfigJson> => "grid",
+        window: Option<WindowConfigJson> => "window",
+        keyboard: Option<KeyboardJson> => "keyboard",
+        input: Option<InputDeviceJson> => "input",
+        /// `Nexus.configure({notifications:{...}})` の通知設定。
+        notifications: Option<NotificationConfigJson> => "notifications",
+        /// `Nexus.configure({theme:{...}})` のテーマ patch。
+        theme: Option<serde_json::Value> => "theme",
+    }
 }
 
-/// `Nexus.configure({notifications})` が受け付けるJSON。省略キーは現状維持。
-#[derive(Debug, Default, serde::Deserialize)]
-struct NotificationConfigJson {
-    /// 通知ゾーン (通知が出る場所) の控えめな枠を常時表示するか。
-    #[serde(rename = "zoneHint")]
-    zone_hint: Option<bool>,
+json_schema! {
+    /// `Nexus.configure({notifications})` が受け付けるJSON。省略キーは現状維持。
+    #[derive(Debug, Default, serde::Deserialize)]
+    struct NotificationConfigJson {
+        /// 通知ゾーン (通知が出る場所) の控えめな枠を常時表示するか。
+        zone_hint: Option<bool> => "zoneHint",
+    }
 }
 
 /// キーボードのXKB設定とリピート。空文字は `XKB_DEFAULT_*` 環境変数へ委ねる。
@@ -451,18 +458,18 @@ impl KeyboardConfig {
     }
 }
 
-/// `Nexus.configure({keyboard})` が受け付けるJSON。省略キーは現状維持。
-#[derive(Debug, Default, serde::Deserialize)]
-struct KeyboardJson {
-    rules: Option<String>,
-    model: Option<String>,
-    layout: Option<String>,
-    variant: Option<String>,
-    options: Option<String>,
-    #[serde(rename = "repeatDelay")]
-    repeat_delay: Option<i32>,
-    #[serde(rename = "repeatRate")]
-    repeat_rate: Option<i32>,
+json_schema! {
+    /// `Nexus.configure({keyboard})` が受け付けるJSON。省略キーは現状維持。
+    #[derive(Debug, Default, serde::Deserialize)]
+    struct KeyboardJson {
+        rules: Option<String> => "rules",
+        model: Option<String> => "model",
+        layout: Option<String> => "layout",
+        variant: Option<String> => "variant",
+        options: Option<String> => "options",
+        repeat_delay: Option<i32> => "repeatDelay",
+        repeat_rate: Option<i32> => "repeatRate",
+    }
 }
 
 /// libinputデバイス設定 (DRMのみ)。未設定キーはデバイス既定のまま。
@@ -501,25 +508,19 @@ impl AccelProfileKind {
     }
 }
 
-/// `Nexus.configure({input})` が受け付けるlibinputデバイス設定。
-#[derive(Debug, Default, serde::Deserialize)]
-struct InputDeviceJson {
-    #[serde(rename = "tapToClick")]
-    tap_to_click: Option<bool>,
-    #[serde(rename = "tapDrag")]
-    tap_drag: Option<bool>,
-    #[serde(rename = "tapDragLock")]
-    tap_drag_lock: Option<bool>,
-    #[serde(rename = "naturalScroll")]
-    natural_scroll: Option<bool>,
-    #[serde(rename = "accelSpeed")]
-    accel_speed: Option<f64>,
-    #[serde(rename = "accelProfile")]
-    accel_profile: Option<String>,
-    #[serde(rename = "leftHanded")]
-    left_handed: Option<bool>,
-    #[serde(rename = "middleEmulation")]
-    middle_emulation: Option<bool>,
+json_schema! {
+    /// `Nexus.configure({input})` が受け付けるlibinputデバイス設定。
+    #[derive(Debug, Default, serde::Deserialize)]
+    struct InputDeviceJson {
+        tap_to_click: Option<bool> => "tapToClick",
+        tap_drag: Option<bool> => "tapDrag",
+        tap_drag_lock: Option<bool> => "tapDragLock",
+        natural_scroll: Option<bool> => "naturalScroll",
+        accel_speed: Option<f64> => "accelSpeed",
+        accel_profile: Option<String> => "accelProfile",
+        left_handed: Option<bool> => "leftHanded",
+        middle_emulation: Option<bool> => "middleEmulation",
+    }
 }
 
 /// 内蔵 (Rustフォールバック) レイアウトのプリセット。
@@ -571,11 +572,13 @@ impl Default for LayoutPolicy {
     }
 }
 
-#[derive(Debug, Default, serde::Deserialize)]
-struct LayoutPolicyJson {
-    gap: Option<i32>,
-    margin: Option<i32>,
-    preset: Option<String>,
+json_schema! {
+    #[derive(Debug, Default, serde::Deserialize)]
+    struct LayoutPolicyJson {
+        gap: Option<i32> => "gap",
+        margin: Option<i32> => "margin",
+        preset: Option<String> => "preset",
+    }
 }
 
 /// タイトルバーの高さpx (表示時のみ窓上部に描く。領域確保はしない)。
@@ -590,10 +593,12 @@ struct WindowConfig {
     titlebar: bool,
 }
 
-#[derive(Debug, Default, serde::Deserialize)]
-struct WindowConfigJson {
-    margin: Option<i32>,
-    titlebar: Option<bool>,
+json_schema! {
+    #[derive(Debug, Default, serde::Deserialize)]
+    struct WindowConfigJson {
+        margin: Option<i32> => "margin",
+        titlebar: Option<bool> => "titlebar",
+    }
 }
 
 /// 入力ポリシー (`Nexus.setInputPolicy`)。既定は組み込み挙動と同じ。
@@ -664,24 +669,18 @@ impl InputPolicy {
     }
 }
 
-#[derive(Debug, Default, serde::Deserialize)]
-struct InputPolicyJson {
-    #[serde(rename = "clickToFocus")]
-    click_to_focus: Option<bool>,
-    #[serde(rename = "raiseOnClick")]
-    raise_on_click: Option<bool>,
-    #[serde(rename = "blurOnBackgroundClick")]
-    blur_on_background_click: Option<bool>,
-    #[serde(rename = "focusNewWindows")]
-    focus_new_windows: Option<bool>,
-    #[serde(rename = "dragButton")]
-    drag_button: Option<serde_json::Value>,
-    #[serde(rename = "dragMods")]
-    drag_mods: Option<Vec<String>>,
-    #[serde(rename = "resizeButton")]
-    resize_button: Option<serde_json::Value>,
-    #[serde(rename = "resizeMods")]
-    resize_mods: Option<Vec<String>>,
+json_schema! {
+    #[derive(Debug, Default, serde::Deserialize)]
+    struct InputPolicyJson {
+        click_to_focus: Option<bool> => "clickToFocus",
+        raise_on_click: Option<bool> => "raiseOnClick",
+        blur_on_background_click: Option<bool> => "blurOnBackgroundClick",
+        focus_new_windows: Option<bool> => "focusNewWindows",
+        drag_button: Option<serde_json::Value> => "dragButton",
+        drag_mods: Option<Vec<String>> => "dragMods",
+        resize_button: Option<serde_json::Value> => "resizeButton",
+        resize_mods: Option<Vec<String>> => "resizeMods",
+    }
 }
 
 /// 生入力の購読/グラブ設定 (`Nexus.setInputCapture`)。すべて既定OFF。
@@ -699,15 +698,15 @@ struct InputCapture {
     grab_keyboard: bool,
 }
 
-#[derive(Debug, Default, serde::Deserialize)]
-struct InputCaptureJson {
-    pointer: Option<bool>,
-    keyboard: Option<bool>,
-    axis: Option<bool>,
-    #[serde(rename = "grabPointer")]
-    grab_pointer: Option<bool>,
-    #[serde(rename = "grabKeyboard")]
-    grab_keyboard: Option<bool>,
+json_schema! {
+    #[derive(Debug, Default, serde::Deserialize)]
+    struct InputCaptureJson {
+        pointer: Option<bool> => "pointer",
+        keyboard: Option<bool> => "keyboard",
+        axis: Option<bool> => "axis",
+        grab_pointer: Option<bool> => "grabPointer",
+        grab_keyboard: Option<bool> => "grabKeyboard",
+    }
 }
 
 /// per-windowスタイル (`__nexus_on_style`)。窓ごとに全体設定を上書きする。
@@ -1057,19 +1056,18 @@ impl Default for GridConfig {
     }
 }
 
-#[derive(Debug, Default, serde::Deserialize)]
-struct GridConfigJson {
-    show: Option<bool>,
-    step: Option<i32>,
-    #[serde(rename = "stepX")]
-    step_x: Option<i32>,
-    #[serde(rename = "stepY")]
-    step_y: Option<i32>,
-    color: Option<String>,
-    alpha: Option<f32>,
-    fill: Option<String>,
-    #[serde(rename = "fillAlpha")]
-    fill_alpha: Option<f32>,
+json_schema! {
+    #[derive(Debug, Default, serde::Deserialize)]
+    struct GridConfigJson {
+        show: Option<bool> => "show",
+        step: Option<i32> => "step",
+        step_x: Option<i32> => "stepX",
+        step_y: Option<i32> => "stepY",
+        color: Option<String> => "color",
+        alpha: Option<f32> => "alpha",
+        fill: Option<String> => "fill",
+        fill_alpha: Option<f32> => "fillAlpha",
+    }
 }
 
 /// 方眼テクスチャのキー: (w,h,sx,sy,r,g,b,fr,fg,fb,fa8)

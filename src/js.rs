@@ -1321,8 +1321,17 @@ fn op_nexus_window_rules(#[string] json: String) -> bool {
 }
 
 /// `Nexus.setWindowFlags(id, {...})` を受け取り、そのままRust側へ渡す。
+///
+/// HTTP (`POST /api/window/flags`) と同じ検証を通して未知キーを警告する。
 #[op2(fast)]
 fn op_nexus_window_flags(#[string] json: String) -> bool {
+    let errors = crate::config::validate_section_errors("windowFlags", &json);
+    if !errors.is_empty() {
+        tracing::warn!(
+            "windowFlags: {} (ignored on the JS path)",
+            errors.join("; ")
+        );
+    }
     bridge().requests.push(JsRequest::WindowFlags(json));
     true
 }
@@ -1397,9 +1406,16 @@ fn op_nexus_hit_test(x: f64, y: f64) -> String {
 }
 
 /// `Nexus.configure({...})` を受け取り、そのままRust側へ渡す。
-/// 解釈はcompositor側 (将来のキーと互換のため未知キーは無視)。
+///
+/// 解釈はcompositor側。JS経路は将来互換のため未知キーは無視するが、
+/// **HTTP 経路と同じ検証** を通して未知キー (タイポ) を警告ログに出す。
+/// HTTP (`POST /api/configure`) は未知キーで 400 になる。
 #[op2(fast)]
 fn op_nexus_configure(#[string] json: String) -> bool {
+    let errors = crate::config::validate_section_errors("configure", &json);
+    if !errors.is_empty() {
+        tracing::warn!("configure: {} (ignored on the JS path)", errors.join("; "));
+    }
     bridge().requests.push(JsRequest::Configure(json));
     true
 }
@@ -1481,9 +1497,15 @@ fn op_nexus_tile_set_for(
 }
 
 /// `Nexus.setKeybinds([...])` を受け取り、そのままRust側へ渡す。
+///
 /// 解釈 (mods/code/action) はcompositor側。不正は警告して無視。
+/// HTTP (`POST /api/keybinds`) と同じ検証を通して未知キーを警告する。
 #[op2(fast)]
 fn op_nexus_keybinds(#[string] json: String) -> bool {
+    let errors = crate::config::validate_section_errors("keybinds", &json);
+    if !errors.is_empty() {
+        tracing::warn!("keybinds: {} (ignored on the JS path)", errors.join("; "));
+    }
     bridge().requests.push(JsRequest::Keybinds(json));
     true
 }

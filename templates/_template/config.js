@@ -16,7 +16,7 @@
 Nexus.configure({
   overlay: true,
   cursor: true,
-  animations: { enabled: true, durationMs: 180 },
+  animations: { enabled: true, duration: 180 },
   effects: { shadows: true },
 });
 

@@ -198,32 +198,34 @@ impl Default for AnimConfig {
 /// 既定の1フレームアニメーション予算 (ms)。
 pub const DEFAULT_FRAME_BUDGET_MS: u64 = 8;
 
-/// `animations` キーのJSON形。すべて省略可。
-#[derive(Debug, Default, serde::Deserialize)]
-pub struct AnimConfigJson {
-    pub enabled: Option<bool>,
-    #[serde(rename = "duration")]
-    pub duration_ms: Option<u64>,
-    pub easing: Option<String>,
-    pub fade: Option<bool>,
-    pub slide: Option<bool>,
-    #[serde(rename = "reduceMotion")]
-    pub reduce_motion: Option<bool>,
-    pub zoom: Option<ZoomAnimJson>,
-    /// `animations.marks`: "low" | "medium" | "high"
-    pub marks: Option<String>,
-    /// `animations.frameBudget`: 1フレームのアニメーション更新予算 (ms)
-    #[serde(rename = "frameBudget")]
-    pub frame_budget_ms: Option<u64>,
+crate::schema::json_schema! {
+    /// `animations` キーのJSON形。すべて省略可。
+    ///
+    /// 受理キーの正本は [`AnimConfigJson::KEYS`] (検証側 `src/config.rs` が参照)。
+    #[derive(Debug, Default, serde::Deserialize)]
+    pub struct AnimConfigJson {
+        pub enabled: Option<bool> => "enabled",
+        pub duration_ms: Option<u64> => "duration",
+        pub easing: Option<String> => "easing",
+        pub fade: Option<bool> => "fade",
+        pub slide: Option<bool> => "slide",
+        pub reduce_motion: Option<bool> => "reduceMotion",
+        pub zoom: Option<ZoomAnimJson> => "zoom",
+        /// `animations.marks`: "low" | "medium" | "high"
+        pub marks: Option<String> => "marks",
+        /// `animations.frameBudget`: 1フレームのアニメーション更新予算 (ms)
+        pub frame_budget_ms: Option<u64> => "frameBudget",
+    }
 }
 
-/// `animations.zoom` のJSON形。
-#[derive(Debug, Default, serde::Deserialize)]
-pub struct ZoomAnimJson {
-    pub enabled: Option<bool>,
-    #[serde(rename = "duration")]
-    pub duration_ms: Option<u64>,
-    pub easing: Option<String>,
+crate::schema::json_schema! {
+    /// `animations.zoom` のJSON形。
+    #[derive(Debug, Default, serde::Deserialize)]
+    pub struct ZoomAnimJson {
+        pub enabled: Option<bool> => "enabled",
+        pub duration_ms: Option<u64> => "duration",
+        pub easing: Option<String> => "easing",
+    }
 }
 
 /// `__nexus_on_transition(kind, win)` の返値形。すべて省略可で全体設定にフォールバック。

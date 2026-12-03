@@ -1012,9 +1012,7 @@ fn id_arg(v: &serde_json::Value) -> Option<u32> {
 
 /// 1セクションだけを `/api/config/validate` と同じ規則で検証する。
 fn validate_section(section: &str, value: &serde_json::Value) -> serde_json::Value {
-    let mut obj = serde_json::Map::new();
-    obj.insert(section.to_string(), value.clone());
-    crate::config::validate_config_json(&serde_json::Value::Object(obj).to_string())
+    crate::config::validate_section(section, value)
 }
 
 fn validation_ok(v: &serde_json::Value) -> bool {

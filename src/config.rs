@@ -2,6 +2,7 @@
 //! main.rs から分離した純粋な移動 (挙動は不変)。
 
 use super::*;
+use crate::schema::check_unknown_keys;
 
 /// JSの `Nexus.configure({...})` を描画フラグに反映する。省略時は現状維持。
 pub(crate) fn apply_render_config(state: &mut NexusState, json: &str) {
@@ -363,26 +364,45 @@ pub(crate) fn apply_input_capture(state: &mut NexusState, json: &str) {
     );
 }
 
-/// オブジェクトの未知キーを `ctx.key` 形式で報告する。
-/// 実行時パースは将来互換のため未知キーを無視するが、validateではタイポ検出を優先する。
-fn check_unknown_keys(
-    value: &serde_json::Value,
-    allowed: &[&str],
-    ctx: &str,
-    errors: &mut Vec<String>,
-) {
-    if let Some(obj) = value.as_object() {
-        for key in obj.keys() {
-            if !allowed.contains(&key.as_str()) {
-                errors.push(format!("{ctx}.{key}: unknown key"));
-            }
-        }
-    }
+/// 1セクションだけを `/api/config/validate` と同じ規則で検証する。
+///
+/// HTTP (`POST /api/configure` 等) と JS (`Nexus.configure` 等) が **同じ
+/// 検証関数** を通るようにする (受理キーの parity を担保)。
+pub(crate) fn validate_section(section: &str, value: &serde_json::Value) -> serde_json::Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert(section.to_string(), value.clone());
+    validate_config_json(&serde_json::Value::Object(obj).to_string())
+}
+
+/// 1セクション分のJSON文字列を検証し、エラー一覧を返す。
+///
+/// JS 側 (`Nexus.configure` 等) から使う。未知キーは JS 経路では前方互換のため
+/// 無視されるが、**警告としてログに出す** (タイポ検出)。
+pub(crate) fn validate_section_errors(section: &str, raw: &str) -> Vec<String> {
+    use serde_json::Value;
+    let value: Value = match serde_json::from_str(raw) {
+        Ok(v) => v,
+        Err(e) => return vec![format!("invalid JSON: {e}")],
+    };
+    let res = validate_section(section, &value);
+    res.get("errors")
+        .and_then(|e| e.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|e| e.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// `/api/config/validate` の実装。状態は変更せず、入力の形だけを検査する。
+///
 /// 受け付けるキー: `configure`, `inputPolicy`, `inputCapture`, `keybinds`,
 /// `windowFlags`, `workspace`。未知キーはタイポ検出のためエラーにする。
+///
+/// **各セクションの許可キーは型定義 (`src/schema.rs` の `json_schema!`) から
+/// 生成した `KEYS` を参照する**。実装が受理するキーと検証が許可するキーが
+/// ずれる (JS/HTTP の parity 割れ) ことを構造的に防ぐため。
 pub(crate) fn validate_config_json(raw: &str) -> serde_json::Value {
     use serde_json::Value;
     let mut errors: Vec<String> = Vec::new();
@@ -467,26 +487,19 @@ pub(crate) fn validate_config_json(raw: &str) -> serde_json::Value {
     }
     // ネストした未知キーも検出する (実行時は無視されるがvalidateでは弾く)
     if let Some(cfg) = obj.get("configure").and_then(Value::as_object) {
-        for key in cfg.keys() {
-            if !matches!(
-                key.as_str(),
-                "cursor"
-                    | "overlay"
-                    | "animations"
-                    | "effects"
-                    | "layout"
-                    | "grid"
-                    | "window"
-                    | "keyboard"
-                    | "input"
-                    | "notifications"
-                    | "theme"
-            ) {
-                errors.push(format!("configure.{key}: unknown key"));
-            }
-        }
+        check_unknown_keys(
+            &Value::Object(cfg.clone()),
+            RenderConfigJson::KEYS,
+            "configure",
+            &mut errors,
+        );
         if let Some(v) = cfg.get("notifications") {
-            check_unknown_keys(v, &["zoneHint"], "configure.notifications", &mut errors);
+            check_unknown_keys(
+                v,
+                NotificationConfigJson::KEYS,
+                "configure.notifications",
+                &mut errors,
+            );
         }
         if let Some(v) = cfg.get("theme") {
             // テーマ patch はオブジェクトのみ (中身はテーマ側の検証に任せる)。
@@ -495,37 +508,10 @@ pub(crate) fn validate_config_json(raw: &str) -> serde_json::Value {
             }
         }
         if let Some(v) = cfg.get("keyboard") {
-            check_unknown_keys(
-                v,
-                &[
-                    "rules",
-                    "model",
-                    "layout",
-                    "variant",
-                    "options",
-                    "repeatDelay",
-                    "repeatRate",
-                ],
-                "configure.keyboard",
-                &mut errors,
-            );
+            check_unknown_keys(v, KeyboardJson::KEYS, "configure.keyboard", &mut errors);
         }
         if let Some(v) = cfg.get("input") {
-            check_unknown_keys(
-                v,
-                &[
-                    "tapToClick",
-                    "tapDrag",
-                    "tapDragLock",
-                    "naturalScroll",
-                    "accelSpeed",
-                    "accelProfile",
-                    "leftHanded",
-                    "middleEmulation",
-                ],
-                "configure.input",
-                &mut errors,
-            );
+            check_unknown_keys(v, InputDeviceJson::KEYS, "configure.input", &mut errors);
             if let Some(p) = v.get("accelProfile") {
                 match p.as_str() {
                     Some(s) if AccelProfileKind::parse(s).is_some() => {}
@@ -536,45 +522,18 @@ pub(crate) fn validate_config_json(raw: &str) -> serde_json::Value {
             }
         }
         if let Some(v) = cfg.get("layout") {
-            check_unknown_keys(v, &["gap", "margin"], "configure.layout", &mut errors);
+            check_unknown_keys(v, LayoutPolicyJson::KEYS, "configure.layout", &mut errors);
         }
         if let Some(v) = cfg.get("window") {
-            check_unknown_keys(v, &["margin", "titlebar"], "configure.window", &mut errors);
+            check_unknown_keys(v, WindowConfigJson::KEYS, "configure.window", &mut errors);
         }
         if let Some(v) = cfg.get("grid") {
-            check_unknown_keys(
-                v,
-                &[
-                    "show",
-                    "step",
-                    "stepX",
-                    "stepY",
-                    "color",
-                    "alpha",
-                    "fill",
-                    "fillAlpha",
-                ],
-                "configure.grid",
-                &mut errors,
-            );
+            check_unknown_keys(v, GridConfigJson::KEYS, "configure.grid", &mut errors);
         }
         if let Some(v) = cfg.get("effects") {
             check_unknown_keys(
                 v,
-                &[
-                    "enabled",
-                    "shadows",
-                    "dim",
-                    "dimStrength",
-                    "radius",
-                    "shadowColor",
-                    "shadowOpacity",
-                    "shadowBlur",
-                    "shadowOffsetX",
-                    "shadowOffsetY",
-                    "borderWidth",
-                    "borderColor",
-                ],
+                effects::EffectsConfigJson::KEYS,
                 "configure.effects",
                 &mut errors,
             );
@@ -582,24 +541,14 @@ pub(crate) fn validate_config_json(raw: &str) -> serde_json::Value {
         if let Some(v) = cfg.get("animations") {
             check_unknown_keys(
                 v,
-                &[
-                    "enabled",
-                    "duration",
-                    "easing",
-                    "fade",
-                    "slide",
-                    "reduceMotion",
-                    "zoom",
-                    "marks",
-                    "frameBudget",
-                ],
+                anim::AnimConfigJson::KEYS,
                 "configure.animations",
                 &mut errors,
             );
             if let Some(z) = v.get("zoom") {
                 check_unknown_keys(
                     z,
-                    &["enabled", "duration", "easing"],
+                    anim::ZoomAnimJson::KEYS,
                     "configure.animations.zoom",
                     &mut errors,
                 );
@@ -607,48 +556,22 @@ pub(crate) fn validate_config_json(raw: &str) -> serde_json::Value {
         }
     }
     if let Some(v) = obj.get("inputPolicy") {
-        check_unknown_keys(
-            v,
-            &[
-                "clickToFocus",
-                "raiseOnClick",
-                "blurOnBackgroundClick",
-                "focusNewWindows",
-                "dragButton",
-                "dragMods",
-                "resizeButton",
-                "resizeMods",
-            ],
-            "inputPolicy",
-            &mut errors,
-        );
+        check_unknown_keys(v, InputPolicyJson::KEYS, "inputPolicy", &mut errors);
     }
     if let Some(v) = obj.get("inputCapture") {
-        check_unknown_keys(
-            v,
-            &["pointer", "keyboard", "axis", "grabPointer", "grabKeyboard"],
-            "inputCapture",
-            &mut errors,
-        );
+        check_unknown_keys(v, InputCaptureJson::KEYS, "inputCapture", &mut errors);
     }
     if let Some(v) = obj.get("windowFlags") {
         check_unknown_keys(
             v,
-            &[
-                "id",
-                "floating",
-                "minimized",
-                "alwaysOnTop",
-                "always_on_top",
-                "workspace",
-            ],
+            crate::wm::WindowFlagsPatchJson::KEYS,
             "windowFlags",
             &mut errors,
         );
         if let Some(f) = v.get("floating") {
             check_unknown_keys(
                 f,
-                &["x", "y", "w", "h"],
+                crate::wm::FloatRect::KEYS,
                 "windowFlags.floating",
                 &mut errors,
             );
@@ -658,10 +581,18 @@ pub(crate) fn validate_config_json(raw: &str) -> serde_json::Value {
         for (i, entry) in arr.iter().enumerate() {
             check_unknown_keys(
                 entry,
-                &["mods", "code", "action", "repeat"],
+                crate::keybinds::KeybindJson::KEYS,
                 &format!("keybinds[{i}]"),
                 &mut errors,
             );
+            if let Some(w) = entry.get("when") {
+                check_unknown_keys(
+                    w,
+                    crate::keybinds::KeybindWhen::KEYS,
+                    &format!("keybinds[{i}].when"),
+                    &mut errors,
+                );
+            }
         }
     }
     serde_json::json!({ "ok": errors.is_empty(), "errors": errors })
@@ -670,6 +601,7 @@ pub(crate) fn validate_config_json(raw: &str) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::validate_config_json;
+    use super::*;
 
     #[test]
     fn validate_accepts_known_keys() {
@@ -773,5 +705,357 @@ mod tests {
     fn validate_rejects_a_non_object_theme() {
         let v = validate_config_json(r##"{"configure":{"theme":"#ff8a3d"}}"##);
         assert_eq!(v["ok"], false, "{v}");
+    }
+
+    // -----------------------------------------------------------------
+    // Q-6: JS/HTTP API の parity (入力契約の単一正本)
+    // -----------------------------------------------------------------
+
+    /// スキーマ表 (`KEYS`) のサンプル。
+    ///
+    /// 各要素は (envelopeテンプレート, セクションのJSON, 期待するキー集合,
+    /// 単一キーを试验するときに常に添える必須キー)。
+    /// テンプレート中の `%s` にセクションJSONを差し込む。
+    /// サンプルは **全キー入り** にしてあり、キー集合が `KEYS` と一致することを
+    /// テストで固定する (実装側と検証側がずれたら落ちる)。
+    fn schema_cases() -> Vec<(
+        &'static str,
+        serde_json::Value,
+        Vec<&'static str>,
+        Vec<&'static str>,
+    )> {
+        use serde_json::json;
+        vec![
+            (
+                r#"{"configure":%s}"#,
+                json!({
+                    "cursor": true,
+                    "overlay": true,
+                    "animations": {
+                        "enabled": true,
+                        "duration": 100,
+                        "easing": "cubic-out",
+                        "fade": true,
+                        "slide": true,
+                        "reduceMotion": false,
+                        "zoom": {"enabled": true, "duration": 200, "easing": "linear"},
+                        "marks": "high",
+                        "frameBudget": 8
+                    },
+                    "effects": {
+                        "enabled": true,
+                        "shadows": true,
+                        "dim": true,
+                        "dimStrength": 0.2,
+                        "radius": 4,
+                        "shadowColor": "#000000",
+                        "shadowOpacity": 0.5,
+                        "shadowBlur": 8,
+                        "shadowOffsetX": 0,
+                        "shadowOffsetY": 2,
+                        "borderWidth": 1,
+                        "borderColor": "#ffffff"
+                    },
+                    "layout": {"gap": 8, "margin": 4, "preset": "columns"},
+                    "grid": {
+                        "show": true,
+                        "step": 64,
+                        "stepX": 64,
+                        "stepY": 64,
+                        "color": "#ffffff",
+                        "alpha": 0.1,
+                        "fill": "#000000",
+                        "fillAlpha": 0.2
+                    },
+                    "window": {"margin": 8, "titlebar": true},
+                    "keyboard": {
+                        "rules": "evdev",
+                        "model": "pc105",
+                        "layout": "us",
+                        "variant": "dvorak",
+                        "options": "grp:alt_shift_toggle",
+                        "repeatDelay": 250,
+                        "repeatRate": 30
+                    },
+                    "input": {
+                        "tapToClick": true,
+                        "tapDrag": true,
+                        "tapDragLock": true,
+                        "naturalScroll": true,
+                        "accelSpeed": 0.2,
+                        "accelProfile": "flat",
+                        "leftHanded": true,
+                        "middleEmulation": true
+                    },
+                    "notifications": {"zoneHint": true},
+                    "theme": {"accent": "#ff8a3d"}
+                }),
+                RenderConfigJson::KEYS.to_vec(),
+                vec![],
+            ),
+            (
+                r#"{"configure":{"notifications":%s}}"#,
+                json!({"zoneHint": true}),
+                NotificationConfigJson::KEYS.to_vec(),
+                vec![],
+            ),
+            (
+                r#"{"configure":{"animations":%s}}"#,
+                json!({
+                    "enabled": true,
+                    "duration": 100,
+                    "easing": "cubic-out",
+                    "fade": true,
+                    "slide": true,
+                    "reduceMotion": false,
+                    "zoom": {"enabled": true, "duration": 200, "easing": "linear"},
+                    "marks": "high",
+                    "frameBudget": 8
+                }),
+                anim::AnimConfigJson::KEYS.to_vec(),
+                vec![],
+            ),
+            (
+                r#"{"configure":{"animations":{"zoom":%s}}}"#,
+                json!({"enabled": true, "duration": 200, "easing": "linear"}),
+                anim::ZoomAnimJson::KEYS.to_vec(),
+                vec![],
+            ),
+            (
+                r#"{"configure":{"effects":%s}}"#,
+                json!({
+                    "enabled": true,
+                    "shadows": true,
+                    "dim": true,
+                    "dimStrength": 0.2,
+                    "radius": 4,
+                    "shadowColor": "#000000",
+                    "shadowOpacity": 0.5,
+                    "shadowBlur": 8,
+                    "shadowOffsetX": 0,
+                    "shadowOffsetY": 2,
+                    "borderWidth": 1,
+                    "borderColor": "#ffffff"
+                }),
+                effects::EffectsConfigJson::KEYS.to_vec(),
+                vec![],
+            ),
+            (
+                r#"{"configure":{"layout":%s}}"#,
+                json!({"gap": 8, "margin": 4, "preset": "columns"}),
+                LayoutPolicyJson::KEYS.to_vec(),
+                vec![],
+            ),
+            (
+                r#"{"configure":{"grid":%s}}"#,
+                json!({
+                    "show": true,
+                    "step": 64,
+                    "stepX": 64,
+                    "stepY": 64,
+                    "color": "#ffffff",
+                    "alpha": 0.1,
+                    "fill": "#000000",
+                    "fillAlpha": 0.2
+                }),
+                GridConfigJson::KEYS.to_vec(),
+                vec![],
+            ),
+            (
+                r#"{"configure":{"window":%s}}"#,
+                json!({"margin": 8, "titlebar": true}),
+                WindowConfigJson::KEYS.to_vec(),
+                vec![],
+            ),
+            (
+                r#"{"configure":{"keyboard":%s}}"#,
+                json!({
+                    "rules": "evdev",
+                    "model": "pc105",
+                    "layout": "us",
+                    "variant": "dvorak",
+                    "options": "grp:alt_shift_toggle",
+                    "repeatDelay": 250,
+                    "repeatRate": 30
+                }),
+                KeyboardJson::KEYS.to_vec(),
+                vec![],
+            ),
+            (
+                r#"{"configure":{"input":%s}}"#,
+                json!({
+                    "tapToClick": true,
+                    "tapDrag": true,
+                    "tapDragLock": true,
+                    "naturalScroll": true,
+                    "accelSpeed": 0.2,
+                    "accelProfile": "flat",
+                    "leftHanded": true,
+                    "middleEmulation": true
+                }),
+                InputDeviceJson::KEYS.to_vec(),
+                vec![],
+            ),
+            (
+                r#"{"inputPolicy":%s}"#,
+                json!({
+                    "clickToFocus": true,
+                    "raiseOnClick": true,
+                    "blurOnBackgroundClick": true,
+                    "focusNewWindows": true,
+                    "dragButton": 272,
+                    "dragMods": ["ctrl"],
+                    "resizeButton": 273,
+                    "resizeMods": ["ctrl"]
+                }),
+                InputPolicyJson::KEYS.to_vec(),
+                vec![],
+            ),
+            (
+                r#"{"inputCapture":%s}"#,
+                json!({
+                    "pointer": true,
+                    "keyboard": true,
+                    "axis": true,
+                    "grabPointer": true,
+                    "grabKeyboard": true
+                }),
+                InputCaptureJson::KEYS.to_vec(),
+                vec![],
+            ),
+            (
+                r#"{"windowFlags":%s}"#,
+                json!({
+                    "id": 1,
+                    "floating": {"x": 0, "y": 0, "w": 320, "h": 240},
+                    "minimized": false,
+                    "alwaysOnTop": true,
+                    "always_on_top": false,
+                    "workspace": 1
+                }),
+                crate::wm::WindowFlagsPatchJson::KEYS.to_vec(),
+                vec!["id"],
+            ),
+            (
+                r#"{"keybinds":[%s]}"#,
+                json!({
+                    "mods": ["ctrl"],
+                    "code": 24,
+                    "action": "close",
+                    "repeat": false,
+                    "when": {"appId": "foot"}
+                }),
+                crate::keybinds::KeybindJson::KEYS.to_vec(),
+                vec!["code", "action"],
+            ),
+            (
+                r#"{"keybinds":[{"code":24,"action":"close","when":%s}]}"#,
+                json!({
+                    "appId": "foot",
+                    "title": "term",
+                    "cmd": "foot",
+                    "workspace": 1,
+                    "floating": false,
+                    "minimized": false,
+                    "fullscreen": false,
+                    "maximized": false
+                }),
+                crate::keybinds::KeybindWhen::KEYS.to_vec(),
+                vec![],
+            ),
+        ]
+    }
+
+    /// スキーマ表と実装 (型定義) がずれず、検証が全キーを受け付けること。
+    ///
+    /// これが「JS/HTTP の parity」の cores: **実装が持つキーはすべて HTTP の
+    /// 検証でも通る** (逆に、未知キーは弾かれる)。
+    #[test]
+    fn every_declared_key_is_accepted_and_unknown_keys_are_rejected() {
+        for (template, sample, keys, required) in schema_cases() {
+            let body = template.replace("%s", &sample.to_string());
+            let v = validate_config_json(&body);
+            assert_eq!(v["ok"], true, "full sample rejected: {body} -> {v}");
+
+            // サンプルのキー集合 == KEYS ( drift の検出 )
+            let mut got: Vec<String> = sample
+                .as_object()
+                .expect("sample must be an object")
+                .keys()
+                .cloned()
+                .collect();
+            got.sort();
+            let mut want: Vec<String> = keys.iter().map(|s| s.to_string()).collect();
+            want.sort();
+            assert_eq!(got, want, "sample and KEYS drifted apart: {body}");
+
+            // キーを1つだけ送っても通る (各キーが検証で許可されていること)
+            let obj = sample.as_object().unwrap();
+            for (key, value) in obj {
+                let mut one = serde_json::Map::new();
+                for req in &required {
+                    one.insert((*req).to_string(), obj[*req].clone());
+                }
+                one.insert(key.clone(), value.clone());
+                let body = template.replace("%s", &serde_json::Value::Object(one).to_string());
+                let v = validate_config_json(&body);
+                assert_eq!(v["ok"], true, "key '{key}' rejected: {body} -> {v}");
+            }
+
+            // 未知キーは弾かれる (タイポ検出)
+            let mut broken = sample.clone();
+            broken
+                .as_object_mut()
+                .unwrap()
+                .insert("__typo__".into(), serde_json::json!(true));
+            let body = template.replace("%s", &broken.to_string());
+            let v = validate_config_json(&body);
+            assert_eq!(v["ok"], false, "unknown key accepted: {body} -> {v}");
+        }
+    }
+
+    /// 実装済みだが HTTP の検証が弾いていたキー (parity 割れ) の回帰。
+    ///
+    /// - `layout.preset` … 内蔵レイアウトのプリセット (JS では動いていた)
+    /// - `keybinds[].when` … 発火条件 (JS では動いていた)
+    #[test]
+    fn validate_accepts_keys_the_implementation_already_supported() {
+        let v = validate_config_json(r#"{"configure":{"layout":{"preset":"columns"}}}"#);
+        assert_eq!(v["ok"], true, "{v}");
+
+        let v = validate_config_json(
+            r#"{"keybinds":[{"code":24,"action":"close","when":{"appId":"foot"}}]}"#,
+        );
+        assert_eq!(v["ok"], true, "{v}");
+
+        let v = validate_config_json(
+            r#"{"keybinds":[{"code":24,"action":"close","when":{"appidd":"foot"}}]}"#,
+        );
+        assert_eq!(v["ok"], false, "{v}");
+    }
+
+    /// JS 経路 (`Nexus.configure`) も HTTP と同じ検証結果を使う。
+    ///
+    /// JS は前方互換のため未知キーは無視するが、**警告に出す** ため、
+    /// 検証結果は HTTP 側と一致する (同じキーが「認識される」)。
+    #[test]
+    fn js_section_validation_matches_the_http_section() {
+        let errors = super::validate_section_errors("configure", r#"{"notificatoins":{}}"#);
+        assert!(
+            errors.iter().any(|e| e.contains("configure.notificatoins")),
+            "{errors:?}"
+        );
+
+        // 正しいキーは警告なし
+        let errors =
+            super::validate_section_errors("configure", r#"{"notifications":{"zoneHint":false}}"#);
+        assert!(errors.is_empty(), "{errors:?}");
+
+        // 1セクションだけを検証できる (HTTP と同じ関数を使う)
+        let v = super::validate_section(
+            "configure",
+            &serde_json::json!({"notifications": {"zoneHint": false}}),
+        );
+        assert_eq!(v["ok"], true, "{v}");
     }
 }

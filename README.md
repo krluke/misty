@@ -419,7 +419,10 @@ Nexus.setWindowRules([
 
 ### 描画機能の設定 (`Nexus.configure`)
 
-省略時は現状維持、未知キーは無視 (将来互換)。
+省略時は現状維持、未知キーは無視 (将来互換)。ただし未知キー (タイポ) は
+警告ログに出ます。HTTP 経路 (`POST /api/configure`) は同じ受理キーを持つが、
+未知キーは `400` で拒否します (詳細は [docs/js-api.md](docs/js-api.md)
+「JS API と HTTP API の入力契約 (parity)」。
 
 ```js
 Nexus.configure({ cursor: false });
