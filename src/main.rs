@@ -353,6 +353,8 @@ struct RenderFlags {
     draw_cursor: bool,
     /// 内蔵HTMLオーバーレイを描画する。
     draw_overlay: bool,
+    /// 通知ゾーン (通知が出る場所) の控えめな枠を常時表示する。
+    notification_zone_hint: bool,
 }
 
 impl RenderFlags {
@@ -360,6 +362,7 @@ impl RenderFlags {
         Self {
             draw_cursor: true,
             draw_overlay: true,
+            notification_zone_hint: true,
         }
     }
 }
@@ -376,8 +379,18 @@ struct RenderConfigJson {
     window: Option<WindowConfigJson>,
     keyboard: Option<KeyboardJson>,
     input: Option<InputDeviceJson>,
+    /// `Nexus.configure({notifications:{...}})` の通知設定。
+    notifications: Option<NotificationConfigJson>,
     /// `Nexus.configure({theme:{...}})` のテーマ patch。
     theme: Option<serde_json::Value>,
+}
+
+/// `Nexus.configure({notifications})` が受け付けるJSON。省略キーは現状維持。
+#[derive(Debug, Default, serde::Deserialize)]
+struct NotificationConfigJson {
+    /// 通知ゾーン (通知が出る場所) の控えめな枠を常時表示するか。
+    #[serde(rename = "zoneHint")]
+    zone_hint: Option<bool>,
 }
 
 /// キーボードのXKB設定とリピート。空文字は `XKB_DEFAULT_*` 環境変数へ委ねる。
@@ -1063,6 +1076,8 @@ struct GridConfigJson {
 type GridTexKey = (i32, i32, i32, i32, u8, u8, u8, u8, u8, u8, u8);
 /// Marks縁テクスチャのキー: (w,h,radius,r,g,b,bw)
 type MarkTexKey = (i32, i32, i32, u8, u8, u8, i32);
+/// 通知ゾーン枠テクスチャのキー: (w,h,radius,border,r,g,b,alpha)
+type ZoneHintTexKey = (i32, i32, i32, i32, u8, u8, u8, u8);
 
 /// 絶対座標のraw sample履歴を分けるキー。
 ///
@@ -1973,8 +1988,37 @@ fn state_status_json(
         "animation": animation,
         "theme": theme_state,
         "notifications": notifications_state,
+        "notificationZone": notification_zone_json(state),
     })
     .to_string()
+}
+
+/// 通知ゾーン (通知が出る場所) の公開JSONを作る。
+///
+/// 出力ごとの矩形 (出力local logical px) と、通知ゾーン表示の有無を返す。
+fn notification_zone_json(state: &NexusState) -> serde_json::Value {
+    let outputs: Vec<serde_json::Value> = state
+        .space
+        .outputs()
+        .map(|o| {
+            let (w, h) = crate::outputs::logical_size(o);
+            let rect = crate::notification::notification_zone_rect(w, h);
+            serde_json::json!({
+                "output": o.name(),
+                "x": rect.loc.x,
+                "y": rect.loc.y,
+                "w": rect.size.w,
+                "h": rect.size.h,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "outputs": outputs,
+        "width": crate::notification::ZONE_WIDTH,
+        "height": crate::notification::ZONE_HEIGHT,
+        "margin": crate::notification::MARGIN,
+        "hint": state.render_flags.notification_zone_hint,
+    })
 }
 
 /// libinput device capability を表示用ラベルへ変換する。
@@ -2733,6 +2777,7 @@ impl CoreLoop {
             js::set_ime_status(ime::status_json(state).to_string());
             js::set_layers_status(layer_shell::status_json(state));
             js::set_tiles_snapshot(js::tile_specs_json(state));
+            js::set_notification_zone_snapshot(notification_zone_json(state).to_string());
         }
 
         let windows_now = state.space.elements().count();

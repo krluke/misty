@@ -604,6 +604,34 @@ objective 計測 (物理ポインタ・目視不要) は
 (2026-12-02 の実機で8判定すべて PASS)。残るのは 6 (入力を奪わないこと) の
 体感だけ。
 
+#### 通知ゾーン表示 (通知が出る場所)
+
+通知 toast と同じ場所 (出力の右下 360x64, margin 16) には、通知が無くても
+**控えめな角丸枠 (1px, 低アルファ, テーマの accent 色)** が常設します。
+「通知はいつどこに出るのか」を目で追えるようにするための表示で、
+通知が出ているときは toast が枠の上に重なります。
+
+```bash
+TOKEN=<NEXUS_BRIDGE_TOKEN>
+BASE=http://127.0.0.1:3940
+
+# 通知ゾーンの矩形 (出力ごと) と表示の有無
+curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/notification-zone"
+# {"outputs":[{"output":"...","x":1544,"y":1000,"w":360,"h":64}], "width":360, "height":64, "margin":16, "hint":true}
+
+# 枠を非表示にする (既定は表示)
+curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" \
+  -d '{"notifications":{"zoneHint":false}}' "$BASE/api/configure"
+```
+
+実機で確認する項目:
+
+1. 通知が無い出力でも **右下に控えめな枠** が見え、通知がその枠の位置に
+   出る (枠と toast が重なる)。
+2. `Nexus.configure({notifications:{zoneHint:false}})` で枠が消え、
+   `true` で戻る。
+3. テーマの accent 色を替えると枠の色も追従する。
+
 ### 5j. カスタムタイル (E-1c) の実操作確認
 
 `Nexus.setTile(id, spec)` / `Nexus.setTileFor(output, id, spec)` で

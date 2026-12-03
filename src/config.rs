@@ -74,6 +74,11 @@ pub(crate) fn apply_render_config(state: &mut NexusState, json: &str) {
             if let Some(input) = cfg.input {
                 apply_input_device_config(state, input);
             }
+            if let Some(notifications) = cfg.notifications {
+                if let Some(v) = notifications.zone_hint {
+                    state.render_flags.notification_zone_hint = v;
+                }
+            }
             if let Some(grid) = cfg.grid {
                 if let Some(v) = grid.show {
                     state.grid_config.show = v;

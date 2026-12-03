@@ -103,6 +103,7 @@ Nexus.theme.on("changed", cb);// テーマ変更通知 (Nexus.on("theme-changed"
 await Nexus.notify(spec);        // 通知を1件表示する
 await Nexus.dismissNotification(id); // 通知を消す
 await Nexus.notifications();     // {items:[...], count, maxVisiblePerOutput}
+await Nexus.notificationZone();  // 通知が出る場所 (出力ごとの矩形)
 ```
 
 正本は **Rust 側の `NotificationState`**。JS/HTTP は追加・消去を要求して
@@ -141,6 +142,10 @@ await Nexus.notifications();     // {items:[...], count, maxVisiblePerOutput}
   昇格する。
 - 通知は出力の **右下** に段積みする (下段から上へ)。`margin` 16px、
   `gap` 8px。
+- **通知ゾーン表示**: 通知 toast と同じ場所 (右下 360x64, margin 16) に、
+  通知が無い出力でもテーマの accent 色で **控えめな角丸枠 (1px, 低アルファ)**
+  を常設する。通知が出ているときは toast が枠の上に重なる。
+  `Nexus.configure({notifications:{zoneHint:false}})` で OFF にできる。
 - 通知は **overlay より前面** に描画する (OSD として常に手前に出す)。
 - 通知 scene は **入力を受け付けない** (`accepts_input=false`)。背景を奪わず、
   dismiss は API からのみ。
@@ -167,9 +172,23 @@ Nexus.on("notification-dismissed", (e) => {
 | `POST` | `/api/notify` | spec (オブジェクト) | `{"ok":true}` |
 | `POST` | `/api/notify/dismiss` | `{"id":"..."}` | `{"ok":true}` |
 | `GET` | `/api/notifications` | - | `{items:[...], count, maxVisiblePerOutput}` |
+| `GET` | `/api/notification-zone` | - | `{outputs:[{output,x,y,w,h}], width, height, margin, hint}` |
 
 `GET /api/state` の `notifications` にも同じ件数と要約が出る。
+`notificationZone` にも通知ゾーンの矩形 (出力ごと) が出る。
 `uiScenes` の各要素には `notification` (通知 id) が付く。
+
+### 通知ゾーン (通知が出る場所)
+
+```js
+const zone = Nexus.notificationZone();
+// {outputs:[{output:"eDP-1", x:1544, y:1000, w:360, h:64}], width:360, height:64, margin:16, hint:true}
+```
+
+- `x/y/w/h` は **出力 local の logical px**。通知 toast (既定 360x64) が
+  現れる位置そのもの。
+- `hint` は通知ゾーン表示 (控えめな枠) が有効かどうか。
+  `Nexus.configure({notifications:{zoneHint:false}})` で変更できる。
 
 起動時に `src/boot.js` が `globalThis.Nexus` を定義し、次に設定ファイルを実行する。
 設定ファイルは `Nexus.on(...)` 購読・`__nexus_on_layout` 定義・各種設定呼び出しを行う場所。
@@ -450,6 +469,8 @@ Nexus.configure({ animations: { marks: "high" } });
 // 1フレームのアニメーション更新予算 (ms)。超過分は次回フレームへ回す
 Nexus.configure({ animations: { frameBudget: 8 } });
 Nexus.configure({ window: { margin: 8, titlebar: false } });
+// 通知ゾーン (通知が出る場所) の控えめな枠を非表示にする
+Nexus.configure({ notifications: { zoneHint: false } });
 ```
 
 `overlay:false`はoverlayの描画だけを止めるのではありません。無効化境界で
@@ -495,6 +516,7 @@ recipientは自動復元されません。再度クリックするか `Nexus.dom
 | `effects.radius` | 12 | 角丸 (上限32) |
 | `effects.borderWidth` | 2 | アクティブ窓の縁幅px (上限8、0で無効) |
 | `effects.borderColor` | `#5b6cff` | 縁色 (`#rgb`/`#rrggbb`) |
+| `notifications.zoneHint` | true | 通知ゾーン (通知が出る場所) の控えめな枠を常設表示 |
 
 ```js
 // シャドウを青く大きく、選択窓の縁を太く赤く

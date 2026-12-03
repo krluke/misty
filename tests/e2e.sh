@@ -5209,6 +5209,105 @@ else
     fail "notification: a notification without an output is pinned to the active output (active=$notif_active pinned=$notif_auto_out count=$(notif_count) main=$(notif_scenes "$scene_out_main") other=$(notif_scenes "$scene_out_other") all=$(notif_scenes_all))"
 fi
 
+# 10) 通知ゾーン (通知が出る場所) が公開され、表示の ON/OFF を切り替えられる。
+# zone 矩形は各出力の「右下 (margin 16) に 360x64」なので、出力サイズから
+# 期待値を計算して突き合わせる (出力サイズは途中でresizeされる)。
+notif_zone_json() {
+    scene_get "$SCENE_BASE/api/notification-zone" 2>/dev/null
+}
+notif_zone_ok() {
+    local outputs_file zone_file
+    outputs_file=$(mktemp /tmp/nexus-notif-zone-out-XXXXXX.json)
+    zone_file=$(mktemp /tmp/nexus-notif-zone-json-XXXXXX.json)
+    scene_get "$SCENE_BASE/api/outputs" >"$outputs_file" 2>/dev/null
+    scene_get "$SCENE_BASE/api/notification-zone" >"$zone_file" 2>/dev/null
+    python3 - "$outputs_file" "$zone_file" <<'PY' 2>/dev/null
+import json,sys
+try:
+    outs = json.load(open(sys.argv[1]))
+    zone = json.load(open(sys.argv[2]))
+except Exception:
+    sys.exit(1)
+if zone.get("width") != 360 or zone.get("height") != 64 or zone.get("margin") != 16:
+    sys.exit(1)
+zones = {z.get("output"): z for z in (zone.get("outputs") or [])}
+if len(zones) != len(outs) or not outs:
+    sys.exit(1)
+for o in outs:
+    z = zones.get(o.get("name"))
+    if z is None:
+        sys.exit(1)
+    w = int(o.get("w") or 0)
+    h = int(o.get("h") or 0)
+    want = (max(w - 16 - 360, 0), max(h - 16 - 64, 0), min(360, w), min(64, h))
+    if (z.get("x"), z.get("y"), z.get("w"), z.get("h")) != want:
+        sys.exit(1)
+sys.exit(0)
+PY
+    local rc=$?
+    rm -f "$outputs_file" "$zone_file"
+    return $rc
+}
+if notif_zone_ok; then
+    pass "notification: the notification zone is published per output"
+else
+    fail "notification: the notification zone is published per output ($(notif_zone_json))"
+fi
+# /api/state にも同じ矩形が出る。
+if scene_get "$SCENE_BASE/api/state" | python3 -c '
+import json,sys
+z = (json.load(sys.stdin).get("notificationZone") or {})
+outs = z.get("outputs") or []
+sys.exit(0 if len(outs) == 2 and all(o.get("w") == 360 and o.get("h") == 64 for o in outs) else 1)
+' 2>/dev/null; then
+    pass "notification: /api/state exposes the notification zone"
+else
+    fail "notification: /api/state exposes the notification zone"
+fi
+# JS API (Nexus.notificationZone) も同じ矩形を返す。
+# 戻り値はPromiseなので、いったんglobalへ逃がしてから読み戻す。
+scene_post -d '{"code":"globalThis.__zone=null; Nexus.notificationZone().then(function(z){ globalThis.__zone=z; });"}' "$SCENE_BASE/api/eval" >/dev/null
+sleep 0.3
+if scene_post -d '{"code":"globalThis.__zone"}' "$SCENE_BASE/api/eval" | python3 -c '
+import json,sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+z = d.get("result") if isinstance(d.get("result"), dict) else d
+outs = z.get("outputs") if isinstance(z, dict) else None
+sys.exit(0 if isinstance(outs, list) and len(outs) == 2 and outs[0].get("w") == 360 else 1)
+' 2>/dev/null; then
+    pass "notification: Nexus.notificationZone() returns the zone rectangles"
+else
+    fail "notification: Nexus.notificationZone() returns the zone rectangles"
+fi
+# 通知ゾーン表示 (控えめな枠) は設定で OFF にできる。
+scene_post -d '{"code":"Nexus.configure({notifications:{zoneHint:false}})"}' "$SCENE_BASE/api/eval" >/dev/null
+notif_zone_hint=0
+for _ in $(seq 1 40); do
+    notif_zone_hint=$(notif_zone_json | python3 -c 'import json,sys; print(1 if json.load(sys.stdin).get("hint") is False else 0)' 2>/dev/null || echo 0)
+    [ "$notif_zone_hint" = "1" ] && break
+    sleep 0.1
+done
+if [ "$notif_zone_hint" = "1" ]; then
+    pass "notification: the notification zone hint can be turned off"
+else
+    fail "notification: the notification zone hint can be turned off"
+fi
+scene_post -d '{"code":"Nexus.configure({notifications:{zoneHint:true}})"}' "$SCENE_BASE/api/eval" >/dev/null
+notif_zone_hint=0
+for _ in $(seq 1 40); do
+    notif_zone_hint=$(notif_zone_json | python3 -c 'import json,sys; print(1 if json.load(sys.stdin).get("hint") is True else 0)' 2>/dev/null || echo 0)
+    [ "$notif_zone_hint" = "1" ] && break
+    sleep 0.1
+done
+if [ "$notif_zone_hint" = "1" ]; then
+    pass "notification: the notification zone hint can be turned on"
+else
+    fail "notification: the notification zone hint can be turned on"
+fi
+
 stop_pid "$SCENE_IME_PID"
 SCENE_IME_PID=""
 stop_pid "$SCENE_PID"

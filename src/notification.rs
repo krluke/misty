@@ -42,9 +42,23 @@ const MAX_WIDTH: u32 = 960;
 /// 通知の高さの上限 (logical px)。
 const MAX_HEIGHT: u32 = 480;
 /// 出力の右端から通知までの余白 (logical px)。
-const MARGIN: u32 = 16;
+pub(crate) const MARGIN: u32 = 16;
 /// 通知同士の縦方向の隙間 (logical px)。
 const GAP: u32 = 8;
+
+/// 通知ゾーン (通知 toast が現れる場所) の幅 (logical px)。
+///
+/// 既定の通知サイズ (360x64) と一致させる。通知ゾーン表示・公開は
+/// この矩形を正本とする。
+pub(crate) const ZONE_WIDTH: u32 = DEFAULT_WIDTH;
+/// 通知ゾーン (通知 toast が現れる場所) の高さ (logical px)。
+pub(crate) const ZONE_HEIGHT: u32 = DEFAULT_HEIGHT;
+/// 通知ゾーン枠の角丸半径 (logical px)。
+pub(crate) const ZONE_RADIUS: u32 = 10;
+/// 通知ゾーン枠の線幅 (logical px)。
+pub(crate) const ZONE_BORDER: u32 = 1;
+/// 通知ゾーン枠の不透明度 (0-255)。控えめに不至于見せないための薄さ。
+pub(crate) const ZONE_ALPHA: u8 = 72;
 
 /// 通知1件の定義 (入力)。
 ///
@@ -410,6 +424,32 @@ pub(crate) fn notification_rect(
     smithay::utils::Rectangle::new((x, y).into(), (w.min(out_w), h.min(out_h)).into())
 }
 
+/// 通知ゾーンの矩形 (出力local logical px) を求める。
+///
+/// 通知 toast (既定 360x64) が現れる位置そのもの。通知が無い出力でも
+/// 「通知が出る場所」を示す枠 (通知ゾーン表示) をこの矩形へ描く。
+pub(crate) fn notification_zone_rect(
+    output_w: i32,
+    output_h: i32,
+) -> smithay::utils::Rectangle<i32, smithay::utils::Logical> {
+    let w = (ZONE_WIDTH as i32).min(output_w.max(0));
+    let h = (ZONE_HEIGHT as i32).min(output_h.max(0));
+    let x = (output_w - MARGIN as i32 - w).max(0);
+    let y = (output_h - MARGIN as i32 - h).max(0);
+    smithay::utils::Rectangle::new((x, y).into(), (w, h).into())
+}
+
+/// 通知ゾーンの矩形 (出力local物理px) を求める。
+///
+/// 通知 toast と同じ計算 (`notification_rect`) を使うので、枠と通知の
+/// 位置がずれない。
+pub(crate) fn notification_zone_physical(
+    physical: smithay::utils::Size<i32, smithay::utils::Physical>,
+    scale: f64,
+) -> smithay::utils::Rectangle<i32, smithay::utils::Physical> {
+    notification_rect(ZONE_WIDTH, ZONE_HEIGHT, 0, physical, scale)
+}
+
 /// HTML の特殊文字 (& < > " ') をエスケープする。
 ///
 /// `title` / `body` はプレーンテキストとして扱い、既定 toast の HTML に
@@ -704,6 +744,41 @@ mod tests {
         let html = default_toast_html(Some("title"), None);
         assert!(html.contains("var(--nexus-panel"), "{html}");
         assert!(html.contains("var(--nexus-accent"), "{html}");
+    }
+
+    #[test]
+    fn the_notification_zone_is_the_bottom_right_of_the_output() {
+        // 1920x1080 の出力: 右下 (margin 16) に 360x64。
+        let rect = notification_zone_rect(1920, 1080);
+        assert_eq!(rect.loc.x, 1920 - 16 - 360);
+        assert_eq!(rect.loc.y, 1080 - 16 - 64);
+        assert_eq!(rect.size.w, 360);
+        assert_eq!(rect.size.h, 64);
+    }
+
+    #[test]
+    fn the_notification_zone_is_clipped_to_small_outputs() {
+        let rect = notification_zone_rect(320, 200);
+        assert_eq!(rect.size.w, 320);
+        assert_eq!(rect.size.h, 64);
+        assert_eq!(rect.loc.x, 0);
+        assert_eq!(rect.loc.y, 200 - 16 - 64);
+    }
+
+    #[test]
+    fn the_notification_zone_matches_the_toast_rect() {
+        use smithay::utils::{Physical, Size};
+        let physical = Size::<i32, Physical>::from((1920, 1080));
+        let zone = notification_zone_physical(physical, 1.0);
+        let toast = notification_rect(DEFAULT_WIDTH, DEFAULT_HEIGHT, 0, physical, 1.0);
+        assert_eq!(zone, toast);
+        // scale 2.0 でも物理pxで一致する。
+        let physical2 = Size::<i32, Physical>::from((3840, 2160));
+        let zone2 = notification_zone_physical(physical2, 2.0);
+        let toast2 = notification_rect(DEFAULT_WIDTH, DEFAULT_HEIGHT, 0, physical2, 2.0);
+        assert_eq!(zone2, toast2);
+        assert_eq!(zone2.size.w, 720);
+        assert_eq!(zone2.size.h, 128);
     }
 
     #[test]

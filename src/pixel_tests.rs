@@ -59,6 +59,17 @@ fn golden_border() {
     check_golden("border_48x32_r6_w2.rgba", &pm);
 }
 
+/// 通知ゾーン枠 (通知ゾーン表示) の golden。
+///
+/// 通知 toast と同じ 360x64 の角丸枠が、accent 色で低アルファに描かれる。
+#[test]
+fn golden_notification_zone_frame() {
+    let pm = effects::zone_frame_pixmap(360, 64, 10.0, 1.0, (91, 108, 255), 72)
+        .expect("notification zone frame pixmap");
+    assert_eq!((pm.width(), pm.height()), (360, 64));
+    check_golden("notification_zone_frame_360x64.rgba", &pm);
+}
+
 #[test]
 fn blitz_renders_box_and_image_region() {
     // Blitz (Stylo/Taffy/vello_cpu) で本物のCSSを描画できること。

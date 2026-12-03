@@ -259,6 +259,10 @@ struct JsBridge {
     ///
     /// `{items:[...], count:N, maxVisiblePerOutput:M}` の形。
     notifications_json: String,
+    /// 現在の通知ゾーン (通知が出る場所) の公開JSON (compositorが更新)。
+    ///
+    /// `{outputs:[{output,x,y,w,h}], width, height, margin, hint}` の形。
+    notification_zone_json: String,
     /// 現在のタイル定義一覧の公開JSON (compositorが更新)。
     ///
     /// `{items:[...], count:N, maxTilesPerOutput:M}` の形。
@@ -990,6 +994,30 @@ fn op_nexus_notifications() -> String {
     notifications_json()
 }
 
+/// 現在の通知ゾーンの公開JSON。
+///
+/// compositor が通知ゾーン状態を更新するたびに更新される (初期値は空)。
+pub(crate) fn notification_zone_json() -> String {
+    let snapshot = bridge().notification_zone_json.clone();
+    if snapshot.is_empty() {
+        r#"{"outputs":[],"width":0,"height":0,"margin":0,"hint":false}"#.to_string()
+    } else {
+        snapshot
+    }
+}
+
+/// compositor 側からの通知ゾーンスナップショット更新。
+pub fn set_notification_zone_snapshot(json: String) {
+    bridge().notification_zone_json = json;
+}
+
+/// `Nexus.notificationZone()` — 通知が出る場所 (出力ごとの矩形)。
+#[op2]
+#[string]
+fn op_nexus_notification_zone() -> String {
+    notification_zone_json()
+}
+
 // ---------------------------------------------------------------------------
 // stats (/proc直読み。ブロックしない)
 // ---------------------------------------------------------------------------
@@ -1542,6 +1570,7 @@ extension!(
         op_nexus_notify,
         op_nexus_notify_dismiss,
         op_nexus_notifications,
+        op_nexus_notification_zone,
         op_nexus_stats_cpu,
         op_nexus_stats_memory,
         op_nexus_stats_battery,
@@ -2865,6 +2894,7 @@ const KNOWN_NEXUS_MEMBERS: &[&str] = &[
     "notify",
     "dismissNotification",
     "notifications",
+    "notificationZone",
     "setMarks",
     "setInspect",
     "saveState",

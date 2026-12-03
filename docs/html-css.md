@@ -153,6 +153,11 @@ Compositor 側のテーマ (E-3) は、各scene document の **先頭** に
   (このとき `html` はそのまま使われ、エスケープされない)。
 - 通知は出力の **右下** に段積みし、**overlay より前面** に描画される。
   通知 scene は入力を受け付けない (背景を奪わない)。
+- **通知ゾーン表示**: 通知 toast と同じ場所 (右下 360x64, margin 16) には、
+  通知が無くてもテーマの accent 色で低アルファの角丸枠が常設する
+  (Rust側描画。通知が出ているときは toast が枠の上に重なる)。
+  `Nexus.configure({notifications:{zoneHint:false}})` で非表示にできる。
+  位置は `Nexus.notificationZone()` / `GET /api/notification-zone` で取得できる。
 
 ### カスタムタイル (E-1c)
 

@@ -1047,6 +1047,9 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
         ("GET", "/api/theme") => respond_json(stream, cors, js::theme_json()),
         ("GET", "/api/tiles") => respond_json(stream, cors, js::tiles_json()),
         ("GET", "/api/notifications") => respond_json(stream, cors, js::notifications_json()),
+        ("GET", "/api/notification-zone") => {
+            respond_json(stream, cors, js::notification_zone_json())
+        }
         ("GET", "/api/stats/cpu") => respond_json(stream, cors, js::stats_cpu_json()),
         ("GET", "/api/stats/memory") => respond_json(stream, cors, js::stats_memory_json()),
         ("GET", "/api/stats/battery") => respond_json(stream, cors, js::stats_battery_json()),

@@ -243,6 +243,16 @@
     notifications() {
       return getJson("/api/notifications", { items: [], count: 0 });
     },
+    // 通知ゾーン (通知が出る場所) の矩形。出力ごとの logical px。
+    notificationZone() {
+      return getJson("/api/notification-zone", {
+        outputs: [],
+        width: 360,
+        height: 64,
+        margin: 16,
+        hint: true,
+      });
+    },
     stats: {
       cpu: () => getJson("/api/stats/cpu", { usage: 0 }),
       memory: () => getJson("/api/stats/memory", { totalKb: 0, availKb: 0 }),

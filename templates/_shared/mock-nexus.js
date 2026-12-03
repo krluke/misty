@@ -113,6 +113,15 @@
       );
       return Promise.resolve(true);
     },
+    notificationZone() {
+      return Promise.resolve({
+        outputs: [],
+        width: 360,
+        height: 64,
+        margin: 16,
+        hint: true,
+      });
+    },
     relayout() {
       return Promise.resolve(true);
     },

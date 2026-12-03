@@ -379,6 +379,11 @@
     notifications() {
       return immediate(JSON.parse(ops.op_nexus_notifications()));
     },
+    // 通知ゾーン (通知が出る場所) の矩形。出力ごとの logical px。
+    // {outputs:[{output,x,y,w,h}], width, height, margin, hint}
+    notificationZone() {
+      return immediate(JSON.parse(ops.op_nexus_notification_zone()));
+    },
     setInputCapture(obj) {
       return immediate(ops.op_nexus_input_capture(JSON.stringify(obj ?? {})));
     },
