@@ -65,8 +65,8 @@
 
 | 指標 | 値 |
 |---|---|
-| 構造的 unit テスト | 483 (default) / 501 (`--features drm`) |
-| E2E (実 compositor / 実ピクセル) | 450 項目 (0 failed / CI は Alacritty 不在で1項目 SKIP → 449 passed) |
+| 構造的 unit テスト | 487 (default) / 505 (`--features drm`) |
+| E2E (実 compositor / 実ピクセル) | 451 項目 (0 failed / CI は Alacritty 不在で1項目 SKIP → 450 passed) |
 | UiScene E2E | 27 項目 (＋ テーマ 7 項目 ＋ 通知 12 項目 ＋ 通知ゾーン 8 項目 ＋ タイル 9 項目 ＋ Atlas タイル 2 項目 ＋ カーソル拘束 7 項目 ＋ API parity 7 項目) |
 | headless smoke | 5 項目 (0 failed) |
 | fmt / clippy (default + drm) | clean |
@@ -78,7 +78,7 @@
 
 - 共通コアループ + `Backend` trait (winit / DRM / headless)、headless backend、CI smoke。
 - マルチ出力: udev イベント + 2 秒ポーリング、2 画面同時駆動、per-output overlay source policy (hotplug 保持)。
-- `wlr-output-management-v1`: configuration 状態機械 / test / apply / 適用後・hotplug 時の manager 通知 (software lifecycle まで)。
+- `wlr-output-management-v1`: configuration 状態機械 / test / apply / 適用後・hotplug 時の manager 通知 (software lifecycle まで)。**DRM hardware mode set は opt-in** (`NEXUS_DRM_HARDWARE_MODESET=1`、D-1)。
 - 描画: 無変化スキップ、DRM 部分再描画、DPMS、HW カーソル、linux-dmabuf v4 feedback、Blitz CPU 並列ラスタ。
 - 入力: 生入力フック、IME (外部 fcitx5 + mozc 実機確認済)、pointer-constraints、shortcuts-inhibit、session-lock、touch 転送、疑似ジェスチャ API、XKB/libinput 設定。
 - UI: Blitz HTML/CSS、scene-local DOM/editor state、global focus 1 つ、`Nexus.dom.*`、`data-nexus` イベント、hover/focus/scroll、`/ui/` からの template 読込。
@@ -86,7 +86,7 @@
 
 **未達 (本ロードマップの対象)**
 
-- DRM hardware mode / physical output disable / 実 monitor transform 変更。
+- DRM **physical output disable** / 実 monitor transform 変更。DRM hardware mode set は **実装済** (2026-12-04 / opt-in)。
 - 実機入力経路の一部 (absolute input、multi-device、click grab + DnD、XDG popup 親子 menu、layer-shell / IME popup)。
 - GPU renderer、dirty 領域再描画、explicit-sync、direct scanout、GPU テキスト。
 - アクセシビリティ。
@@ -108,7 +108,7 @@ ID 体系: `D` = daily driver、`E` = expression (表現力)、`R` = renderer/pl
 
 | ID | 項目 | 現状 | 完了条件 | 自動検証 | 依存 |
 |---|---|---|---|---|---|
-| **D-1** | DRM **hardware mode set** | `wlr-output-management-v1` の apply は software lifecycle まで。hardware mode は `failed` | 実 connector で mode 変更が反映され、mode 不整合時は `failed` を返し画面が壊れない | headless 状態機械 E2E ＋ 実機 `wlr-randr`-相当チェック | D-2 |
+| **D-1** | DRM **hardware mode set** | **実装済** (opt-in)。`wlr-output-management-v1` の apply は software lifecycle まで。hardware mode は既定で `failed` | 実 connector で mode 変更が反映され、mode 不整合時は `failed` を返し画面が壊れない | headless 状態機械 E2E ＋ 実機 `wlr-randr`-相当チェック | D-2 |
 | **D-2** | **physical output disable** (connector 停止) | 未実装 (software disable のみ) | disable した出力が Wayland から消え、再 enable で復帰する。headless は software 相当、DRM は実機 | headless E2E ＋ 実機抜差し/再広告 | D-1 |
 | **D-3** | 実 **monitor transform** 変更 | `wl_output.transform` は実 monitor transform を保持。hardware 変更は拒否 | 回転した monitor で pointer routing / logical size / IME caret が一致する | coordinate unit ＋ 実機確認 | D-1 |
 | **D-4** | **session-lock secure recovery UI** | lock 中の認証済み recovery UI 未実装。復帰には Compositor 再起動 | lock → recovery → unlock が protocol 的に成立する | session-lock state machine E2E | — |
@@ -203,7 +203,7 @@ scene model を 1 つに統一することで以後の追加が「scene 追加�
 
 ### Wave 2 — daily driver の穴を埋める (P0)
 
-D-1 → D-2 → D-3 (DRM hardware control、software fallback 必須)、
+D-1 (**実装済**) → D-2 → D-3 (DRM hardware control、software fallback 必須)、
 D-4 (session-lock recovery)、D-5 (XWayland HiDPI)、D-7 (複数 monitor 運用モデル)、D-8。
 
 **Wave 2 exit**: 2 画面運用で mode/rotation/disable が実機で成立し、lock からの復帰経路がある。
@@ -279,7 +279,7 @@ E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
 
 | ID | 項目 | 状態 | 備考 |
 |---|---|---|---|
-| D-1 | DRM hardware mode set | 未着手 | `wlr-output-management-v1` の software lifecycle は実装済 |
+| D-1 | DRM hardware mode set | 実装済 (opt-in / 実機確認待ち) | `NEXUS_DRM_HARDWARE_MODESET=1` のときだけ `wlr-output-management-v1` の apply が kernelのatomic commit (modeset) まで待って `succeeded` を返す。opt-inなし・connectorに無いmode・custom mode・commit失敗・5秒timeoutはいずれも `failed` (誤った success を返さない)。失敗時は旧modeへrevertする。connectorの全modeを広告し、headlessは代替mode (半解像度) を広告する。回帰テストは `src/output_management.rs` の unit 5件 (opt-in無しで拒否 / 存在しないmodeを拒否 / backendへ委譲 / custom modeを拒否) と `tests/e2e.sh` の `mode change fails without hardware modeset opt-in` (test/apply とも `failed`、current modeと出力サイズが不変)。実機客观計測は `scripts/device-verify/mode-check.sh` (HDMI/eDP 双方で mode変更・`succeeded` 判定・実mode反映) |
 | D-2 | physical output disable | 未着手 | software disable は headless regression 済 |
 | D-3 | 実 monitor transform | 未着手 | transform は「実 monitor transform を保持」する契約は確定 |
 | D-4 | session-lock secure recovery | 未着手 | lock 中は再起動が必要 |

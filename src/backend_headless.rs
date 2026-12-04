@@ -124,6 +124,17 @@ fn repack_headless_outputs(state: &mut NexusState, outputs: &[HeadlessOutput]) {
     }
 }
 
+/// 仮想outputの代替mode (現在modeの半解像度)。
+///
+/// `wlr-output-management-v1` の set_mode は出力へ広告済みのmodeしか
+/// 選べないため、mode変更要求を回帰検証できるよう代替modeも広告する。
+fn headless_alternate_mode(mode: Mode) -> Mode {
+    Mode {
+        size: Size::new((mode.size.w / 2).max(1), (mode.size.h / 2).max(1)),
+        refresh: mode.refresh,
+    }
+}
+
 /// 仮想outputを作る。
 fn create_headless_output(
     display_handle: &DisplayHandle,
@@ -149,6 +160,8 @@ fn create_headless_output(
         Some((0, 0).into()),
     );
     output.set_preferred(mode);
+    // 代替modeを広告する (mode変更要求の回帰検証用)。
+    output.add_mode(headless_alternate_mode(mode));
     HeadlessOutput { output, global }
 }
 

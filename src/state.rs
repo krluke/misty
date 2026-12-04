@@ -590,6 +590,8 @@ impl NexusState {
             keybinds: Vec::new(),
             #[cfg(feature = "drm")]
             drm_session: None,
+            drm_hardware_modeset: false,
+            pending_mode_sets: Vec::new(),
             windows,
             layout_dirty: true,
             applied_seq: 0,

@@ -868,9 +868,12 @@ NEXUS_SCALE=1.5 NEXUS_DPMS_TIMEOUT=0 NEXUS_CONFIG=examples/multi-output-example.
   `output.current_transform() + Transform::Flipped180`として合成時にだけ
   適用します。補正値を出力広告やpointer/DOM routingへ混ぜないことを
   unit/E2Eで確認します。
-- 実機monitorの物理mode/transform変更は(output-managementのhardware mode
+- 実機monitorの物理transform変更は(output-managementのhardware transform
   切替が未実装のため)このチェックの完了証拠にはなりません。DRM実画面で
   90/270度を設定できる環境で確認できるまで **未検証** として記録します。
+  (物理 **mode** 切替は D-1で opt-in 実装済み。mode変更自己也 viewportの
+  更新を伴うため、実画面での確認は `scripts/device-verify/mode-check.sh`
+  と併せて行います。)
 
 ### 8b. キャプチャ (screencopy) の確認
 
@@ -919,7 +922,8 @@ DRM/headless backendはhotplug・resizeを後続input dispatchより先に反映
 
 headlessのhotplug/resize controlはorderingの自動回帰専用hookです。実機の
 physical hotplug操作を完了した証拠にはせず、physical connectorの挿抜、
-DRM hardware mode切替、physical output disableは引き続き未検証です。
+physical output disableは引き続き未検証です (DRM hardware mode切替は
+opt-inで実装済み。実機客観計測は `scripts/device-verify/mode-check.sh`)。
 
 ### 9.1 multi-outputのglobal座標
 
@@ -1067,8 +1071,11 @@ FAKE_OUTPUT_MGMT_SCENARIO=lifecycle \
   duplicate/omitted head、Test/Apply後のrequest、property重複、別headのmode指定は
   protocol errorになること。
 - manager serialより古いconfigurationは `cancelled` になること。
-- 未対応のhardware mode変更とphysical output disableは Test/Apply とも `failed`
-  になり、誤って「変更成功」にしないこと。
+- **hardware mode変更**は `NEXUS_DRM_HARDWARE_MODESET=1` のときだけ
+  connectorが持つmodeへ切り替わります (opt-inなし・connectorに無いmode・
+  custom mode・commit失敗・5秒timeoutはいずれも `failed` になり、旧modeへ
+  戻します)。physical output disableは Test/Apply とも `failed` になり、
+  誤って「変更成功」にしないこと。
 - custom modeの寸法不正、負のrefresh、0/負のscaleがprotocol errorになること。
   refresh `0` (unspecified) は正当値として受理されること。未知のtransform enumは
   `invalid_transform` ですが、generated clientは未知enumを生成できないため、
@@ -1094,6 +1101,36 @@ headless hotplugは回帰専用hookです。Compositorへ
 `FAKE_OUTPUT_MGMT_SCENARIO=hotplug` を実行すると、clientが出力数を一時的に
 +1/元へ変更してhead add/removeを検証します。Compositor側のhook未設定では
 runtime hotplug通知は無効です。
+
+#### hardware mode set の実機確認 (D-1)
+
+`NEXUS_DRM_HARDWARE_MODESET=1` 付きで起動した実機では、kernelのmodeset
+(atomic commit) まで待って `succeeded` を返すことを確認できます。
+
+```bash
+# compositor は NEXUS_DRM_HARDWARE_MODESET=1 付きで起動済み
+bash scripts/device-verify/mode-check.sh
+```
+
+client を直接叩く場合:
+
+```bash
+WAYLAND_DISPLAY=wayland-nexus-0 \
+FAKE_OUTPUT_MGMT_SCENARIO=mode-change \
+FAKE_OUTPUT_MGMT_MODE_EXPECT=succeeded \
+FAKE_OUTPUT_MGMT_MODE_RESTORE=1 \
+  ./target/release/examples/fake-output-mgmt
+```
+
+期待:
+
+- 広告されたmode一覧 (`FAKE_OUTPUT_MGMT_SCENARIO=readback`) に現在以外のmodeが
+  あること (connectorが持つmodeが全て広告される)。
+- `Test` と `Apply` が `succeeded` になり、current mode が新しいmodeへ更新
+  されること (実画面解像度も随之で変わる)。
+- `FAKE_OUTPUT_MGMT_MODE_RESTORE=1` で元のmodeへ戻せること (恒久的な変更を残さない)。
+- opt-in無しで起動したcompositorでは `Test`/`Apply` とも `failed` になり、
+  current modeと出力サイズが変わらないこと。
 
 ### 9.5 page-flip timing / tearing / surface-tree描画順
 
@@ -1159,7 +1196,7 @@ runtime hotplug通知は無効です。
 | 10 | multi-output座標 | window/layer/cursor/IME/Marksがglobal座標で一致 |
 | 11 | session-lock | pendingはblack-only・全出力present後`locked`・次frameからlock content・lock中のscreencopyは即時lock frame・surface resource破棄はfallback・pending切断/破棄はabort/再試行・locked切断はblack fallback維持 |
 | 12 | pointer-constraints | focus/region後activation・locked/confinedともabsolute停止/relative維持 (activation時の領域内motionは正当)・XDG subsurfaceはleaf focus/leaf-local motion |
-| 13 | output-management | 全headを一度ずつ設定・current modeのtest/apply成功・staleはcancelled・未対応変更/scaleはfailed・切断後manager record回収・manager stop/capacityのdestructor invalidation・hotplug head add/remove通知 |
+| 13 | output-management | 全headを一度ずつ設定・current modeのtest/apply成功・staleはcancelled・未対応変更/scaleはfailed・切断後manager record回収・manager stop/capacityのdestructor invalidation・hotplug head add/remove通知・(opt-in時) hardware mode切替の succeeded と実mode反映 |
 | 14 | page-flip timing | vblank完了をpresent境界・tearing/遅延なし |
 | 15 | F1/F3 absolute入力 | deviceが対応connector出力へ写像・device別履歴・初回delta 0 |
 | 16 | F2 surface-tree描画順 | root < child < overlay、X11/IME/session-lockもgroup内bottom-to-top、popupはparentより前面、window/layer z-order不変、closing windowは元のslotを保持してexpiry後に消滅、dead roleはactivation対象外、activationはActivated configureを送ってtopmost化、closing active fallbackはraiseしない |
@@ -1175,10 +1212,12 @@ runtime hotplug通知は無効です。
 | 26 | 通知 / OSD (E-5) | 通知は出力の**右下**に段積みされて**overlay より前面**に描画される、`output`指定は対象出力だけ・省略時は**追加した時点の**アクティブ出力へ固定 (ポインタ移動で画面間を移らない)、出力あたり3件まで表示し余りはqueue (前面を消すと昇格)、`ttlMs`切れでstateとsceneの両方が消える、不正specは拒否、通知は入力を奪わない、テーマ切替にアクセント色が追従する |
 
 #1〜#26がclearなら、このchecklistのP0 protocol/DOM/UiScene項目は完了です。
-ただしphysical connector hotplug、DRM hardware mode切替、physical output disable、
+ただしphysical connector hotplug、physical output disable、
 実monitorの90/270度transform変更は別項目で未検証であり、ここをclearしただけで
 「physical 2画面検証完了」とは記録しません。1つでも落ちた項目は
 `/tmp/nexus-2screen.log` と上記JSONを添えて報告する。
+(DRM hardware mode切替は opt-in で実装済み。実機客観計測は
+`scripts/device-verify/mode-check.sh` の結果をこの節に追記する。)
 
 ### 残存P0監査 F1〜F5
 
@@ -1279,6 +1318,11 @@ full integration E2E **398**です。実機の画面・vblank/page-flipは下の
 - Apply中の副作用としてeDP-1のlayoutが一度だけy=1へ移動しましたが、compositor
   再起動後にeDP-1 `(0,0)`、HDMI-A-1 `(1920,0)`へ復帰し、両captureもbaselineと
   完全一致しました。
+- (2026-12-05) D-1でDRM hardware mode setを **opt-in** で実装しました。
+  `NEXUS_DRM_HARDWARE_MODESET=1` 起動時はconnectorが持つmodeへ
+  kernelのmodeset (atomic commit) して `succeeded` を返し、opt-in無しでは
+  従来どおり `failed` (software fallback) です。実機客観計測は
+  `scripts/device-verify/mode-check.sh` (結果はこの節の末尾に追記)。
 
 ### 実DRM session-lock screencopy確認 (2026-11-23, `0a6fae6`)
 
@@ -1324,9 +1368,11 @@ full integration E2E **398**です。実機の画面・vblank/page-flipは下の
 現実機には対象外の`ydotoold`以外にabsolute pointer/touch deviceがなく、F1/F3の
 実absolute入力と複数device切替は未検証です。F4のclick grabとclient DnD併用、
 XDG popup親子menu、layer-shell/IME popupの実操作も残課題として維持します。
-physical connector hotplug、DRM hardware mode切替、physical output disable、
+physical connector hotplug、physical output disable、
 実monitorの90/270度transform変更も未検証であり、headless ordering/unit testを
 physical validationの代替として扱いません。
+(DRM hardware mode切替は opt-in で実装済み。実機客観計測は
+`scripts/device-verify/mode-check.sh` の結果をこの節に追記する。)
 
 ユーザー操作終了後の`/api/stats/frame`は`session_locked=false`,
 `session_lock_confirmed=false`, `session_lock_fallback_outputs=0`で、compositor

@@ -44,6 +44,7 @@ export WAYLAND_DISPLAY=wayland-nexus-0
 | `notification-zone-check.sh` / `zone-frame.py` | 通知ゾーン表示 (通知が出る場所) を実ピクセル差分で検証 | 矩形が公開される / 通知が無くても枠が常設 / 1pxの輪郭 / アクセント色 / OFF・ONで出し入れ |
 | `cursor-check.sh` | カーソルの画面外防止を客観検証 | 出力内はそのまま / 上下・左右の外周で止まる / 隣接出力の境界は横断できる |
 | `config-parity-check.sh` | JS/HTTP API の入力契約 (parity, Q-6) を客観検証 | HTTP が `layout.preset`・`keybinds.when` を受け付ける / 同じキーが JS 経路でも効く / HTTP は未知キーを400 / JS は無視＋警告ログ |
+| `mode-check.sh` | DRM hardware mode set (D-1) を客観検証 | opt-in が有効 / Test・Apply が `succeeded` / current mode が更新される / 出力サイズが実際に変わる / 元のmodeへ戻せる |
 | `tile-check.sh` / `tile-check.py` | カスタムタイル (E-1c) を実ピクセルで検証 | global は各出力の指定矩形に出る / per-output はその出力だけ / 窓より背面 / DOM変更はタイルだけ / 入力奪取なし / 削除でscene破棄 / overlayより背面 |
 | `sigterm-measure.sh` | SIGTERM → 終了までの時間 | 10秒未満 (graceful 終了) |
 
@@ -130,6 +131,9 @@ bash scripts/device-verify/cursor-check.sh
 
 # JS/HTTP API の入力契約 (parity, Q-6)
 bash scripts/device-verify/config-parity-check.sh
+
+# DRM hardware mode set (D-1。NEXUS_DRM_HARDWARE_MODESET=1 起動が前提)
+bash scripts/device-verify/mode-check.sh
 
 # カスタムタイル (E-1c)
 bash scripts/device-verify/tile-check.sh
@@ -282,8 +286,32 @@ overlay 領域は 0px、削除で scene と `GET /api/tiles` から消えた。
 出力1台だけ接続されているときは「2枚目の出力に現れない」判定を SKIP する
 (HDMI 抜挿中など)。スクリプトは最後に overlay を透明へ戻す。
 
-## screencopy の制約
+## DRM hardware mode set (D-1) の客観検証
 
+`mode-check.sh` は `wlr-output-management-v1` の Test/Apply を通して、**kernel の
+atomic commit による実mode切替** が成立するかを判定する。物理ポインタも目視も
+不要 (出力解像度が実際に変わることは `GET /api/outputs` で観測する)。
+
+前提は compositor が **`NEXUS_DRM_HARDWARE_MODESET=1`** 付きで起動されていること。
+opt-in が無い場合は mode 変更が `failed` になる (software fallback) ので、
+このスクリプトは opt-in 済みの起動を前提とする。
+
+| # | 判定 | 観測 |
+|---|---|---|
+| 1 | compositor が hardware mode set を有効にしている | ログの `hardware mode set enabled` |
+| 2 | Test が `succeeded` になる (connector が持つmodeが受理される) | client の `expected=succeeded` |
+| 3 | Apply が `succeeded` になり current mode が更新される | client の状態マーカー |
+| 4 | 出力サイズが実際に変わる | `GET /api/outputs` の `w`/`h` |
+| 5 | 元のmodeへ戻せる (revert可能) | client の `restored=true` |
+
+client binary は実機で `cargo build --release --features drm --example
+fake-output-mgmt` して使う (`NEXUS_OUTPUT_MGMT_BIN` で上書き可)。
+`NEXUS_MODE_TARGET=WxH` で目標modeのサイズを明示できる (未指定なら「現在以外の
+最初の広告mode」を使う)。
+
+スクリプトは最後に元のmodeへ戻すため、**恒久的な状態変更は残さない**。
+
+## screencopy の制約
 `grim` 等の screencopy は compositor に「全画面damageで描画せよ」と強制する
 (`render_drm_frame` の `needs_capture=true` → `damage=vec![full]`)。全画面
 damage の場合だけ出力絶対damageと dest-relative damage が同一の描画結果に

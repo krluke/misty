@@ -37,7 +37,7 @@ use smithay::{
     output::OutputModeSource,
     reexports::{
         calloop::channel::channel,
-        drm::control::{connector, crtc, Device as ControlDevice},
+        drm::control::{connector, crtc, Device as ControlDevice, Mode as DrmMode},
         input::Libinput,
         rustix::{self, fs::OFlags},
     },
@@ -187,8 +187,63 @@ struct DrmOutput {
     output: Output,
     size: Size<i32, Physical>,
     refresh_hz: i32,
+    /// connectorが持つmode一覧 (hardware mode setの要求をDRM modeへ戻すため)。
+    modes: Vec<DrmMode>,
     surface_commits: render::SurfaceCommitMap,
     global: smithay::reexports::wayland_server::backend::GlobalId,
+}
+
+impl DrmOutput {
+    /// 広告済みmodeに対応するDRM modeを返す。
+    ///
+    /// `wlr-output-management-v1` のmode requestはWayland側の `Mode` として
+    /// 届くため、connectorが持つDRM modeへ戻す必要がある。
+    fn drm_mode_for(&self, mode: Mode) -> Option<DrmMode> {
+        self.modes
+            .iter()
+            .copied()
+            .find(|candidate| drm_mode_to_wl_mode(*candidate) == mode)
+    }
+}
+
+/// DRMのmodeをWaylandのmode表現へ変換する。
+///
+/// `wlr-output-management-v1` のmode refleshはmHzで通知するため、Wayland側の
+/// `Mode.refresh` も同じ単位 (mHz) にする。広告するmodeと実際のDRM modeが
+/// 一致するよう、変換は1箇所にまとめる。
+fn drm_mode_to_wl_mode(mode: DrmMode) -> Mode {
+    let (w, h) = mode.size();
+    let refresh_hz = (mode.vrefresh() as i32).clamp(24, 360);
+    Mode {
+        size: Size::<i32, Physical>::from((w as i32, h as i32)),
+        refresh: refresh_hz * 1000,
+    }
+}
+
+/// hardware mode set の1出力分の変更内容 (D-1)。
+struct ModeSetTarget {
+    /// 出力名。
+    output: String,
+    /// 変更前のmode (revert用)。
+    old_wl_mode: Mode,
+    /// 変更後のmode。
+    new_wl_mode: Mode,
+    /// 変更前のDRM mode (revert用)。
+    old_drm_mode: DrmMode,
+}
+
+/// hardware mode set のcommit待ち (D-1)。
+///
+/// kernelのmodesetはatomic commitで行うため、`use_mode` (test commit) の
+/// 成功だけでは実際の画面切替は完了していない。応答 (`succeeded`) は実commitの
+/// 成功まで保留し、commitに失敗した場合は `failed` + revertする。
+struct AwaitingModeSet {
+    /// 保留要求 (応答するconfigurationと適用する設定、期限を含む)。
+    request: crate::output_management::PendingModeSet,
+    /// 変更対象。
+    targets: Vec<ModeSetTarget>,
+    /// commitに成功した出力名。
+    committed: Vec<String>,
 }
 
 /// libinput deviceからDRM connectorへの安定関連付け。
@@ -255,6 +310,8 @@ struct DrmBackend {
     dpms_off: bool,
     last_input: Instant,
     next_scan: Instant,
+    /// hardware mode set のcommit待ち (D-1)。
+    awaiting_mode_set: Option<AwaitingModeSet>,
 }
 
 /// Nexusのbottom-to-top要素列をDRM compositorのfront-to-back境界へ変換する。
@@ -281,6 +338,265 @@ fn remove_input_device_state(
 }
 
 impl DrmBackend {
+    /// 保留中のhardware mode set要求を処理する (D-1)。
+    ///
+    /// 1. 期限切れの要求を `failed` で片付ける。
+    /// 2. 対象出力と目標DRM modeを解決する (無ければ `failed`)。
+    /// 3. kernelのtest commit (`DrmCompositor::use_mode`) でmodesetが通るか
+    ///    確認する。失敗時は何も変更せず `failed`。
+    /// 4. 論理状態とsceneを新しいmodeへ更新し、commit待ちにする。
+    ///
+    /// 実際の画面切替は次の `render` 内のatomic commitで行われるため、
+    /// `succeeded` の応答は commit成功まで保留する。
+    fn process_mode_sets(&mut self, state: &mut NexusState) {
+        let now = Instant::now();
+        // 期限切れの要求を先に片付ける (queueに残り続けない)。
+        let mut expired = Vec::new();
+        state.pending_mode_sets.retain(|request| {
+            if now > request.deadline {
+                expired.push(request.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for request in expired {
+            tracing::warn!("output-management: hardware mode set timed out");
+            request.config.failed();
+        }
+        // commit待ちの要求が期限切れなら旧modeへ戻して `failed`。
+        if let Some(awaiting) = self.awaiting_mode_set.take() {
+            if now > awaiting.request.deadline {
+                tracing::warn!("output-management: hardware mode set commit timed out");
+                self.revert_mode_set(&awaiting.targets);
+                awaiting.request.config.failed();
+                state.layout_dirty = true;
+                state.redraw_dirty = true;
+            } else {
+                self.awaiting_mode_set = Some(awaiting);
+            }
+        }
+        // commit待ちの要求がある間は新しい要求を開始しない (完了を待つ)。
+        if self.awaiting_mode_set.is_some() {
+            return;
+        }
+        let Some(request) = state.pending_mode_sets.first().cloned() else {
+            return;
+        };
+        // 出力とmodeの解決。connectorのmode一覧に無いmodeは hardwareでは
+        // 設定できないため `failed`。
+        let mut plan: Vec<(usize, Mode, Mode, DrmMode, DrmMode)> = Vec::new();
+        for target in &request.targets {
+            let Some(index) = self
+                .outputs
+                .iter()
+                .position(|output| output.output.name() == target.output)
+            else {
+                tracing::warn!(
+                    "output-management: output {} disappeared before the mode set",
+                    target.output
+                );
+                request.config.failed();
+                return;
+            };
+            let Some(new_drm_mode) = self.outputs[index].drm_mode_for(target.mode) else {
+                tracing::warn!(
+                    "output-management: mode {:?} is not available on {}",
+                    target.mode,
+                    target.output
+                );
+                request.config.failed();
+                return;
+            };
+            let old_wl_mode = self.outputs[index]
+                .output
+                .current_mode()
+                .unwrap_or(target.mode);
+            let Some(old_drm_mode) = self.outputs[index].drm_mode_for(old_wl_mode) else {
+                tracing::warn!(
+                    "output-management: current mode of {} is unknown to the connector",
+                    target.output
+                );
+                request.config.failed();
+                return;
+            };
+            plan.push((index, old_wl_mode, target.mode, old_drm_mode, new_drm_mode));
+        }
+
+        // kernelのtest commitでmodesetが通るか確認する。
+        let mut prepared: Vec<ModeSetTarget> = Vec::new();
+        for (index, old_wl_mode, new_wl_mode, old_drm_mode, new_drm_mode) in &plan {
+            let output_name = self.outputs[*index].output.name();
+            let result = self.outputs[*index].compositor.use_mode(*new_drm_mode);
+            match result {
+                Ok(()) => prepared.push(ModeSetTarget {
+                    output: output_name,
+                    old_wl_mode: *old_wl_mode,
+                    new_wl_mode: *new_wl_mode,
+                    old_drm_mode: *old_drm_mode,
+                }),
+                Err(error) => {
+                    tracing::warn!("output-management: hardware mode set rejected: {error:?}");
+                    // 途中まで変更した分だけ戻す。
+                    self.revert_mode_set(&prepared);
+                    request.config.failed();
+                    return;
+                }
+            }
+        }
+        // 論理状態とsceneを新しいmodeへ更新する。
+        for target in &prepared {
+            if !self.apply_mode_state(target) {
+                self.revert_mode_set(&prepared);
+                request.config.failed();
+                return;
+            }
+        }
+        if let Some(first) = self.outputs.first() {
+            self.refresh_hz = first.refresh_hz;
+            state.refresh_hz = self.refresh_hz;
+        }
+        state.pending_mode_sets.remove(0);
+        self.awaiting_mode_set = Some(AwaitingModeSet {
+            request,
+            targets: prepared,
+            committed: Vec::new(),
+        });
+        state.layout_dirty = true;
+        state.redraw_dirty = true;
+        tracing::info!(
+            "output-management: hardware mode set prepared ({} output(s))",
+            self.awaiting_mode_set
+                .as_ref()
+                .map(|awaiting| awaiting.targets.len())
+                .unwrap_or(0)
+        );
+    }
+
+    /// 出力のmode変更を論理状態 (output state / scene texture) へ反映する。
+    ///
+    /// sceneテクスチャはsize固定なので、新しいmodeのsizeで作り直す。
+    fn apply_mode_state(&mut self, target: &ModeSetTarget) -> bool {
+        let Some(index) = self
+            .outputs
+            .iter()
+            .position(|output| output.output.name() == target.output)
+        else {
+            return false;
+        };
+        let size = target.new_wl_mode.size;
+        let refresh_hz = (target.new_wl_mode.refresh / 1000).clamp(24, 360);
+        let scene = match render::DrmScene::new(&mut self.renderer, size) {
+            Ok(scene) => scene,
+            Err(error) => {
+                tracing::warn!("DRM: failed to recreate the scene at the new size: {error:?}");
+                return false;
+            }
+        };
+        let output = &mut self.outputs[index];
+        output.scene = scene;
+        output.size = size;
+        output.refresh_hz = refresh_hz;
+        output
+            .output
+            .change_current_state(Some(target.new_wl_mode), None, None, None);
+        true
+    }
+
+    /// mode変更を元に戻す (commit失敗・timeout時の復旧)。
+    ///
+    /// kernelへのpending modeと論理状態 (output state / scene) を旧modeへ
+    /// 戻す。戻したmodeは次のcommitで実画面へ反映される。
+    fn revert_mode_set(&mut self, targets: &[ModeSetTarget]) {
+        for target in targets {
+            let Some(index) = self
+                .outputs
+                .iter()
+                .position(|output| output.output.name() == target.output)
+            else {
+                continue;
+            };
+            if let Err(error) = self.outputs[index].compositor.use_mode(target.old_drm_mode) {
+                tracing::warn!(
+                    "DRM: failed to restore the previous mode of {}: {error:?}",
+                    target.output
+                );
+                continue;
+            }
+            let size = target.old_wl_mode.size;
+            let refresh_hz = (target.old_wl_mode.refresh / 1000).clamp(24, 360);
+            let scene = match render::DrmScene::new(&mut self.renderer, size) {
+                Ok(scene) => scene,
+                Err(error) => {
+                    tracing::warn!("DRM: failed to restore the scene size: {error:?}");
+                    continue;
+                }
+            };
+            let output = &mut self.outputs[index];
+            output.scene = scene;
+            output.size = size;
+            output.refresh_hz = refresh_hz;
+            output
+                .output
+                .change_current_state(Some(target.old_wl_mode), None, None, None);
+        }
+    }
+
+    /// 実commitの結果を反映する (D-1)。
+    ///
+    /// `output_name` はcommitした出力名、`committed` はcommitに成功したか。
+    /// 対象の出力だけ処理し、全ての対象出力がcommitできた時点で `succeeded` を
+    /// 返してposition/scaleの論理状態を反映する。対象出力のcommit失敗は
+    /// `failed` にして旧modeへ戻す。
+    ///
+    /// 対象外の出力のcommitは無関係なので保留する (複数出力で対象以外の
+    /// 出力が最後にcommitされても、対象の結果を上書きしない)。
+    fn resolve_mode_set_commit(
+        &mut self,
+        state: &mut NexusState,
+        output_name: &str,
+        committed: bool,
+    ) {
+        let Some(mut awaiting) = self.awaiting_mode_set.take() else {
+            return;
+        };
+        if !awaiting
+            .targets
+            .iter()
+            .any(|target| target.output == output_name)
+        {
+            // 対象外の出力のcommit。mode setとは無関係なので保留する。
+            self.awaiting_mode_set = Some(awaiting);
+            return;
+        }
+        if !committed {
+            // commit失敗。旧modeへ戻して `failed` を返す。
+            self.revert_mode_set(&awaiting.targets);
+            awaiting.request.config.failed();
+            state.layout_dirty = true;
+            state.redraw_dirty = true;
+            tracing::warn!("output-management: hardware mode set commit failed on {output_name}");
+            return;
+        }
+        if !awaiting.committed.iter().any(|name| name == output_name) {
+            awaiting.committed.push(output_name.to_string());
+        }
+        let all_committed = awaiting
+            .targets
+            .iter()
+            .all(|target| awaiting.committed.iter().any(|name| name == &target.output));
+        if !all_committed {
+            // 残りの出力がまだcommitされていない。pending modeは維持する。
+            self.awaiting_mode_set = Some(awaiting);
+            return;
+        }
+        // 全部commitできた: 論理状態 (position/scale) を反映して `succeeded`。
+        crate::output_management::apply_logical_configuration(state, &awaiting.request.shared);
+        crate::output_management::notify_output_state_changed(state);
+        awaiting.request.config.succeeded();
+        tracing::info!("output-management: hardware mode set succeeded");
+    }
+
     /// libinput deviceをkernel connector出力へ関連付ける。
     ///
     /// 一度関連付けたdeviceはDeviceRemovedまで関連付けを変更しない。
@@ -439,6 +755,7 @@ impl DrmBackend {
                 *conn,
                 crtc,
                 mode,
+                info.modes(),
                 mm,
                 name,
                 kernel_name,
@@ -492,6 +809,8 @@ impl crate::backend::Backend for DrmBackend {
                 state.redraw_dirty = true;
             }
         }
+        // hardware mode setの保留要求を処理する (D-1)。
+        self.process_mode_sets(state);
         changed
     }
 
@@ -694,6 +1013,10 @@ impl crate::backend::Backend for DrmBackend {
         let mut outcome = crate::backend::RenderOutcome::skipped();
         let mut first_err: Option<RenderError> = None;
         let _ = (pointer_moved, last_pointer); // カーソルはHWカーソル面が扱う
+                                               // hardware mode setのcommit結果 (D-1)。出力ごとの結果を保持する
+                                               // (対象以外の出力が最後にcommitされますと、対象の結果を上書きして
+                                               //  誤って失敗扱いにするため)。
+        let mut mode_set_commits: Vec<(String, bool)> = Vec::new();
 
         for o in &mut self.outputs {
             let (damage, cursor, mut callbacks) = match render::render_drm_frame(
@@ -748,6 +1071,10 @@ impl crate::backend::Backend for DrmBackend {
                                 outcome.full |= full;
                                 outcome.rects = outcome.rects.saturating_add(rects);
                                 outcome.area = outcome.area.saturating_add(area);
+                                // atomic commitが成功したらmodesetは確定。
+                                if self.awaiting_mode_set.is_some() {
+                                    mode_set_commits.push((o.output.name(), true));
+                                }
                             }
                             Err(e) => {
                                 first_err.get_or_insert_with(|| {
@@ -756,6 +1083,9 @@ impl crate::backend::Backend for DrmBackend {
                                         o.output.name()
                                     ))
                                 });
+                                if self.awaiting_mode_set.is_some() {
+                                    mode_set_commits.push((o.output.name(), false));
+                                }
                             }
                         }
                     }
@@ -769,6 +1099,11 @@ impl crate::backend::Backend for DrmBackend {
                     });
                 }
             }
+        }
+
+        // commit結果をmode setの応答へ反映する (D-1)。
+        for (output, committed) in mode_set_commits {
+            self.resolve_mode_set_commit(state, &output, committed);
         }
 
         match first_err {
@@ -936,7 +1271,8 @@ fn create_output(
     renderer_formats: &[smithay::backend::allocator::Format],
     conn: connector::Handle,
     crtc: crtc::Handle,
-    mode: smithay::reexports::drm::control::Mode,
+    mode: DrmMode,
+    modes: &[DrmMode],
     mm: (u32, u32),
     name: String,
     kernel_name: String,
@@ -946,10 +1282,7 @@ fn create_output(
     let (w, h) = mode.size();
     let size = Size::<i32, Physical>::from((w as i32, h as i32));
     let refresh_hz = (mode.vrefresh() as i32).clamp(24, 360);
-    let wl_mode = Mode {
-        size,
-        refresh: refresh_hz * 1000,
-    };
+    let wl_mode = drm_mode_to_wl_mode(mode);
     let output = Output::new(
         name.clone(),
         PhysicalProperties {
@@ -966,6 +1299,12 @@ fn create_output(
         Some((x, 0).into()),
     );
     output.set_preferred(wl_mode);
+    // connectorが持つmodeを全て広告する。`wlr-output-management-v1` の
+    // set_modeは広告済みmodeしか選べないため、hardware mode setの要求に
+    // 必要になる。
+    for candidate in modes {
+        output.add_mode(drm_mode_to_wl_mode(*candidate));
+    }
 
     let drm_surface = drm
         .create_surface(crtc, mode, &[conn])
@@ -1009,6 +1348,7 @@ fn create_output(
         output,
         size,
         refresh_hz,
+        modes: modes.to_vec(),
         surface_commits: std::collections::HashMap::new(),
         global,
     })
@@ -1117,6 +1457,12 @@ pub(crate) fn run() -> Result<()> {
     let mut state = NexusState::new(display_handle.clone(), event_loop.handle());
     state.drm_session = Some(session.clone());
     state.socket_name = socket_name.clone();
+    // hardware mode setはopt-in (D-1)。既定のままなら mode変更は
+    // `failed` (software fallback) になり、画面を壊さない。
+    if crate::env_flag("NEXUS_DRM_HARDWARE_MODESET") {
+        state.drm_hardware_modeset = true;
+        tracing::info!("DRM: hardware mode set enabled (NEXUS_DRM_HARDWARE_MODESET=1)");
+    }
 
     match renderer.bind_wl_display(&display_handle) {
         Ok(_) => tracing::info!("DRM: EGL bound to Wayland display (dmabuf enabled)"),
@@ -1302,6 +1648,7 @@ pub(crate) fn run() -> Result<()> {
         dpms_off: false,
         last_input: Instant::now(),
         next_scan: Instant::now(),
+        awaiting_mode_set: None,
     };
     backend.scan_outputs(&mut state);
     if backend.outputs.is_empty() {

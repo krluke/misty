@@ -7566,6 +7566,31 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_OUTPUT_MGMT_BIN" ]; then
         cat "$P0_OUTPUT_LOG" 2>/dev/null || true
     fi
 
+    # hardware mode setはopt-inなしのheadlessでは `failed` になり、
+    # current modeと出力サイズが変わらないことを確認する (D-1)。
+    p0_mode_size_before=$(command curl -sf --max-time 2 "$P0_BASE/api/outputs" 2>/dev/null | python3 -c 'import json,sys; o=(json.load(sys.stdin) or [{}])[0]; print("%s %s %s" % (o.get("name",""), o.get("w",0), o.get("h",0)))' 2>/dev/null)
+    rm -f "$P0_OUTPUT_STATE"
+    if WAYLAND_DISPLAY="$P0_SOCK" FAKE_OUTPUT_MGMT_STATE="$P0_OUTPUT_STATE" \
+        FAKE_OUTPUT_MGMT_SCENARIO=mode-change \
+        "$FAKE_OUTPUT_MGMT_BIN" >"$P0_OUTPUT_LOG" 2>&1 && \
+        grep -q '^status=ok$' "$P0_OUTPUT_STATE" && \
+        grep -q '^scenario=mode-change$' "$P0_OUTPUT_STATE" && \
+        grep -q '^expected=failed$' "$P0_OUTPUT_STATE" && \
+        grep -q '^outcomes=failed,failed$' "$P0_OUTPUT_STATE"; then
+        p0_mode_size_after=$(command curl -sf --max-time 2 "$P0_BASE/api/outputs" 2>/dev/null | python3 -c 'import json,sys; o=(json.load(sys.stdin) or [{}])[0]; print("%s %s %s" % (o.get("name",""), o.get("w",0), o.get("h",0)))' 2>/dev/null)
+        if [ -n "$p0_mode_size_before" ] && [ "$p0_mode_size_before" = "$p0_mode_size_after" ]; then
+            pass "P0 output-management: mode change fails without hardware modeset opt-in"
+        else
+            fail "P0 output-management: failed mode change kept the output size ($p0_mode_size_before -> $p0_mode_size_after)"
+            cat "$P0_OUTPUT_STATE" 2>/dev/null || true
+            cat "$P0_OUTPUT_LOG" 2>/dev/null || true
+        fi
+    else
+        fail "P0 output-management: mode change fails without hardware modeset opt-in"
+        cat "$P0_OUTPUT_STATE" 2>/dev/null || true
+        cat "$P0_OUTPUT_LOG" 2>/dev/null || true
+    fi
+
     # output-managementのapply (出力集合の変化) を経ても per-output source
     # policyは保持される。detach済みの出力名への設定も捨てない。
     p0_source_list=""

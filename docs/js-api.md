@@ -1646,7 +1646,7 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
 | `ext_data_control_v1` | wlr-data-controlの後継。クリップボードマネージャ向け。primary選択も可 | `ext-data-control` |
 | `wp_tearing_control_v1` | ヒントを受理 (winitのため描画には未反映) | `tearing-control` |
 | `ext_session_lock_v1` | lock要求直後から通常描画/入力を停止。pendingはopaque blackのみ表示し、全出力のblack frame present後だけ`locked`を送出、その次frameからlock contentを表示。surface破棄時はblack fallback、denied objectはactive lockから隔離 | `session-lock` |
-| `zwlr_output_manager_v1` | 全headをちょうど一度ずつ設定するconfiguration状態機械。test/apply、stale serial、protocol error、apply後・hotplug時のmanager通知を実装 | `output-management` |
+| `zwlr_output_manager_v1` | 全headをちょうど一度ずつ設定するconfiguration状態機械。test/apply、stale serial、protocol error、apply後・hotplug時のmanager通知を実装。DRM hardware mode切替は opt-in (`NEXUS_DRM_HARDWARE_MODESET=1`) | `output-management` |
 | `zwlr_screencopy_manager_v1` | 出力を wl_shm バッファへコピー (grim等)。`capture_output`/`capture_output_region`、`copy`/`copy_with_damage` (ready前に全画面 `damage`)、`flags`(y-invert)/`ready`/`failed`。dmabuf コピーとカーソル除外は未対応 | `screencopy` |
 | `zwp_pointer_gestures_v1` | swipe/pinch/hold のグローバルを広告。疑似入力 (`/api/input` の `gesture-*`) で `PointerHandle` へ流せる (実入力はDRM後) | `pointer-gestures` |
 | `zxdg_exporter_v2` / `zxdg_importer_v2` | サーフェスを他クライアントへエクスポート/インポート (タブ共有等) | `xdg-foreign` |
@@ -1730,7 +1730,18 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
 - live output setが変わるとserialを進め、removed headへ `finished`、added headを
   再広告して新しい `manager.done` を通知します。変更前に作られたconfigurationは
   `cancelled` になります。
-- DRM hardware mode切替とphysical output disableは未実装です。未知のtransform enum
+- **DRM hardware mode切替**は `NEXUS_DRM_HARDWARE_MODESET=1` のときだけ有効
+  (opt-in)。このとき `set_mode` で選んだmodeをconnectorが持つmodeへhardware
+  modeset (kernelのatomic commit) し、実commitが完了してから `succeeded` を
+  返します。-opt-in時はsoftware fallbackとして `failed` です。
+  - `Test` は適用可否の検査だけで、connectorが持たないmodeやcustom modeは
+    `failed` になります (hardwareでは設定できません)。
+  - `Apply` の応答はkernelのmodeset commit完了まで保留します。commit失敗時は
+    旧modeへ戻して `failed`、5秒 (`MODE_SET_TIMEOUT`) を超えても応答しない場合は
+    timeoutとして `failed` にして旧modeへ戻します。画面が壊れないことを優先します。
+  - DRM backendはconnectorの全modeを `wl_output` へ広告します
+    (`wlr-output-management-v1` の `set_mode` は広告済みmodeしか選べないため)。
+- physical output disableは未実装です。未知のtransform enum
   は `invalid_transform` として拒否しますが、generated clientは未知enumを生成できな
   いため、この境界はraw-wire E2Eではなく単体テストで検証しています。
 

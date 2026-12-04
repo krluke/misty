@@ -1124,6 +1124,13 @@ struct NexusState {
     /// DRMバックエンドのセッション (VT切替用)
     #[cfg(feature = "drm")]
     pub(crate) drm_session: Option<backend_drm::DrmSession>,
+    /// DRM hardware mode set の opt-in (D-1)。
+    ///
+    /// `NEXUS_DRM_HARDWARE_MODESET=1` のときだけ true。falseのままの
+    /// mode変更は `failed` (software fallback) になる。
+    pub(crate) drm_hardware_modeset: bool,
+    /// DRM hardware mode set の保留要求 (D-1)。DRM backendが処理する。
+    pub(crate) pending_mode_sets: Vec<output_management::PendingModeSet>,
     /// ウィンドウ台帳 (surface→ID/サイズ/状態、隠蔽・破棄フェード)
     windows: WindowRegistry,
     /// trueなら次回pump後にレイアウト再計算する

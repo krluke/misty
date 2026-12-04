@@ -9,7 +9,7 @@
 //!     WAYLAND_DISPLAY=wayland-nexus-0 cargo run --example fake-output-mgmt
 //!
 //! scenario:
-//! - `readback` (既定): head 名を表示する。
+//! - `readback` (既定): head 名と広告済みmode (サイズ / current) を表示する。
 //! - `lifecycle`: valid test/apply、physical disableのfailed、stale serialのcancelled、
 //!   `refresh=0` custom mode受理を確認する。
 //! - `duplicate-head`, `omitted-head`, `already-set`, `already-used`, `foreign-mode`,
@@ -23,6 +23,11 @@
 //!   serial advance、stale configuration cancellationを確認する。
 //! - `resize`: headless test controlでmode/current_mode/positionを変更し、
 //!   serial advanceとmanager.doneを確認する。
+//! - `mode-change`: 広告済みmodeへの変更を要求し、hardware mode setが無効なら
+//!   `failed` になりcurrent mode/サイズが変わらないことを確認する。
+//!   `FAKE_OUTPUT_MGMT_MODE_EXPECT=succeeded` で成功時の反映も検証できる。
+//!   `FAKE_OUTPUT_MGMT_MODE_TARGET=WxH` で目標modeのサイズを指定し、
+//!   `FAKE_OUTPUT_MGMT_MODE_RESTORE=1` で元のmodeへ戻す。
 //! - `disconnect-rebind`: manager clientを多数切断してもserver recordが回収され、
 //!   新しいclientが引き続き`done`を受信できることを確認する。
 //! - `manager-stop`: manager.stop後のdestructor eventとserver-side invalidationを
@@ -304,6 +309,29 @@ fn wait_outcome(
     Err("configuration terminal event was not received".to_string())
 }
 
+/// configuration の終端 event を期限付きで待つ (D-1)。
+///
+/// hardware mode set の apply は kernelのmodeset commit完了まで応答しないため、
+/// 応答が返らない可能性がある。timeout_pairsで無限待ちにならないようにする。
+fn wait_outcome_until(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    previous: usize,
+    timeout: std::time::Duration,
+) -> Result<String, String> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        roundtrip(queue, state)?;
+        if let Some(outcome) = state.outcomes.get(previous) {
+            return Ok(outcome.clone());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("configuration terminal event was not received".to_string());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 fn enable_all(
     config: &ZwlrOutputConfigurationV1,
     state: &State,
@@ -561,6 +589,243 @@ fn resize_scenario(queue: &mut EventQueue<State>, state: &mut State) -> Result<(
     state_marker(&format!(
         "status=ok\nscenario=resize\ndone_count={}\n",
         state.done_count
+    ));
+    Ok(())
+}
+
+/// mode変更を要求し、software fallback (`failed`) とmode/サイズ不変を
+/// 確認する (D-1)。
+///
+/// `FAKE_OUTPUT_MGMT_MODE_EXPECT` で期待する終端 event を指定する。
+/// - `failed` (既定): hardware mode setが無効なので `failed` になり、
+///   current modeとサイズは変わらない。
+/// - `succeeded`: hardware mode setが成功し、current modeとサイズが
+///   新しいmodeへ更新される。
+///
+/// `FAKE_OUTPUT_MGMT_MODE_TARGET=WxH` で目標modeのサイズを指定できる。
+/// `FAKE_OUTPUT_MGMT_MODE_RESTORE=1` で成功後に元のmodeへ戻す
+/// (実機計測用。画面を元の状態へ戻す)。
+fn mode_change_scenario(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    qh: &QueueHandle<State>,
+) -> Result<(), String> {
+    let manager = state.manager.clone().ok_or("manager is not bound")?;
+    let serial = state.serial.ok_or("manager serial is missing")?;
+    let expected =
+        env::var("FAKE_OUTPUT_MGMT_MODE_EXPECT").unwrap_or_else(|_| "failed".to_string());
+    if expected != "failed" && expected != "succeeded" {
+        return Err(format!("unknown mode expectation {expected:?}"));
+    }
+    let restore = env::var("FAKE_OUTPUT_MGMT_MODE_RESTORE")
+        .map(|value| value == "1" || value == "true")
+        .unwrap_or(false);
+    let target_size = env::var("FAKE_OUTPUT_MGMT_MODE_TARGET")
+        .ok()
+        .and_then(|value| {
+            let (w, h) = value.split_once(['x', 'X'])?;
+            Some((w.trim().parse::<i32>().ok()?, h.trim().parse::<i32>().ok()?))
+        });
+    let head_index = state
+        .heads
+        .iter()
+        .position(|head| !head.finished)
+        .ok_or("no active head")?;
+    // `enable_active_all` は finished でないheadだけを有効化するため、
+    // 対象headの位置も active head の並びで求める。
+    let active_index = state.heads[..head_index]
+        .iter()
+        .filter(|head| !head.finished)
+        .count();
+    let head = state.heads[head_index].clone();
+    let head_id = head.head.id();
+    let current_mode = head
+        .current_mode
+        .clone()
+        .ok_or("head current mode is missing")?;
+    let current_mode_proxy = head
+        .modes
+        .iter()
+        .find(|mode| mode.id() == current_mode)
+        .cloned()
+        .ok_or("head current mode proxy is missing")?;
+    let current_size = state
+        .modes
+        .get(&current_mode.protocol_id())
+        .map(|mode| (mode.width, mode.height))
+        .ok_or("current mode size is missing")?;
+    let alternate = head
+        .modes
+        .iter()
+        .find(|mode| {
+            if mode.id() == current_mode {
+                return false;
+            }
+            match target_size {
+                Some((w, h)) => {
+                    let size = state.modes.get(&mode.id().protocol_id());
+                    size.and_then(|mode| mode.width) == Some(w)
+                        && size.and_then(|mode| mode.height) == Some(h)
+                }
+                None => true,
+            }
+        })
+        .cloned()
+        .ok_or_else(|| {
+            format!("head does not advertise an alternate mode (target={target_size:?})")
+        })?;
+    let alternate_size = state
+        .modes
+        .get(&alternate.id().protocol_id())
+        .map(|mode| (mode.width, mode.height))
+        .ok_or("alternate mode size is missing")?;
+    if alternate_size == current_size {
+        return Err("alternate mode has the same size as the current mode".to_string());
+    }
+    let done_before = state.done_count;
+
+    // 1. test: 適用可否の検査だけ。hardware modesetが無効なら `failed`。
+    // configurationは全headをちょうど一度ずつ有効化する必要がある。
+    let config = manager.create_configuration(serial, qh, ());
+    let config_heads = enable_active_all(&config, state, qh);
+    config_heads[active_index].set_mode(&alternate);
+    config.test();
+    let outcome_count = state.outcomes.len();
+    let outcome = wait_outcome_until(
+        queue,
+        state,
+        outcome_count,
+        std::time::Duration::from_secs(10),
+    )?;
+    if outcome != expected {
+        return Err(format!(
+            "mode change test returned {outcome} (expected {expected})"
+        ));
+    }
+    config.destroy();
+
+    // 2. applyも同じ結果になる。誤ったsuccessは返さない。
+    let config = manager.create_configuration(serial, qh, ());
+    let config_heads = enable_active_all(&config, state, qh);
+    config_heads[active_index].set_mode(&alternate);
+    config.apply();
+    let outcome_count = state.outcomes.len();
+    let outcome = wait_outcome_until(
+        queue,
+        state,
+        outcome_count,
+        std::time::Duration::from_secs(10),
+    )?;
+    if outcome != expected {
+        return Err(format!(
+            "mode change apply returned {outcome} (expected {expected})"
+        ));
+    }
+    config.destroy();
+
+    // 3. current modeとサイズの反映を確認する。
+    if expected == "succeeded" {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            roundtrip(queue, state)?;
+            let updated = state
+                .heads
+                .iter()
+                .find(|head| head.head.id() == head_id)
+                .and_then(|head| head.current_mode.clone());
+            if updated.as_ref() == Some(&alternate.id()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let updated = state
+            .heads
+            .iter()
+            .find(|head| head.head.id() == head_id)
+            .and_then(|head| head.current_mode.clone());
+        if updated.as_ref() != Some(&alternate.id()) {
+            return Err("mode change did not publish the new current mode".to_string());
+        }
+        if state.done_count <= done_before {
+            return Err("mode change did not publish a new manager.done".to_string());
+        }
+    } else {
+        let updated = state
+            .heads
+            .iter()
+            .find(|head| head.head.id() == head_id)
+            .and_then(|head| head.current_mode.clone());
+        if updated.as_ref() != Some(&current_mode) {
+            return Err("failed mode change changed the current mode".to_string());
+        }
+        let size_after = state
+            .modes
+            .get(&current_mode.protocol_id())
+            .map(|mode| (mode.width, mode.height));
+        if size_after != Some(current_size) {
+            return Err("failed mode change changed the current mode size".to_string());
+        }
+        if state.done_count != done_before {
+            return Err("failed mode change published a manager.done".to_string());
+        }
+    }
+
+    // 4. 実機計測用: 元のmodeへ戻す (恒久的な状態変更を残さない)。
+    let mut restored = false;
+    if expected == "succeeded" && restore {
+        let serial = state
+            .serial
+            .ok_or("manager serial disappeared after the mode set")?;
+        let config = manager.create_configuration(serial, qh, ());
+        let config_heads = enable_active_all(&config, state, qh);
+        config_heads[active_index].set_mode(&current_mode_proxy);
+        config.apply();
+        let outcome_count = state.outcomes.len();
+        let outcome = wait_outcome_until(
+            queue,
+            state,
+            outcome_count,
+            std::time::Duration::from_secs(10),
+        )?;
+        if outcome != "succeeded" {
+            return Err(format!("mode restore returned {outcome}"));
+        }
+        config.destroy();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            roundtrip(queue, state)?;
+            let updated = state
+                .heads
+                .iter()
+                .find(|head| head.head.id() == head_id)
+                .and_then(|head| head.current_mode.clone());
+            if updated.as_ref() == Some(&current_mode) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let updated = state
+            .heads
+            .iter()
+            .find(|head| head.head.id() == head_id)
+            .and_then(|head| head.current_mode.clone());
+        if updated.as_ref() != Some(&current_mode) {
+            return Err("mode restore did not publish the previous current mode".to_string());
+        }
+        restored = true;
+    }
+
+    println!(
+        "fake-output-mgmt: status=ok scenario=mode-change expected={expected} outcomes={}",
+        state.outcomes.join(",")
+    );
+    state_marker(&format!(
+        "status=ok\nscenario=mode-change\nexpected={expected}\noutcomes={}\ncurrent_size={}x{}\nalternate_size={}x{}\nrestored={restored}\n",
+        state.outcomes.join(","),
+        current_size.0.unwrap_or(0),
+        current_size.1.unwrap_or(0),
+        alternate_size.0.unwrap_or(0),
+        alternate_size.1.unwrap_or(0),
     ));
     Ok(())
 }
@@ -1076,12 +1341,29 @@ fn run() -> Result<(), String> {
                         &head.name
                     }
                 );
+                for mode in &head.modes {
+                    let info = state.modes.get(&mode.id().protocol_id());
+                    let size = match (
+                        info.and_then(|mode| mode.width),
+                        info.and_then(|mode| mode.height),
+                    ) {
+                        (Some(w), Some(h)) => format!("{w}x{h}"),
+                        _ => "?".to_string(),
+                    };
+                    let current = if head.current_mode.as_ref() == Some(&mode.id()) {
+                        " current"
+                    } else {
+                        ""
+                    };
+                    println!("fake-output-mgmt:   mode={size}{current}");
+                }
             }
             state_marker(&format!("status=ok\nheads={}\n", state.heads.len()));
         }
         "lifecycle" => lifecycle(&mut queue, &mut state, &qh)?,
         "hotplug" => hotplug_scenario(&mut queue, &mut state, &qh)?,
         "resize" => resize_scenario(&mut queue, &mut state)?,
+        "mode-change" => mode_change_scenario(&mut queue, &mut state, &qh)?,
         "manager-stop" => manager_stop_scenario(&mut queue, &mut state)?,
         "manager-capacity" => manager_capacity_scenario(&mut queue, &mut state)?,
         "bind-once" => {

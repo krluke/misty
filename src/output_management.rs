@@ -5,14 +5,15 @@
 //!
 //! 制限:
 //! - global は version 1 を広告する (make/model/serial/adaptive-sync は未提供)。
-//! - DRM のハードウェアモード切替は未実装のため、現在と異なる mode を含む
-//!   configuration は Test/Apply 両方で失敗する (誤った success を返さない)。
+//! - DRM のハードウェアモード切替は **opt-in** (`NEXUS_DRM_HARDWARE_MODESET=1`)。
+//!   opt-inしない場合はsoftware fallback (mode変更は `failed`) になる。
 //! - DRM hotplugではremoved headへ `finished` を送り、added headを再広告して
 //!   新しい `manager.done` 通知する。
 
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use smithay::{
@@ -247,13 +248,14 @@ fn wl_to_transform(t: WlTransform) -> Transform {
 
 /// 1つの configuration オブジェクトが保持する設定。
 #[derive(Default)]
-struct ConfigState {
+pub(crate) struct ConfigState {
     /// create_configurationへ渡されたserial。staleならcancelledにする。
     base_serial: u32,
     /// create_configurationしたmanagerのobject id。
     manager_id: Option<ObjectId>,
     /// configuration作成時に、そのmanagerへ広告されたheadのスナップショット。
     heads: Vec<WeakOutput>,
+    /// 有効化したheadと、その構成設定。
     enabled: Vec<(WeakOutput, HeadSettings)>,
     disabled: Vec<WeakOutput>,
     /// test/apply後は他のrequestを受け付けない。
@@ -284,6 +286,41 @@ impl ConfigState {
             .any(|(candidate, _)| candidate == output)
             || self.disabled.iter().any(|candidate| candidate == output)
     }
+}
+
+/// hardware mode set の応答期限 (D-1)。
+///
+/// kernelのmodeset commitが完了しないまま応答しない状態を避けるための上限。
+/// 超過時は `failed` を返し、状態は変更しない (画面を壊さない)。
+pub(crate) const MODE_SET_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 1つの出力に対するmode変更要求 (D-1)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(feature = "drm"), allow(dead_code))]
+pub(crate) struct ModeChange {
+    /// 出力名 (`wl_output` の名前)。
+    pub(crate) output: String,
+    /// 目標のmode。
+    pub(crate) mode: Mode,
+}
+
+/// DRM hardware mode set の保留要求 (D-1)。
+///
+/// `wlr-output-management-v1` の apply は、mode変更を伴う場合、kernelへの
+/// modeset (atomic commit) が完了してから `succeeded` を返す必要がある。commitは
+/// DRM backendでしか実行できないため、要求をキューへ積み、backendが処理して
+/// 応答する (timeoutは `failed`)。
+#[derive(Clone)]
+#[cfg_attr(not(feature = "drm"), allow(dead_code))]
+pub(crate) struct PendingModeSet {
+    /// 目標mode (出力ごとの変更要求)。
+    pub(crate) targets: Vec<ModeChange>,
+    /// 応答するconfiguration resource。
+    pub(crate) config: ZwlrOutputConfigurationV1,
+    /// 適用する設定 (position/scale等)。commit成功後に反映する。
+    pub(crate) shared: Arc<Mutex<ConfigState>>,
+    /// 応答期限。超過時は `failed` を返す。
+    pub(crate) deadline: Instant,
 }
 
 /// `zwlr_output_configuration_v1` のオブジェクトデータ。
@@ -957,9 +994,17 @@ fn mark_configuration_used(shared: &Arc<Mutex<ConfigState>>) -> bool {
 
 /// configuration の検証結果を返す。
 ///
-/// mode変更はDRM hardwareへのcommitが未実装なので、現行modeと同じ場合だけ
-/// 受け付ける。Modeをlogical stateへ書いただけ成功的 misrepresentしない。
-fn validate_configuration(s: &ConfigState) -> Result<(), &'static str> {
+/// mode変更はDRM backendのhardware modeset (kernel commit) が担当する。
+/// hardware modesetが無効 (opt-in未設定) のままのmode変更は、誤ったsuccessを
+/// 返さず `failed` にする (software fallback)。
+///
+/// 戻り値の `Vec<ModeChange>` は、hardware modesetへ委譲するmode変更要求。
+/// 空ならmode変更なし (software pathでそのまま適用できる)。
+fn validate_configuration(
+    s: &ConfigState,
+    hardware_modeset: bool,
+) -> Result<Vec<ModeChange>, &'static str> {
+    let mut changes = Vec::new();
     for (weak, settings) in &s.enabled {
         let Some(output) = weak.upgrade() else {
             return Err("enabled output disappeared");
@@ -972,7 +1017,18 @@ fn validate_configuration(s: &ConfigState) -> Result<(), &'static str> {
         }
         if let Some(mode) = settings.mode {
             if output.current_mode() != Some(mode) {
-                return Err("hardware mode change is not supported");
+                if !hardware_modeset {
+                    return Err("hardware mode change is not supported");
+                }
+                // connectorが実際に持つmodeだけを受け付ける。custom modeや
+                // 未知のsize/refreshはhardwareでは設定できない。
+                if !output.modes().contains(&mode) {
+                    return Err("requested mode is not available on this output");
+                }
+                changes.push(ModeChange {
+                    output: output.name(),
+                    mode,
+                });
             }
         }
         if let Some(transform) = settings.transform {
@@ -993,7 +1049,43 @@ fn validate_configuration(s: &ConfigState) -> Result<(), &'static str> {
         // physical disable配線までは、誤ったsuccessを返すよりfailedにする。
         return Err("physical output disable is not supported");
     }
-    Ok(())
+    Ok(changes)
+}
+
+/// configurationの論理状態 (position/scale) を出力へ反映する (D-1のdeferred path)。
+///
+/// mode変更はDRM backendのkernel commitが担当するため、position/scaleの反映は
+/// commit成功後に行う。modeはbackendが既に反映済みなので触らない。
+#[cfg_attr(not(feature = "drm"), allow(dead_code))]
+pub(crate) fn apply_logical_configuration(
+    state: &mut NexusState,
+    shared: &Arc<Mutex<ConfigState>>,
+) {
+    let enabled = {
+        let s = match shared.lock() {
+            Ok(s) => s,
+            Err(error) => error.into_inner(),
+        };
+        s.enabled.clone()
+    };
+    for (weak, settings) in &enabled {
+        let Some(output) = weak.upgrade() else {
+            continue;
+        };
+        let scale = settings.scale.map(Scale::Fractional);
+        // position未指定時はSpaceの現在layoutを維持する。
+        let loc = settings
+            .position
+            .map(Point::from)
+            .unwrap_or_else(|| output_position(state, &output));
+        output.change_current_state(None, settings.transform, scale, Some(loc));
+        state.space.map_output(&output, loc);
+        // scale/position変更に合わせてlayer-shellを再配置し、排他ゾーンと
+        // configureを新しい出力geometryへ反映する。
+        crate::layer_shell::arrange_output(&output);
+    }
+    state.layout_dirty = true;
+    state.redraw_dirty = true;
 }
 
 /// configuration を検証 (test) または適用 (apply) する。
@@ -1036,15 +1128,37 @@ fn apply_configuration(
         );
         return;
     }
-    if let Err(reason) = validate_configuration(&s) {
-        tracing::warn!("output-management configuration rejected: {reason}");
-        drop(s);
-        config.failed();
-        return;
-    }
+    let changes = match validate_configuration(&s, state.drm_hardware_modeset) {
+        Ok(changes) => changes,
+        Err(reason) => {
+            tracing::warn!("output-management configuration rejected: {reason}");
+            drop(s);
+            config.failed();
+            return;
+        }
+    };
     if test {
+        // testは「適用可能か」の検査だけ。mode変更の可否は
+        // `validate_configuration` (connectorが持つmodeか) で判定済み。
         drop(s);
         config.succeeded();
+        return;
+    }
+    if !changes.is_empty() {
+        // hardware modesetはDRM backendのkernel commitが担当する。応答は
+        // commit完了まで保留し、backendがsucceeded/failedを返す
+        // (timeout時はfailed。画面を壊さない)。
+        tracing::info!(
+            "output-management: deferring hardware mode set ({} output(s))",
+            changes.len()
+        );
+        drop(s);
+        state.pending_mode_sets.push(PendingModeSet {
+            targets: changes,
+            config: config.clone(),
+            shared: shared.clone(),
+            deadline: Instant::now() + MODE_SET_TIMEOUT,
+        });
         return;
     }
     let enabled = s.enabled.clone();
@@ -1360,6 +1474,25 @@ mod tests {
         (output, mode)
     }
 
+    /// mode変更を持つconfigurationを作る (D-1のテスト用)。
+    fn mode_change_config(output: &Output, mode: Option<smithay::output::Mode>) -> ConfigState {
+        ConfigState {
+            base_serial: 1,
+            manager_id: None,
+            heads: vec![output.downgrade()],
+            enabled: vec![(
+                output.downgrade(),
+                HeadSettings {
+                    mode,
+                    ..HeadSettings::default()
+                },
+            )],
+            disabled: Vec::new(),
+            used: false,
+            ..ConfigState::default()
+        }
+    }
+
     #[test]
     fn wayland_transforms_map_to_smithay() {
         assert_eq!(wl_to_transform(WlTransform::Normal), Transform::Normal);
@@ -1421,7 +1554,7 @@ mod tests {
             used: false,
             ..ConfigState::default()
         };
-        assert_eq!(validate_configuration(&config), Ok(()));
+        assert_eq!(validate_configuration(&config, false), Ok(Vec::new()));
     }
 
     #[test]
@@ -1511,7 +1644,7 @@ mod tests {
                 ..ConfigState::default()
             };
             assert_eq!(
-                validate_configuration(&config),
+                validate_configuration(&config, false),
                 Err("output scale is outside the supported range")
             );
         }
@@ -1536,7 +1669,7 @@ mod tests {
             ..ConfigState::default()
         };
         assert_eq!(
-            validate_configuration(&config),
+            validate_configuration(&config, false),
             Err("hardware output transform change is not supported")
         );
 
@@ -1555,7 +1688,7 @@ mod tests {
             used: false,
             ..ConfigState::default()
         };
-        assert_eq!(validate_configuration(&config), Ok(()));
+        assert_eq!(validate_configuration(&config, false), Ok(Vec::new()));
     }
 
     #[test]
@@ -1565,41 +1698,78 @@ mod tests {
             size: (1280, 720).into(),
             refresh: 60_000,
         };
-        let config = ConfigState {
-            base_serial: 1,
-            manager_id: None,
-            heads: vec![output.downgrade()],
-            enabled: vec![(
-                output.downgrade(),
-                HeadSettings {
-                    mode: Some(changed_mode),
-                    ..HeadSettings::default()
-                },
-            )],
-            disabled: Vec::new(),
-            used: false,
-            ..ConfigState::default()
-        };
+        let config = mode_change_config(&output, Some(changed_mode));
         assert_eq!(
-            validate_configuration(&config),
+            validate_configuration(&config, false),
             Err("hardware mode change is not supported")
         );
 
-        let config = ConfigState {
-            base_serial: 1,
-            manager_id: None,
-            heads: vec![output.downgrade()],
-            enabled: vec![(
-                output.downgrade(),
-                HeadSettings {
-                    mode: Some(current_mode),
-                    ..HeadSettings::default()
-                },
-            )],
-            disabled: Vec::new(),
-            used: false,
-            ..ConfigState::default()
+        let config = mode_change_config(&output, Some(current_mode));
+        assert_eq!(validate_configuration(&config, false), Ok(Vec::new()));
+    }
+
+    // -----------------------------------------------------------------
+    // D-1: DRM hardware mode set の入力契約
+    // -----------------------------------------------------------------
+
+    /// hardware mode setが無効 (opt-in未設定) のままのmode変更は
+    /// `failed` にする (software fallback。誤ったsuccessを返さない)。
+    #[test]
+    fn mode_change_is_rejected_without_the_hardware_modeset_opt_in() {
+        let (output, _) = test_output();
+        let changed_mode = smithay::output::Mode {
+            size: (1280, 720).into(),
+            refresh: 60_000,
         };
-        assert_eq!(validate_configuration(&config), Ok(()));
+        let config = mode_change_config(&output, Some(changed_mode));
+        assert_eq!(
+            validate_configuration(&config, false),
+            Err("hardware mode change is not supported")
+        );
+    }
+
+    /// opt-in済みでも、connectorが持たないmodeは `failed` (画面が壊れない)。
+    #[test]
+    fn mode_change_to_an_unavailable_mode_is_rejected() {
+        let (output, _) = test_output();
+        let changed_mode = smithay::output::Mode {
+            size: (1280, 720).into(),
+            refresh: 60_000,
+        };
+        let config = mode_change_config(&output, Some(changed_mode));
+        assert_eq!(
+            validate_configuration(&config, true),
+            Err("requested mode is not available on this output")
+        );
+    }
+
+    /// opt-in済みで、connectorが持つmodeへの変更なら backendへ委譲する。
+    #[test]
+    fn available_mode_change_is_deferred_to_the_drm_backend() {
+        let (output, _) = test_output();
+        let changed_mode = smithay::output::Mode {
+            size: (1280, 720).into(),
+            refresh: 60_000,
+        };
+        // connectorが持つmodeとして広告する。
+        output.add_mode(changed_mode);
+        let config = mode_change_config(&output, Some(changed_mode));
+        let changes = validate_configuration(&config, true).expect("mode change must be accepted");
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].output, output.name());
+        assert_eq!(changes[0].mode, changed_mode);
+    }
+
+    /// custom mode (connectorに無いsize) は hardware では設定できないため、
+    /// opt-in済みでも `failed` になる。
+    #[test]
+    fn custom_mode_is_rejected_even_with_the_hardware_modeset_opt_in() {
+        let (output, _) = test_output();
+        let custom = custom_mode(1234, 567, 60_000).expect("valid custom mode");
+        let config = mode_change_config(&output, Some(custom));
+        assert_eq!(
+            validate_configuration(&config, true),
+            Err("requested mode is not available on this output")
+        );
     }
 }
