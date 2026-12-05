@@ -405,6 +405,9 @@ opt-in 無し起動でも disable の Apply は `failed` で、出力は disable
 3. 再 enable で monitor が再同期して画面が戻り、BAR (上端・両画面共通) と
    DOCK (下端・HDMI専用) が正しい画面に戻り、窓の位置も元通り。
 
+目視確認の実施結果 (2026-12-05, ユーザー実施): 内蔵 eDP (head index 0) で判定
+**A (対象画面が消灯)** を確認。外付け HDMI (head index 1) は未実施。
+
 
 ## screencopy の制約
 `grim` 等の screencopy は compositor に「全画面damageで描画せよ」と強制する
