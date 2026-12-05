@@ -31,6 +31,113 @@ impl RenderOutcome {
     }
 }
 
+/// 出力切替 (enable/disable) の結果 (D-2)。
+pub(crate) enum OutputToggleResult {
+    /// 切替が完了した。
+    Applied,
+    /// まだ完了できない (pending frameの完了待ち等)。次の周回で再試行する。
+    #[cfg_attr(not(feature = "drm"), allow(dead_code))]
+    Deferred,
+    /// 切替に失敗した。backendは状態を元へ戻し、output-managementは
+    /// `failed` を返す (誤ったsuccessは返さない)。
+    Failed(String),
+}
+
+/// output-managementの保留enable/disable要求を処理する (D-2)。
+///
+/// backend固有の切替 (`wl_output` globalの破棄/再生成、DRMのconnector停止/
+/// 再接続) を呼び、成功/失敗をoutput-managementへ返す。timeoutは `failed`。
+///
+/// 途中で失敗した場合は、適用済みのtoggleを逆方向で元へ戻す (best effort)。
+pub(crate) fn process_output_toggles<B: Backend>(backend: &mut B, state: &mut NexusState) {
+    let now = Instant::now();
+    // 期限切れの要求を先に片付ける (queueに残り続けない)。
+    let mut expired = Vec::new();
+    state.pending_output_toggles.retain(|request| {
+        if now > request.deadline {
+            expired.push(request.clone());
+            false
+        } else {
+            true
+        }
+    });
+    for request in expired {
+        tracing::warn!("output-management: output toggle timed out");
+        request.config.failed();
+    }
+
+    let Some(request) = state.pending_output_toggles.first().cloned() else {
+        return;
+    };
+    for (index, toggle) in request.toggles.iter().enumerate() {
+        let Some(output) = crate::output_management::output_by_name(state, &toggle.output) else {
+            tracing::warn!(
+                "output-management: output {} disappeared before the toggle",
+                toggle.output
+            );
+            revert_output_toggles(backend, state, &request.toggles[..index]);
+            state.pending_output_toggles.remove(0);
+            request.config.failed();
+            return;
+        };
+        match backend.apply_output_toggle(state, &output, toggle.enable) {
+            OutputToggleResult::Applied => {
+                // disable状態を反映する (known output集合とmanagerの
+                // enabled stateの基準)。
+                let weak = output.downgrade();
+                if toggle.enable {
+                    state.disabled_outputs.remove(&weak);
+                } else {
+                    state.disabled_outputs.insert(weak);
+                }
+            }
+            OutputToggleResult::Deferred => {
+                // まだ完了できない。requestはqueueに残し、次の周回で再試行する。
+                return;
+            }
+            OutputToggleResult::Failed(reason) => {
+                tracing::warn!("output-management: output toggle failed: {reason}");
+                revert_output_toggles(backend, state, &request.toggles[..index]);
+                state.pending_output_toggles.remove(0);
+                request.config.failed();
+                return;
+            }
+        }
+    }
+    state.pending_output_toggles.remove(0);
+    crate::output_management::complete_output_toggles(state, &request, true);
+}
+
+/// 適用済みのtoggleを逆方向で元へ戻す (best effort)。
+fn revert_output_toggles<B: Backend>(
+    backend: &mut B,
+    state: &mut NexusState,
+    toggles: &[crate::output_management::OutputToggle],
+) {
+    for toggle in toggles.iter().rev() {
+        let Some(output) = crate::output_management::output_by_name(state, &toggle.output) else {
+            continue;
+        };
+        let weak = output.downgrade();
+        match backend.apply_output_toggle(state, &output, !toggle.enable) {
+            OutputToggleResult::Applied => {
+                if toggle.enable {
+                    state.disabled_outputs.insert(weak);
+                } else {
+                    state.disabled_outputs.remove(&weak);
+                }
+            }
+            OutputToggleResult::Deferred => {}
+            OutputToggleResult::Failed(reason) => {
+                tracing::warn!(
+                    "output-management: failed to revert the toggle of {}: {reason}",
+                    toggle.output
+                );
+            }
+        }
+    }
+}
+
 /// バックエンドが提供する描画・入力のプリミティブ。
 pub(crate) trait Backend {
     fn refresh_hz(&self) -> i32;
@@ -64,6 +171,23 @@ pub(crate) trait Backend {
     /// 毎周呼ばれる状態更新 (DRMのDPMS)。描画可能ならtrue。
     fn update(&mut self, _state: &mut NexusState, _had_input: bool, _needs_redraw: bool) -> bool {
         true
+    }
+
+    /// output-managementのenable/disable要求を適用する (D-2)。
+    ///
+    /// 出力の `wl_output` globalの破棄/再生成と、DRMのconnector停止/再接続は
+    /// backend固有の状態を持つため、backendが実行する。software相当の
+    /// headless/winitではSpaceからのunmap/map だけでよい。
+    ///
+    /// 失敗時は `Failed` を返す。backendは状態を元へ戻したうえで
+    /// output-managementへ `failed` を返させる (誤ったsuccessを出さない)。
+    fn apply_output_toggle(
+        &mut self,
+        _state: &mut NexusState,
+        _output: &Output,
+        _enable: bool,
+    ) -> OutputToggleResult {
+        OutputToggleResult::Failed("output enable/disable is not supported by this backend".into())
     }
 
     /// winit用の推定damage記録。DRMはrender内で実damageを記録する。

@@ -7,7 +7,7 @@
 //!   WAYLAND_DISPLAY=wayland-nexus-0 alacritty
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -246,7 +246,7 @@ use smithay::{
         },
         Seat, SeatHandler, SeatState,
     },
-    output::{Mode, Output, PhysicalProperties, Scale as OutputScale, Subpixel},
+    output::{Mode, Output, PhysicalProperties, Scale as OutputScale, Subpixel, WeakOutput},
     reexports::{
         calloop::{EventLoop, LoopHandle},
         wayland_protocols::{
@@ -254,7 +254,7 @@ use smithay::{
             xdg::shell::server::xdg_toplevel,
         },
         wayland_server::{
-            backend::{ClientData, ClientId, DisconnectReason},
+            backend::{ClientData, ClientId, DisconnectReason, GlobalId},
             protocol::{
                 wl_buffer::WlBuffer, wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface,
             },
@@ -1131,6 +1131,13 @@ struct NexusState {
     pub(crate) drm_hardware_modeset: bool,
     /// DRM hardware mode set の保留要求 (D-1)。DRM backendが処理する。
     pub(crate) pending_mode_sets: Vec<output_management::PendingModeSet>,
+    /// output-managementでdisableした出力 (D-2)。
+    ///
+    /// disable済み出力はSpaceからunmap済みだが、output-managementのheadは
+    /// 広告したまま (enabled=0) にして、再enableできるようにする。
+    pub(crate) disabled_outputs: HashSet<WeakOutput>,
+    /// 出力のenable/disableの保留要求 (D-2)。backendが処理する。
+    pub(crate) pending_output_toggles: Vec<output_management::PendingOutputToggles>,
     /// ウィンドウ台帳 (surface→ID/サイズ/状態、隠蔽・破棄フェード)
     windows: WindowRegistry,
     /// trueなら次回pump後にレイアウト再計算する
@@ -2330,11 +2337,52 @@ struct WinitBackend {
     events: winit::WinitEventLoop,
     output: Output,
     refresh_hz: i32,
+    /// 出力の `wl_output` global (D-2のdisable/enableで破棄/再生成する)。
+    global: GlobalId,
+    display_handle: DisplayHandle,
 }
 
 impl backend::Backend for WinitBackend {
     fn refresh_hz(&self) -> i32 {
         self.refresh_hz
+    }
+
+    /// 出力のenable/disableをsoftware相当で適用する (D-2)。
+    ///
+    /// winitにはphysical outputの概念がないため、Spaceからのunmap/mapと
+    /// `wl_output` globalの破棄/再生成が相当処理になる。
+    fn apply_output_toggle(
+        &mut self,
+        state: &mut NexusState,
+        output: &Output,
+        enable: bool,
+    ) -> backend::OutputToggleResult {
+        if output != &self.output {
+            return backend::OutputToggleResult::Failed(format!(
+                "output {} is not managed by the winit backend",
+                output.name()
+            ));
+        }
+        if enable {
+            self.global = output.create_global::<NexusState>(&self.display_handle);
+            let location = output.current_location();
+            output.change_current_state(None, None, None, Some(location));
+            state.space.map_output(output, location);
+            tracing::info!("winit: output {} enabled", output.name());
+        } else {
+            state.space.unmap_output(output);
+            self.display_handle
+                .remove_global::<NexusState>(self.global.clone());
+            tracing::info!("winit: output {} disabled", output.name());
+        }
+        backend::OutputToggleResult::Applied
+    }
+
+    /// 毎周のbackend固有処理。output-managementのenable/disable要求を
+    /// 処理する (D-2)。
+    fn reconcile_outputs(&mut self, state: &mut NexusState) -> bool {
+        backend::process_output_toggles(self, state);
+        false
     }
 
     fn pre_dispatch(&mut self, state: &mut NexusState, js: &mut js::NexusJs) {
@@ -2460,7 +2508,7 @@ fn main() -> anyhow::Result<()> {
             model: "Winit".into(),
         },
     );
-    let _global = output.create_global::<NexusState>(&display_handle);
+    let output_global = output.create_global::<NexusState>(&display_handle);
     // winitのGL座標補正はrendererのframe transformだけで行う。outputの
     // current_transformはWaylandクライアントへ広告する実際のmonitor transform
     // であり、renderer補正のFlipped180を混在させるとpointer→DOM routingが
@@ -2600,6 +2648,8 @@ fn main() -> anyhow::Result<()> {
         events: winit_events,
         output,
         refresh_hz,
+        global: output_global,
+        display_handle: display_handle.clone(),
     };
     backend::run_loop(
         &mut backend,

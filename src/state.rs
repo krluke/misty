@@ -592,6 +592,8 @@ impl NexusState {
             drm_session: None,
             drm_hardware_modeset: false,
             pending_mode_sets: Vec::new(),
+            disabled_outputs: HashSet::new(),
+            pending_output_toggles: Vec::new(),
             windows,
             layout_dirty: true,
             applied_seq: 0,

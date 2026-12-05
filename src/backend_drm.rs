@@ -37,7 +37,10 @@ use smithay::{
     output::OutputModeSource,
     reexports::{
         calloop::channel::channel,
-        drm::control::{connector, crtc, Device as ControlDevice, Mode as DrmMode},
+        drm::control::{
+            atomic::AtomicModeReq, connector, crtc, property, AtomicCommitFlags,
+            Device as ControlDevice, Mode as DrmMode, ResourceHandle,
+        },
         input::Libinput,
         rustix::{self, fs::OFlags},
     },
@@ -191,6 +194,15 @@ struct DrmOutput {
     modes: Vec<DrmMode>,
     surface_commits: render::SurfaceCommitMap,
     global: smithay::reexports::wayland_server::backend::GlobalId,
+    /// vblank acknowledgement待ちのframeがあるかどうか (D-2)。
+    ///
+    /// connectorを停止するとvblank eventが可靠に届かないため、停止処理は
+    /// pending frameが解決するまで待つ。
+    frame_pending: bool,
+    /// disable処理中 (pending frameの完了待ち) の出力 (D-2)。
+    ///
+    /// trueのあいだは描画を止めて、pending frameが早く解決するようにする。
+    disabling: bool,
 }
 
 impl DrmOutput {
@@ -218,6 +230,105 @@ fn drm_mode_to_wl_mode(mode: DrmMode) -> Mode {
         size: Size::<i32, Physical>::from((w as i32, h as i32)),
         refresh: refresh_hz * 1000,
     }
+}
+
+/// DRM objectのproperty handleを名前で探す (D-2)。
+fn property_handle<T: ResourceHandle>(
+    drm: &DrmDevice,
+    object: T,
+    name: &str,
+) -> Result<property::Handle, String> {
+    let props = drm
+        .get_properties(object)
+        .map_err(|error| format!("failed to read the properties of {name}: {error}"))?;
+    for (handle, _) in props.iter() {
+        let info = drm
+            .get_property(*handle)
+            .map_err(|error| format!("failed to read a property of {name}: {error}"))?;
+        if info.name().to_string_lossy() == name {
+            return Ok(*handle);
+        }
+    }
+    Err(format!("property {name} is not available"))
+}
+
+/// connectorを停止するatomic requestを作る (D-2)。
+///
+/// connectorのCRTC_IDを外し、CRTCをinactiveにして、対象CRTCに紐づくplaneの
+/// framebufferを解除する。kernelはCRTCを無効化する時にplaneも同時に
+/// 無効化することを要求するため、planeの解除も同じrequestへ含める。
+fn build_connector_stop_request(
+    drm: &DrmDevice,
+    conn: connector::Handle,
+    crtc: crtc::Handle,
+) -> Result<AtomicModeReq, String> {
+    let mut req = AtomicModeReq::new();
+    let connector_crtc = property_handle(drm, conn, "CRTC_ID")?;
+    req.add_property(conn, connector_crtc, property::Value::CRTC(None));
+    let active = property_handle(drm, crtc, "ACTIVE")?;
+    req.add_property(crtc, active, property::Value::Boolean(false));
+    let mode = property_handle(drm, crtc, "MODE_ID")?;
+    req.add_property(crtc, mode, property::Value::Blob(0));
+
+    let crtc_id = u64::from(u32::from(crtc));
+    let planes = drm
+        .plane_handles()
+        .map_err(|error| format!("failed to list the planes: {error}"))?;
+    for plane in planes {
+        let props = drm
+            .get_properties(plane)
+            .map_err(|error| format!("failed to read the properties of a plane: {error}"))?;
+        let mut plane_crtc = None;
+        let mut plane_fb = None;
+        let mut plane_crtc_value = None;
+        for (handle, value) in props.iter() {
+            let info = drm
+                .get_property(*handle)
+                .map_err(|error| format!("failed to read a property of a plane: {error}"))?;
+            match info.name().to_string_lossy().as_ref() {
+                "CRTC_ID" => {
+                    plane_crtc = Some(*handle);
+                    plane_crtc_value = Some(*value);
+                }
+                "FB_ID" => plane_fb = Some(*handle),
+                _ => {}
+            }
+        }
+        // 対象CRTCに紐づくplaneだけを解除する。
+        if plane_crtc_value != Some(crtc_id) {
+            continue;
+        }
+        if let Some(handle) = plane_crtc {
+            req.add_property(plane, handle, property::Value::CRTC(None));
+        }
+        if let Some(handle) = plane_fb {
+            req.add_property(plane, handle, property::Value::Framebuffer(None));
+        }
+    }
+    Ok(req)
+}
+
+/// connectorを物理的に停止する (D-2)。
+///
+/// atomic commitでconnectorをCRTCから外し、CRTCをinactiveにする。先に
+/// test commitで要求が通るか確認し、commitできない場合は `Err` を返す
+/// (誤ったsuccessを返さない)。
+fn stop_connector(
+    drm: &DrmDevice,
+    conn: connector::Handle,
+    crtc: crtc::Handle,
+) -> Result<(), String> {
+    if !drm.is_atomic() {
+        return Err("atomic modesetting is not available on this device".to_string());
+    }
+    let req = build_connector_stop_request(drm, conn, crtc)?;
+    drm.atomic_commit(
+        AtomicCommitFlags::ALLOW_MODESET | AtomicCommitFlags::TEST_ONLY,
+        req.clone(),
+    )
+    .map_err(|error| format!("connector stop test commit failed: {error}"))?;
+    drm.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, req)
+        .map_err(|error| format!("connector stop commit failed: {error}"))
 }
 
 /// hardware mode set の1出力分の変更内容 (D-1)。
@@ -312,6 +423,11 @@ struct DrmBackend {
     next_scan: Instant,
     /// hardware mode set のcommit待ち (D-1)。
     awaiting_mode_set: Option<AwaitingModeSet>,
+    /// connectorの物理停止 (D-2) を許可するか。
+    ///
+    /// opt-in (`NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1`) が無い場合は
+    /// disable要求を `failed` にする (誤ったsuccessを返さない)。
+    physical_output_disable: bool,
 }
 
 /// Nexusのbottom-to-top要素列をDRM compositorのfront-to-back境界へ変換する。
@@ -344,6 +460,95 @@ impl DrmBackend {
     /// hardware mode set で出力サイズが変わったら更新する。
     fn refresh_output_snapshot(state: &mut NexusState) {
         crate::layout::refresh_snapshot(state);
+    }
+
+    /// 出力のenable/disableを物理的に適用する (D-2)。
+    ///
+    /// disable: connectorをCRTCから外すatomic commitを行う。kernelの
+    /// commit要求が通らない場合は何も変更せず失敗を返す (誤ったsuccessを
+    /// 返さない)。connector停止でvblank eventが可靠に届かないため、
+    /// pending frameが解決するまで `Deferred` を返して待つ。
+    ///
+    /// enable: connectorの再接続をtest commitで検証してから、`wl_output`
+    /// globalを作り直してSpaceへmapし直す。実際の再接続は次のframe commit
+    /// で行われる。
+    fn toggle_output(
+        &mut self,
+        state: &mut NexusState,
+        output: &Output,
+        enable: bool,
+    ) -> crate::backend::OutputToggleResult {
+        let Some(index) = self
+            .outputs
+            .iter()
+            .position(|entry| entry.output == *output)
+        else {
+            return crate::backend::OutputToggleResult::Failed(format!(
+                "output {} is not managed by the DRM backend",
+                output.name()
+            ));
+        };
+        if enable {
+            let Some(current_mode) = self.outputs[index].output.current_mode() else {
+                return crate::backend::OutputToggleResult::Failed(format!(
+                    "output {} has no current mode to restore",
+                    output.name()
+                ));
+            };
+            let Some(drm_mode) = self.outputs[index].drm_mode_for(current_mode) else {
+                return crate::backend::OutputToggleResult::Failed(format!(
+                    "the current mode of {} is unknown to the connector",
+                    output.name()
+                ));
+            };
+            // connectorの再接続が通るかtest commitで確認する。通らない場合
+            // は `failed` (出力はdisableのまま)。
+            if let Err(error) = self.outputs[index].compositor.use_mode(drm_mode) {
+                return crate::backend::OutputToggleResult::Failed(format!(
+                    "failed to re-attach the connector of {}: {error:?}",
+                    output.name()
+                ));
+            }
+            self.outputs[index].disabling = false;
+            // globalを作り直してSpaceへmapし直す。
+            let display_handle = self.display_handle.clone();
+            self.outputs[index].global = output.create_global::<NexusState>(&display_handle);
+            let location = output.current_location();
+            output.change_current_state(None, None, None, Some(location));
+            state.space.map_output(output, location);
+            tracing::info!("DRM: output {} re-enabled", output.name());
+            return crate::backend::OutputToggleResult::Applied;
+        }
+
+        // disable: pending frameが解決するまで待つ。描画を止めると次の
+        // vblankでframeが確定し、connector停止が安全に行える。
+        if self.outputs[index].frame_pending {
+            self.outputs[index].disabling = true;
+            return crate::backend::OutputToggleResult::Deferred;
+        }
+        if !self.physical_output_disable {
+            return crate::backend::OutputToggleResult::Failed(
+                "physical output disable is not enabled (NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1)"
+                    .to_string(),
+            );
+        }
+        let conn = self.outputs[index].connector;
+        let crtc = self.outputs[index].crtc;
+        if let Err(reason) = stop_connector(&self.drm_device, conn, crtc) {
+            self.outputs[index].disabling = false;
+            return crate::backend::OutputToggleResult::Failed(reason);
+        }
+        // smithayの内部stateをkernelへ同期する (次のcommitでconnectorが
+        // 再接続されるようにするため、currentとpendingの差分を残す)。
+        if let Err(error) = self.outputs[index].compositor.reset_state() {
+            tracing::warn!("DRM: failed to reset the compositor state: {error:?}");
+        }
+        self.outputs[index].disabling = false;
+        let display_handle = self.display_handle.clone();
+        state.space.unmap_output(output);
+        display_handle.remove_global::<NexusState>(self.outputs[index].global.clone());
+        tracing::info!("DRM: output {} disabled (connector stopped)", output.name());
+        crate::backend::OutputToggleResult::Applied
     }
 
     /// 保留中のhardware mode set要求を処理する (D-1)。
@@ -713,6 +918,9 @@ impl DrmBackend {
             let o = self.outputs.remove(i);
             state.space.unmap_output(&o.output);
             self.display_handle.remove_global::<NexusState>(o.global);
+            // 消えた出力のdisable状態も破棄する (物理的に存在しない出力は
+            // 再enableの対象にならない)。
+            state.disabled_outputs.remove(&o.output.downgrade());
             tracing::info!("DRM: output {} disconnected", o.output.name());
             output_set_changed = true;
             state.layout_dirty = true;
@@ -823,6 +1031,16 @@ impl crate::backend::Backend for DrmBackend {
         self.refresh_hz
     }
 
+    /// 出力のenable/disableを物理的に適用する (D-2)。
+    fn apply_output_toggle(
+        &mut self,
+        state: &mut NexusState,
+        output: &Output,
+        enable: bool,
+    ) -> crate::backend::OutputToggleResult {
+        self.toggle_output(state, output, enable)
+    }
+
     fn reconcile_outputs(&mut self, state: &mut NexusState) -> bool {
         // udev通知または定期scanを出力入力より先に反映する。scan_outputs()は
         // Spaceから消えたoutputをunmapするため、この後のregistry syncとinput
@@ -842,6 +1060,8 @@ impl crate::backend::Backend for DrmBackend {
         }
         // hardware mode setの保留要求を処理する (D-1)。
         self.process_mode_sets(state);
+        // 出力のenable/disable要求を処理する (D-2)。
+        crate::backend::process_output_toggles(self, state);
         changed
     }
 
@@ -945,6 +1165,7 @@ impl crate::backend::Backend for DrmBackend {
             if let Some(o) = self.outputs.iter_mut().find(|o| o.crtc == crtc) {
                 match o.compositor.frame_submitted() {
                     Ok(Some(tag)) => {
+                        o.frame_pending = false;
                         let DrmFrameTag {
                             present_tag,
                             queued_at,
@@ -965,8 +1186,13 @@ impl crate::backend::Backend for DrmBackend {
                         // このvblank acknowledgementがpresent完了の境界になる。
                         callbacks.complete(&o.output, state.clock.now());
                     }
-                    Ok(None) => {}
-                    Err(e) => tracing::warn!("DRM: frame_submitted: {e:?}"),
+                    Ok(None) => {
+                        o.frame_pending = false;
+                    }
+                    Err(e) => {
+                        o.frame_pending = false;
+                        tracing::warn!("DRM: frame_submitted: {e:?}");
+                    }
                 }
             }
         }
@@ -1050,6 +1276,12 @@ impl crate::backend::Backend for DrmBackend {
         let mut mode_set_commits: Vec<(String, bool)> = Vec::new();
 
         for o in &mut self.outputs {
+            // disable済み出力 (D-2) は描画しない。connectorを停止した
+            // 出力を描画するとatomic commitでconnectorが再接続され、
+            // disableが解除されてしまうため。
+            if o.disabling || state.disabled_outputs.contains(&o.output.downgrade()) {
+                continue;
+            }
             let (damage, cursor, mut callbacks) = match render::render_drm_frame(
                 state,
                 &mut self.renderer,
@@ -1102,6 +1334,10 @@ impl crate::backend::Backend for DrmBackend {
                                 outcome.full |= full;
                                 outcome.rects = outcome.rects.saturating_add(rects);
                                 outcome.area = outcome.area.saturating_add(area);
+                                // vblank acknowledgement待ちのframeがある。
+                                // connector停止 (D-2) はこのframeが解決する
+                                // まで待つ。
+                                o.frame_pending = true;
                                 // atomic commitが成功したらmodesetは確定。
                                 if self.awaiting_mode_set.is_some() {
                                     mode_set_commits.push((o.output.name(), true));
@@ -1382,6 +1618,8 @@ fn create_output(
         modes: modes.to_vec(),
         surface_commits: std::collections::HashMap::new(),
         global,
+        frame_pending: false,
+        disabling: false,
     })
 }
 
@@ -1657,6 +1895,14 @@ pub(crate) fn run() -> Result<()> {
         .map(Duration::from_secs)
         .unwrap_or(Duration::from_secs(300));
     let selected = parse_output_filter();
+    // connectorの物理停止 (D-2) はopt-in。無効な場合はdisable要求が
+    // `failed` になり、software fallback (状態変更なし) になる。
+    let physical_output_disable = crate::env_flag("NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE");
+    if physical_output_disable {
+        tracing::info!(
+            "DRM: physical output disable enabled (NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1)"
+        );
+    }
     let mut backend = DrmBackend {
         drm_device,
         gbm,
@@ -1680,6 +1926,7 @@ pub(crate) fn run() -> Result<()> {
         last_input: Instant::now(),
         next_scan: Instant::now(),
         awaiting_mode_set: None,
+        physical_output_disable,
     };
     backend.scan_outputs(&mut state);
     if backend.outputs.is_empty() {

@@ -381,6 +381,9 @@ impl HeadlessBackend {
             state.space.unmap_output(&removed.output);
             self.display_handle
                 .remove_global::<NexusState>(removed.global);
+            // 消えた出力のdisable状態も破棄する (物理的に存在しない出力は
+            // 再enableの対象にならない)。
+            state.disabled_outputs.remove(&removed.output.downgrade());
             tracing::info!("headless: output {} disconnected", removed.output.name());
         }
         while self.outputs.len() < desired {
@@ -414,11 +417,50 @@ impl crate::backend::Backend for HeadlessBackend {
         self.refresh_hz
     }
 
+    /// 出力のenable/disableをsoftware相当で適用する (D-2)。
+    ///
+    /// headlessにはphysical outputがないため、Spaceからのunmap/mapと
+    /// `wl_output` globalの破棄/再生成が相当処理になる。
+    fn apply_output_toggle(
+        &mut self,
+        state: &mut NexusState,
+        output: &Output,
+        enable: bool,
+    ) -> crate::backend::OutputToggleResult {
+        let Some(entry) = self
+            .outputs
+            .iter_mut()
+            .find(|entry| entry.output == *output)
+        else {
+            return crate::backend::OutputToggleResult::Failed(format!(
+                "output {} is not managed by the headless backend",
+                output.name()
+            ));
+        };
+        let display_handle = self.display_handle.clone();
+        if enable {
+            // globalを作り直してSpaceへmapし直す。位置はdisable前の位置を
+            // 維持する (configurationでposition指定があればそちらが優先)。
+            entry.global = output.create_global::<NexusState>(&display_handle);
+            let location = output.current_location();
+            output.change_current_state(None, None, None, Some(location));
+            state.space.map_output(output, location);
+            tracing::info!("headless: output {} enabled", output.name());
+        } else {
+            state.space.unmap_output(output);
+            display_handle.remove_global::<NexusState>(entry.global.clone());
+            tracing::info!("headless: output {} disabled", output.name());
+        }
+        crate::backend::OutputToggleResult::Applied
+    }
+
     fn reconcile_outputs(&mut self, state: &mut NexusState) -> bool {
         // 仮想出力のresize/hotplugを入力処理より先に反映し、その後に共通loopが
         // scene registryを同期する。
         let resized = self.reconcile_resize(state);
         let hotplugged = self.reconcile_hotplug(state);
+        // output-managementのenable/disable要求を処理する (D-2)。
+        crate::backend::process_output_toggles(self, state);
         resized || hotplugged
     }
 

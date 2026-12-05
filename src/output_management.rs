@@ -7,6 +7,11 @@
 //! - global は version 1 を広告する (make/model/serial/adaptive-sync は未提供)。
 //! - DRM のハードウェアモード切替は **opt-in** (`NEXUS_DRM_HARDWARE_MODESET=1`)。
 //!   opt-inしない場合はsoftware fallback (mode変更は `failed`) になる。
+//! - 出力のdisable/enable (D-2) は backend が実行する。headless/winit は
+//!   software相当 (Spaceからのunmap/map + `wl_output` globalの破棄/再生成)、
+//!   DRM はconnectorの物理停止 (atomic commit) を行う。DRMの物理停止は
+//!   **opt-in** (`NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1`)。opt-inしない場合と
+//!   kernel commitが失敗した場合は `failed` (誤ったsuccessは返さない)。
 //! - DRM hotplugではremoved headへ `finished` を送り、added headを再広告して
 //!   新しい `manager.done` 通知する。
 
@@ -304,6 +309,29 @@ pub(crate) struct ModeChange {
     pub(crate) mode: Mode,
 }
 
+/// 出力の有効/無効切り替え要求 (D-2)。
+///
+/// `disable_head` は出力の物理停止 (DRMのconnector停止) を意味し、
+/// `enable_head` は停止した出力の再接続を意味する。Wayland側の
+/// `wl_output` globalの破棄/再生成とkernelのatomic commitはbackend固有の
+/// 処理になるため、要求をbackendへ委譲する。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OutputToggle {
+    /// 出力名 (`wl_output` の名前)。
+    pub(crate) output: String,
+    /// trueで有効化、falseで無効化。
+    pub(crate) enable: bool,
+}
+
+/// configurationの適用計画 (D-1のmode変更 + D-2のenable/disable)。
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct ConfigurationPlan {
+    /// hardware modesetへ委譲するmode変更要求。
+    pub(crate) mode_changes: Vec<ModeChange>,
+    /// backendへ委譲するenable/disable要求。
+    pub(crate) toggles: Vec<OutputToggle>,
+}
+
 /// DRM hardware mode set の保留要求 (D-1)。
 ///
 /// `wlr-output-management-v1` の apply は、mode変更を伴う場合、kernelへの
@@ -318,6 +346,29 @@ pub(crate) struct PendingModeSet {
     /// 応答するconfiguration resource。
     pub(crate) config: ZwlrOutputConfigurationV1,
     /// 適用する設定 (position/scale等)。commit成功後に反映する。
+    pub(crate) shared: Arc<Mutex<ConfigState>>,
+    /// 応答期限。超過時は `failed` を返す。
+    pub(crate) deadline: Instant,
+}
+
+/// 出力のenable/disableの応答期限 (D-2)。
+///
+/// kernelのatomic commit (connector停止/再接続) が完了しないまま応答しない
+/// 状態を避けるための上限。超過時は `failed` を返し、状態は変更しない。
+pub(crate) const OUTPUT_TOGGLE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 出力のenable/disable の保留要求 (D-2)。
+///
+/// `wl_output` globalの破棄/再生成とDRMのconnector停止はbackend固有の処理
+/// が必要なため、要求をキューへ積み、backendが処理して応答する
+/// (timeoutは `failed`)。
+#[derive(Clone)]
+pub(crate) struct PendingOutputToggles {
+    /// 切り替える出力 (出力ごとの有効/無効要求)。
+    pub(crate) toggles: Vec<OutputToggle>,
+    /// 応答するconfiguration resource。
+    pub(crate) config: ZwlrOutputConfigurationV1,
+    /// 適用する設定 (position/scale等)。成功後に反映する。
     pub(crate) shared: Arc<Mutex<ConfigState>>,
     /// 応答期限。超過時は `failed` を返す。
     pub(crate) deadline: Instant,
@@ -351,6 +402,31 @@ fn output_position(state: &NexusState, output: &Output) -> Point<i32, Logical> {
         .output_geometry(output)
         .map(|geometry| geometry.loc)
         .unwrap_or_else(|| output.current_location())
+}
+
+/// compositorが把握している出力一覧 (D-2)。
+///
+/// Space上の出力に加えて、output-managementでdisableした出力も含む。
+/// disable済み出力はSpaceからunmap済みだが、headは広告したまま
+/// (enabled=0) にして、再enableできるようにする。
+pub(crate) fn known_outputs(state: &NexusState) -> Vec<Output> {
+    let mut outputs: Vec<Output> = state.space.outputs().cloned().collect();
+    for weak in &state.disabled_outputs {
+        let Some(output) = weak.upgrade() else {
+            continue;
+        };
+        if !outputs.iter().any(|existing| existing == &output) {
+            outputs.push(output);
+        }
+    }
+    outputs
+}
+
+/// 名前で出力を探す (D-2のtoggle処理用)。
+pub(crate) fn output_by_name(state: &NexusState, name: &str) -> Option<Output> {
+    known_outputs(state)
+        .into_iter()
+        .find(|output| output.name() == name)
 }
 
 /// headへmode resourceを広告する。
@@ -391,6 +467,7 @@ fn advertise_output(
     manager: &ZwlrOutputManagerV1,
     output: &Output,
     position: Point<i32, Logical>,
+    enabled: bool,
 ) -> Option<ManagerHead> {
     let head = client
         .create_resource::<ZwlrOutputHeadV1, HeadData, NexusState>(
@@ -423,7 +500,7 @@ fn advertise_output(
         }
         modes.push((mode, mres));
     }
-    head.enabled(1);
+    head.enabled(if enabled { 1 } else { 0 });
     if let Some(m) = current_res {
         head.current_mode(&m);
     }
@@ -435,7 +512,7 @@ fn advertise_output(
         head,
         output: output.downgrade(),
         modes,
-        enabled: true,
+        enabled,
         current_mode: current,
         position,
         transform: output.current_transform(),
@@ -482,11 +559,12 @@ impl GlobalDispatch<ZwlrOutputManagerV1, ()> for NexusState {
             return;
         }
 
-        let outputs: Vec<Output> = state.space.outputs().cloned().collect();
+        let outputs: Vec<Output> = known_outputs(state);
         let mut heads = Vec::with_capacity(outputs.len());
         for output in &outputs {
             let position = output_position(state, output);
-            if let Some(head) = advertise_output(client, dh, &manager, output, position) {
+            let enabled = !state.disabled_outputs.contains(&output.downgrade());
+            if let Some(head) = advertise_output(client, dh, &manager, output, position, enabled) {
                 heads.push(head);
             }
         }
@@ -1000,11 +1078,16 @@ fn mark_configuration_used(shared: &Arc<Mutex<ConfigState>>) -> bool {
 ///
 /// 戻り値の `Vec<ModeChange>` は、hardware modesetへ委譲するmode変更要求。
 /// 空ならmode変更なし (software pathでそのまま適用できる)。
+///
+/// 出力のdisable/enable (D-2) は backend へ委譲する.toggle要求を返す。
+/// 既にdisable済みの出力のenableは物理的な再接続を伴うため、backendの
+/// 処理結果で `succeeded` / `failed` を決める。
 fn validate_configuration(
     s: &ConfigState,
     hardware_modeset: bool,
-) -> Result<Vec<ModeChange>, &'static str> {
-    let mut changes = Vec::new();
+    disabled_outputs: &HashSet<WeakOutput>,
+) -> Result<ConfigurationPlan, &'static str> {
+    let mut plan = ConfigurationPlan::default();
     for (weak, settings) in &s.enabled {
         let Some(output) = weak.upgrade() else {
             return Err("enabled output disappeared");
@@ -1014,6 +1097,28 @@ fn validate_configuration(
             .is_some_and(|scale| !crate::outputs::scale_is_supported(scale))
         {
             return Err("output scale is outside the supported range");
+        }
+        if disabled_outputs.contains(weak) {
+            // disable済み出力の再enable。mode/transformの変更は
+            // hardware path (kernel commit) と同じ周では扱えないため、
+            // 誤ったsuccessを返さず拒否する。
+            if settings
+                .mode
+                .is_some_and(|mode| output.current_mode() != Some(mode))
+            {
+                return Err("mode change on a disabled output is not supported");
+            }
+            if settings
+                .transform
+                .is_some_and(|transform| output.current_transform() != transform)
+            {
+                return Err("hardware output transform change is not supported");
+            }
+            plan.toggles.push(OutputToggle {
+                output: output.name(),
+                enable: true,
+            });
+            continue;
         }
         if let Some(mode) = settings.mode {
             if output.current_mode() != Some(mode) {
@@ -1025,7 +1130,7 @@ fn validate_configuration(
                 if !output.modes().contains(&mode) {
                     return Err("requested mode is not available on this output");
                 }
-                changes.push(ModeChange {
+                plan.mode_changes.push(ModeChange {
                     output: output.name(),
                     mode,
                 });
@@ -1041,15 +1146,25 @@ fn validate_configuration(
             }
         }
     }
-    if !s.disabled.is_empty() {
-        if s.disabled.iter().any(|weak| weak.upgrade().is_none()) {
+    for weak in &s.disabled {
+        let Some(output) = weak.upgrade() else {
             return Err("disabled output disappeared");
+        };
+        if disabled_outputs.contains(weak) {
+            // 既にdisable済み。状態変化はないので何もしない。
+            continue;
         }
-        // Space.unmap_output()だけではDRM CRTCは有効なままである。
-        // physical disable配線までは、誤ったsuccessを返すよりfailedにする。
-        return Err("physical output disable is not supported");
+        plan.toggles.push(OutputToggle {
+            output: output.name(),
+            enable: false,
+        });
     }
-    Ok(changes)
+    if !plan.toggles.is_empty() && !plan.mode_changes.is_empty() {
+        // enable/disableとmode変更は同じ周では適用できない (順序と
+        // kernel commitの境界が衝突する)。誤ったsuccessを返さず拒否する。
+        return Err("combining output enable/disable with a mode change is not supported");
+    }
+    Ok(plan)
 }
 
 /// configurationの論理状態 (position/scale) を出力へ反映する (D-1のdeferred path)。
@@ -1112,7 +1227,8 @@ fn apply_configuration(
         return;
     }
 
-    let current_outputs: Vec<WeakOutput> = state.space.outputs().map(Output::downgrade).collect();
+    let current_outputs: Vec<WeakOutput> =
+        known_outputs(state).iter().map(Output::downgrade).collect();
     let current_set: HashSet<WeakOutput> = current_outputs.iter().cloned().collect();
     let snapshot_set: HashSet<WeakOutput> = s.heads.iter().cloned().collect();
     if current_set != snapshot_set {
@@ -1128,8 +1244,9 @@ fn apply_configuration(
         );
         return;
     }
-    let changes = match validate_configuration(&s, state.drm_hardware_modeset) {
-        Ok(changes) => changes,
+    let plan = match validate_configuration(&s, state.drm_hardware_modeset, &state.disabled_outputs)
+    {
+        Ok(plan) => plan,
         Err(reason) => {
             tracing::warn!("output-management configuration rejected: {reason}");
             drop(s);
@@ -1140,21 +1257,40 @@ fn apply_configuration(
     if test {
         // testは「適用可能か」の検査だけ。mode変更の可否は
         // `validate_configuration` (connectorが持つmodeか) で判定済み。
+        // enable/disableの可否はbackendの物理処理で決まるため、ここでは
+        // 検査だけを済ませて `succeeded` を返す (applyで失敗する可能性がある)。
         drop(s);
         config.succeeded();
         return;
     }
-    if !changes.is_empty() {
+    if !plan.toggles.is_empty() {
+        // enable/disableはbackend固有の処理 (globalの破棄/再生成、DRMの
+        // connector停止/再接続) が必要なため、応答は完了まで保留し、
+        // backendがsucceeded/failedを返す (timeout時はfailed)。
+        tracing::info!(
+            "output-management: deferring output toggle ({} output(s))",
+            plan.toggles.len()
+        );
+        drop(s);
+        state.pending_output_toggles.push(PendingOutputToggles {
+            toggles: plan.toggles,
+            config: config.clone(),
+            shared: shared.clone(),
+            deadline: Instant::now() + OUTPUT_TOGGLE_TIMEOUT,
+        });
+        return;
+    }
+    if !plan.mode_changes.is_empty() {
         // hardware modesetはDRM backendのkernel commitが担当する。応答は
         // commit完了まで保留し、backendがsucceeded/failedを返す
         // (timeout時はfailed。画面を壊さない)。
         tracing::info!(
             "output-management: deferring hardware mode set ({} output(s))",
-            changes.len()
+            plan.mode_changes.len()
         );
         drop(s);
         state.pending_mode_sets.push(PendingModeSet {
-            targets: changes,
+            targets: plan.mode_changes,
             config: config.clone(),
             shared: shared.clone(),
             deadline: Instant::now() + MODE_SET_TIMEOUT,
@@ -1183,7 +1319,6 @@ fn apply_configuration(
         // configureを新しい出力geometryへ反映する。
         crate::layer_shell::arrange_output(&output);
     }
-    // 無効化は未実装のためvalidateでrejectしている。这里ではheadを消さない。
     // per-output source policyはdetachで消さない (出力集合変化の処理は
     // `prepare_ui_scenes` の共有chokepointに集約する)。
     state.layout_dirty = true;
@@ -1270,7 +1405,7 @@ fn retire_manager_head(dh: &DisplayHandle, head: &mut ManagerHead) {
 /// head add/remove後に新しいserialを持つ `manager.done` を送る。変更があれば
 /// serialもadvanceするため、変更前に作成されたconfigurationは `cancelled` になる。
 pub(crate) fn notify_output_hotplug(state: &mut NexusState) {
-    let live_outputs: Vec<Output> = state.space.outputs().cloned().collect();
+    let live_outputs: Vec<Output> = known_outputs(state);
     let live_set: HashSet<WeakOutput> = live_outputs.iter().map(Output::downgrade).collect();
     let live_positions: HashMap<WeakOutput, Point<i32, Logical>> = live_outputs
         .iter()
@@ -1338,8 +1473,9 @@ pub(crate) fn notify_output_hotplug(state: &mut NexusState) {
                     continue;
                 }
                 let position = live_positions.get(&weak).copied().unwrap_or_default();
+                let enabled = !state.disabled_outputs.contains(&weak);
                 if let Some(head) =
-                    advertise_output(&client, &dh, &record.manager, output, position)
+                    advertise_output(&client, &dh, &record.manager, output, position, enabled)
                 {
                     record.heads.push(head);
                 }
@@ -1371,6 +1507,31 @@ pub(crate) fn notify_output_state_changed(state: &mut NexusState) {
     crate::layout::refresh_snapshot(state);
 }
 
+/// backendが出力切替 (enable/disable) を完了した後の応答処理 (D-2)。
+///
+/// 成功時は位置/スケールを反映し、manager headのenabled stateとserialを
+/// 更新してから `succeeded` を返す。失敗時は `failed` を返す
+/// (backend側で状態を元へ戻す responsibilities)。
+pub(crate) fn complete_output_toggles(
+    state: &mut NexusState,
+    request: &PendingOutputToggles,
+    success: bool,
+) {
+    if !success {
+        request.config.failed();
+        return;
+    }
+    // 位置/スケールを反映する (再enableした出力も含む)。
+    apply_logical_configuration(state, &request.shared);
+    // manager headのenabled stateとserialを反映する。
+    notify_output_state_changed(state);
+    request.config.succeeded();
+    tracing::info!(
+        "output-management: output toggle succeeded ({} output(s))",
+        request.toggles.len()
+    );
+}
+
 fn publish_manager_updates(state: &mut NexusState) {
     let mut runtime = match state.protocols.output_management_state.runtime.lock() {
         Ok(runtime) => runtime,
@@ -1387,7 +1548,9 @@ fn publish_manager_updates(state: &mut NexusState) {
             let Some(output) = head.output.upgrade() else {
                 continue;
             };
-            let enabled = true;
+            // disable済み出力はheadを広告したまま (enabled=0) にする。
+            // 再enableできるようにするためheadは retireしない。
+            let enabled = !state.disabled_outputs.contains(&head.output);
             if head.enabled != enabled {
                 head.enabled = enabled;
                 head.head.enabled(if enabled { 1 } else { 0 });
@@ -1445,14 +1608,18 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{
-        custom_mode, head_set_changes, manager_capacity_available,
+        custom_mode, head_set_changes, known_outputs, manager_capacity_available,
         manager_client_capacity_available, validate_configuration, wl_enum_to_transform,
-        wl_to_transform, ConfigState, HeadSettings, MAX_MANAGER_RECORDS,
+        wl_to_transform, ConfigState, ConfigurationPlan, HeadSettings, MAX_MANAGER_RECORDS,
         MAX_MANAGER_RECORDS_PER_CLIENT,
     };
+    use crate::NexusState;
     use smithay::{
         output::{Output, PhysicalProperties, Subpixel},
-        reexports::wayland_server::{protocol::wl_output::Transform as WlTransform, WEnum},
+        reexports::{
+            calloop::EventLoop,
+            wayland_server::{protocol::wl_output::Transform as WlTransform, Display, WEnum},
+        },
         utils::Transform,
     };
 
@@ -1559,7 +1726,10 @@ mod tests {
             used: false,
             ..ConfigState::default()
         };
-        assert_eq!(validate_configuration(&config, false), Ok(Vec::new()));
+        assert_eq!(
+            validate_configuration(&config, false, &HashSet::new()),
+            Ok(ConfigurationPlan::default())
+        );
     }
 
     #[test]
@@ -1649,7 +1819,7 @@ mod tests {
                 ..ConfigState::default()
             };
             assert_eq!(
-                validate_configuration(&config, false),
+                validate_configuration(&config, false, &HashSet::new()),
                 Err("output scale is outside the supported range")
             );
         }
@@ -1674,7 +1844,7 @@ mod tests {
             ..ConfigState::default()
         };
         assert_eq!(
-            validate_configuration(&config, false),
+            validate_configuration(&config, false, &HashSet::new()),
             Err("hardware output transform change is not supported")
         );
 
@@ -1693,7 +1863,10 @@ mod tests {
             used: false,
             ..ConfigState::default()
         };
-        assert_eq!(validate_configuration(&config, false), Ok(Vec::new()));
+        assert_eq!(
+            validate_configuration(&config, false, &HashSet::new()),
+            Ok(ConfigurationPlan::default())
+        );
     }
 
     #[test]
@@ -1705,12 +1878,15 @@ mod tests {
         };
         let config = mode_change_config(&output, Some(changed_mode));
         assert_eq!(
-            validate_configuration(&config, false),
+            validate_configuration(&config, false, &HashSet::new()),
             Err("hardware mode change is not supported")
         );
 
         let config = mode_change_config(&output, Some(current_mode));
-        assert_eq!(validate_configuration(&config, false), Ok(Vec::new()));
+        assert_eq!(
+            validate_configuration(&config, false, &HashSet::new()),
+            Ok(ConfigurationPlan::default())
+        );
     }
 
     // -----------------------------------------------------------------
@@ -1728,7 +1904,7 @@ mod tests {
         };
         let config = mode_change_config(&output, Some(changed_mode));
         assert_eq!(
-            validate_configuration(&config, false),
+            validate_configuration(&config, false, &HashSet::new()),
             Err("hardware mode change is not supported")
         );
     }
@@ -1743,7 +1919,7 @@ mod tests {
         };
         let config = mode_change_config(&output, Some(changed_mode));
         assert_eq!(
-            validate_configuration(&config, true),
+            validate_configuration(&config, true, &HashSet::new()),
             Err("requested mode is not available on this output")
         );
     }
@@ -1759,10 +1935,12 @@ mod tests {
         // connectorが持つmodeとして広告する。
         output.add_mode(changed_mode);
         let config = mode_change_config(&output, Some(changed_mode));
-        let changes = validate_configuration(&config, true).expect("mode change must be accepted");
-        assert_eq!(changes.len(), 1);
-        assert_eq!(changes[0].output, output.name());
-        assert_eq!(changes[0].mode, changed_mode);
+        let plan = validate_configuration(&config, true, &HashSet::new())
+            .expect("mode change must be accepted");
+        assert_eq!(plan.mode_changes.len(), 1);
+        assert_eq!(plan.mode_changes[0].output, output.name());
+        assert_eq!(plan.mode_changes[0].mode, changed_mode);
+        assert!(plan.toggles.is_empty());
     }
 
     /// custom mode (connectorに無いsize) は hardware では設定できないため、
@@ -1773,8 +1951,182 @@ mod tests {
         let custom = custom_mode(1234, 567, 60_000).expect("valid custom mode");
         let config = mode_change_config(&output, Some(custom));
         assert_eq!(
-            validate_configuration(&config, true),
+            validate_configuration(&config, true, &HashSet::new()),
             Err("requested mode is not available on this output")
         );
+    }
+
+    // -----------------------------------------------------------------
+    // D-2: 出力の enable/disable の入力契約
+    // -----------------------------------------------------------------
+
+    /// disable要求は backend へ委譲するtoggle要求になる (D-2)。
+    #[test]
+    fn disable_head_produces_a_backend_toggle_request() {
+        let (output, _) = test_output();
+        let config = ConfigState {
+            base_serial: 1,
+            manager_id: None,
+            heads: vec![output.downgrade()],
+            enabled: Vec::new(),
+            disabled: vec![output.downgrade()],
+            used: false,
+            ..ConfigState::default()
+        };
+        let plan = validate_configuration(&config, false, &HashSet::new())
+            .expect("disable must be accepted");
+        assert_eq!(plan.toggles.len(), 1);
+        assert_eq!(plan.toggles[0].output, output.name());
+        assert!(!plan.toggles[0].enable);
+        assert!(plan.mode_changes.is_empty());
+    }
+
+    /// 既にdisable済みの出力のenable要求も toggle要求になる (D-2)。
+    #[test]
+    fn enabling_a_disabled_output_produces_a_backend_toggle_request() {
+        let (output, _) = test_output();
+        let disabled = HashSet::from([output.downgrade()]);
+        let config = ConfigState {
+            base_serial: 1,
+            manager_id: None,
+            heads: vec![output.downgrade()],
+            enabled: vec![(output.downgrade(), HeadSettings::default())],
+            disabled: Vec::new(),
+            used: false,
+            ..ConfigState::default()
+        };
+        let plan = validate_configuration(&config, false, &disabled)
+            .expect("enable of a disabled output must be accepted");
+        assert_eq!(plan.toggles.len(), 1);
+        assert_eq!(plan.toggles[0].output, output.name());
+        assert!(plan.toggles[0].enable);
+        assert!(plan.mode_changes.is_empty());
+    }
+
+    /// 既にdisable済みの出力は，再disableしても状態変化なし (toggle不要)。
+    #[test]
+    fn disabling_an_already_disabled_output_needs_no_toggle() {
+        let (output, _) = test_output();
+        let disabled = HashSet::from([output.downgrade()]);
+        let config = ConfigState {
+            base_serial: 1,
+            manager_id: None,
+            heads: vec![output.downgrade()],
+            enabled: Vec::new(),
+            disabled: vec![output.downgrade()],
+            used: false,
+            ..ConfigState::default()
+        };
+        let plan = validate_configuration(&config, false, &disabled)
+            .expect("re-disabling an already disabled output must be accepted");
+        assert!(plan.toggles.is_empty());
+    }
+
+    /// disable済み出力のmode変更は hardware path と同一周で扱えないため、
+    /// 誤ったsuccessを返さず拒否する。
+    #[test]
+    fn mode_change_on_a_disabled_output_is_rejected() {
+        let (output, _) = test_output();
+        let disabled = HashSet::from([output.downgrade()]);
+        let changed_mode = smithay::output::Mode {
+            size: (1280, 720).into(),
+            refresh: 60_000,
+        };
+        output.add_mode(changed_mode);
+        let config = ConfigState {
+            base_serial: 1,
+            manager_id: None,
+            heads: vec![output.downgrade()],
+            enabled: vec![(
+                output.downgrade(),
+                HeadSettings {
+                    mode: Some(changed_mode),
+                    ..HeadSettings::default()
+                },
+            )],
+            disabled: Vec::new(),
+            used: false,
+            ..ConfigState::default()
+        };
+        assert_eq!(
+            validate_configuration(&config, true, &disabled),
+            Err("mode change on a disabled output is not supported")
+        );
+    }
+
+    /// disable済み出力のtransform変更も拒否する (誤ったsuccess防止)。
+    #[test]
+    fn transform_change_on_a_disabled_output_is_rejected() {
+        let (output, _) = test_output();
+        let disabled = HashSet::from([output.downgrade()]);
+        let config = ConfigState {
+            base_serial: 1,
+            manager_id: None,
+            heads: vec![output.downgrade()],
+            enabled: vec![(
+                output.downgrade(),
+                HeadSettings {
+                    transform: Some(Transform::_90),
+                    ..HeadSettings::default()
+                },
+            )],
+            disabled: Vec::new(),
+            used: false,
+            ..ConfigState::default()
+        };
+        assert_eq!(
+            validate_configuration(&config, true, &disabled),
+            Err("hardware output transform change is not supported")
+        );
+    }
+
+    /// enable/disable とmode変更の併用は順序・commit境界が衝突するため拒否する。
+    #[test]
+    fn combining_a_toggle_with_a_mode_change_is_rejected() {
+        let (output, _) = test_output();
+        let (other, _) = test_output();
+        let changed_mode = smithay::output::Mode {
+            size: (1280, 720).into(),
+            refresh: 60_000,
+        };
+        output.add_mode(changed_mode);
+        let config = ConfigState {
+            base_serial: 1,
+            manager_id: None,
+            heads: vec![output.downgrade(), other.downgrade()],
+            enabled: vec![(
+                output.downgrade(),
+                HeadSettings {
+                    mode: Some(changed_mode),
+                    ..HeadSettings::default()
+                },
+            )],
+            // 別の出力を同時にdisableする。
+            disabled: vec![other.downgrade()],
+            used: false,
+            ..ConfigState::default()
+        };
+        assert_eq!(
+            validate_configuration(&config, true, &HashSet::new()),
+            Err("combining output enable/disable with a mode change is not supported")
+        );
+    }
+
+    /// disable済み出力も compositor のknown outputs に残る (再enable可能)。
+    #[test]
+    fn known_outputs_keeps_disabled_outputs() {
+        let event_loop: EventLoop<NexusState> = EventLoop::try_new().expect("event loop");
+        let display: Display<NexusState> = Display::new().expect("display");
+        let mut state = NexusState::new(display.handle(), event_loop.handle());
+        let (output, _) = test_output();
+        state.space.map_output(&output, (0, 0));
+        assert_eq!(known_outputs(&state).len(), 1);
+
+        // disable相当の状態 (Spaceからunmap済みだがdisabled_outputsに残す)。
+        state.space.unmap_output(&output);
+        state.disabled_outputs.insert(output.downgrade());
+        let known = known_outputs(&state);
+        assert_eq!(known.len(), 1);
+        assert_eq!(known[0].name(), output.name());
     }
 }
