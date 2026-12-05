@@ -516,6 +516,14 @@ impl DrmBackend {
             let location = output.current_location();
             output.change_current_state(None, None, None, Some(location));
             state.space.map_output(output, location);
+            // `map_output` は末尾へ積むので、disable前のconnector順へ戻す
+            // (出力の並びは focused() のフォールバックや /api/outputs に出る)。
+            let order: Vec<Output> = self
+                .outputs
+                .iter()
+                .map(|entry| entry.output.clone())
+                .collect();
+            crate::output_management::set_space_output_order(state, &order);
             tracing::info!("DRM: output {} re-enabled", output.name());
             return crate::backend::OutputToggleResult::Applied;
         }

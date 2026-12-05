@@ -7568,6 +7568,10 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_OUTPUT_MGMT_BIN" ]; then
 
     # D-2: 出力のdisable/enable来回。disableした出力はWaylandから消え、
     # 再enableで復帰する (headlessはsoftware相当で成功する)。
+    # disable前の出力の並びを覚えておき、往復後に同じ並びへ戻ることを確認する
+    # (`Space::map_output` は末尾へ積むため、並びを戻さない実装がある)。
+    p0_output_order_before=$(command curl -sf --max-time 2 "$P0_BASE/api/outputs" 2>/dev/null | \
+        python3 -c 'import json,sys; print(",".join(str(o.get("name","")) for o in (json.load(sys.stdin) or [])))' 2>/dev/null)
     rm -f "$P0_OUTPUT_STATE"
     if WAYLAND_DISPLAY="$P0_SOCK" FAKE_OUTPUT_MGMT_STATE="$P0_OUTPUT_STATE" \
         FAKE_OUTPUT_MGMT_SCENARIO=disable FAKE_OUTPUT_MGMT_DISABLE_PHASE=disable \
@@ -7614,6 +7618,15 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_OUTPUT_MGMT_BIN" ]; then
         pass "P0 output-management: re-enabled output returns to /api/outputs"
     else
         fail "P0 output-management: re-enabled output returns to /api/outputs ($p0_restored_output_count)"
+    fi
+
+    # 再enable 後も出力の並びは disable前と同じ (順序の保存)。
+    p0_output_order_after=$(command curl -sf --max-time 2 "$P0_BASE/api/outputs" 2>/dev/null | \
+        python3 -c 'import json,sys; print(",".join(str(o.get("name","")) for o in (json.load(sys.stdin) or [])))' 2>/dev/null)
+    if [ -n "$p0_output_order_before" ] && [ "$p0_output_order_before" = "$p0_output_order_after" ]; then
+        pass "P0 output-management: re-enable restores the output order"
+    else
+        fail "P0 output-management: re-enable restores the output order ($p0_output_order_before -> $p0_output_order_after)"
     fi
 
     # 同一client内でのdisable→enable往復も成功する (round trip)。

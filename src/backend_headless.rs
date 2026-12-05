@@ -445,6 +445,14 @@ impl crate::backend::Backend for HeadlessBackend {
             let location = output.current_location();
             output.change_current_state(None, None, None, Some(location));
             state.space.map_output(output, location);
+            // `map_output` は末尾へ積むので、disable前の並びへ戻す
+            // (出力の並びは focused() のフォールバックや /api/outputs に出る)。
+            let order: Vec<Output> = self
+                .outputs
+                .iter()
+                .map(|entry| entry.output.clone())
+                .collect();
+            crate::output_management::set_space_output_order(state, &order);
             tracing::info!("headless: output {} enabled", output.name());
         } else {
             state.space.unmap_output(output);

@@ -429,6 +429,46 @@ pub(crate) fn output_by_name(state: &NexusState, name: &str) -> Option<Output> {
         .find(|output| output.name() == name)
 }
 
+/// Space上の出力並びを、指定した順序へ戻す (D-2)。
+///
+/// smithayの `Space::map_output` は末尾へ積むため、disable→enable の往復では
+/// 並びが変わる。並びは `outputs::focused()` のフォールバックや
+/// `/api/outputs` の並びに出るため、元の並びへ戻す。
+///
+/// 実装: 現在の並びと目的の並びの共通接頭辞を保ったまま、残りを外して
+/// 目的の順にmapし直す (`map_output` は末尾へ積むため)。
+pub(crate) fn set_space_output_order(state: &mut NexusState, order: &[Output]) {
+    let current: Vec<Output> = state.space.outputs().cloned().collect();
+    // 目的の並びのうち、今Spaceにある出力だけを扱う (disable中の出力は
+    // Spaceに無いため、並びの対象外)。
+    let mut desired: Vec<Output> = order
+        .iter()
+        .filter(|output| current.contains(output))
+        .cloned()
+        .collect();
+    // 順序に含まれない出力は現状のまま残す (並びを壊さないため)。
+    for output in &current {
+        if !desired.contains(output) {
+            desired.push(output.clone());
+        }
+    }
+    if current == desired {
+        return;
+    }
+    let prefix = current
+        .iter()
+        .zip(desired.iter())
+        .take_while(|(current, desired)| current == desired)
+        .count();
+    let tail: Vec<Output> = current[prefix..].to_vec();
+    for output in &tail {
+        state.space.unmap_output(output);
+    }
+    for output in &desired[prefix..] {
+        state.space.map_output(output, output.current_location());
+    }
+}
+
 /// headへmode resourceを広告する。
 fn advertise_mode(
     client: &Client,
@@ -1609,9 +1649,9 @@ mod tests {
 
     use super::{
         custom_mode, head_set_changes, known_outputs, manager_capacity_available,
-        manager_client_capacity_available, validate_configuration, wl_enum_to_transform,
-        wl_to_transform, ConfigState, ConfigurationPlan, HeadSettings, MAX_MANAGER_RECORDS,
-        MAX_MANAGER_RECORDS_PER_CLIENT,
+        manager_client_capacity_available, set_space_output_order, validate_configuration,
+        wl_enum_to_transform, wl_to_transform, ConfigState, ConfigurationPlan, HeadSettings,
+        MAX_MANAGER_RECORDS, MAX_MANAGER_RECORDS_PER_CLIENT,
     };
     use crate::NexusState;
     use smithay::{
@@ -2128,5 +2168,57 @@ mod tests {
         let known = known_outputs(&state);
         assert_eq!(known.len(), 1);
         assert_eq!(known[0].name(), output.name());
+    }
+
+    /// disable→enable の往復で出力の並びが元へ戻る (D-2)。
+    ///
+    /// `Space::map_output` は末尾へ積むため、再enable した出力は並びの
+    /// 末尾になる。元の位置へ戻さないと focused() のフォールバックや
+    /// `/api/outputs` の並びが変わる。
+    #[test]
+    fn set_space_output_order_restores_the_original_order() {
+        let event_loop: EventLoop<NexusState> = EventLoop::try_new().expect("event loop");
+        let display: Display<NexusState> = Display::new().expect("display");
+        let mut state = NexusState::new(display.handle(), event_loop.handle());
+        let (first, _) = test_output();
+        let (second, _) = test_output();
+        state.space.map_output(&first, (0, 0));
+        state.space.map_output(&second, (800, 0));
+        let original: Vec<Output> = state.space.outputs().cloned().collect();
+        assert_eq!(original.len(), 2);
+
+        // disable相当: 先頭の出力をSpaceから外す。
+        state.space.unmap_output(&first);
+        // 再enable相当: 末尾へmapし直す (map_output は末尾に積む)。
+        state.space.map_output(&first, (0, 0));
+        let after_remap: Vec<Output> = state.space.outputs().cloned().collect();
+        assert_eq!(after_remap[0].name(), second.name());
+        assert_eq!(after_remap[1].name(), first.name());
+
+        // 並びを元へ戻す。
+        set_space_output_order(&mut state, &original);
+        let restored: Vec<Output> = state.space.outputs().cloned().collect();
+        assert_eq!(restored.len(), 2);
+        assert_eq!(restored[0].name(), first.name());
+        assert_eq!(restored[1].name(), second.name());
+    }
+
+    /// 並びの指定に含まれない出力は消えない (安全側のフォールバック)。
+    #[test]
+    fn set_space_output_order_keeps_outputs_missing_from_the_order() {
+        let event_loop: EventLoop<NexusState> = EventLoop::try_new().expect("event loop");
+        let display: Display<NexusState> = Display::new().expect("display");
+        let mut state = NexusState::new(display.handle(), event_loop.handle());
+        let (first, _) = test_output();
+        let (second, _) = test_output();
+        state.space.map_output(&first, (0, 0));
+        state.space.map_output(&second, (800, 0));
+
+        // 2番目の出力だけを並べ替える指定。
+        set_space_output_order(&mut state, std::slice::from_ref(&second));
+        let restored: Vec<Output> = state.space.outputs().cloned().collect();
+        assert_eq!(restored.len(), 2);
+        assert_eq!(restored[0].name(), second.name());
+        assert_eq!(restored[1].name(), first.name());
     }
 }
