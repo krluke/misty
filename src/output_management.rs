@@ -366,6 +366,11 @@ pub(crate) const OUTPUT_TOGGLE_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) struct PendingOutputToggles {
     /// 切り替える出力 (出力ごとの有効/無効要求)。
     pub(crate) toggles: Vec<OutputToggle>,
+    /// すでに適用済みのtoggle (timeout時の状態復元用)。
+    ///
+    /// 1つのconfigurationで複数の出力を切り替えるため、途中まで適用されて
+    /// timeoutすると、適用済みの分だけ元へ戻す必要がある。
+    pub(crate) applied: Vec<OutputToggle>,
     /// 応答するconfiguration resource。
     pub(crate) config: ZwlrOutputConfigurationV1,
     /// 適用する設定 (position/scale等)。成功後に反映する。
@@ -1314,6 +1319,7 @@ fn apply_configuration(
         drop(s);
         state.pending_output_toggles.push(PendingOutputToggles {
             toggles: plan.toggles,
+            applied: Vec::new(),
             config: config.clone(),
             shared: shared.clone(),
             deadline: Instant::now() + OUTPUT_TOGGLE_TIMEOUT,

@@ -63,6 +63,8 @@ pub(crate) fn process_output_toggles<B: Backend>(backend: &mut B, state: &mut Ne
     });
     for request in expired {
         tracing::warn!("output-management: output toggle timed out");
+        // timeout前に適用済みのtoggleを元へ戻す (状態復元)。
+        revert_output_toggles(backend, state, &request.applied);
         request.config.failed();
     }
 
@@ -90,6 +92,10 @@ pub(crate) fn process_output_toggles<B: Backend>(backend: &mut B, state: &mut Ne
                 } else {
                     state.disabled_outputs.insert(weak);
                 }
+                // 適用済みとして記録する (timeout時の状態復元用)。
+                if let Some(pending) = state.pending_output_toggles.first_mut() {
+                    pending.applied.push(toggle.clone());
+                }
             }
             OutputToggleResult::Deferred => {
                 // まだ完了できない。requestはqueueに残し、次の周回で再試行する。
@@ -109,7 +115,10 @@ pub(crate) fn process_output_toggles<B: Backend>(backend: &mut B, state: &mut Ne
 }
 
 /// 適用済みのtoggleを逆方向で元へ戻す (best effort)。
-fn revert_output_toggles<B: Backend>(
+///
+/// timeout や失敗で応答が `failed` になるとき、途中まで適用されたtoggleを
+/// 元へ戻して、状態が変わらないことを保証する。
+pub(crate) fn revert_output_toggles<B: Backend>(
     backend: &mut B,
     state: &mut NexusState,
     toggles: &[crate::output_management::OutputToggle],
@@ -437,7 +446,14 @@ pub(crate) fn run_loop<B: Backend>(
 
 #[cfg(test)]
 mod tests {
-    use super::RenderOutcome;
+    use super::{revert_output_toggles, Backend, OutputToggleResult, RenderOutcome};
+    use crate::output_management::OutputToggle;
+    use crate::NexusState;
+    use smithay::{
+        output::{Output, PhysicalProperties, Subpixel},
+        reexports::{calloop::EventLoop, wayland_server::Display},
+        utils::Point,
+    };
 
     #[test]
     fn skipped_render_has_no_damage_or_present() {
@@ -446,5 +462,94 @@ mod tests {
         assert!(!out.full);
         assert_eq!(out.rects, 0);
         assert_eq!(out.area, 0);
+    }
+
+    /// 出力を1つ作る (テスト用)。
+    fn test_output() -> Output {
+        Output::new(
+            "test-output".into(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Nexus".into(),
+                model: "Test".into(),
+            },
+        )
+    }
+
+    /// toggleの適用内容を記録するだけのbackend (D-2のテスト用)。
+    struct RecordingBackend {
+        applied: Vec<(String, bool)>,
+    }
+
+    impl Backend for RecordingBackend {
+        fn refresh_hz(&self) -> i32 {
+            60
+        }
+
+        fn apply_output_toggle(
+            &mut self,
+            _state: &mut NexusState,
+            output: &Output,
+            enable: bool,
+        ) -> OutputToggleResult {
+            self.applied.push((output.name().to_string(), enable));
+            OutputToggleResult::Applied
+        }
+
+        fn render(
+            &mut self,
+            _state: &mut NexusState,
+            _structural: bool,
+            _pointer_moved: bool,
+            _last_pointer: Point<f64, smithay::utils::Logical>,
+        ) -> Result<RenderOutcome, super::RenderError> {
+            Ok(RenderOutcome::skipped())
+        }
+    }
+
+    /// timeout/失敗時は、適用済みのtoggleを逆方向で元へ戻す (D-2)。
+    ///
+    /// 1つのconfigurationで複数出力を切り替えるため、途中まで適用されて
+    /// 応答が `failed` になった場合、適用済みの分だけ戻さないと出力が
+    /// disableされたまま残る (誤った状態になる)。
+    #[test]
+    fn reverting_applied_toggles_restores_the_previous_state() {
+        let event_loop: EventLoop<NexusState> = EventLoop::try_new().expect("event loop");
+        let display: Display<NexusState> = Display::new().expect("display");
+        let mut state = NexusState::new(display.handle(), event_loop.handle());
+        let output = test_output();
+        state.space.map_output(&output, (0, 0));
+        let mut backend = RecordingBackend {
+            applied: Vec::new(),
+        };
+
+        // disableを適用した状態。
+        let weak = output.downgrade();
+        state.disabled_outputs.insert(weak.clone());
+        let toggles = vec![OutputToggle {
+            output: output.name().to_string(),
+            enable: false,
+        }];
+
+        revert_output_toggles(&mut backend, &mut state, &toggles);
+
+        // 逆方向 (enable) でbackendへ委譲され、disable状態も解除される。
+        assert_eq!(backend.applied.len(), 1);
+        assert!(backend.applied[0].1);
+        assert!(!state.disabled_outputs.contains(&weak));
+    }
+
+    /// 適用済みのtoggleが無い場合は、backendを呼ばない (無害なno-op)。
+    #[test]
+    fn reverting_nothing_does_not_touch_the_backend() {
+        let event_loop: EventLoop<NexusState> = EventLoop::try_new().expect("event loop");
+        let display: Display<NexusState> = Display::new().expect("display");
+        let mut state = NexusState::new(display.handle(), event_loop.handle());
+        let mut backend = RecordingBackend {
+            applied: Vec::new(),
+        };
+        revert_output_toggles(&mut backend, &mut state, &[]);
+        assert!(backend.applied.is_empty());
     }
 }
