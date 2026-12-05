@@ -78,7 +78,7 @@
 
 - 共通コアループ + `Backend` trait (winit / DRM / headless)、headless backend、CI smoke。
 - マルチ出力: udev イベント + 2 秒ポーリング、2 画面同時駆動、per-output overlay source policy (hotplug 保持)。
-- `wlr-output-management-v1`: configuration 状態機械 / test / apply / 適用後・hotplug 時の manager 通知 (software lifecycle まで)。**DRM hardware mode set は opt-in** (`NEXUS_DRM_HARDWARE_MODESET=1`、D-1)。
+- `wlr-output-management-v1`: configuration 状態機械 / test / apply / 適用後・hotplug 時の manager 通知 (software lifecycle まで)。**DRM hardware mode set は opt-in** (`NEXUS_DRM_HARDWARE_MODESET=1`、D-1)。**physical output disable も opt-in** (`NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1`、D-2)。
 - 描画: 無変化スキップ、DRM 部分再描画、DPMS、HW カーソル、linux-dmabuf v4 feedback、Blitz CPU 並列ラスタ。
 - 入力: 生入力フック、IME (外部 fcitx5 + mozc 実機確認済)、pointer-constraints、shortcuts-inhibit、session-lock、touch 転送、疑似ジェスチャ API、XKB/libinput 設定。
 - UI: Blitz HTML/CSS、scene-local DOM/editor state、global focus 1 つ、`Nexus.dom.*`、`data-nexus` イベント、hover/focus/scroll、`/ui/` からの template 読込。
@@ -109,7 +109,7 @@ ID 体系: `D` = daily driver、`E` = expression (表現力)、`R` = renderer/pl
 | ID | 項目 | 現状 | 完了条件 | 自動検証 | 依存 |
 |---|---|---|---|---|---|
 | **D-1** | DRM **hardware mode set** | **実装済** (opt-in)。`wlr-output-management-v1` の apply は software lifecycle まで。hardware mode は既定で `failed` | 実 connector で mode 変更が反映され、mode 不整合時は `failed` を返し画面が壊れない | headless 状態機械 E2E ＋ 実機 `wlr-randr`-相当チェック | D-2 |
-| **D-2** | **physical output disable** (connector 停止) | 未実装 (software disable のみ) | disable した出力が Wayland から消え、再 enable で復帰する。headless は software 相当、DRM は実機 | headless E2E ＋ 実機抜差し/再広告 | D-1 |
+| **D-2** | **physical output disable** (connector 停止) | **実装済** (DRM は opt-in)。`wlr-output-management-v1` の disable/enable は backend へ委譲し、headless/winit は software 相当 (Space unmap/map ＋ `wl_output` global の破棄/再生成)、DRM は connector の atomic commit で物理停止 | disable した出力が Wayland から消え、再 enable で復帰する。headless は software 相当、DRM は実機 | headless E2E ＋ 実機抜差し/再広告 | D-1 |
 | **D-3** | 実 **monitor transform** 変更 | `wl_output.transform` は実 monitor transform を保持。hardware 変更は拒否 | 回転した monitor で pointer routing / logical size / IME caret が一致する | coordinate unit ＋ 実機確認 | D-1 |
 | **D-4** | **session-lock secure recovery UI** | lock 中の認証済み recovery UI 未実装。復帰には Compositor 再起動 | lock → recovery → unlock が protocol 的に成立する | session-lock state machine E2E | — |
 | **D-5** | **XWayland HiDPI scaling** | fractional-scale 未対応 (X11 アプリが小さく/ぼやける) | X11 window が fractional-scale に追従する | unit ＋ 実機 (X11 クライアント) | — |
@@ -203,7 +203,7 @@ scene model を 1 つに統一することで以後の追加が「scene 追加�
 
 ### Wave 2 — daily driver の穴を埋める (P0)
 
-D-1 (**実装済**) → D-2 → D-3 (DRM hardware control、software fallback 必須)、
+D-1 (**実装済**) → D-2 (**実装済**) → D-3 (DRM hardware control、software fallback 必須)、
 D-4 (session-lock recovery)、D-5 (XWayland HiDPI)、D-7 (複数 monitor 運用モデル)、D-8。
 
 **Wave 2 exit**: 2 画面運用で mode/rotation/disable が実機で成立し、lock からの復帰経路がある。
@@ -280,7 +280,7 @@ E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
 | ID | 項目 | 状態 | 備考 |
 |---|---|---|---|
 | D-1 | DRM hardware mode set | 実装済 (opt-in / 実機客観計測済) | `NEXUS_DRM_HARDWARE_MODESET=1` のときだけ `wlr-output-management-v1` の apply が kernelのatomic commit (modeset) まで待って `succeeded` を返す。opt-inなし・connectorに無いmode・custom mode・commit失敗・5秒timeoutはいずれも `failed` (誤った success を返さない)。失敗時は旧modeへrevertする。connectorの全modeを広告し、headlessは代替mode (半解像度) を広告する。回帰テストは `src/output_management.rs` の unit 5件 (opt-in無しで拒否 / 存在しないmodeを拒否 / backendへ委譲 / custom modeを拒否) と `tests/e2e.sh` の `mode change fails without hardware modeset opt-in` (test/apply とも `failed`、current modeと出力サイズが不変) ＋ `external resize updates the /api/outputs snapshot` (mode変更で公開スナップショットも更新される)。実機客観計測は `scripts/device-verify/mode-check.sh`。**実機計測 (2026-12-05, 2画面 DRM / eDP=0,0 1920x1080 + HDMI=1920,0 1920x1080)**: 判定6項目すべて PASS — eDP は 1920x1080@30 → 1920x1080@60 (mode identity 変化。解像度が同じでもrefreshが違うmodeは別のmode)、HDMI は 1920x1080@240 → 1920x1080@60、HDMI を 1680x1050@60 へ変更すると `GET /api/outputs` の `w`/`h` も 1680x1050 へ変化し、元の 1920x1080 へ復元できた (恒久的な変更を残さない)。opt-in無し起動でも Test/Apply とも `failed`・current mode と出力サイズ不変を確認 (software fallback)。**注意**: 実機では HDMI の 1920x1080@240 へ切り替えた直後 (約8秒後) に connector の link が一度落ちた (kernel が `disconnected` 判定。compositor は eDP を維持したまま該当出力を unmap して生存し、compositor 再起動で復帰した)。再現は1回のみで、240Hzを避けた測定 (HDMI 1680x1050@60 / eDP 1920x1080@60) では 発生していない。connector が広告する mode でも実 link が安定するとは限らないため、physical mode 変更は opt-in のまま運用する |
-| D-2 | physical output disable | 未着手 | software disable は headless regression 済 |
+| D-2 | physical output disable | 実装済 (opt-in / 実機客観計測は接続前後) | `wlr-output-management-v1` の disable/enable 要求は backend 固有処理が必要なため、`state.pending_output_toggles` へ queue して backend が処理する (D-1 の deferred mode set と同じパターン)。`Test` は適用可否の検査のみで `succeeded`、`Apply` は backend が物理切替完了まで保留し、成功で `succeeded`、失敗/timeout (5秒 `OUTPUT_TOGGLE_TIMEOUT`) で `failed`＋状態復元。headless/winit は software 相当 (Space の unmap/map ＋ `wl_output` global の破棄/再生成) で常に成功、DRM は **opt-in** (`NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1`) のときだけ connector を atomic commit で物理停止 (connector の `CRTC_ID=None`、CRTC の `ACTIVE=false`/`MODE_ID=0`、対象 plane の `FB_ID=0`/`CRTC_ID=0`)。opt-in なし・kernel commit 失敗・atomic 非対応はいずれも `failed` (誤った success を返さない)。connector 停止で vblank event が届かない可能性のため `DrmOutput.frame_pending` を追跡し、pending frame 解消まで `Deferred` で待つ (描画を止めて `disabling=true`)。disable 済み出力は head を retire せず `enabled(0)` で広告継続 (再 enable 可能)、`state.disabled_outputs` を単一の真実として manager head の enabled state・`known_outputs()`・hotplug 判定・DRM render skip に使う。mode 変更との併用は拒否 (`combining output enable/disable with a mode change is not supported`)、disable 済み出力への mode/transform 変更も拒否。回帰テストは `src/output_management.rs` の unit 7件 (disable で toggle 要求生成 / disable 済み出力の enable で toggle 要求生成 / 再 disable は toggle 不要 / disable 済み出力への mode 変更を拒否 / transform 変更を拒否 / toggle と mode 変更の併用を拒否 / known outputs が disabled 出力を含む) と `tests/e2e.sh` の `disable removes the output from Wayland` / `disabled output disappears from /api/outputs` / `re-enable restores the output` / `re-enabled output returns to /api/outputs` / `disable/enable round trip` の5項目 (headless)。実機客観計測は `scripts/device-verify/disable-check.sh` |
 | D-3 | 実 monitor transform | 未着手 | transform は「実 monitor transform を保持」する契約は確定 |
 | D-4 | session-lock secure recovery | 未着手 | lock 中は再起動が必要 |
 | D-5 | XWayland HiDPI scaling | 未着手 | fractional-scale は Wayland 側のみ |

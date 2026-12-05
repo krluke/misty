@@ -45,6 +45,7 @@ export WAYLAND_DISPLAY=wayland-nexus-0
 | `cursor-check.sh` | カーソルの画面外防止を客観検証 | 出力内はそのまま / 上下・左右の外周で止まる / 隣接出力の境界は横断できる |
 | `config-parity-check.sh` | JS/HTTP API の入力契約 (parity, Q-6) を客観検証 | HTTP が `layout.preset`・`keybinds.when` を受け付ける / 同じキーが JS 経路でも効く / HTTP は未知キーを400 / JS は無視＋警告ログ |
 | `mode-check.sh` | DRM hardware mode set (D-1) を客観検証 | opt-in が有効 / Test・Apply が `succeeded` / current mode が別のmodeへ更新される / 適用modeのサイズが一致 / 出力サイズが実際に変わる / 元のmodeへ戻せる |
+| `disable-check.sh` | physical output disable (D-2) を客観検証 | opt-in が有効 / disable の Apply が `succeeded` / head の enabled が 0 になる / `wl_output` global が Wayland から消える / `/api/outputs` からも消える / 再 enable で復活する |
 | `tile-check.sh` / `tile-check.py` | カスタムタイル (E-1c) を実ピクセルで検証 | global は各出力の指定矩形に出る / per-output はその出力だけ / 窓より背面 / DOM変更はタイルだけ / 入力奪取なし / 削除でscene破棄 / overlayより背面 |
 | `sigterm-measure.sh` | SIGTERM → 終了までの時間 | 10秒未満 (graceful 終了) |
 
@@ -138,6 +139,12 @@ bash scripts/device-verify/mode-check.sh
 # 2枚目の出力 (HDMI) を対象にする / 解像度が異なるmodeへ切り替える
 NEXUS_MODE_HEAD_INDEX=1 NEXUS_MODE_TARGET=1680x1050 \
   bash scripts/device-verify/mode-check.sh
+
+# physical output disable (D-2。NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1 起動が前提)
+bash scripts/device-verify/disable-check.sh
+
+# 2枚目の出力 (HDMI) を対象にする
+NEXUS_DISABLE_HEAD_INDEX=1 bash scripts/device-verify/disable-check.sh
 
 # カスタムタイル (E-1c)
 bash scripts/device-verify/tile-check.sh
@@ -330,6 +337,38 @@ fake-output-mgmt` して使う (`NEXUS_OUTPUT_MGMT_BIN` で上書き可)。
 | `NEXUS_MODE_HOLD_SECS=N` | 適用後・復元前の保持秒数 (この間だけ新しいmodeで出力される。既定4) |
 
 スクリプトは最後に元のmodeへ戻すため、**恒久的な状態変更は残さない**。
+
+## physical output disable (D-2) の客観検証
+
+`disable-check.sh` は `wlr-output-management-v1` の disable/enable を通して、
+**connector が物理的に停止し、Wayland から出力が消える** かを判定する。物理
+ポインタも目視も不要 (出力の消滅は `GET /api/outputs` と `wl_output` global の
+破棄/再広告で観測する)。
+
+前提は compositor が **`NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1`** 付きで起動され
+ていること。opt-in が無い場合は disable の Apply が `failed` になる (software
+fallback) ので、このスクリプトは opt-in 済みの起動を前提とする。
+
+| # | 判定 | 観測 |
+|---|---|---|
+| | compositor が physical output disable を有効にしている | ログの `physical output disable enabled` |
+| 2 | disable の Apply が `succeeded` になる | client の `outcomes=succeeded` |
+| 3 | 対象head が `enabled=0` になる | client の `disabled_enabled=false` |
+| 4 | `wl_output` global が Wayland から消える | client の `wl_output_removed=true` |
+| 5 | `GET /api/outputs` に対象出力が含まれない | 出力名の一覧 |
+| 6 | 再 enable の Apply が `succeeded` になり head が `enabled=1` へ戻る | client の `reenabled_enabled=true` |
+| 7 | `wl_output` global と `/api/outputs` の出力が復活する | client の `wl_output_restored=true` ＋ 出力名の一覧 |
+
+disable は **別client** で行う (1st client が disable した状態を引き継ぎ、2nd
+client が再 enable する)。そのため compositor 側の disable 状態は script 終了
+時も残らない (enable までが1セット)。
+
+client binary は実機で `cargo build --release --features drm --example
+fake-output-mgmt` して使う (`NEXUS_OUTPUT_MGMT_BIN` で上書き可)。
+
+| 環境変数 | 意味 |
+|---|---|
+| `NEXUS_DISABLE_HEAD_INDEX=N` | 対象のhead (active head の並び、0始まり) を指定する (既定0 = eDP、1 = HDMI) |
 
 ## screencopy の制約
 `grim` 等の screencopy は compositor に「全画面damageで描画せよ」と強制する

@@ -1646,7 +1646,7 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
 | `ext_data_control_v1` | wlr-data-controlの後継。クリップボードマネージャ向け。primary選択も可 | `ext-data-control` |
 | `wp_tearing_control_v1` | ヒントを受理 (winitのため描画には未反映) | `tearing-control` |
 | `ext_session_lock_v1` | lock要求直後から通常描画/入力を停止。pendingはopaque blackのみ表示し、全出力のblack frame present後だけ`locked`を送出、その次frameからlock contentを表示。surface破棄時はblack fallback、denied objectはactive lockから隔離 | `session-lock` |
-| `zwlr_output_manager_v1` | 全headをちょうど一度ずつ設定するconfiguration状態機械。test/apply、stale serial、protocol error、apply後・hotplug時のmanager通知を実装。DRM hardware mode切替は opt-in (`NEXUS_DRM_HARDWARE_MODESET=1`) | `output-management` |
+| `zwlr_output_manager_v1` | 全headをちょうど一度ずつ設定するconfiguration状態機械。test/apply、stale serial、protocol error、apply後・hotplug時のmanager通知を実装。DRM hardware mode切替は opt-in (`NEXUS_DRM_HARDWARE_MODESET=1`)、physical output disableも opt-in (`NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1`) | `output-management` |
 | `zwlr_screencopy_manager_v1` | 出力を wl_shm バッファへコピー (grim等)。`capture_output`/`capture_output_region`、`copy`/`copy_with_damage` (ready前に全画面 `damage`)、`flags`(y-invert)/`ready`/`failed`。dmabuf コピーとカーソル除外は未対応 | `screencopy` |
 | `zwp_pointer_gestures_v1` | swipe/pinch/hold のグローバルを広告。疑似入力 (`/api/input` の `gesture-*`) で `PointerHandle` へ流せる (実入力はDRM後) | `pointer-gestures` |
 | `zxdg_exporter_v2` / `zxdg_importer_v2` | サーフェスを他クライアントへエクスポート/インポート (タブ共有等) | `xdg-foreign` |
@@ -1741,7 +1741,26 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
     timeoutとして `failed` にして旧modeへ戻します。画面が壊れないことを優先します。
   - DRM backendはconnectorの全modeを `wl_output` へ広告します
     (`wlr-output-management-v1` の `set_mode` は広告済みmodeしか選べないため)。
-- physical output disableは未実装です。未知のtransform enum
+- **physical output disable (D-2)** は backend 固有の処理が必要なため、
+  `state.pending_output_toggles` へ queue してから backend が実行します。
+  - `Test` は適用可否の検査だけなので `succeeded` になります (実際に物理切替する
+    のは `Apply` の側)。
+  - `Apply` の応答はbackendが切替を完了するまで保留します。成功で `succeeded`、
+    失敗で `failed`、5秒 (`OUTPUT_TOGGLE_TIMEOUT`) を超えても応答しない場合は
+    timeoutとして `failed` です。
+  - headless/winit は software 相当 (Space の unmap/map ＋ `wl_output` global の
+    破棄/再生成) で常に成功します。
+  - DRM は **opt-in** (`NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1`) のときだけ connector を
+    atomic commit で物理停止します (connector の `CRTC_ID=None`、CRTC の
+    `ACTIVE=false`/`MODE_ID=0`、対象 plane の `FB_ID=0`/`CRTC_ID=0`)。opt-in無し・
+    commit失敗・atomic非対応はいずれも `failed` です (誤ったsuccessは返しません)。
+  - disable 済みの出力は head を retire せず `enabled(0)` で広告し続けます
+    (再enableできるようにするため)。再enableすると `enabled(1)` へ戻り、
+    `wl_output` global も復活します。
+  - enable/disable と mode変更を同一configurationで重ねる指定は `failed`
+    (順序とkernel commitの境界が衝突するため) になります。disable済み出力への
+    mode/transform変更も `failed` です。
+- 未知のtransform enum
   は `invalid_transform` として拒否しますが、generated clientは未知enumを生成できな
   いため、この境界はraw-wire E2Eではなく単体テストで検証しています。
 

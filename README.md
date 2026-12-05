@@ -68,6 +68,7 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | `NEXUS_SEAT` | DRM: seat名 (既定 `seat0`)。`NEXUS_DRM_NO_SEAT=1` 時の直接openでも seat garture に使う |
 | `NEXUS_DRM_NO_SEAT` | `1` で seat 無しでも `/dev/dri/*` を直接 open する (SSH起動用。VT切替/pause通知は使えない) |
 | `NEXUS_DRM_HARDWARE_MODESET` | `1` で `wlr-output-management-v1` の mode変更を **DRM hardware modeset** (kernel atomic commit) する。既定は無効で、その場合のmode変更は `failed` (software fallback)。失敗・timeout時は旧modeへ戻す |
+| `NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE` | `1` で `wlr-output-management-v1` の output disable を **connector の物理停止** (kernel atomic commit) する。既定は無効で、その場合のdisable/enableの `Apply` は `failed` (誤ったsuccessを返さない)。headless/winitは常にsoftware相当で成功 |
 | `NEXUS_DPMS_TIMEOUT` | DRM: 無操作で画面を消すまでの秒数 (既定 `300`、`0`で無効)。入力で復帰 |
 | `NEXUS_XKB_LAYOUT` / `_VARIANT` / `_OPTIONS` / `_MODEL` / `_RULES` | 起動時のXKB設定。未設定は `XKB_DEFAULT_*` に委ねる |
 | `NEXUS_KEY_REPEAT_DELAY` / `_RATE` | キーリピートの開始ms (既定200) と周波数Hz (既定25) |
@@ -117,7 +118,7 @@ Wayland core・描画・運用を5観点で監査し、優先度付きのP0修�
 | 優先度 | 項目 | 実装内容 | 回帰確認 | 残課題 |
 |---|---|---|---|---|
 | P0 | session-lock | `Idle → Pending → Locked` 状態機械。通常描画・通常入力はpending中から停止し、pending中はlock surfaceではなくopaque blackだけを表示。全出力のlock-only frameがpresent境界を越えた後だけ`locked` eventを送り、その次frameからlock surfaceを表示。DRMはvblankだけをphysical present境界として使う。Winitはscan-out通知がないため期限で`finished`、headlessは明示opt-inのprotocol simulatorでありphysical evidenceではない。全出力のblack frameが2秒以内にpresentできなければrequestは`finished`で終了。lock surface未作成やunderlying `wl_surface`破棄、`ext_session_lock_surface_v1` resource単独破棄はopaque black fallback。subsurface descendantの所属とcontent epochを保持し、古いcontentのframe callbackを進めない。source-only viewport寸法とsurface resource単位のconfigure/ackを検証し、denied lock objectのsurface/destroy/disconnectをactive sessionから隔離。pending中のlock destroy/切断はrequestを破棄して再試行可能。locked中の切断はprotocol仕様どおりunlockせずblack fallbackでlocked維持。lock中のscreencopy requestはunlockまで保留せず現在のlock frameを即時返す。DRMはlock scene textureから直接copyし、Winitはlock frameをoffscreen textureへ描画してcopy後、同じtextureをwindowへblitする | 状態/scale/90度回転/descendant/content epoch/source viewport/configure-ackの単体テスト、2出力protocol client e2e、pending再試行/denied object/resource destroy/frame callback/unlock/切断e2e、pending中black frameのWinit E2E、実DRM全出力lock capture | 実2画面のlock画面・page-flip視認はPASS。hotplugと認証済みsecure recovery UIは将来課題 |
-| P0 | output-management | 全headをちょうど一度ずつenable/disableするconfiguration state machineを実装。duplicate/omitted head、test/apply後のrequest、property重複、foreign-head modeをprotocol error化。古いserialは`cancelled`、未接続/未対応hardware modeとphysical disableは`failed`にして誤ったsuccessを返さない。apply成功後はhead変更・layer-shell再配置と新しい`manager.done`を通知。live output set変更時はremoved headへ`finished`、added headを再広告してserialを進め、古いconfigurationを`cancelled`にする。custom modeは寸法positive/refresh非負、`refresh=0` (unspecified)を許容。共通scale範囲は0.5〜4.0、0/負数は`invalid_scale`、未対応の正のscaleはconfiguration `failed`。切断callbackでmanager recordを回収し、1clientあたり8件・全体64件へ制限。manager上限超過や`manager.stop`ではmanagerへ`finished`を送ってserver resourceを無効化するが、`manager.stop`はmonitorのunplugを意味せず、残存head/modeへ`finished`は送らない。**DRM hardware mode切替は opt-in** (`NEXUS_DRM_HARDWARE_MODESET=1`): connectorの全modeを広告し、apply時はkernelのatomic commit (modeset) 完了まで応答を保留して` succeeded`を返す。opt-in無し・connectorに無いmode・custom mode・commit失敗・5秒timeoutはいずれも`failed`で、旧modeへrevertする | custom mode/transform/scale/`refresh=0`/manager上限の単体テスト、terminal event・protocol error・切断再bind・hotplug・manager stop/capacityのE2E、mode変更が`failed`で出力サイズ不変であるE2E | physical output disableは未実装。DRM hardware mode切替は実機 (2画面 DRM) で客観計測済み (mode identity 変化・出力サイズの変化・元modeへの復元・opt-in無しのfailed)だが、実機monitorの物理transform変更は未検証 |
+| P0 | output-management | 全headをちょうど一度ずつenable/disableするconfiguration state machineを実装。duplicate/omitted head、test/apply後のrequest、property重複、foreign-head modeをprotocol error化。古いserialは`cancelled`、未接続/未対応hardware modeは`failed`にして誤ったsuccessを返さない。apply成功後はhead変更・layer-shell再配置と新しい`manager.done`を通知。live output set変更時はremoved headへ`finished`、added headを再広告してserialを進め、古いconfigurationを`cancelled`にする。custom modeは寸法positive/refresh非負、`refresh=0` (unspecified)を許容。共通scale範囲は0.5〜4.0、0/負数は`invalid_scale`、未対応の正のscaleはconfiguration `failed`。切断callbackでmanager recordを回収し、1clientあたり8件・全体64件へ制限。manager上限超過や`manager.stop`ではmanagerへ`finished`を送ってserver resourceを無効化するが、`manager.stop`はmonitorのunplugを意味せず、残存head/modeへ`finished`は送らない。**DRM hardware mode切替は opt-in** (`NEXUS_DRM_HARDWARE_MODESET=1`): connectorの全modeを広告し、apply時はkernelのatomic commit (modeset) 完了まで応答を保留して` succeeded`を返す。opt-in無し・connectorに無いmode・custom mode・commit失敗・5秒timeoutはいずれも`failed`で、旧modeへrevertする。**physical output disable (D-2) も実装**: disable/enable要求はbackend固有処理が必要なためqueue経由でbackendが実行する。`Test`は適用可否の検査のみで`succeeded`、`Apply`はbackendが物理切替完了まで保留し、成功で`succeeded`、失敗/timeout (5秒) で`failed`。headless/winitはsoftware相当 (Space unmap/map ＋ `wl_output` globalの破棄/再生成)、DRMは **opt-in** (`NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1`) のときだけconnectorをatomic commitで物理停止 (connectorの`CRTC_ID=None`、CRTCの`ACTIVE=false`/`MODE_ID=0`、planeの`FB_ID=0`/`CRTC_ID=0`)。opt-in無し・commit失敗・atomic非対応は`failed`。disable済み出力はheadをretireせず`enabled(0)`で広告継続し、再enableできる | custom mode/transform/scale/`refresh=0`/manager上限の単体テスト、terminal event・protocol error・切断再bind・hotplug・manager stop/capacityのE2E、mode変更が`failed`で出力サイズ不変であるE2E、disable/enableのtoggle要求・mode変更併用拒否・known outputsの単体テスト7件、disableでWaylandと`/api/outputs`から消え再enableで復帰するE2E 5件 | DRM hardware mode切替は実機 (2画面 DRM) で客観計測済み (mode identity 変化・出力サイズの変化・元modeへの復元・opt-in無しのfailed)。physical output disableは実機客観計測待ち (connector停止・`wl_output`消滅・再接続)。実機monitorの物理transform変更は未検証 |
 | P0 | pointer-constraints | 要求直後の即時activeを廃止。現在のpointer focusとcommitted underlying `wl_surface` bounds/input region/constraint regionの交差条件成立後にactive化。XDG window geometryのsurface-local offsetは光学ズーム倍率でscaleせず、global→surface-local変換へ正しく戻す。focus/hit-testはXDG subsurface/popupの実際のleaf surfaceを対象とし、constraintもleaf-localのcommitted bounds/input region/constraint regionで判定する。lockedはabsolute motionを抑止し、absolute入力から算出したdeltaもrelative-pointer eventとして維持する。confinedも領域外ではabsolute位置を保持してmotionを抑止するが、clipping前のrelative motionはdropせず、別surfaceのhit targetでbypassしない。target破棄/unmap時に解除 | activation/motion policy/座標変換の単体テスト、XDG geometry offset＋非1倍光学ズームの回帰テスト、subsurface leaf focus/leaf-local motion、locked/confinedのabsolute→relative保持を含むprotocol client e2e | 実機mouseのconstraint motion停止と解除後の復帰はPASS。absolute deviceとclick grab併用は未検証。tablet-tool pen eventsは対象外 |
 | P0 | privileged allowlist | basename照合を廃止。許可項目をcanonical path + device/inode + size/mode/owner/ctimeへ固定し、global bind clientの`/proc/<pid>/exe`と全項目を照合。root/current user所有とgroup/other非書込を要求し、PATH検索名（PATH directoryは絶対directoryのみ）または絶対pathのみ許可。allowlist未設定はfail-closed | identity/metadata更新検知/owner/書込権限/相対path/basename衝突の単体テスト、許可済みsession-lock clientと未設定fail-closedのE2E | pathname/device/inode方式は`LD_PRELOAD`や起動前のsame-user改変を認証できない。security境界にはcompositor-launched helperのinherited fd/token等が必要 |
 | P0 | multi-output座標 | window/Marks/cursor/IME/layer-shell hit-testをglobal↔output-localへ統一。IME候補windowのparent originはxdg toplevel/popup、layer-shell root/popup、X11関連surface、subsurface親鎖から解決。scene cacheも出力名別に分離し、frame callback/present対象を出力限定。出力の論理サイズはtransform→scale→ceilで計算し、headless出力位置も論理幅で連結 | output-local変換/layer hit-test/IME popup origin/cache origin keyの単体テスト、headless 2出力e2e | 実画面の通常窓・cursor境界移動とlock画面はPASS。layer-shell/IME popupの実操作とfractional-scaleの最大1px差は残課題 |
@@ -273,8 +274,12 @@ commit、ライセンス、同梱範囲、local差分は
   compositor起動前のsame-userによる実行file改変をspoof-proofには区別できません。
   真正的境界には、compositorが起動するhelperがinherited fd/tokenを引き継ぐ方式が
   必要です。
-- output-managementのphysical output disableは未実装です。対象を含むTest/Applyは
-  `failed` にし、誤ったsuccessは返しません。DRM hardware mode切替は **opt-in**
+- output-managementのphysical output disableは **opt-in**
+  (`NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1`) で実装済みです。disable/enableの
+  `Apply` はbackendがconnectorの物理停止 (kernel atomic commit) 完了まで応答を
+  保留し、成功で `succeeded`、opt-in無し・commit失敗・atomic非対応・timeoutは
+  `failed` です (誤ったsuccessは返しません)。headless/winitはsoftware相当で
+  成功します。DRM hardware mode切替も **opt-in**
   (`NEXUS_DRM_HARDWARE_MODESET=1`) で実装済みで、kernelのmodeset commit完了まで
   応答を保留して `succeeded` を返します。opt-in無し・connectorに無いmode・custom
   mode・commit失敗・timeoutはいずれも `failed` で、旧modeへrevertします。hotplug時の
@@ -630,7 +635,9 @@ scene transform、DOM hit-test、IME caretの逆変換/順変換を同じcoordin
 へ揃えます。DRM hardware mode切替は **opt-in** (`NEXUS_DRM_HARDWARE_MODESET=1`) で
 実装済みで、実機 (2画面 DRM / eDP + HDMI) で客観計測済みです (mode identity の
 変化・出力サイズの変化・元modeへの復元・opt-in無しなら `failed`)。physical
-output disableは未実装で、実機monitorの物理transform変更は未検証です。Winitのrenderer-only補正の確認は
+output disableも **opt-in** (`NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1`) で実装済みで
+(headlessではsoftware相当)、実機客観計測は接続前後・再接続の判定が残っています。
+実機monitorの物理transform変更は未検証です。Winitのrenderer-only補正の確認は
 物理DRM検証の代替にはなりません。
 
 ### アーキテクチャ
@@ -1277,7 +1284,8 @@ CORSは `*` にしない、接続上限 (64/16)、変更系の監査ログ、乱
 
 - **マルチ出力は部分対応**: 接続済みconnectorをすべて確保し、udevイベント＋
   2秒ポーリングで挿抜に追従。`wlr-output-management-v1` は読み出し＋構成 apply/test、
-  apply後とhotplug時のbound manager通知まで実装 (DRM実モード切替/physical disableは未)。
+  apply後とhotplug時のbound manager通知まで実装 (DRM実モード切替はopt-inで実装済、
+  physical output disableもopt-inで実装済。いずれも実機客観計測はD-1のみ完了)。
   出力別オーバーレイは `Nexus.setOverlayFor` で実装済み (描画状態も出力ごとに独立)。
   出力固定layer (バー/パネル) は `Nexus.setLayer` / `Nexus.setLayerFor` で実装済み。
   残: P0 protocol/vblankと実機monitorの物理mode/transform変更の検証。
@@ -1423,7 +1431,8 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 > 残す。`NEXUS_OUTPUT` で名前/コネクタid/接続順indexにより出力を絞れる。
 > `wlr-output-management-v1` は全headをちょうど一度ずつ設定するconfiguration
 > 状態機械、test/apply、apply後とhotplug時のbound manager通知まで実装
-> (DRM実モード切替はopt-inで実装済み、physical disableは未)。出力別オーバーレイ
+> (DRM実モード切替はopt-inで実装済み、physical disableもopt-inで実装済み)。
+> 出力別オーバーレイ
 > (`Nexus.setOverlayFor`) は実装済み。基本的な2画面描画とuser実施の
 > protocol/page-flipチェックはPASSですが、physical hotplug実操作とmonitorの
 > hardware transform変更は未検証です (手順は

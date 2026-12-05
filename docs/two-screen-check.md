@@ -1074,8 +1074,12 @@ FAKE_OUTPUT_MGMT_SCENARIO=lifecycle \
 - **hardware mode変更**は `NEXUS_DRM_HARDWARE_MODESET=1` のときだけ
   connectorが持つmodeへ切り替わります (opt-inなし・connectorに無いmode・
   custom mode・commit失敗・5秒timeoutはいずれも `failed` になり、旧modeへ
-  戻します)。physical output disableは Test/Apply とも `failed` になり、
-  誤って「変更成功」にしないこと。
+  戻します)。
+- **physical output disable** (D-2) は `NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1` の
+  ときだけ connector を物理停止します。opt-inなし・kernel commit失敗・
+  atomic非対応はいずれも `failed` になり、誤って「変更成功」にしないこと。
+  headless/winit は software 相当 (Space の unmap/map ＋ `wl_output` global の
+  破棄/再生成) で常に成功します。
 - custom modeの寸法不正、負のrefresh、0/負のscaleがprotocol errorになること。
   refresh `0` (unspecified) は正当値として受理されること。未知のtransform enumは
   `invalid_transform` ですが、generated clientは未知enumを生成できないため、
@@ -1094,13 +1098,56 @@ FAKE_OUTPUT_MGMT_SCENARIO=lifecycle \
   `cancelled` になること。
 
 回帰clientは2出力以上が必要です。`NEXUS_HEADLESS_OUTPUTS=2` のheadless環境では
-lifecycle期待値が `succeeded,succeeded,failed,cancelled,failed` になります。
+lifecycle期待値が `succeeded,succeeded,succeeded,cancelled,failed` になります
+(disable要求の `Test` は適用可否の検査だけなので `succeeded`)。
 headless hotplugは回帰専用hookです。Compositorへ
 `NEXUS_HEADLESS_HOTPLUG_CONTROL=/tmp/nexus-hotplug-count` を設定し、client側では
 `FAKE_OUTPUT_MGMT_HOTPLUG_CONTROL` へ同じpathを指定して
 `FAKE_OUTPUT_MGMT_SCENARIO=hotplug` を実行すると、clientが出力数を一時的に
 +1/元へ変更してhead add/removeを検証します。Compositor側のhook未設定では
 runtime hotplug通知は無効です。
+
+#### physical output disable の実機確認 (D-2)
+
+```bash
+# compositor は NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1 付きで起動済み
+bash scripts/device-verify/disable-check.sh
+
+# 2枚目の出力 (HDMI) を対象にする
+NEXUS_DISABLE_HEAD_INDEX=1 bash scripts/device-verify/disable-check.sh
+```
+
+client を直接叩く場合:
+
+```bash
+# disable だけ ( compositior 側に disable 状態が残る)
+WAYLAND_DISPLAY=wayland-nexus-0 \
+  FAKE_OUTPUT_MGMT_SCENARIO=disable \
+  FAKE_OUTPUT_MGMT_DISABLE_PHASE=disable \
+  ./target/release/examples/fake-output-mgmt
+
+# disable 中の /api/outputs を確認 (対象出力が消える)
+curl -H "X-Nexus-Token: $NEXUS_BRIDGE_TOKEN" http://127.0.0.1:3940/api/outputs
+
+# 再 enable ( compositor 側へ戻す)
+WAYLAND_DISPLAY=wayland-nexus-0 \
+  FAKE_OUTPUT_MGMT_SCENARIO=disable \
+  FAKE_OUTPUT_MGMT_DISABLE_PHASE=enable \
+  ./target/release/examples/fake-output-mgmt
+```
+
+期待:
+
+- `Apply` が `succeeded` になり、対象headの `enabled` が `0` になること。
+- 対象出力の `wl_output` globalがWaylandから消えること (別clientが
+  `wl_registry.global_remove` を受け取る)。
+- `GET /api/outputs` に対象出力が含まれないこと。
+- 再 `enable` の `Apply` が `succeeded` になり、headの `enabled` が `1` へ戻り、
+  `wl_output` globalと `/api/outputs` の出力が復活すること。
+- disable/enable と同じconfigurationで mode変更を重ねる指定は `failed`
+  (順序とkernel commitの境界が衝突するため) になること。
+- opt-in無しで起動したcompositorでは `Apply` が `failed` になり、出力が
+  disableされたまま (誤ったsuccessにならない) であること。
 
 #### hardware mode set の実機確認 (D-1)
 
