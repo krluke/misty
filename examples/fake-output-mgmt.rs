@@ -10,8 +10,13 @@
 //!
 //! scenario:
 //! - `readback` (既定): head 名と広告済みmode (サイズ / current) を表示する。
-//! - `lifecycle`: valid test/apply、physical disableのfailed、stale serialのcancelled、
+//! - `lifecycle`: valid test/apply、disable要求のtest受理、stale serialのcancelled、
 //!   `refresh=0` custom mode受理を確認する。
+//! - `disable`: headをdisableしてapplyし、headのenabled stateが0へ、
+//!   `wl_output` globalがWaylandから消えることを確認する。その後再enableして
+//!   復帰を確認する (D-2)。`FAKE_OUTPUT_MGMT_DISABLE_PHASE` で
+//!   `disable`/`enable` だけの実行にもできる (E2Eが途中状態を観測する用)。
+//!   `FAKE_OUTPUT_MGMT_DISABLE_HEAD_INDEX` で対象headを選べる。
 //! - `duplicate-head`, `omitted-head`, `already-set`, `already-used`, `foreign-mode`,
 //!   `foreign-manager-mode`: 対応するprotocol errorで接続が切断されることを確認する。
 //! - `invalid-scale`, `negative-scale`: 0/負のscaleをprotocol errorにする。
@@ -41,7 +46,7 @@ use std::{
     process::Command,
 };
 
-use wayland_client::protocol::wl_registry;
+use wayland_client::protocol::{wl_output, wl_registry};
 use wayland_client::{backend::ObjectId, Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 use wayland_protocols_wlr::output_management::v1::client::{
     zwlr_output_configuration_head_v1::{self, ZwlrOutputConfigurationHeadV1},
@@ -63,9 +68,35 @@ struct HeadState {
     modes: Vec<ZwlrOutputModeV1>,
     current_mode: Option<ObjectId>,
     finished: bool,
+    /// headのenabled state (D-2)。disable済み出力は0になる。
+    enabled: Option<bool>,
     x: Option<i32>,
     y: Option<i32>,
     position_updates: usize,
+}
+
+/// Wayland registry上の `wl_output` global (D-2)。
+///
+/// output-managementでdisableすると `wl_output` globalが破棄され、
+/// 再enableすると新しいglobalとして広告される。
+///
+/// proxyは保持し続ける (dropするとclient-side objectが破棄され、
+/// `wl_output.name` eventを受け取れなくなる)。
+#[derive(Clone)]
+struct WlOutputState {
+    /// bindした `wl_output` proxy。
+    ///
+    /// proxyを保持し続けるためだけに持つ (dropするとclient-side objectが
+    /// 破棄され、`wl_output.name` eventを受け取れなくなる)。
+    _proxy: wl_output::WlOutput,
+    /// registry上のglobal name (広告/破棄の識別子)。
+    global_name: u32,
+    /// bindした `wl_output` proxyのprotocol id。
+    object_id: u32,
+    /// `wl_output.name` eventで届いた出力名。
+    name: Option<String>,
+    /// registryから取り除かれたかどうか。
+    removed: bool,
 }
 
 #[derive(Clone)]
@@ -89,6 +120,8 @@ struct State {
     invalidated_manager_ids: HashSet<u32>,
     heads: Vec<HeadState>,
     modes: HashMap<u32, ModeState>,
+    /// registry上の `wl_output` global (D-2のdisable/enableで増減する)。
+    wl_outputs: Vec<WlOutputState>,
     serial: Option<u32>,
     done_count: usize,
     outcomes: Vec<String>,
@@ -103,25 +136,55 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
-        if let wl_registry::Event::Global {
-            name, interface, ..
-        } = event
-        {
-            if interface == "zwlr_output_manager_v1" && state.manager.is_none() {
-                let manager = registry.bind::<ZwlrOutputManagerV1, _, _>(name, 1, qh, ());
-                state.manager = Some(manager);
-                let scenario = env::var("FAKE_OUTPUT_MGMT_SCENARIO").unwrap_or_default();
-                if scenario == "foreign-manager-mode" {
+        match event {
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+                ..
+            } => {
+                if interface == "zwlr_output_manager_v1" && state.manager.is_none() {
                     let manager = registry.bind::<ZwlrOutputManagerV1, _, _>(name, 1, qh, ());
-                    state.secondary_manager = Some(manager);
-                }
-                if scenario == "manager-capacity" {
-                    for _ in 1..CAPACITY_SCENARIO_MANAGER_COUNT {
+                    state.manager = Some(manager);
+                    let scenario = env::var("FAKE_OUTPUT_MGMT_SCENARIO").unwrap_or_default();
+                    if scenario == "foreign-manager-mode" {
                         let manager = registry.bind::<ZwlrOutputManagerV1, _, _>(name, 1, qh, ());
-                        state.capacity_managers.push(manager);
+                        state.secondary_manager = Some(manager);
+                    }
+                    if scenario == "manager-capacity" {
+                        for _ in 1..CAPACITY_SCENARIO_MANAGER_COUNT {
+                            let manager =
+                                registry.bind::<ZwlrOutputManagerV1, _, _>(name, 1, qh, ());
+                            state.capacity_managers.push(manager);
+                        }
                     }
                 }
+                // `wl_output` globalの生成/破棄を追跡する (D-2)。
+                // `wl_output.name` eventはversion 4の追加なのでversion 4で
+                // bindする (出力名とglobalの対応を判断するため)。
+                if interface == "wl_output" {
+                    let output =
+                        registry.bind::<wl_output::WlOutput, _, _>(name, version.min(4), qh, ());
+                    let object_id = output.id().protocol_id();
+                    state.wl_outputs.push(WlOutputState {
+                        _proxy: output,
+                        global_name: name,
+                        object_id,
+                        name: None,
+                        removed: false,
+                    });
+                }
             }
+            wl_registry::Event::GlobalRemove { name } => {
+                if let Some(output) = state
+                    .wl_outputs
+                    .iter_mut()
+                    .find(|output| output.global_name == name)
+                {
+                    output.removed = true;
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -144,6 +207,7 @@ impl Dispatch<ZwlrOutputManagerV1, ()> for State {
                     modes: Vec::new(),
                     current_mode: None,
                     finished: false,
+                    enabled: None,
                     x: None,
                     y: None,
                     position_updates: 0,
@@ -203,6 +267,9 @@ impl Dispatch<ZwlrOutputHeadV1, ()> for State {
                 head.y = Some(y);
                 head.position_updates = head.position_updates.saturating_add(1);
             }
+            zwlr_output_head_v1::Event::Enabled { enabled } => {
+                head.enabled = Some(enabled != 0);
+            }
             zwlr_output_head_v1::Event::Finished => head.finished = true,
             _ => {}
         }
@@ -211,6 +278,27 @@ impl Dispatch<ZwlrOutputHeadV1, ()> for State {
     wayland_client::event_created_child!(State, ZwlrOutputHeadV1, [
         zwlr_output_head_v1::EVT_MODE_OPCODE => (ZwlrOutputModeV1, ()),
     ]);
+}
+
+impl Dispatch<wl_output::WlOutput, ()> for State {
+    fn event(
+        state: &mut Self,
+        proxy: &wl_output::WlOutput,
+        event: wl_output::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Name { name } = event {
+            if let Some(output) = state
+                .wl_outputs
+                .iter_mut()
+                .find(|output| output.object_id == proxy.id().protocol_id())
+            {
+                output.name = Some(name.clone());
+            }
+        }
+    }
 }
 
 impl Dispatch<ZwlrOutputModeV1, ()> for State {
@@ -363,6 +451,25 @@ fn active_head_count(state: &State) -> usize {
 
 fn finished_head_count(state: &State) -> usize {
     state.heads.iter().filter(|head| head.finished).count()
+}
+
+/// `wl_output` globalが現在registry上に存活しているか (D-2)。
+///
+/// 出力名で判定する。disable済み出力のglobalはregistryから取り除かれ、
+/// 再enableすると同じ出力名のglobalが新しく広告される。
+fn wl_output_is_live(state: &State, output_name: &str) -> bool {
+    state
+        .wl_outputs
+        .iter()
+        .any(|output| output.name.as_deref() == Some(output_name) && !output.removed)
+}
+
+/// 出力の `wl_output` globalがregistryから取り除かれたか (D-2)。
+fn wl_output_was_removed(state: &State, output_name: &str) -> bool {
+    state
+        .wl_outputs
+        .iter()
+        .any(|output| output.name.as_deref() == Some(output_name) && output.removed)
 }
 
 fn expect_protocol_error(
@@ -1060,7 +1167,8 @@ fn lifecycle(
         return Err("manager serial did not advance after apply".to_string());
     }
 
-    // 3. physical disableは未実装なのでfailedを返す。誤ったsuccessにはしない。
+    // 3. disable要求は適用可否の検査 (`test`) では `succeeded` になる。
+    // 実際の切替 (apply) は `disable` scenario で確認する。
     let config = manager.create_configuration(current_serial, qh, ());
     config.disable_head(&state.heads[0].head);
     for head in state.heads.iter().skip(1) {
@@ -1069,8 +1177,8 @@ fn lifecycle(
     config.test();
     let outcome_count = state.outcomes.len();
     let outcome = wait_outcome(queue, state, outcome_count)?;
-    if outcome != "failed" {
-        return Err(format!("physical disable returned {outcome}"));
+    if outcome != "succeeded" {
+        return Err(format!("disable test returned {outcome}"));
     }
     config.destroy();
 
@@ -1104,6 +1212,235 @@ fn lifecycle(
     );
     state_marker(&format!(
         "status=ok\noutcomes={}\n",
+        state.outcomes.join(",")
+    ));
+    Ok(())
+}
+
+/// 出力のdisable/enable来回を確認する (D-2)。
+///
+/// `FAKE_OUTPUT_MGMT_DISABLE_PHASE` で実行範囲を切り替える。
+///
+/// - `full` (既定): disable → 確認 → 再enable → 確認。
+/// - `disable`: disable して確認するだけで終了する (compositor側の状態は
+///   disableのまま残る)。E2Eはこの间隙に `/api/outputs` を観測する。
+/// - `enable`: 既にdisable済みのheadを再enableして確認する。
+///
+/// 確認項目:
+/// 1. headを1つdisableしてapplyし、`succeeded` を受ける。
+/// 2. headのenabled stateが0になり、`wl_output` globalがWaylandから消える。
+/// 3. 同じheadを再enableしてapplyし、`succeeded` を受ける。
+/// 4. headのenabled stateが1へ戻り、`wl_output` globalが復活する。
+fn disable_scenario(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    qh: &QueueHandle<State>,
+) -> Result<(), String> {
+    let phase = env::var("FAKE_OUTPUT_MGMT_DISABLE_PHASE").unwrap_or_else(|_| "full".to_string());
+    // 対象のhead (active head の並びでの添字)。既定は先頭。
+    let head_index: usize = env::var("FAKE_OUTPUT_MGMT_DISABLE_HEAD_INDEX")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(0);
+    let manager = state.manager.clone().ok_or("manager is not bound")?;
+    let serial = state.serial.ok_or("manager serial is missing")?;
+    let active: Vec<usize> = state
+        .heads
+        .iter()
+        .enumerate()
+        .filter(|(_, head)| !head.finished)
+        .map(|(index, _)| index)
+        .collect();
+    if active.is_empty() {
+        return Err("disable scenario requires at least one output".to_string());
+    }
+    // `enable` phaseでは既にdisable済みのheadを探す (新しいclientは
+    // 広告直後のhead stateでenabled=0を受け取る)。
+    let target = if phase == "enable" {
+        active
+            .iter()
+            .copied()
+            .find(|index| state.heads[*index].enabled == Some(false))
+            .ok_or("no disabled head was advertised to the new client")?
+    } else {
+        *active
+            .get(head_index)
+            .ok_or("disable head index is out of range")?
+    };
+    let target_name = state.heads[target].name.clone();
+    if target_name.is_empty() {
+        return Err("target head has no name".to_string());
+    }
+
+    if phase == "enable" {
+        // 既にdisable済みなので、`wl_output` globalは消えている前提。
+        if wl_output_is_live(state, &target_name) {
+            return Err(format!(
+                "wl_output global for {target_name} is still live before enable"
+            ));
+        }
+        let config = manager.create_configuration(serial, qh, ());
+        enable_active_all(&config, state, qh);
+        config.apply();
+        let outcome_count = state.outcomes.len();
+        let outcome = wait_outcome_until(
+            queue,
+            state,
+            outcome_count,
+            std::time::Duration::from_secs(10),
+        )?;
+        if outcome != "succeeded" {
+            return Err(format!("enable apply returned {outcome}"));
+        }
+        config.destroy();
+        // headのenabled stateが1へ戻り、`wl_output` globalが復活するまで待つ。
+        for _ in 0..100 {
+            roundtrip(queue, state)?;
+            let enabled = state.heads[target].enabled;
+            if enabled == Some(true) && wl_output_is_live(state, &target_name) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if state.heads[target].enabled != Some(true) {
+            return Err(format!(
+                "re-enabled head enabled state is {:?} (expected Some(true))",
+                state.heads[target].enabled
+            ));
+        }
+        if !wl_output_is_live(state, &target_name) {
+            return Err(format!(
+                "wl_output global for {target_name} did not come back after enable"
+            ));
+        }
+        println!(
+            "fake-output-mgmt: status=ok scenario=disable phase=enable outcomes={}",
+            state.outcomes.join(",")
+        );
+        state_marker(&format!(
+            "status=ok\nscenario=disable\nphase=enable\noutput={target_name}\noutcomes={}\nreenabled_enabled=true\nwl_output_restored=true\n",
+            state.outcomes.join(",")
+        ));
+        return Ok(());
+    }
+
+    // `wl_output` globalが広告済みであること (disableで消える対象)。
+    if !wl_output_is_live(state, &target_name) {
+        return Err(format!(
+            "wl_output global for {target_name} is not advertised before disable"
+        ));
+    }
+
+    // 1. targetをdisableするconfigurationをapplyする。
+    let config = manager.create_configuration(serial, qh, ());
+    for (index, head) in state.heads.iter().enumerate() {
+        if head.finished {
+            continue;
+        }
+        if index == target {
+            config.disable_head(&head.head);
+        } else {
+            config.enable_head(&head.head, qh, ());
+        }
+    }
+    config.apply();
+    let outcome_count = state.outcomes.len();
+    let outcome = wait_outcome_until(
+        queue,
+        state,
+        outcome_count,
+        std::time::Duration::from_secs(10),
+    )?;
+    if outcome != "succeeded" {
+        return Err(format!("disable apply returned {outcome}"));
+    }
+    config.destroy();
+
+    // 2. headのenabled stateが0になり、`wl_output` globalが消えるまで待つ。
+    for _ in 0..100 {
+        roundtrip(queue, state)?;
+        let enabled = state.heads[target].enabled;
+        if enabled == Some(false) && wl_output_was_removed(state, &target_name) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    if state.heads[target].enabled != Some(false) {
+        return Err(format!(
+            "disabled head enabled state is {:?} (expected Some(false))",
+            state.heads[target].enabled
+        ));
+    }
+    if !wl_output_was_removed(state, &target_name) {
+        return Err(format!(
+            "wl_output global for {target_name} was not removed after disable"
+        ));
+    }
+    if wl_output_is_live(state, &target_name) {
+        return Err(format!(
+            "wl_output global for {target_name} is still live after disable"
+        ));
+    }
+
+    if phase == "disable" {
+        // disable状態のまま終了する。compositor側の状態はdisableのまま残る。
+        println!(
+            "fake-output-mgmt: status=ok scenario=disable phase=disable outcomes={}",
+            state.outcomes.join(",")
+        );
+        state_marker(&format!(
+            "status=ok\nscenario=disable\nphase=disable\noutput={target_name}\noutcomes={}\ndisabled_enabled=false\nwl_output_removed=true\n",
+            state.outcomes.join(",")
+        ));
+        return Ok(());
+    }
+
+    // 3. targetを再enableするconfigurationをapplyする。
+    let serial = state
+        .serial
+        .ok_or("manager serial disappeared after disable")?;
+    let config = manager.create_configuration(serial, qh, ());
+    enable_active_all(&config, state, qh);
+    config.apply();
+    let outcome_count = state.outcomes.len();
+    let outcome = wait_outcome_until(
+        queue,
+        state,
+        outcome_count,
+        std::time::Duration::from_secs(10),
+    )?;
+    if outcome != "succeeded" {
+        return Err(format!("enable apply returned {outcome}"));
+    }
+    config.destroy();
+
+    // 4. headのenabled stateが1へ戻り、`wl_output` globalが復活するまで待つ。
+    for _ in 0..100 {
+        roundtrip(queue, state)?;
+        let enabled = state.heads[target].enabled;
+        if enabled == Some(true) && wl_output_is_live(state, &target_name) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    if state.heads[target].enabled != Some(true) {
+        return Err(format!(
+            "re-enabled head enabled state is {:?} (expected Some(true))",
+            state.heads[target].enabled
+        ));
+    }
+    if !wl_output_is_live(state, &target_name) {
+        return Err(format!(
+            "wl_output global for {target_name} did not come back after enable"
+        ));
+    }
+
+    println!(
+        "fake-output-mgmt: status=ok scenario=disable outcomes={}",
+        state.outcomes.join(",")
+    );
+    state_marker(&format!(
+        "status=ok\nscenario=disable\nphase=full\noutput={target_name}\noutcomes={}\ndisabled_enabled=false\nreenabled_enabled=true\nwl_output_removed=true\nwl_output_restored=true\n",
         state.outcomes.join(",")
     ));
     Ok(())
@@ -1397,6 +1734,7 @@ fn run() -> Result<(), String> {
             state_marker(&format!("status=ok\nheads={}\n", state.heads.len()));
         }
         "lifecycle" => lifecycle(&mut queue, &mut state, &qh)?,
+        "disable" => disable_scenario(&mut queue, &mut state, &qh)?,
         "hotplug" => hotplug_scenario(&mut queue, &mut state, &qh)?,
         "resize" => resize_scenario(&mut queue, &mut state)?,
         "mode-change" => mode_change_scenario(&mut queue, &mut state, &qh)?,

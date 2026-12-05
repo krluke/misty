@@ -7558,10 +7558,78 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_OUTPUT_MGMT_BIN" ]; then
     if WAYLAND_DISPLAY="$P0_SOCK" FAKE_OUTPUT_MGMT_STATE="$P0_OUTPUT_STATE" \
         FAKE_OUTPUT_MGMT_SCENARIO=lifecycle "$FAKE_OUTPUT_MGMT_BIN" >"$P0_OUTPUT_LOG" 2>&1 && \
         grep -q '^status=ok$' "$P0_OUTPUT_STATE" && \
-        grep -q '^outcomes=succeeded,succeeded,failed,cancelled,failed$' "$P0_OUTPUT_STATE"; then
+        grep -q '^outcomes=succeeded,succeeded,succeeded,cancelled,failed$' "$P0_OUTPUT_STATE"; then
         pass "P0 output-management: test/apply/failed/cancelled lifecycle"
     else
         fail "P0 output-management lifecycle"
+        cat "$P0_OUTPUT_STATE" 2>/dev/null || true
+        cat "$P0_OUTPUT_LOG" 2>/dev/null || true
+    fi
+
+    # D-2: 出力のdisable/enable来回。disableした出力はWaylandから消え、
+    # 再enableで復帰する (headlessはsoftware相当で成功する)。
+    rm -f "$P0_OUTPUT_STATE"
+    if WAYLAND_DISPLAY="$P0_SOCK" FAKE_OUTPUT_MGMT_STATE="$P0_OUTPUT_STATE" \
+        FAKE_OUTPUT_MGMT_SCENARIO=disable FAKE_OUTPUT_MGMT_DISABLE_PHASE=disable \
+        "$FAKE_OUTPUT_MGMT_BIN" >"$P0_OUTPUT_LOG" 2>&1 && \
+        grep -q '^status=ok$' "$P0_OUTPUT_STATE" && \
+        grep -q '^phase=disable$' "$P0_OUTPUT_STATE" && \
+        grep -q '^disabled_enabled=false$' "$P0_OUTPUT_STATE" && \
+        grep -q '^wl_output_removed=true$' "$P0_OUTPUT_STATE"; then
+        pass "P0 output-management: disable removes the output from Wayland"
+    else
+        fail "P0 output-management: disable removes the output from Wayland"
+        cat "$P0_OUTPUT_STATE" 2>/dev/null || true
+        cat "$P0_OUTPUT_LOG" 2>/dev/null || true
+    fi
+
+    # disable中の `/api/outputs` には対象出力が含まれない。
+    p0_disabled_output_count=$(command curl -sf --max-time 2 "$P0_BASE/api/outputs" 2>/dev/null | \
+        python3 -c 'import json,sys; print(len(json.load(sys.stdin) or []))' 2>/dev/null)
+    if [ "$p0_disabled_output_count" = "1" ]; then
+        pass "P0 output-management: disabled output disappears from /api/outputs"
+    else
+        fail "P0 output-management: disabled output disappears from /api/outputs ($p0_disabled_output_count)"
+    fi
+
+    # 別clientから再enableし、出力がWaylandへ復活することを確認する。
+    rm -f "$P0_OUTPUT_STATE"
+    if WAYLAND_DISPLAY="$P0_SOCK" FAKE_OUTPUT_MGMT_STATE="$P0_OUTPUT_STATE" \
+        FAKE_OUTPUT_MGMT_SCENARIO=disable FAKE_OUTPUT_MGMT_DISABLE_PHASE=enable \
+        "$FAKE_OUTPUT_MGMT_BIN" >"$P0_OUTPUT_LOG" 2>&1 && \
+        grep -q '^status=ok$' "$P0_OUTPUT_STATE" && \
+        grep -q '^phase=enable$' "$P0_OUTPUT_STATE" && \
+        grep -q '^reenabled_enabled=true$' "$P0_OUTPUT_STATE" && \
+        grep -q '^wl_output_restored=true$' "$P0_OUTPUT_STATE"; then
+        pass "P0 output-management: re-enable restores the output"
+    else
+        fail "P0 output-management: re-enable restores the output"
+        cat "$P0_OUTPUT_STATE" 2>/dev/null || true
+        cat "$P0_OUTPUT_LOG" 2>/dev/null || true
+    fi
+
+    p0_restored_output_count=$(command curl -sf --max-time 2 "$P0_BASE/api/outputs" 2>/dev/null | \
+        python3 -c 'import json,sys; print(len(json.load(sys.stdin) or []))' 2>/dev/null)
+    if [ "$p0_restored_output_count" = "2" ]; then
+        pass "P0 output-management: re-enabled output returns to /api/outputs"
+    else
+        fail "P0 output-management: re-enabled output returns to /api/outputs ($p0_restored_output_count)"
+    fi
+
+    # 同一client内でのdisable→enable往復も成功する (round trip)。
+    rm -f "$P0_OUTPUT_STATE"
+    if WAYLAND_DISPLAY="$P0_SOCK" FAKE_OUTPUT_MGMT_STATE="$P0_OUTPUT_STATE" \
+        FAKE_OUTPUT_MGMT_SCENARIO=disable "$FAKE_OUTPUT_MGMT_BIN" >"$P0_OUTPUT_LOG" 2>&1 && \
+        grep -q '^status=ok$' "$P0_OUTPUT_STATE" && \
+        grep -q '^phase=full$' "$P0_OUTPUT_STATE" && \
+        grep -q '^outcomes=succeeded,succeeded$' "$P0_OUTPUT_STATE" && \
+        grep -q '^disabled_enabled=false$' "$P0_OUTPUT_STATE" && \
+        grep -q '^reenabled_enabled=true$' "$P0_OUTPUT_STATE" && \
+        grep -q '^wl_output_removed=true$' "$P0_OUTPUT_STATE" && \
+        grep -q '^wl_output_restored=true$' "$P0_OUTPUT_STATE"; then
+        pass "P0 output-management: disable/enable round trip"
+    else
+        fail "P0 output-management: disable/enable round trip"
         cat "$P0_OUTPUT_STATE" 2>/dev/null || true
         cat "$P0_OUTPUT_LOG" 2>/dev/null || true
     fi
