@@ -1110,6 +1110,13 @@ runtime hotplug通知は無効です。
 ```bash
 # compositor は NEXUS_DRM_HARDWARE_MODESET=1 付きで起動済み
 bash scripts/device-verify/mode-check.sh
+
+# 2枚目の出力 (HDMI) を対象にする
+NEXUS_MODE_HEAD_INDEX=1 bash scripts/device-verify/mode-check.sh
+
+# 解像度が異なるmodeへ切り替える (出力サイズの判定も有効になる)
+NEXUS_MODE_HEAD_INDEX=1 NEXUS_MODE_TARGET=1680x1050 \
+  bash scripts/device-verify/mode-check.sh
 ```
 
 client を直接叩く場合:
@@ -1128,9 +1135,16 @@ FAKE_OUTPUT_MGMT_MODE_RESTORE=1 \
   あること (connectorが持つmodeが全て広告される)。
 - `Test` と `Apply` が `succeeded` になり、current mode が新しいmodeへ更新
   されること (実画面解像度も随之で変わる)。
+- **判定は mode identity で行う。** 解像度が同じでもrefreshが違うmodeは別の
+  mode なので「変更あり」と判定する (eDP/HDMI は 1920x1080 の modeを複数持つ)。
+- 出力サイズが変わるmodeを選んだ場合だけ、`GET /api/outputs` の `w`/`h` も
+  新しいmodeへ更新される (同解像度のmodeではサイズ判定は SKIP)。
 - `FAKE_OUTPUT_MGMT_MODE_RESTORE=1` で元のmodeへ戻せること (恒久的な変更を残さない)。
 - opt-in無しで起動したcompositorでは `Test`/`Apply` とも `failed` になり、
   current modeと出力サイズが変わらないこと。
+
+実機での客観計測結果 (2026-12-05) は「実DRM hardware mode set (D-1, 2026-12-05)」
+節に記録しています。
 
 ### 9.5 page-flip timing / tearing / surface-tree描画順
 
@@ -1323,6 +1337,28 @@ full integration E2E **398**です。実機の画面・vblank/page-flipは下の
   kernelのmodeset (atomic commit) して `succeeded` を返し、opt-in無しでは
   従来どおり `failed` (software fallback) です。実機客観計測は
   `scripts/device-verify/mode-check.sh` (結果はこの節の末尾に追記)。
+
+### 実DRM hardware mode set (D-1, 2026-12-05)
+
+実機 (2画面 DRM / eDP-1 `(0,0) 1920x1080` + HDMI-A-1 `(1920,0) 1920x1080`)で
+`scripts/device-verify/mode-check.sh` を実行し、判定6項目すべて PASS でした。
+
+| 対象 | 変更前 → 変更後 | 結果 |
+|---|---|---|
+| eDP-1 (head 0) | 1920x1080@30 → 1920x1080@60 | Test/Apply とも `succeeded`、`current_mode_changed=true`、復元成功 |
+| HDMI-A-1 (head 1) | 1920x1080@240 → 1920x1080@60 | Test/Apply とも `succeeded`、`current_mode_changed=true`、復元成功 |
+| HDMI-A-1 (head 1) | 1920x1080@60 → 1680x1050@60 | Test/Apply とも `succeeded`、`GET /api/outputs` の `w`/`h` も **1680x1050 へ変化**、1920x1080 へ復元成功 |
+
+- 判定は **mode identity** (current_mode の resource id) で行う。eDP/HDMI は
+  1920x1080 の modeを複数持つ (refresh違い) ため、解像度が同じでも別のmodeと
+  判定する。代替modeが同解像度の場合は出力サイズの判定だけ SKIP になる。
+- compositorのログには変更前後のmode (サイズ/refresh) が出る:
+  `output-management: hardware mode set succeeded (nexus-drm-HDMIA-1: 1680x1050@60000 -> 1920x1080@60000)`。
+- opt-in **無し** の起動 (別instance) でも `Test`/`Apply` とも `failed` になり、
+  `current_mode_changed=false`・出力サイズ不変・ログに opt-in の行が無いことを
+  確認しました (software fallback)。
+- 計測は最後に元のmodeへ戻すため、**恒久的な状態変更は残しません**。
+  判定には目視・物理ポインタは使わず、ログとAPIの公開値だけで成立します。
 
 ### 実DRM session-lock screencopy確認 (2026-11-23, `0a6fae6`)
 

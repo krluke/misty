@@ -151,6 +151,11 @@ mapfile -t META < <(readback_modes "$READBACK_LOG")
 HEAD_NAME="${META[0]:-}"
 CURRENT_SIZE="${META[1]:-}"
 ALTERNATE_SIZE="${META[2]:-}"
+# 目標modeを明示した場合は、そのサイズを期待値にする (readbackの最初の
+# alternate mode ではなく、clientが実際に適用するmode)。
+if [ -n "$TARGET_MODE" ]; then
+    ALTERNATE_SIZE="$TARGET_MODE"
+fi
 echo "head index=$HEAD_INDEX name=$HEAD_NAME current=$CURRENT_SIZE alternate=$ALTERNATE_SIZE"
 
 SIZE_BEFORE="$(output_size "$HEAD_NAME")"

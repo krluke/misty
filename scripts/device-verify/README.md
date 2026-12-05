@@ -44,7 +44,7 @@ export WAYLAND_DISPLAY=wayland-nexus-0
 | `notification-zone-check.sh` / `zone-frame.py` | 通知ゾーン表示 (通知が出る場所) を実ピクセル差分で検証 | 矩形が公開される / 通知が無くても枠が常設 / 1pxの輪郭 / アクセント色 / OFF・ONで出し入れ |
 | `cursor-check.sh` | カーソルの画面外防止を客観検証 | 出力内はそのまま / 上下・左右の外周で止まる / 隣接出力の境界は横断できる |
 | `config-parity-check.sh` | JS/HTTP API の入力契約 (parity, Q-6) を客観検証 | HTTP が `layout.preset`・`keybinds.when` を受け付ける / 同じキーが JS 経路でも効く / HTTP は未知キーを400 / JS は無視＋警告ログ |
-| `mode-check.sh` | DRM hardware mode set (D-1) を客観検証 | opt-in が有効 / Test・Apply が `succeeded` / current mode が更新される / 出力サイズが実際に変わる / 元のmodeへ戻せる |
+| `mode-check.sh` | DRM hardware mode set (D-1) を客観検証 | opt-in が有効 / Test・Apply が `succeeded` / current mode が別のmodeへ更新される / 適用modeのサイズが一致 / 出力サイズが実際に変わる / 元のmodeへ戻せる |
 | `tile-check.sh` / `tile-check.py` | カスタムタイル (E-1c) を実ピクセルで検証 | global は各出力の指定矩形に出る / per-output はその出力だけ / 窓より背面 / DOM変更はタイルだけ / 入力奪取なし / 削除でscene破棄 / overlayより背面 |
 | `sigterm-measure.sh` | SIGTERM → 終了までの時間 | 10秒未満 (graceful 終了) |
 
@@ -134,6 +134,10 @@ bash scripts/device-verify/config-parity-check.sh
 
 # DRM hardware mode set (D-1。NEXUS_DRM_HARDWARE_MODESET=1 起動が前提)
 bash scripts/device-verify/mode-check.sh
+
+# 2枚目の出力 (HDMI) を対象にする / 解像度が異なるmodeへ切り替える
+NEXUS_MODE_HEAD_INDEX=1 NEXUS_MODE_TARGET=1680x1050 \
+  bash scripts/device-verify/mode-check.sh
 
 # カスタムタイル (E-1c)
 bash scripts/device-verify/tile-check.sh
@@ -300,14 +304,24 @@ opt-in が無い場合は mode 変更が `failed` になる (software fallback) 
 |---|---|---|
 | 1 | compositor が hardware mode set を有効にしている | ログの `hardware mode set enabled` |
 | 2 | Test が `succeeded` になる (connector が持つmodeが受理される) | client の `expected=succeeded` |
-| 3 | Apply が `succeeded` になり current mode が更新される | client の状態マーカー |
-| 4 | 出力サイズが実際に変わる | `GET /api/outputs` の `w`/`h` |
-| 5 | 元のmodeへ戻せる (revert可能) | client の `restored=true` |
+| 3 | Apply が `succeeded` になり current mode が別のmodeへ更新される | client の `current_mode_changed=true` (mode identity) |
+| 4 | 適用されたmodeのサイズが広告したalternate modeと一致する | client の `applied_size` |
+| 5 | 出力サイズが実際に変わる (解像度が変わるalternate mode の時) | `GET /api/outputs` の `w`/`h` |
+| 6 | 元のmodeへ戻せる (revert可能) | client の `restored=true` + 復元後の `GET /api/outputs` |
+
+**判定は解像度の差ではなく mode identity で行う。** 解像度が同じでも refresh が
+違うmodeは別のmodeなので「変更あり」と判定する (eDP のconnectorは 1920x1080 の
+modeを複数持つ)。解像度が変わらないalternate mode を選んだ場合、判定5は
+SKIP になる (判定3・4・6で実mode切替は確認できる)。
 
 client binary は実機で `cargo build --release --features drm --example
 fake-output-mgmt` して使う (`NEXUS_OUTPUT_MGMT_BIN` で上書き可)。
-`NEXUS_MODE_TARGET=WxH` で目標modeのサイズを明示できる (未指定なら「現在以外の
-最初の広告mode」を使う)。
+
+| 環境変数 | 意味 |
+|---|---|
+| `NEXUS_MODE_TARGET=WxH` | 目標modeのサイズを明示する (未指定なら「現在以外の最初の広告mode」) |
+| `NEXUS_MODE_HEAD_INDEX=N` | 対象のhead (active head の並び、0始まり) を指定する (既定0 = eDP、1 = HDMI) |
+| `NEXUS_MODE_HOLD_SECS=N` | 適用後・復元前の保持秒数 (この間だけ新しいmodeで出力される。既定4) |
 
 スクリプトは最後に元のmodeへ戻すため、**恒久的な状態変更は残さない**。
 

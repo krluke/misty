@@ -342,8 +342,8 @@ impl DrmBackend {
     ///
     /// `/api/outputs` は起動時のスナップショットを保持しているため、
     /// hardware mode set で出力サイズが変わったら更新する。
-    fn refresh_output_snapshot(state: &NexusState) {
-        js::set_outputs(state.output_infos());
+    fn refresh_output_snapshot(state: &mut NexusState) {
+        crate::layout::refresh_snapshot(state);
     }
 
     /// 保留中のhardware mode set要求を処理する (D-1)。

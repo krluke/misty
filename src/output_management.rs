@@ -1364,9 +1364,11 @@ pub(crate) fn notify_output_hotplug(state: &mut NexusState) {
 /// 変更後のhead propertyとdoneを通知する。
 pub(crate) fn notify_output_state_changed(state: &mut NexusState) {
     publish_manager_updates(state);
-    // `/api/outputs` は起動時のスナップショットを保持しているため、
-    // 出力サイズ (mode) が変わったら更新する。
-    crate::js::set_outputs(state.output_infos());
+    // `/api/outputs` と `/api/output` は起動時のスナップショットを保持して
+    // いるため、出力サイズ (mode) が変わったら作り直す。headless/DRM backendは
+    // layout_step を通らないため、output-managementの通知で更新する。
+    // 2つのスナップショットを同時に更新することで、公開値の一致を保つ。
+    crate::layout::refresh_snapshot(state);
 }
 
 fn publish_manager_updates(state: &mut NexusState) {
