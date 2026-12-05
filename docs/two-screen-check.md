@@ -1159,6 +1159,29 @@ disable 後も `connected` のまま (kernel 側の停止は `CRTC_ID`/`ACTIVE` 
 disable の `Apply` は `failed` で、出力は disable されず両画面とも `connected`
 のままであることを確認。
 
+**目視確認が必要なのは「画面が物理的にどう見えるか」の部分だけ** (Wayland 側の
+消滅は上のスクリプトが客観判定済み)。`disable-check.sh` は disable→再 enable を
+約0.1秒で往復するので目視では何も見えないため、専用スクリプト
+`scripts/device-verify/disable-manual.sh` を使う (disable 状態を既定20秒保持
+してから再 enable する):
+
+```bash
+bash scripts/device-verify/disable-manual.sh
+
+# HDMI を対象にする / 保持時間を30秒にする
+NEXUS_DISABLE_HEAD_INDEX=1 NEXUS_DISABLE_HOLD_SECS=30 \
+  bash scripts/device-verify/disable-manual.sh
+```
+
+見るべき点:
+
+1. disable した出力の monitor が**消灯**する (外付け monitor は OSD に
+   「No Signal」、内蔵 eDP は OSD が無いので真っ暗)。消灯せず最後の1フレームの
+   ままフリーズする monitor があり得る (要報告)。
+2. もう一方の出力は通常描画を続ける (BAR / DOCK / 窓が動き続ける)。
+3. 再 enable で monitor が再同期して画面が戻り、BAR (上端・両画面共通) と
+   DOCK (下端・HDMI専用) が正しい画面に戻り、窓の位置も元通り。
+
 #### hardware mode set の実機確認 (D-1)
 
 `NEXUS_DRM_HARDWARE_MODESET=1` 付きで起動した実機では、kernelのmodeset

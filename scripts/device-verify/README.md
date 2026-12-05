@@ -146,6 +146,9 @@ bash scripts/device-verify/disable-check.sh
 # 2枚目の出力 (HDMI) を対象にする
 NEXUS_DISABLE_HEAD_INDEX=1 bash scripts/device-verify/disable-check.sh
 
+# 目視確認用 (disable状態分钟后保持してから再enableする)
+bash scripts/device-verify/disable-manual.sh
+
 # カスタムタイル (E-1c)
 bash scripts/device-verify/tile-check.sh
 
@@ -381,6 +384,27 @@ connector の接続状態ではなく `CRTC_ID=None` / CRTC の `ACTIVE=false` �
 PASS。disable 中も compositor は生存し、もう一方の画面も描画し続けた。
 opt-in 無し起動でも disable の Apply は `failed` で、出力は disable されないこと
 も確認済み。
+
+#### 目視確認 (disable-manual.sh)
+
+`disable-check.sh` は disable→再 enable を **約0.1秒** で往復するため、肉眼では
+何も見えない。`disable-manual.sh` は disable 状態を一定時間 (既定20秒) 保持して
+から再 enable するので、monitor の実際の挙動を目視できる。
+
+| 環境変数 | 意味 |
+|---|---|
+| `NEXUS_DISABLE_HEAD_INDEX=N` | 対象のhead (既定0 = eDP、1 = HDMI) |
+| `NEXUS_DISABLE_HOLD_SECS=N` | disable 状態を保持する秒数 (既定20) |
+| `NEXUS_DISABLE_KEEP_DISABLED=1` | 最後に再 enable しない (disable状態のまま残す) |
+
+目視で確認する点:
+
+1. disable した出力の monitor が映像信号を失って**消灯**する (外付け monitor は
+   OSD に「No Signal」、内蔵 eDP は OSD が無いので真っ暗)。
+2. もう一方の出力は通常描画を続ける (BAR / DOCK / 窓が動き続ける)。
+3. 再 enable で monitor が再同期して画面が戻り、BAR (上端・両画面共通) と
+   DOCK (下端・HDMI専用) が正しい画面に戻り、窓の位置も元通り。
+
 
 ## screencopy の制約
 `grim` 等の screencopy は compositor に「全画面damageで描画せよ」と強制する
