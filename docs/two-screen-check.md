@@ -1182,9 +1182,9 @@ NEXUS_DISABLE_HEAD_INDEX=1 NEXUS_DISABLE_HOLD_SECS=30 \
 3. 再 enable で monitor が再同期して画面が戻り、BAR (上端・両画面共通) と
    DOCK (下端・HDMI専用) が正しい画面に戻り、窓の位置も元通り。
 
-目視確認の実施結果 (2026-12-05, ユーザー実施): 内蔵 eDP (head index 0) で
-`disable-manual.sh` を実行し、判定 **A (対象画面が消灯)** を確認した。外付け
-HDMI (head index 1) の目視確認は未実施。
+目視確認の実施結果 (2026-12-05, ユーザー実施): 内蔵 eDP (head index 0) と外付け
+HDMI (head index 1) の **両方** で `disable-manual.sh` を実行し、判定 **A (対象
+画面が消灯)** を確認した。他画面の描画停止・復帰後の BAR/DOCK/窓のずれは無し。
 
 #### hardware mode set の実機確認 (D-1)
 
