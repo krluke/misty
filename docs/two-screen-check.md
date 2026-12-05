@@ -1345,8 +1345,8 @@ full integration E2E **398**です。実機の画面・vblank/page-flipは下の
 
 | 対象 | 変更前 → 変更後 | 結果 |
 |---|---|---|
-| eDP-1 (head 0) | 1920x1080@30 → 1920x1080@60 | Test/Apply とも `succeeded`、`current_mode_changed=true`、復元成功 |
-| HDMI-A-1 (head 1) | 1920x1080@240 → 1920x1080@60 | Test/Apply とも `succeeded`、`current_mode_changed=true`、復元成功 |
+| eDP-1 (head 0) | 1920x1080@30 → 1920x1080@60 (復元で 1920x1080@30 へ) | Test/Apply とも `succeeded`、`current_mode_changed=true`、復元成功 |
+| HDMI-A-1 (head 1) | 1920x1080@60 → 1920x1080@240 (復元で 1920x1080@60 へ) | Test/Apply とも `succeeded`、`current_mode_changed=true`、復元成功 |
 | HDMI-A-1 (head 1) | 1920x1080@60 → 1680x1050@60 | Test/Apply とも `succeeded`、`GET /api/outputs` の `w`/`h` も **1680x1050 へ変化**、1920x1080 へ復元成功 |
 
 - 判定は **mode identity** (current_mode の resource id) で行う。eDP/HDMI は
