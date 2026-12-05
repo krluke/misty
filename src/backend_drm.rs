@@ -338,6 +338,14 @@ fn remove_input_device_state(
 }
 
 impl DrmBackend {
+    /// 出力のmode変更をJS/HTTPの出力スナップショットへ反映する。
+    ///
+    /// `/api/outputs` は起動時のスナップショットを保持しているため、
+    /// hardware mode set で出力サイズが変わったら更新する。
+    fn refresh_output_snapshot(state: &NexusState) {
+        js::set_outputs(state.output_infos());
+    }
+
     /// 保留中のhardware mode set要求を処理する (D-1)。
     ///
     /// 1. 期限切れの要求を `failed` で片付ける。
@@ -369,6 +377,7 @@ impl DrmBackend {
             if now > awaiting.request.deadline {
                 tracing::warn!("output-management: hardware mode set commit timed out");
                 self.revert_mode_set(&awaiting.targets);
+                Self::refresh_output_snapshot(state);
                 awaiting.request.config.failed();
                 state.layout_dirty = true;
                 state.redraw_dirty = true;
@@ -439,6 +448,7 @@ impl DrmBackend {
                     tracing::warn!("output-management: hardware mode set rejected: {error:?}");
                     // 途中まで変更した分だけ戻す。
                     self.revert_mode_set(&prepared);
+                    Self::refresh_output_snapshot(state);
                     request.config.failed();
                     return;
                 }
@@ -448,6 +458,7 @@ impl DrmBackend {
         for target in &prepared {
             if !self.apply_mode_state(target) {
                 self.revert_mode_set(&prepared);
+                Self::refresh_output_snapshot(state);
                 request.config.failed();
                 return;
             }
@@ -572,6 +583,7 @@ impl DrmBackend {
         if !committed {
             // commit失敗。旧modeへ戻して `failed` を返す。
             self.revert_mode_set(&awaiting.targets);
+            Self::refresh_output_snapshot(state);
             awaiting.request.config.failed();
             state.layout_dirty = true;
             state.redraw_dirty = true;
@@ -592,9 +604,28 @@ impl DrmBackend {
         }
         // 全部commitできた: 論理状態 (position/scale) を反映して `succeeded`。
         crate::output_management::apply_logical_configuration(state, &awaiting.request.shared);
+        // `notify_output_state_changed` が `/api/outputs` のスナップショットも更新する。
         crate::output_management::notify_output_state_changed(state);
         awaiting.request.config.succeeded();
-        tracing::info!("output-management: hardware mode set succeeded");
+        // 実機計測用: どのmodeへ切り替えたかをログへ残す (refreshはmHz)。
+        let details = awaiting
+            .targets
+            .iter()
+            .map(|target| {
+                format!(
+                    "{}: {}x{}@{} -> {}x{}@{}",
+                    target.output,
+                    target.old_wl_mode.size.w,
+                    target.old_wl_mode.size.h,
+                    target.old_wl_mode.refresh,
+                    target.new_wl_mode.size.w,
+                    target.new_wl_mode.size.h,
+                    target.new_wl_mode.refresh,
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        tracing::info!("output-management: hardware mode set succeeded ({details})");
     }
 
     /// libinput deviceをkernel connector出力へ関連付ける。

@@ -7566,6 +7566,24 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_OUTPUT_MGMT_BIN" ]; then
         cat "$P0_OUTPUT_LOG" 2>/dev/null || true
     fi
 
+    # 外部resize (mode変更) 後は `/api/outputs` のスナップショットも新サイズへ
+    # 更新される。headless/DRM backendは layout_step を通らないため、
+    # output-managementの通知で明示的に更新する (D-1)。
+    p0_resize_snapshot=""
+    p0_resize_snapshot_ok=0
+    for _ in $(seq 1 40); do
+        p0_resize_snapshot=$(command curl -sf --max-time 2 "$P0_BASE/api/outputs" 2>/dev/null | python3 -c 'import json,sys; print(",".join("%sx%s" % (o.get("w",0), o.get("h",0)) for o in (json.load(sys.stdin) or [])))' 2>/dev/null)
+        case ",$p0_resize_snapshot," in
+            *,640x480,*) p0_resize_snapshot_ok=1; break ;;
+        esac
+        sleep 0.1
+    done
+    if [ "$p0_resize_snapshot_ok" = 1 ]; then
+        pass "P0 output-management: external resize updates the /api/outputs snapshot"
+    else
+        fail "P0 output-management: external resize updates the /api/outputs snapshot ($p0_resize_snapshot)"
+    fi
+
     # hardware mode setはopt-inなしのheadlessでは `failed` になり、
     # current modeと出力サイズが変わらないことを確認する (D-1)。
     p0_mode_size_before=$(command curl -sf --max-time 2 "$P0_BASE/api/outputs" 2>/dev/null | python3 -c 'import json,sys; o=(json.load(sys.stdin) or [{}])[0]; print("%s %s %s" % (o.get("name",""), o.get("w",0), o.get("h",0)))' 2>/dev/null)
@@ -7576,7 +7594,10 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_OUTPUT_MGMT_BIN" ]; then
         grep -q '^status=ok$' "$P0_OUTPUT_STATE" && \
         grep -q '^scenario=mode-change$' "$P0_OUTPUT_STATE" && \
         grep -q '^expected=failed$' "$P0_OUTPUT_STATE" && \
-        grep -q '^outcomes=failed,failed$' "$P0_OUTPUT_STATE"; then
+        grep -q '^outcomes=failed,failed$' "$P0_OUTPUT_STATE" && \
+        grep -q '^current_mode_changed=false$' "$P0_OUTPUT_STATE" && \
+        [ "$(grep '^applied_size=' "$P0_OUTPUT_STATE" 2>/dev/null | head -n1 | cut -d= -f2)" = \
+          "$(grep '^current_size=' "$P0_OUTPUT_STATE" 2>/dev/null | head -n1 | cut -d= -f2)" ]; then
         p0_mode_size_after=$(command curl -sf --max-time 2 "$P0_BASE/api/outputs" 2>/dev/null | python3 -c 'import json,sys; o=(json.load(sys.stdin) or [{}])[0]; print("%s %s %s" % (o.get("name",""), o.get("w",0), o.get("h",0)))' 2>/dev/null)
         if [ -n "$p0_mode_size_before" ] && [ "$p0_mode_size_before" = "$p0_mode_size_after" ]; then
             pass "P0 output-management: mode change fails without hardware modeset opt-in"

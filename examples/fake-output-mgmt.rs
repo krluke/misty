@@ -605,6 +605,10 @@ fn resize_scenario(queue: &mut EventQueue<State>, state: &mut State) -> Result<(
 /// `FAKE_OUTPUT_MGMT_MODE_TARGET=WxH` で目標modeのサイズを指定できる。
 /// `FAKE_OUTPUT_MGMT_MODE_RESTORE=1` で成功後に元のmodeへ戻す
 /// (実機計測用。画面を元の状態へ戻す)。
+/// `FAKE_OUTPUT_MGMT_MODE_HEAD_INDEX=N` で対象のhead (active head の並び)
+/// を選べる (既定は先頭)。実機の2画面を個別に検証する。
+/// `FAKE_OUTPUT_MGMT_MODE_HOLD_SECS=N` で適用後・復元前の保持秒数を指定できる
+/// (実機計測で新しいmodeの出力 外から観測する)。
 fn mode_change_scenario(
     queue: &mut EventQueue<State>,
     state: &mut State,
@@ -626,17 +630,30 @@ fn mode_change_scenario(
             let (w, h) = value.split_once(['x', 'X'])?;
             Some((w.trim().parse::<i32>().ok()?, h.trim().parse::<i32>().ok()?))
         });
-    let head_index = state
+    // 適用後・復元前の保持秒数。実機計測で外部から新しいmodeの
+    // 出力を観測できるようにする (0 = 待たない)。
+    let hold_secs = env::var("FAKE_OUTPUT_MGMT_MODE_HOLD_SECS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    // 対象のhead (active head の並びでの添字)。既定は先頭。
+    let target_head_index = env::var("FAKE_OUTPUT_MGMT_MODE_HEAD_INDEX")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    let active_heads: Vec<usize> = state
         .heads
         .iter()
-        .position(|head| !head.finished)
-        .ok_or("no active head")?;
+        .enumerate()
+        .filter(|(_, head)| !head.finished)
+        .map(|(index, _)| index)
+        .collect();
+    let head_index = *active_heads
+        .get(target_head_index)
+        .ok_or_else(|| format!("no active head (index={target_head_index})"))?;
     // `enable_active_all` は finished でないheadだけを有効化するため、
     // 対象headの位置も active head の並びで求める。
-    let active_index = state.heads[..head_index]
-        .iter()
-        .filter(|head| !head.finished)
-        .count();
+    let active_index = target_head_index;
     let head = state.heads[head_index].clone();
     let head_id = head.head.id();
     let current_mode = head
@@ -679,9 +696,6 @@ fn mode_change_scenario(
         .get(&alternate.id().protocol_id())
         .map(|mode| (mode.width, mode.height))
         .ok_or("alternate mode size is missing")?;
-    if alternate_size == current_size {
-        return Err("alternate mode has the same size as the current mode".to_string());
-    }
     let done_before = state.done_count;
 
     // 1. test: 適用可否の検査だけ。hardware modesetが無効なら `failed`。
@@ -724,6 +738,7 @@ fn mode_change_scenario(
     config.destroy();
 
     // 3. current modeとサイズの反映を確認する。
+    let applied_mode;
     if expected == "succeeded" {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while std::time::Instant::now() < deadline {
@@ -746,6 +761,7 @@ fn mode_change_scenario(
         if updated.as_ref() != Some(&alternate.id()) {
             return Err("mode change did not publish the new current mode".to_string());
         }
+        applied_mode = updated;
         if state.done_count <= done_before {
             return Err("mode change did not publish a new manager.done".to_string());
         }
@@ -758,6 +774,8 @@ fn mode_change_scenario(
         if updated.as_ref() != Some(&current_mode) {
             return Err("failed mode change changed the current mode".to_string());
         }
+        // failedなら現在のmodeはそのまま (変更なしとして記録する)。
+        applied_mode = updated;
         let size_after = state
             .modes
             .get(&current_mode.protocol_id())
@@ -773,6 +791,11 @@ fn mode_change_scenario(
     // 4. 実機計測用: 元のmodeへ戻す (恒久的な状態変更を残さない)。
     let mut restored = false;
     if expected == "succeeded" && restore {
+        // 実機計測で新しいmodeの出力を観測できるよう、要求された秒数だけ
+        // 新しいmodeのまま保持する。
+        if hold_secs > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(hold_secs));
+        }
         let serial = state
             .serial
             .ok_or("manager serial disappeared after the mode set")?;
@@ -819,13 +842,23 @@ fn mode_change_scenario(
         "fake-output-mgmt: status=ok scenario=mode-change expected={expected} outcomes={}",
         state.outcomes.join(",")
     );
+    // 適用後のcurrent mode (mode identityで判定する。解像度が同じでも
+    // refreshが違うmodeは別のmodeなので「変更あり」とする)。
+    let applied = applied_mode;
+    let changed = applied.as_ref() != Some(&current_mode);
+    let applied_size = applied
+        .as_ref()
+        .and_then(|mode| state.modes.get(&mode.protocol_id()))
+        .map(|mode| (mode.width, mode.height));
     state_marker(&format!(
-        "status=ok\nscenario=mode-change\nexpected={expected}\noutcomes={}\ncurrent_size={}x{}\nalternate_size={}x{}\nrestored={restored}\n",
+        "status=ok\nscenario=mode-change\nexpected={expected}\noutcomes={}\ncurrent_size={}x{}\nalternate_size={}x{}\ncurrent_mode_changed={changed}\napplied_size={}x{}\nrestored={restored}\n",
         state.outcomes.join(","),
         current_size.0.unwrap_or(0),
         current_size.1.unwrap_or(0),
         alternate_size.0.unwrap_or(0),
         alternate_size.1.unwrap_or(0),
+        applied_size.map(|size| size.0.unwrap_or(0)).unwrap_or(0),
+        applied_size.map(|size| size.1.unwrap_or(0)).unwrap_or(0),
     ));
     Ok(())
 }
@@ -1333,13 +1366,16 @@ fn run() -> Result<(), String> {
     match scenario.as_str() {
         "readback" => {
             for head in &state.heads {
+                // 切断済み (finished) head は区別できるようにする。
+                // 実機計測スクリプトは active head だけを数える。
                 println!(
-                    "fake-output-mgmt: head={}",
+                    "fake-output-mgmt: head={}{}",
                     if head.name.is_empty() {
                         "<unnamed>"
                     } else {
                         &head.name
-                    }
+                    },
+                    if head.finished { " (finished)" } else { "" }
                 );
                 for mode in &head.modes {
                     let info = state.modes.get(&mode.id().protocol_id());

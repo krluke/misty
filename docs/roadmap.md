@@ -61,12 +61,12 @@
 
 ---
 
-## 3. 現在の基準値 (2026-12-04)
+## 3. 現在の基準値 (2026-12-05)
 
 | 指標 | 値 |
 |---|---|
 | 構造的 unit テスト | 487 (default) / 505 (`--features drm`) |
-| E2E (実 compositor / 実ピクセル) | 451 項目 (0 failed / CI は Alacritty 不在で1項目 SKIP → 450 passed) |
+| E2E (実 compositor / 実ピクセル) | 452 項目 (0 failed / CI は Alacritty 不在で1項目 SKIP → 451 passed) |
 | UiScene E2E | 27 項目 (＋ テーマ 7 項目 ＋ 通知 12 項目 ＋ 通知ゾーン 8 項目 ＋ タイル 9 項目 ＋ Atlas タイル 2 項目 ＋ カーソル拘束 7 項目 ＋ API parity 7 項目) |
 | headless smoke | 5 項目 (0 failed) |
 | fmt / clippy (default + drm) | clean |

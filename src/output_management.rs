@@ -1364,6 +1364,9 @@ pub(crate) fn notify_output_hotplug(state: &mut NexusState) {
 /// 変更後のhead propertyとdoneを通知する。
 pub(crate) fn notify_output_state_changed(state: &mut NexusState) {
     publish_manager_updates(state);
+    // `/api/outputs` は起動時のスナップショットを保持しているため、
+    // 出力サイズ (mode) が変わったら更新する。
+    crate::js::set_outputs(state.output_infos());
 }
 
 fn publish_manager_updates(state: &mut NexusState) {
