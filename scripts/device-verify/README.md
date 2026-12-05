@@ -370,6 +370,18 @@ fake-output-mgmt` して使う (`NEXUS_OUTPUT_MGMT_BIN` で上書き可)。
 |---|---|
 | `NEXUS_DISABLE_HEAD_INDEX=N` | 対象のhead (active head の並び、0始まり) を指定する (既定0 = eDP、1 = HDMI) |
 
+**connector の `status` は disable 後も `connected` のまま。** kernel 側の停止は
+connector の接続状態ではなく `CRTC_ID=None` / CRTC の `ACTIVE=false` で表現される
+ため、`/sys/class/drm/card1-*/status` が変わらない。判定は connector status で
+はなくて、Wayland 側の出力の消滅 (`wl_output` global と `GET /api/outputs`) で
+行う。
+
+実機客観計測 (2026-12-05, 2画面 DRM / eDP=0,0 1920x1080 + HDMI=1920,0
+1920x1080): eDP (head index 0) と HDMI (head index 1) の両方で判定7項目すべて
+PASS。disable 中も compositor は生存し、もう一方の画面も描画し続けた。
+opt-in 無し起動でも disable の Apply は `failed` で、出力は disable されないこと
+も確認済み。
+
 ## screencopy の制約
 `grim` 等の screencopy は compositor に「全画面damageで描画せよ」と強制する
 (`render_drm_frame` の `needs_capture=true` → `damage=vec![full]`)。全画面

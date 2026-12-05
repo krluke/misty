@@ -1149,6 +1149,16 @@ WAYLAND_DISPLAY=wayland-nexus-0 \
 - opt-in無しで起動したcompositorでは `Apply` が `failed` になり、出力が
   disableされたまま (誤ったsuccessにならない) であること。
 
+実機客観計測 (2026-12-05, 2画面 DRM / eDP=0,0 1920x1080 + HDMI=1920,0
+1920x1080): `scripts/device-verify/disable-check.sh` の判定7項目すべて PASS。
+eDP (head index 0) と HDMI (head index 1) の両方で disable の `Apply` が
+`succeeded`、headの `enabled` が 0 へ、`wl_output` global と `/api/outputs` から
+出力が消え、再 enable で復活した (出力の並びも disable 前と同一)。connector は
+disable 後も `connected` のまま (kernel 側の停止は `CRTC_ID`/`ACTIVE` で表現される)
+で、compositor は生存しもう一方の画面も描画し続けた。opt-in 無し起動でも
+disable の `Apply` は `failed` で、出力は disable されず両画面とも `connected`
+のままであることを確認。
+
 #### hardware mode set の実機確認 (D-1)
 
 `NEXUS_DRM_HARDWARE_MODESET=1` 付きで起動した実機では、kernelのmodeset
