@@ -314,6 +314,12 @@ opt-in が無い場合は mode 変更が `failed` になる (software fallback) 
 modeを複数持つ)。解像度が変わらないalternate mode を選んだ場合、判定5は
 SKIP になる (判定3・4・6で実mode切替は確認できる)。
 
+**connector が広告する mode でも実 link が安定するとは限らない。** 実機では
+HDMI の 1920x1080@240 へ切り替えた直後 (約8秒後) に connector の link が落ちた
+ことが1回あり、compositor は該当出力を unmap して生存 (compositor 再起動で復帰)。
+安定する mode を選ぶため、実測では `NEXUS_MODE_TARGET` で 60Hz のmodeを
+指定しています。
+
 client binary は実機で `cargo build --release --features drm --example
 fake-output-mgmt` して使う (`NEXUS_OUTPUT_MGMT_BIN` で上書き可)。
 

@@ -1359,6 +1359,12 @@ full integration E2E **398**です。実機の画面・vblank/page-flipは下の
   確認しました (software fallback)。
 - 計測は最後に元のmodeへ戻すため、**恒久的な状態変更は残しません**。
   判定には目視・物理ポインタは使わず、ログとAPIの公開値だけで成立します。
+- **connector が広告する mode でも実 link が安定するとは限りません。** 実機では
+  HDMI の 1920x1080@240 へ切り替えた直後 (約8秒後) に connector の link が落ちた
+  ことが1回ありました (kernel が `disconnected` 判定)。compositor は eDP を
+  維持したまま該当出力を unmap して生存し、compositor 再起動で HDMI が復帰しました。
+  240Hz 切替を避けた測定 (HDMI 1680x1050@60 / eDP 1920x1080@60) では再現していません。
+  実linkが安定する mode を選ぶ (`NEXUS_MODE_TARGET` で 60Hz のmodeを指定) ことを推奨します。
 
 ### 実DRM session-lock screencopy確認 (2026-11-23, `0a6fae6`)
 
