@@ -7693,6 +7693,41 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_OUTPUT_MGMT_BIN" ]; then
         cat "$P0_OUTPUT_LOG" 2>/dev/null || true
     fi
 
+    # D-3: 出力transformの変更。headlessはsoftware相当なので成功し、
+    # headのtransformと出力のlogical size (post-transform) が入れ替わる。
+    # 変更後は元のtransformへ戻す (後続テストへ影響させない)。
+    p0_transform_size_before=$(command curl -sf --max-time 2 "$P0_BASE/api/outputs" 2>/dev/null | python3 -c 'import json,sys; o=(json.load(sys.stdin) or [{}])[0]; print("%s %s %s" % (o.get("name",""), o.get("w",0), o.get("h",0)))' 2>/dev/null)
+    rm -f "$P0_OUTPUT_STATE"
+    if WAYLAND_DISPLAY="$P0_SOCK" FAKE_OUTPUT_MGMT_STATE="$P0_OUTPUT_STATE" \
+        FAKE_OUTPUT_MGMT_SCENARIO=transform \
+        FAKE_OUTPUT_MGMT_TRANSFORM_EXPECT=succeeded \
+        FAKE_OUTPUT_MGMT_TRANSFORM_TARGET=90 \
+        FAKE_OUTPUT_MGMT_TRANSFORM_RESTORE=1 \
+        "$FAKE_OUTPUT_MGMT_BIN" >"$P0_OUTPUT_LOG" 2>&1 && \
+        grep -q '^status=ok$' "$P0_OUTPUT_STATE" && \
+        grep -q '^scenario=transform$' "$P0_OUTPUT_STATE" && \
+        grep -q '^expected=succeeded$' "$P0_OUTPUT_STATE" && \
+        grep -q '^outcomes=succeeded,succeeded,succeeded$' "$P0_OUTPUT_STATE" && \
+        grep -q '^transform_changed=true$' "$P0_OUTPUT_STATE" && \
+        grep -q '^restored=true$' "$P0_OUTPUT_STATE"; then
+        pass "P0 output-management: transform change updates the head transform"
+    else
+        fail "P0 output-management: transform change updates the head transform"
+        cat "$P0_OUTPUT_STATE" 2>/dev/null || true
+        cat "$P0_OUTPUT_LOG" 2>/dev/null || true
+    fi
+
+    # transform変更 (90度) 中は出力のlogical sizeも入れ替わる (post-transform)。
+    # 復元後は元のサイズへ戻る。
+    p0_transform_size_after=$(command curl -sf --max-time 2 "$P0_BASE/api/outputs" 2>/dev/null | python3 -c 'import json,sys; o=(json.load(sys.stdin) or [{}])[0]; print("%s %s %s" % (o.get("name",""), o.get("w",0), o.get("h",0)))' 2>/dev/null)
+    if [ -n "$p0_transform_size_before" ] && [ "$p0_transform_size_before" = "$p0_transform_size_after" ]; then
+        pass "P0 output-management: transform restore keeps the output size"
+    else
+        fail "P0 output-management: transform restore keeps the output size ($p0_transform_size_before -> $p0_transform_size_after)"
+        cat "$P0_OUTPUT_STATE" 2>/dev/null || true
+        cat "$P0_OUTPUT_LOG" 2>/dev/null || true
+    fi
+
     # output-managementのapply (出力集合の変化) を経ても per-output source
     # policyは保持される。detach済みの出力名への設定も捨てない。
     p0_source_list=""

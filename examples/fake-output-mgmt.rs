@@ -33,6 +33,11 @@
 //!   `FAKE_OUTPUT_MGMT_MODE_EXPECT=succeeded` で成功時の反映も検証できる。
 //!   `FAKE_OUTPUT_MGMT_MODE_TARGET=WxH` で目標modeのサイズを指定し、
 //!   `FAKE_OUTPUT_MGMT_MODE_RESTORE=1` で元のmodeへ戻す。
+//! - `transform`: monitor transformの変更を要求し、backendがtransformを適用
+//!   できないなら `failed` になりheadのtransformが変わらないことを確認する。
+//!   `FAKE_OUTPUT_MGMT_TRANSFORM_EXPECT=succeeded` で成功時の反映も検証できる。
+//!   `FAKE_OUTPUT_MGMT_TRANSFORM_TARGET=normal|90|180|270` で目標transformを
+//!   指定し、`FAKE_OUTPUT_MGMT_TRANSFORM_RESTORE=1` で元へ戻す。
 //! - `disconnect-rebind`: manager clientを多数切断してもserver recordが回収され、
 //!   新しいclientが引き続き`done`を受信できることを確認する。
 //! - `manager-stop`: manager.stop後のdestructor eventとserver-side invalidationを
@@ -47,7 +52,9 @@ use std::{
 };
 
 use wayland_client::protocol::{wl_output, wl_registry};
-use wayland_client::{backend::ObjectId, Connection, Dispatch, EventQueue, Proxy, QueueHandle};
+use wayland_client::{
+    backend::ObjectId, Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
+};
 use wayland_protocols_wlr::output_management::v1::client::{
     zwlr_output_configuration_head_v1::{self, ZwlrOutputConfigurationHeadV1},
     zwlr_output_configuration_v1::{self, ZwlrOutputConfigurationV1},
@@ -73,6 +80,10 @@ struct HeadState {
     x: Option<i32>,
     y: Option<i32>,
     position_updates: usize,
+    /// headの現在のtransform (D-3)。`wl_output.transform` のenum値。
+    transform: Option<i32>,
+    /// headの現在のscale (D-3)。
+    scale: Option<f64>,
 }
 
 /// Wayland registry上の `wl_output` global (D-2)。
@@ -211,6 +222,8 @@ impl Dispatch<ZwlrOutputManagerV1, ()> for State {
                     x: None,
                     y: None,
                     position_updates: 0,
+                    transform: None,
+                    scale: None,
                 });
             }
             zwlr_output_manager_v1::Event::Done { serial } => {
@@ -269,6 +282,12 @@ impl Dispatch<ZwlrOutputHeadV1, ()> for State {
             }
             zwlr_output_head_v1::Event::Enabled { enabled } => {
                 head.enabled = Some(enabled != 0);
+            }
+            zwlr_output_head_v1::Event::Transform { transform } => {
+                head.transform = Some(transform_value(transform));
+            }
+            zwlr_output_head_v1::Event::Scale { scale } => {
+                head.scale = Some(scale as f64 / 120.0);
             }
             zwlr_output_head_v1::Event::Finished => head.finished = true,
             _ => {}
@@ -355,6 +374,17 @@ impl Dispatch<ZwlrOutputConfigurationHeadV1, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+    }
+}
+
+/// `wl_output.transform` のevent値を数値へ変換する (D-3)。
+///
+/// 既知のenumは `wl_output.transform` の値 (normal=0, 90=1, 180=2, 270=3)。
+/// 未知の値はraw値をそのまま保持する (将来のenum追加に耐える)。
+fn transform_value(value: WEnum<wl_output::Transform>) -> i32 {
+    match value {
+        WEnum::Value(transform) => transform as i32,
+        WEnum::Unknown(raw) => raw as i32,
     }
 }
 
@@ -970,12 +1000,247 @@ fn mode_change_scenario(
     Ok(())
 }
 
+/// transform変更を要求し、software fallback (`failed`) とtransform不変を
+/// 確認する (D-3)。
+///
+/// `FAKE_OUTPUT_MGMT_TRANSFORM_EXPECT` で期待する終端 event を指定する。
+/// - `failed` (既定): backendがtransformを適用できない (DRMの
+///   `NEXUS_DRM_HARDWARE_TRANSFORM` 未設定) なので `failed` になり、
+///   headのtransformは変わらない。
+/// - `succeeded`: transform変更が成功し、headのtransformが新しい値へ更新され、
+///   logical size (post-transform) も入れ替わる。
+///
+/// `FAKE_OUTPUT_MGMT_TRANSFORM_TARGET=normal|90|180|270` で目標transformを
+/// 指定する (既定は `90`)。
+/// `FAKE_OUTPUT_MGMT_TRANSFORM_HEAD_INDEX=N` で対象のhead (active head の並び)
+/// を選べる (既定は先頭)。実機の2画面を個別に検証する。
+/// `FAKE_OUTPUT_MGMT_TRANSFORM_RESTORE=1` で成功後に元のtransformへ戻す
+/// (実機計測用。画面を元の状態へ戻す)。
+/// `FAKE_OUTPUT_MGMT_TRANSFORM_HOLD_SECS=N` で適用後・復元前の保持秒数を指定できる
+/// (実機計測で回転後の出力 外から観測する)。
+fn transform_scenario(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    qh: &QueueHandle<State>,
+) -> Result<(), String> {
+    let manager = state.manager.clone().ok_or("manager is not bound")?;
+    let serial = state.serial.ok_or("manager serial is missing")?;
+    let expected =
+        env::var("FAKE_OUTPUT_MGMT_TRANSFORM_EXPECT").unwrap_or_else(|_| "failed".to_string());
+    if expected != "failed" && expected != "succeeded" {
+        return Err(format!("unknown transform expectation {expected:?}"));
+    }
+    let restore = env::var("FAKE_OUTPUT_MGMT_TRANSFORM_RESTORE")
+        .map(|value| value == "1" || value == "true")
+        .unwrap_or(false);
+    let target_name = env::var("FAKE_OUTPUT_MGMT_TRANSFORM_TARGET")
+        .unwrap_or_else(|_| "90".to_string());
+    let target_transform = match target_name.trim().to_ascii_lowercase().as_str() {
+        "normal" => wl_output::Transform::Normal,
+        "90" | "_90" => wl_output::Transform::_90,
+        "180" | "_180" => wl_output::Transform::_180,
+        "270" | "_270" => wl_output::Transform::_270,
+        other => return Err(format!("unknown transform target {other:?}")),
+    };
+    let target_value = target_transform as i32;
+    // 適用後・復元前の保持秒数。実機計測で外部から回転後の出力を
+    // 観測できるようにする (0 = 待たない)。
+    let hold_secs = env::var("FAKE_OUTPUT_MGMT_TRANSFORM_HOLD_SECS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    // 対象のhead (active head の並びでの添字)。既定は先頭。
+    let target_head_index = env::var("FAKE_OUTPUT_MGMT_TRANSFORM_HEAD_INDEX")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    let active_heads: Vec<usize> = state
+        .heads
+        .iter()
+        .enumerate()
+        .filter(|(_, head)| !head.finished)
+        .map(|(index, _)| index)
+        .collect();
+    let head_index = *active_heads
+        .get(target_head_index)
+        .ok_or_else(|| format!("no active head (index={target_head_index})"))?;
+    let active_index = target_head_index;
+    let head = state.heads[head_index].clone();
+    let head_id = head.head.id();
+    let head_name = head.name.clone();
+    let current_transform = head
+        .transform
+        .ok_or("head transform is missing")?;
+    let current_mode = head
+        .current_mode
+        .clone()
+        .ok_or("head current mode is missing")?;
+    let current_size = state
+        .modes
+        .get(&current_mode.protocol_id())
+        .map(|mode| (mode.width, mode.height))
+        .ok_or("current mode size is missing")?;
+    let done_before = state.done_count;
+
+    // 1. test: 適用可否の検査だけ。transformを適用できないbackendなら
+    // `failed` になる。
+    let config = manager.create_configuration(serial, qh, ());
+    let config_heads = enable_active_all(&config, state, qh);
+    config_heads[active_index].set_transform(target_transform);
+    config.test();
+    let outcome_count = state.outcomes.len();
+    let outcome = wait_outcome_until(
+        queue,
+        state,
+        outcome_count,
+        std::time::Duration::from_secs(10),
+    )?;
+    if outcome != expected {
+        return Err(format!(
+            "transform change test returned {outcome} (expected {expected})"
+        ));
+    }
+    config.destroy();
+
+    // 2. applyも同じ結果になる。誤ったsuccessは返さない。
+    let config = manager.create_configuration(serial, qh, ());
+    let config_heads = enable_active_all(&config, state, qh);
+    config_heads[active_index].set_transform(target_transform);
+    config.apply();
+    let outcome_count = state.outcomes.len();
+    let outcome = wait_outcome_until(
+        queue,
+        state,
+        outcome_count,
+        std::time::Duration::from_secs(10),
+    )?;
+    if outcome != expected {
+        return Err(format!(
+            "transform change apply returned {outcome} (expected {expected})"
+        ));
+    }
+    config.destroy();
+
+    // 3. headのtransform反映を確認する。
+    let applied_transform;
+    if expected == "succeeded" {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            roundtrip(queue, state)?;
+            let updated = state
+                .heads
+                .iter()
+                .find(|head| head.head.id() == head_id)
+                .and_then(|head| head.transform);
+            if updated == Some(target_value) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let updated = state
+            .heads
+            .iter()
+            .find(|head| head.head.id() == head_id)
+            .and_then(|head| head.transform);
+        if updated != Some(target_value) {
+            return Err("transform change did not publish the new transform".to_string());
+        }
+        applied_transform = updated;
+        if state.done_count <= done_before {
+            return Err("transform change did not publish a new manager.done".to_string());
+        }
+    } else {
+        let updated = state
+            .heads
+            .iter()
+            .find(|head| head.head.id() == head_id)
+            .and_then(|head| head.transform);
+        if updated != Some(current_transform) {
+            return Err("failed transform change changed the head transform".to_string());
+        }
+        applied_transform = updated;
+        if state.done_count != done_before {
+            return Err("failed transform change published a manager.done".to_string());
+        }
+    }
+
+    // 4. 実機計測用: 元のtransformへ戻す (恒久的な状態変更を残さない)。
+    let mut restored = false;
+    if expected == "succeeded" && restore {
+        // 実機計測で回転後の出力を観測できるよう、要求された秒数だけ
+        // 回転した状態のまま保持する。
+        if hold_secs > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(hold_secs));
+        }
+        let serial = state
+            .serial
+            .ok_or("manager serial disappeared after the transform change")?;
+        let restore_transform = match current_transform {
+            0 => wl_output::Transform::Normal,
+            1 => wl_output::Transform::_90,
+            2 => wl_output::Transform::_180,
+            3 => wl_output::Transform::_270,
+            other => return Err(format!("unknown current transform {other}")),
+        };
+        let config = manager.create_configuration(serial, qh, ());
+        let config_heads = enable_active_all(&config, state, qh);
+        config_heads[active_index].set_transform(restore_transform);
+        config.apply();
+        let outcome_count = state.outcomes.len();
+        let outcome = wait_outcome_until(
+            queue,
+            state,
+            outcome_count,
+            std::time::Duration::from_secs(10),
+        )?;
+        if outcome != "succeeded" {
+            return Err(format!("transform restore returned {outcome}"));
+        }
+        config.destroy();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            roundtrip(queue, state)?;
+            let updated = state
+                .heads
+                .iter()
+                .find(|head| head.head.id() == head_id)
+                .and_then(|head| head.transform);
+            if updated == Some(current_transform) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let updated = state
+            .heads
+            .iter()
+            .find(|head| head.head.id() == head_id)
+            .and_then(|head| head.transform);
+        if updated != Some(current_transform) {
+            return Err("transform restore did not publish the previous transform".to_string());
+        }
+        restored = true;
+    }
+
+    println!(
+        "fake-output-mgmt: status=ok scenario=transform expected={expected} outcomes={}",
+        state.outcomes.join(",")
+    );
+    let applied = applied_transform.unwrap_or(current_transform);
+    let changed = applied != current_transform;
+    state_marker(&format!(
+        "status=ok\nscenario=transform\nexpected={expected}\noutcomes={}\nhead={head_name}\ncurrent_transform={current_transform}\napplied_transform={applied}\ntransform_changed={changed}\ncurrent_size={}x{}\nrestored={restored}\n",
+        state.outcomes.join(","),
+        current_size.0.unwrap_or(0),
+        current_size.1.unwrap_or(0),
+    ));
+    Ok(())
+}
+
 fn wait_for_manager_invalidation(
     queue: &mut EventQueue<State>,
     state: &mut State,
     manager: &ZwlrOutputManagerV1,
-) -> Result<(), String> {
-    let manager_id = manager.id().protocol_id();
+) -> Result<(), String> {    let manager_id = manager.id().protocol_id();
     for _ in 0..8 {
         roundtrip(queue, state)?;
         if state.finished_manager_ids.contains(&manager_id) {
@@ -1738,6 +2003,7 @@ fn run() -> Result<(), String> {
         "hotplug" => hotplug_scenario(&mut queue, &mut state, &qh)?,
         "resize" => resize_scenario(&mut queue, &mut state)?,
         "mode-change" => mode_change_scenario(&mut queue, &mut state, &qh)?,
+        "transform" => transform_scenario(&mut queue, &mut state, &qh)?,
         "manager-stop" => manager_stop_scenario(&mut queue, &mut state)?,
         "manager-capacity" => manager_capacity_scenario(&mut queue, &mut state)?,
         "bind-once" => {
