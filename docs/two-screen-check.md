@@ -1240,14 +1240,16 @@ FAKE_OUTPUT_MGMT_MODE_RESTORE=1 \
 
 ```bash
 # compositor は NEXUS_DRM_HARDWARE_TRANSFORM=1 付きで起動済み
-bash scripts/device-verify/transform-check.sh
+# client binary は Wayland ライブラリを動的リンクするため runtime shell 内で実行する
+nix develop .#runtime -c bash scripts/device-verify/transform-check.sh
 
 # 2枚目の出力 (HDMI) を対象にする
-NEXUS_TRANSFORM_HEAD_INDEX=1 bash scripts/device-verify/transform-check.sh
+NEXUS_TRANSFORM_HEAD_INDEX=1 \
+  nix develop .#runtime -c bash scripts/device-verify/transform-check.sh
 
 # 回転角度を指定する (90 / 180 / 270)
 NEXUS_TRANSFORM_HEAD_INDEX=1 NEXUS_TRANSFORM_TARGET=90 \
-  bash scripts/device-verify/transform-check.sh
+  nix develop .#runtime -c bash scripts/device-verify/transform-check.sh
 ```
 
 client を直接叩く場合:
@@ -1316,6 +1318,15 @@ HDMI=1920,0 1920x1080): `scripts/device-verify/transform-check.sh` の
 
 目視確認 (pointer routing / logical size / IME caret) は
 `scripts/device-verify/transform-manual.sh` を使う (ユーザー実施)。
+
+```bash
+# 内蔵 eDP (head index 0) を90度回転して20秒保持してから戻す
+nix develop .#runtime -c bash scripts/device-verify/transform-manual.sh
+
+# 外付け HDMI (head index 1) を対象にする
+NEXUS_TRANSFORM_HEAD_INDEX=1 \
+  nix develop .#runtime -c bash scripts/device-verify/transform-manual.sh
+```
 
 ### 9.5 page-flip timing / tearing / surface-tree描画順
 

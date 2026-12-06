@@ -442,6 +442,14 @@ fallback) ので、このスクリプトは opt-in 済みの起動を前提と�
 client binary は実機で `cargo build --release --features drm --example
 fake-output-mgmt` して使う (`NEXUS_OUTPUT_MGMT_BIN` で上書き可)。
 
+client binary は Wayland client ライブラリを動的リンクするため、実機では
+runtime shell 内で実行する (Wayland ライブラリが見つからないと
+`The wayland library could not be loaded` で失敗する)。
+
+```bash
+nix develop .#runtime -c bash scripts/device-verify/transform-check.sh
+```
+
 | 環境変数 | 意味 |
 |---|---|
 | `NEXUS_TRANSFORM_TARGET=90\|180\|270` | 目標transformを指定する (既定90) |
