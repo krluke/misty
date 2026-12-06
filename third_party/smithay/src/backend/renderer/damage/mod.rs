@@ -186,6 +186,14 @@ struct RendererState {
 #[derive(Debug)]
 pub struct OutputDamageTracker {
     mode: OutputModeSource,
+    /// Overrides the transform that is applied while rendering.
+    ///
+    /// Some compositors delegate the output transform to the display engine
+    /// (e.g. via the DRM plane `rotation` property). In that case the renderer
+    /// must not apply the transform itself, otherwise the content would be
+    /// rotated twice. `Some(transform)` replaces the transform derived from the
+    /// output mode.
+    transform_override: Option<Transform>,
     last_state: RendererState,
     damage_shaper: DamageShaper,
     damage: Vec<Rectangle<i32, Physical>>,
@@ -251,6 +259,7 @@ impl OutputDamageTracker {
                 scale: scale.into(),
                 transform,
             },
+            transform_override: None,
             last_state: Default::default(),
             damage_shaper: Default::default(),
             damage: Default::default(),
@@ -271,6 +280,7 @@ impl OutputDamageTracker {
     pub fn from_output(output: &Output) -> Self {
         Self {
             mode: OutputModeSource::Auto(output.clone()),
+            transform_override: None,
             damage_shaper: Default::default(),
             damage: Default::default(),
             element_damage: Default::default(),
@@ -291,6 +301,7 @@ impl OutputDamageTracker {
     pub fn from_mode_source(output_mode_source: impl Into<OutputModeSource>) -> Self {
         Self {
             mode: output_mode_source.into(),
+            transform_override: None,
             span: info_span!("render_damage"),
             damage_shaper: Default::default(),
             damage: Default::default(),
@@ -306,6 +317,31 @@ impl OutputDamageTracker {
     /// Get the [`OutputModeSource`] of the [`OutputDamageTracker`]
     pub fn mode(&self) -> &OutputModeSource {
         &self.mode
+    }
+
+    /// Override the transform that is applied while rendering.
+    ///
+    /// `Some(transform)` replaces the transform derived from the output mode.
+    /// This is used by compositors that delegate the output transform to the
+    /// display engine (e.g. via the DRM plane `rotation` property) and
+    /// therefore must not rotate the content in the renderer as well.
+    ///
+    /// `None` restores the default behaviour (the transform is derived from
+    /// the output mode).
+    pub fn set_transform_override(&mut self, transform: Option<Transform>) {
+        self.transform_override = transform;
+    }
+
+    /// Forget the previous frame state so that the next render damages the
+    /// whole output.
+    ///
+    /// This is required whenever the output geometry changes in a way that is
+    /// not visible in the elements themselves (e.g. the output transform or
+    /// the output size changed). Without it the renderer would keep the old
+    /// framebuffer content and the screen would show a mixture of the old and
+    /// the new layout.
+    pub fn invalidate(&mut self) {
+        self.last_state = Default::default();
     }
 
     /// Render this output with the provided [`Renderer`]
@@ -332,7 +368,13 @@ impl OutputDamageTracker {
 
         // Output transform is specified in surface-rotation, so inversion gives us the
         // render transform for the output itself.
-        let output_transform = output_transform.invert();
+        // A transform override takes precedence: compositors that delegate the
+        // output transform to the display engine must not rotate the content
+        // here as well.
+        let output_transform = match self.transform_override {
+            Some(transform) => transform,
+            None => output_transform.invert(),
+        };
 
         // We have to apply to output transform to the output size so that the intersection
         // tests in damage_output_internal produces the correct results and do not crop
@@ -473,7 +515,13 @@ impl OutputDamageTracker {
 
         // Output transform is specified in surface-rotation, so inversion gives us the
         // render transform for the output itself.
-        let output_transform = output_transform.invert();
+        // A transform override takes precedence: compositors that delegate the
+        // output transform to the display engine must not rotate the content
+        // here as well.
+        let output_transform = match self.transform_override {
+            Some(transform) => transform,
+            None => output_transform.invert(),
+        };
 
         // We have to apply to output transform to the output size so that the intersection
         // tests in damage_output_internal produces the correct results and do not crop

@@ -1051,6 +1051,14 @@ where
     G: AsFd + 'static,
 {
     output_mode_source: OutputModeSource,
+    /// Delegate the output transform to the primary plane's `rotation` property.
+    ///
+    /// When enabled, the primary plane is committed with the output transform
+    /// and the renderer does not rotate the content. This requires the
+    /// framebuffer of the primary plane to have the same dimensions as the
+    /// output mode (only 180 degree rotations preserve the dimensions), so the
+    /// caller is responsible for only enabling this for compatible transforms.
+    primary_plane_rotation: bool,
     surface: Arc<DrmSurface>,
     planes: Planes,
     overlay_plane_element_ids: OverlayPlaneElementIds,
@@ -1258,6 +1266,7 @@ where
                         surface,
                         damage_tracker,
                         output_mode_source,
+                        primary_plane_rotation: false,
                         planes,
                         overlay_plane_element_ids,
                         element_states: IndexMap::new(),
@@ -1440,6 +1449,7 @@ where
             surface,
             damage_tracker,
             output_mode_source,
+            primary_plane_rotation: false,
             planes,
             overlay_plane_element_ids,
             element_states: IndexMap::new(),
@@ -1718,6 +1728,17 @@ where
         // render transform for the output itself.
         let output_transform = output_transform.invert();
 
+        // The primary plane can apply the transform itself (hardware rotation via
+        // the plane `rotation` property). In that case the renderer must not
+        // rotate the content as well, so the plane gets the render transform and
+        // the damage tracker is told to skip the rotation (see
+        // `set_primary_plane_rotation`).
+        let plane_transform = if self.primary_plane_rotation {
+            output_transform
+        } else {
+            Transform::Normal
+        };
+
         // Geometry of the output derived from the output mode including the transform
         // This is used to calculate the intersection between elements and the output.
         // The renderer (and also the logic for direct scan-out) will take care of the
@@ -1821,8 +1842,10 @@ where
                 properties: PlaneProperties {
                     src: Rectangle::from_size(dmabuf.size()).to_f64(),
                     dst: Rectangle::from_size(current_size),
-                    // NOTE: We do not apply the transform to the primary plane as this is handled by the dtr/renderer
-                    transform: Transform::Normal,
+                    // The transform is applied by the display engine when the
+                    // primary plane rotation is used, otherwise it is handled
+                    // by the renderer.
+                    transform: plane_transform,
                     alpha: 1.0,
                     format: primary_plane_buffer.format(),
                 },
@@ -2795,6 +2818,38 @@ where
 
         self.damage_tracker = OutputDamageTracker::from_mode_source(output_mode_source.clone());
         self.output_mode_source = output_mode_source;
+    }
+
+    /// Delegate the output transform to the primary plane's `rotation` property.
+    ///
+    /// When enabled, the primary plane is committed with the output transform and
+    /// the renderer does not rotate the content (the display engine does it).
+    ///
+    /// The framebuffer of the primary plane must have the same dimensions as the
+    /// output mode, so this may only be enabled for transforms that preserve the
+    /// dimensions (e.g. 180 degrees).
+    pub fn set_primary_plane_rotation(&mut self, enabled: bool) {
+        if self.primary_plane_rotation == enabled {
+            return;
+        }
+        self.primary_plane_rotation = enabled;
+        // The renderer must not apply the transform when the display engine does.
+        self.damage_tracker
+            .set_transform_override(if enabled {
+                Some(Transform::Normal)
+            } else {
+                None
+            });
+    }
+
+    /// Forget the previous frame state so that the next render damages the
+    /// whole output.
+    ///
+    /// This is required when the output geometry changes without the elements
+    /// changing (e.g. the output transform changed): the old framebuffer
+    /// content would otherwise stay on screen.
+    pub fn invalidate_damage(&mut self) {
+        self.damage_tracker.invalidate();
     }
 
     #[allow(clippy::too_many_arguments)]
