@@ -287,7 +287,7 @@ impl Dispatch<ZwlrOutputHeadV1, ()> for State {
                 head.transform = Some(transform_value(transform));
             }
             zwlr_output_head_v1::Event::Scale { scale } => {
-                head.scale = Some(scale as f64 / 120.0);
+                head.scale = Some(scale / 120.0);
             }
             zwlr_output_head_v1::Event::Finished => head.finished = true,
             _ => {}
@@ -1033,8 +1033,8 @@ fn transform_scenario(
     let restore = env::var("FAKE_OUTPUT_MGMT_TRANSFORM_RESTORE")
         .map(|value| value == "1" || value == "true")
         .unwrap_or(false);
-    let target_name = env::var("FAKE_OUTPUT_MGMT_TRANSFORM_TARGET")
-        .unwrap_or_else(|_| "90".to_string());
+    let target_name =
+        env::var("FAKE_OUTPUT_MGMT_TRANSFORM_TARGET").unwrap_or_else(|_| "90".to_string());
     let target_transform = match target_name.trim().to_ascii_lowercase().as_str() {
         "normal" => wl_output::Transform::Normal,
         "90" | "_90" => wl_output::Transform::_90,
@@ -1068,9 +1068,7 @@ fn transform_scenario(
     let head = state.heads[head_index].clone();
     let head_id = head.head.id();
     let head_name = head.name.clone();
-    let current_transform = head
-        .transform
-        .ok_or("head transform is missing")?;
+    let current_transform = head.transform.ok_or("head transform is missing")?;
     let current_mode = head
         .current_mode
         .clone()
@@ -1240,7 +1238,8 @@ fn wait_for_manager_invalidation(
     queue: &mut EventQueue<State>,
     state: &mut State,
     manager: &ZwlrOutputManagerV1,
-) -> Result<(), String> {    let manager_id = manager.id().protocol_id();
+) -> Result<(), String> {
+    let manager_id = manager.id().protocol_id();
     for _ in 0..8 {
         roundtrip(queue, state)?;
         if state.finished_manager_ids.contains(&manager_id) {

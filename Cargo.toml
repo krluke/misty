@@ -9,6 +9,13 @@ license = "MIT"
 name = "nexus-compositor"
 path = "src/main.rs"
 
+# 実機DRMのpropertyを列挙する診断ツール (D-3調査用)。
+# smithayのdrm re-exportは `backend_drm` feature時のみ存在するため、
+# DRM featureビルドでしか組めない。
+[[example]]
+name = "drm-props"
+required-features = ["drm"]
+
 [features]
 default = []
 # 実機DRM/GBM/libinput/sessionバックエンド (要: seat/DRM環境での検証)。

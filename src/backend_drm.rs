@@ -266,10 +266,7 @@ fn property_handle<T: ResourceHandle>(
 ///
 /// enumの値ではなく **名前** で対応付ける。kernelのenum値順はバージョンで
 /// 変わることがあり、名前なら安定だから。
-fn panel_orientation_transform(
-    drm: &DrmDevice,
-    conn: connector::Handle,
-) -> Option<Transform> {
+fn panel_orientation_transform(drm: &DrmDevice, conn: connector::Handle) -> Option<Transform> {
     let props = drm.get_properties(conn).ok()?;
     for (handle, raw) in props.iter() {
         let Ok(info) = drm.get_property(*handle) else {
@@ -281,9 +278,7 @@ fn panel_orientation_transform(
         let property::ValueType::Enum(values) = info.value_type() else {
             return None;
         };
-        let Some(value) = values.get_value_from_raw_value(*raw) else {
-            return None;
-        };
+        let value = values.get_value_from_raw_value(*raw)?;
         return match value.name().to_string_lossy().as_ref() {
             "Normal" => Some(Transform::Normal),
             "Upside Down" => Some(Transform::_180),
@@ -308,7 +303,9 @@ fn panel_orientation_transform(
 fn plane_supports_rotation(drm: &DrmDevice, plane: plane::Handle) -> bool {
     let supported = property_handle(drm, plane, "rotation").is_ok();
     if !supported {
-        tracing::warn!("DRM: the primary plane has no rotation property (hardware rotation is unavailable)");
+        tracing::warn!(
+            "DRM: the primary plane has no rotation property (hardware rotation is unavailable)"
+        );
     }
     supported
 }
@@ -751,7 +748,8 @@ impl DrmBackend {
         // 3. hardware plane rotationは180度だけ使う (fb寸法がmodeと一致する
         //    必要があるため)。planeが `rotation` property を持たない場合も
         //    renderer側の回転へ落とす。
-        let hardware_rotation = hardware_rotation_for(transform, self.outputs[index].plane_rotation);
+        let hardware_rotation =
+            hardware_rotation_for(transform, self.outputs[index].plane_rotation);
         self.outputs[index]
             .compositor
             .set_primary_plane_rotation(hardware_rotation);
@@ -846,8 +844,11 @@ impl DrmBackend {
             if old_transform == change.transform {
                 continue;
             }
-            match self.prepare_output_transform(state, &self.outputs[index].output.clone(), change.transform)
-            {
+            match self.prepare_output_transform(
+                state,
+                &self.outputs[index].output.clone(),
+                change.transform,
+            ) {
                 crate::backend::OutputTransformResult::Applied => {
                     targets.push(TransformTarget {
                         output: change.output.clone(),
@@ -855,7 +856,6 @@ impl DrmBackend {
                         new_transform: change.transform,
                     });
                 }
-                crate::backend::OutputTransformResult::Deferred => return,
                 crate::backend::OutputTransformResult::Failed(reason) => {
                     tracing::warn!("output-management: output transform change failed: {reason}");
                     self.revert_transform(&targets);
@@ -919,9 +919,7 @@ impl DrmBackend {
             awaiting.request.config.failed();
             state.layout_dirty = true;
             state.redraw_dirty = true;
-            tracing::warn!(
-                "output-management: output transform commit failed on {output_name}"
-            );
+            tracing::warn!("output-management: output transform commit failed on {output_name}");
             return;
         }
         if !awaiting.committed.iter().any(|name| name == output_name) {
@@ -2043,7 +2041,8 @@ fn create_output(
     // renderer側へ落とす。
     let mut compositor = compositor;
     let plane_rotation = plane_supports_rotation(drm, compositor.plane());
-    if initial_transform == Transform::_180 && hardware_rotation_for(initial_transform, plane_rotation)
+    if initial_transform == Transform::_180
+        && hardware_rotation_for(initial_transform, plane_rotation)
     {
         compositor.set_primary_plane_rotation(true);
     }

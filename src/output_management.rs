@@ -1271,7 +1271,8 @@ fn validate_configuration(
         // kernel commitの境界が衝突する)。誤ったsuccessを返さず拒否する。
         return Err("combining output enable/disable with a mode change is not supported");
     }
-    if !plan.transform_changes.is_empty() && (!plan.toggles.is_empty() || !plan.mode_changes.is_empty())
+    if !plan.transform_changes.is_empty()
+        && (!plan.toggles.is_empty() || !plan.mode_changes.is_empty())
     {
         // transform変更もkernel commitを伴い、mode/connector停止と同じ周では
         // 適用できない (commitの境界が衝突する)。誤ったsuccessを返さず拒否する。
@@ -1426,13 +1427,15 @@ fn apply_configuration(
             plan.transform_changes.len()
         );
         drop(s);
-        state.pending_output_transforms.push(PendingTransformChanges {
-            changes: plan.transform_changes,
-            applied: Vec::new(),
-            config: config.clone(),
-            shared: shared.clone(),
-            deadline: Instant::now() + OUTPUT_TRANSFORM_TIMEOUT,
-        });
+        state
+            .pending_output_transforms
+            .push(PendingTransformChanges {
+                changes: plan.transform_changes,
+                applied: Vec::new(),
+                config: config.clone(),
+                shared: shared.clone(),
+                deadline: Instant::now() + OUTPUT_TRANSFORM_TIMEOUT,
+            });
         return;
     }
     let enabled = s.enabled.clone();

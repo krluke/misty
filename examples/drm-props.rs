@@ -65,8 +65,8 @@ fn dump_properties(device: &Card, handle: impl ResourceHandle, label: &str) -> V
                 None => "enum(?)".to_string(),
             },
             property::Value::Object(v) => format!("object({v:?})"),
-            _ => "object".to_string(),
             property::Value::Unknown(v) => format!("raw({v})"),
+            _ => "object".to_string(),
         };
         println!("  {label}: {name} = {detail} [type={value_type:?}]");
         out.push(PropInfo {
@@ -104,9 +104,10 @@ fn main() {
             continue;
         };
         println!(
-            "connector {:?} ({}): state={:?}",
+            "connector {:?} ({}-{}): state={:?}",
             conn,
-            format!("{}-{}", info.interface().as_str(), info.interface_id()),
+            info.interface().as_str(),
+            info.interface_id(),
             info.state()
         );
         let props = dump_properties(&device, conn, "connector");

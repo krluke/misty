@@ -196,6 +196,7 @@ pub(crate) fn overlay_physical_size(output: &Output) -> Size<i32, Physical> {
 /// post-transformなので、`logical_size` の物理版に相当する。
 ///
 /// overlay DOM は source space (mode.size) のまま焼き、描画時にtransformする。
+#[cfg_attr(not(feature = "drm"), allow(dead_code))]
 pub(crate) fn display_physical_size(output: &Output) -> Size<i32, Physical> {
     let transform = output.current_transform();
     output

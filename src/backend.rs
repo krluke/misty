@@ -47,9 +47,6 @@ pub(crate) enum OutputToggleResult {
 pub(crate) enum OutputTransformResult {
     /// transformの変更が完了した。
     Applied,
-    /// まだ完了できない (atomic commitの完了待ち等)。次の周回で再試行する。
-    #[cfg_attr(not(feature = "drm"), allow(dead_code))]
-    Deferred,
     /// 変更に失敗した。backendは状態を元へ戻し、output-managementは
     /// `failed` を返す (誤ったsuccessは返さない)。
     Failed(String),
@@ -204,22 +201,16 @@ pub(crate) fn process_output_transforms<B: Backend>(backend: &mut B, state: &mut
             OutputTransformResult::Applied => {
                 // 適用済みとして記録する (timeout時の状態復元用)。
                 if let Some(pending) = state.pending_output_transforms.first_mut() {
-                    pending.applied.push(
-                        crate::output_management::AppliedTransform {
+                    pending
+                        .applied
+                        .push(crate::output_management::AppliedTransform {
                             output: change.output.clone(),
                             previous,
-                        },
-                    );
+                        });
                 }
             }
-            OutputTransformResult::Deferred => {
-                // まだ完了できない。requestはqueueに残し、次の周回で再試行する。
-                return;
-            }
             OutputTransformResult::Failed(reason) => {
-                tracing::warn!(
-                    "output-management: output transform change failed: {reason}"
-                );
+                tracing::warn!("output-management: output transform change failed: {reason}");
                 revert_output_transforms(backend, state, &request.applied);
                 state.pending_output_transforms.remove(0);
                 request.config.failed();
@@ -246,7 +237,6 @@ pub(crate) fn revert_output_transforms<B: Backend>(
         };
         match backend.apply_output_transform(state, &output, change.previous) {
             OutputTransformResult::Applied => {}
-            OutputTransformResult::Deferred => {}
             OutputTransformResult::Failed(reason) => {
                 tracing::warn!(
                     "output-management: failed to revert the transform of {}: {reason}",
