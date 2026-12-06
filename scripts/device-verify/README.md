@@ -450,6 +450,15 @@ fake-output-mgmt` して使う (`NEXUS_OUTPUT_MGMT_BIN` で上書き可)。
 
 スクリプトは最後に元の transform へ戻すため、**恒久的な状態変更は残さない**。
 
+実施結果 (2026-12-06, 2画面 DRM / eDP=0,0 1920x1080 + HDMI=1920,0
+1920x1080): **eDP / HDMI × 90 / 180 / 270度 の全6組み合わせで判定10項目が
+すべて PASS**。90/270度では出力の logical size が post-transform
+(1080x1920) へ変わり、180度では 1920x1080 のままだった。connector の
+`panel orientation` は `Normal`、primary plane は `rotation` property を
+保持 (180度は hardware plane rotation)。**opt-in 無しの起動**では Test/Apply
+がともに `failed` になり、head の transform も出力サイズも変わらないこと
+を確認 (software fallback)。目視確認は未実施。
+
 座標系の注意:
 
 - `wl_output.transform` は **monitor transform** であり、Wayland logical space

@@ -1297,6 +1297,26 @@ WAYLAND_DISPLAY=wayland-nexus-0 \
 実機客観計測は `scripts/device-verify/transform-check.sh`、目視確認用の
 保持スクリプトは `scripts/device-verify/transform-manual.sh` を使う。
 
+実機客観計測結果 (2026-12-06, 2画面 DRM / eDP=0,0 1920x1080 +
+HDMI=1920,0 1920x1080): `scripts/device-verify/transform-check.sh` の
+判定10項目が **eDP / HDMI × 90 / 180 / 270度 の全6組み合わせで PASS**。
+
+- opt-in (`NEXUS_DRM_HARDWARE_TRANSFORM=1`) 付きで起動しているとき、Test と
+  Apply がともに `succeeded` になり、head の transform が新しい値へ更新された。
+- 90/270度では出力の logical size が post-transform (1080x1920) へ変わり、
+  180度では 1920x1080 のまま (寸法が変わらない) だった。
+- 元の transform へ復元でき、復元後に出力サイズが元へ戻った。
+- compositor のログに `output transform succeeded` が記録された。
+- connector の `panel orientation` は `Normal` だった (初期 transform は Normal)。
+- primary plane は `rotation` property を保持しているため、180度は hardware
+  plane rotation が使われる (capability warning は出ない)。
+- **opt-in 無しで起動**した場合は transform 変更の Test/Apply がともに
+  `failed` になり、head の transform も出力サイズも変わらないことを確認
+  (software fallback。誤った success を返さない)。
+
+目視確認 (pointer routing / logical size / IME caret) は
+`scripts/device-verify/transform-manual.sh` を使う (ユーザー実施)。
+
 ### 9.5 page-flip timing / tearing / surface-tree描画順
 
 - DRM版的page flipはqueue受理ではなく `DrmCompositor::frame_submitted()` の
