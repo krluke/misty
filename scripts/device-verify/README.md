@@ -465,7 +465,13 @@ nix develop .#runtime -c bash scripts/device-verify/transform-check.sh
 `panel orientation` は `Normal`、primary plane は `rotation` property を
 保持 (180度は hardware plane rotation)。**opt-in 無しの起動**では Test/Apply
 がともに `failed` になり、head の transform も出力サイズも変わらないこと
-を確認 (software fallback)。目視確認は未実施。
+を確認 (software fallback)。
+
+目視確認の実施結果 (2026-12-06, ユーザー実施): eDP / HDMI の **両方** で
+`transform-manual.sh` を実行し、判定 **A (画面が回転し、レイアウトも回転して
+いる)** を確認。BAR / DOCK / 窓・overlay の赤枠はいずれも出力外へ出ず、
+ポインタの向きは反転せず、IME キャレットは入力位置と一致し、復元後に元の
+向き・配置へ戻った。
 
 座標系の注意:
 

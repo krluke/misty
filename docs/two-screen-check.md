@@ -868,12 +868,15 @@ NEXUS_SCALE=1.5 NEXUS_DPMS_TIMEOUT=0 NEXUS_CONFIG=examples/multi-output-example.
   `output.current_transform() + Transform::Flipped180`として合成時にだけ
   適用します。補正値を出力広告やpointer/DOM routingへ混ぜないことを
   unit/E2Eで確認します。
-- 実機monitorの物理transform変更は(output-managementのhardware transform
-  切替が未実装のため)このチェックの完了証拠にはなりません。DRM実画面で
+- 実機monitorの物理transform変更は D-3で opt-in 実装済みです。DRM実画面で
   90/270度を設定できる環境で確認できるまで **未検証** として記録します。
   (物理 **mode** 切替は D-1で opt-in 実装済み。mode変更自己也 viewportの
   更新を伴うため、実画面での確認は `scripts/device-verify/mode-check.sh`
   と併せて行います。)
+- 実機での確認 (2026-12-06): `scripts/device-verify/transform-check.sh` の
+  判定10項目が eDP / HDMI × 90 / 180 / 270度 の全6組み合わせで PASSし、
+  `transform-manual.sh` による目視確認も両出力で完了しました
+  (判定 A)。詳細は §9.4「monitor transform の実機確認 (D-3)」を参照。
 
 ### 8b. キャプチャ (screencopy) の確認
 
@@ -921,9 +924,11 @@ DRM/headless backendはhotplug・resizeを後続input dispatchより先に反映
   entryが残っていることです。
 
 headlessのhotplug/resize controlはorderingの自動回帰専用hookです。実機の
-physical hotplug操作を完了した証拠にはせず、physical connectorの挿抜、
-physical output disableは引き続き未検証です (DRM hardware mode切替は
-opt-inで実装済み。実機客観計測は `scripts/device-verify/mode-check.sh`)。
+physical hotplug操作を完了した証拠にはせず、physical connectorの挿抜は
+引き続き未検証です (DRM hardware mode切替は opt-inで実装済み。実機客観計測は
+`scripts/device-verify/mode-check.sh`、physical output disable は
+`scripts/device-verify/disable-check.sh`、monitor transform 変更は
+`scripts/device-verify/transform-check.sh` で確認済み)。
 
 ### 9.1 multi-outputのglobal座標
 
@@ -1328,6 +1333,21 @@ NEXUS_TRANSFORM_HEAD_INDEX=1 \
   nix develop .#runtime -c bash scripts/device-verify/transform-manual.sh
 ```
 
+目視確認の実施結果 (2026-12-06, ユーザー実施): eDP / HDMI の **両方** で
+`transform-manual.sh` を実行し、判定 **A (画面が回転し、レイアウトも回転して
+いる)** を確認。
+
+- 画面全体が回転し、BAR (上端・両画面共通) / DOCK (下端・HDMI専用) / 窓が
+  出力外へはみ出さず配置が保たれた。
+- 赤い `OVERLAY` の四角も出力外へはみ出していない (overlay は source space
+  で焼かれるため、位置は回転前サイズ基準になる)。
+- ポインタを端まで動かしても座標の向きが反転しなかった。
+- IME の入力欄でキャレットが入力位置と同じ向き・位置にあった。
+- 復元後に元の向き・配置へ戻り、もう一方の画面は最後まで通常描画を続けた。
+
+これで D-3 の完了条件「回転した monitor で pointer routing / logical size /
+IME caret が一致する」を満たした。
+
 ### 9.5 page-flip timing / tearing / surface-tree描画順
 
 - DRM版的page flipはqueue受理ではなく `DrmCompositor::frame_submitted()` の
@@ -1402,18 +1422,19 @@ NEXUS_TRANSFORM_HEAD_INDEX=1 \
 | 20 | UiScene/IME diagnostics | `/api/state`の`uiScenes`が2件、global focusは高々1件、`overlayIme`のclient/server/targetがconsistent |
 | 21 | DOM/focus/IME cleanup | `setText`=literal、`setHtml`=markup、直後のhit-testが新tree、focused input削除/disableでfocus+IME解除、global focus所持中のsource置換でも解除、overlay disableでtransaction/animation停止 |
 | 22 | hotplug/resize ordering | detach/attachとviewport更新が後続inputより先。removed outputへstale inputをrouteしない |
-| 23 | transform contract | 広告transformとpointer/DOM/IME routingが一致、90/270で寸法交換、Winitのrenderer-only flipは広告へ混在しない。physical hardware transformは別途未検証 |
+| 23 | transform contract | 広告transformとpointer/DOM/IME routingが一致、90/270で寸法交換、Winitのrenderer-only flipは広告へ混在しない。physical hardware transformはD-3で実機客観計測・目視確認とも完了 (opt-in) |
 | 24 | external IME virtual-key routing | focused sceneのEnglish/Shift/Japaneseは各1回だけ入力、releaseで文字が増えない。logical inputの境界はpress/releaseの対なので、同一timestampのrelease/press対も別入力として1文字ずつ挿入する (Fcitx 5.1.23のauto-repeat相当)。press無しの孤立release (IME消費経路) はapplication listenerへ漏らさない。timestampが異なるrepeat pressは複数文字を維持する。左右sceneへfocus移動しても値とfocus inputを保持し、focus解除後のvirtual keyはapplication focusへlogical inputごとにpress/release各1回だけfallbackする。scene UI (interactive要素) のclickはbackground clickとしてwindowをblurせず、application keyboard focusを保持する |
 | 25 | テーマ (E-3) | global変更が即時反映、出力別patchは対象出力だけ、global変更後もper-outputは相対追従、空patchで解除、不正色は拒否、`/api/theme` と `/api/state` の `theme.effective` が整合、`theme-changed` イベントが届く |
 | 26 | 通知 / OSD (E-5) | 通知は出力の**右下**に段積みされて**overlay より前面**に描画される、`output`指定は対象出力だけ・省略時は**追加した時点の**アクティブ出力へ固定 (ポインタ移動で画面間を移らない)、出力あたり3件まで表示し余りはqueue (前面を消すと昇格)、`ttlMs`切れでstateとsceneの両方が消える、不正specは拒否、通知は入力を奪わない、テーマ切替にアクセント色が追従する |
 
 #1〜#26がclearなら、このchecklistのP0 protocol/DOM/UiScene項目は完了です。
-ただしphysical connector hotplug、physical output disable、
-実monitorの90/270度transform変更は別項目で未検証であり、ここをclearしただけで
+ただしphysical connector hotplug は別項目で未検証であり、ここをclearしただけで
 「physical 2画面検証完了」とは記録しません。1つでも落ちた項目は
 `/tmp/nexus-2screen.log` と上記JSONを添えて報告する。
 (DRM hardware mode切替は opt-in で実装済み。実機客観計測は
-`scripts/device-verify/mode-check.sh` の結果をこの節に追記する。)
+`scripts/device-verify/mode-check.sh` の結果をこの節に追記する。
+physical output disable (D-2) と実monitor transform変更 (D-3) も opt-in で
+実装済みで、実機客観計測・目視確認とも完了済みです。)
 
 ### 残存P0監査 F1〜F5
 
@@ -1592,9 +1613,10 @@ full integration E2E **398**です。実機の画面・vblank/page-flipは下の
 現実機には対象外の`ydotoold`以外にabsolute pointer/touch deviceがなく、F1/F3の
 実absolute入力と複数device切替は未検証です。F4のclick grabとclient DnD併用、
 XDG popup親子menu、layer-shell/IME popupの実操作も残課題として維持します。
-physical connector hotplug、physical output disable、
-実monitorの90/270度transform変更も未検証であり、headless ordering/unit testを
-physical validationの代替として扱いません。
+physical connector hotplug は未検証ですが、physical output disable (D-2) と
+実monitor transform変更 (D-3) は,opt-in付きで実機客観計測・目視確認とも完了
+しており、headless ordering/unit testをphysical validationの代替としては
+扱いません。
 (DRM hardware mode切替は opt-in で実装済み。実機客観計測は
 `scripts/device-verify/mode-check.sh` の結果をこの節に追記する。)
 
