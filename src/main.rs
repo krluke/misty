@@ -1129,6 +1129,12 @@ struct NexusState {
     /// `NEXUS_DRM_HARDWARE_MODESET=1` のときだけ true。falseのままの
     /// mode変更は `failed` (software fallback) になる。
     pub(crate) drm_hardware_modeset: bool,
+    /// 出力transformの変更を実出力へ適用できるbackendか (D-3)。
+    ///
+    /// headless/winitはsoftware相当なので true。DRMは
+    /// `NEXUS_DRM_HARDWARE_TRANSFORM=1` のopt-inが無いと false
+    /// (transform変更は `failed` になり、誤ったsuccessを返さない)。
+    pub(crate) output_transform_supported: bool,
     /// DRM hardware mode set の保留要求 (D-1)。DRM backendが処理する。
     pub(crate) pending_mode_sets: Vec<output_management::PendingModeSet>,
     /// output-managementでdisableした出力 (D-2)。
@@ -1138,6 +1144,8 @@ struct NexusState {
     pub(crate) disabled_outputs: HashSet<WeakOutput>,
     /// 出力のenable/disableの保留要求 (D-2)。backendが処理する。
     pub(crate) pending_output_toggles: Vec<output_management::PendingOutputToggles>,
+    /// 出力のtransform変更の保留要求 (D-3)。backendが処理する。
+    pub(crate) pending_output_transforms: Vec<output_management::PendingTransformChanges>,
     /// ウィンドウ台帳 (surface→ID/サイズ/状態、隠蔽・破棄フェード)
     windows: WindowRegistry,
     /// trueなら次回pump後にレイアウト再計算する

@@ -462,6 +462,38 @@ impl crate::backend::Backend for HeadlessBackend {
         crate::backend::OutputToggleResult::Applied
     }
 
+    /// 出力のtransform変更をsoftware相当で適用する (D-3)。
+    ///
+    /// headlessにはphysical displayがないため、出力のtransform stateだけを
+    /// 書き換える。座標系 (logical size / pointer routing / IME caret) は
+    /// `outputs::logical_size` 等が `Output::current_transform` から導出する
+    /// ため、stateの更新だけで整合する。
+    fn apply_output_transform(
+        &mut self,
+        state: &mut NexusState,
+        output: &Output,
+        transform: Transform,
+    ) -> crate::backend::OutputTransformResult {
+        if !self.outputs.iter().any(|entry| entry.output == *output) {
+            return crate::backend::OutputTransformResult::Failed(format!(
+                "output {} is not managed by the headless backend",
+                output.name()
+            ));
+        }
+        output.change_current_state(None, Some(transform), None, None);
+        // transformで論理サイズが変わるため、layer-shellの再配置と
+        // layoutの更新が必要。
+        crate::layer_shell::arrange_output(output);
+        state.layout_dirty = true;
+        state.redraw_dirty = true;
+        tracing::info!(
+            "headless: output {} transform set to {:?}",
+            output.name(),
+            transform
+        );
+        crate::backend::OutputTransformResult::Applied
+    }
+
     fn reconcile_outputs(&mut self, state: &mut NexusState) -> bool {
         // 仮想出力のresize/hotplugを入力処理より先に反映し、その後に共通loopが
         // scene registryを同期する。
@@ -469,6 +501,8 @@ impl crate::backend::Backend for HeadlessBackend {
         let hotplugged = self.reconcile_hotplug(state);
         // output-managementのenable/disable要求を処理する (D-2)。
         crate::backend::process_output_toggles(self, state);
+        // output-managementのtransform変更要求を処理する (D-3)。
+        crate::backend::process_output_transforms(self, state);
         resized || hotplugged
     }
 

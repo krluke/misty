@@ -591,9 +591,11 @@ impl NexusState {
             #[cfg(feature = "drm")]
             drm_session: None,
             drm_hardware_modeset: false,
+            output_transform_supported: true,
             pending_mode_sets: Vec::new(),
             disabled_outputs: HashSet::new(),
             pending_output_toggles: Vec::new(),
+            pending_output_transforms: Vec::new(),
             windows,
             layout_dirty: true,
             applied_seq: 0,

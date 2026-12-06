@@ -38,7 +38,7 @@ use smithay::{
     reexports::{
         calloop::channel::channel,
         drm::control::{
-            atomic::AtomicModeReq, connector, crtc, property, AtomicCommitFlags,
+            atomic::AtomicModeReq, connector, crtc, plane, property, AtomicCommitFlags,
             Device as ControlDevice, Mode as DrmMode, ResourceHandle,
         },
         input::Libinput,
@@ -203,6 +203,11 @@ struct DrmOutput {
     ///
     /// trueのあいだは描画を止めて、pending frameが早く解決するようにする。
     disabling: bool,
+    /// primary planeが `rotation` property を持つか (D-3)。
+    ///
+    /// falseのときはhardware plane rotationを使えないため、180度回転も
+    /// renderer (software) 側で行う。
+    plane_rotation: bool,
 }
 
 impl DrmOutput {
@@ -252,8 +257,75 @@ fn property_handle<T: ResourceHandle>(
     Err(format!("property {name} is not available"))
 }
 
-/// connectorを停止するatomic requestを作る (D-2)。
+/// connectorの `panel orientation` property を読み、monitor transformへ変換する (D-3)。
 ///
+/// kernelのfb-helperと同じ扱いである。`panel orientation` はimmutableな
+/// 「panelの物理的な向き」を示すだけで、userspace是其補正 (画像の回転) を
+/// 行う必要がある。connectorにpropertyが無い (外部monitor等) 場合は `None`
+/// (向きは不明 → Normal)。
+///
+/// enumの値ではなく **名前** で対応付ける。kernelのenum値順はバージョンで
+/// 変わることがあり、名前なら安定だから。
+fn panel_orientation_transform(
+    drm: &DrmDevice,
+    conn: connector::Handle,
+) -> Option<Transform> {
+    let props = drm.get_properties(conn).ok()?;
+    for (handle, raw) in props.iter() {
+        let Ok(info) = drm.get_property(*handle) else {
+            continue;
+        };
+        if info.name().to_string_lossy() != "panel orientation" {
+            continue;
+        }
+        let property::ValueType::Enum(values) = info.value_type() else {
+            return None;
+        };
+        let Some(value) = values.get_value_from_raw_value(*raw) else {
+            return None;
+        };
+        return match value.name().to_string_lossy().as_ref() {
+            "Normal" => Some(Transform::Normal),
+            "Upside Down" => Some(Transform::_180),
+            "Left Side Up" => Some(Transform::_90),
+            "Right Side Up" => Some(Transform::_270),
+            other => {
+                tracing::warn!("DRM: unknown panel orientation {other:?}");
+                None
+            }
+        };
+    }
+    None
+}
+
+/// primary planeが `rotation` property を持つか調べる (D-3)。
+///
+/// `rotation` property が無いplaneにrotationを要求しても、kernelは
+/// エラーを出してcommitだけ通す (画面は回転しない)。誤ったsuccessを
+/// 避けるため、hardware rotationを使う前に必ずcapabilityを確認する。
+///
+/// 無い場合は renderer (software) 側の回転へ落とす。
+fn plane_supports_rotation(drm: &DrmDevice, plane: plane::Handle) -> bool {
+    let supported = property_handle(drm, plane, "rotation").is_ok();
+    if !supported {
+        tracing::warn!("DRM: the primary plane has no rotation property (hardware rotation is unavailable)");
+    }
+    supported
+}
+
+/// transformとplaneのcapabilityからhardware plane rotationを使うか決める (D-3)。
+///
+/// hardware rotation (primary planeの `rotation` property) は
+/// framebufferの寸法が変わらない180度だけで使える。90/270度は
+/// framebufferの寸法がmodeと合わなくなるため renderer側で回転させる。
+///
+/// planeが `rotation` property を持たない場合も renderer側へ落とす
+/// (kernelはrotationを無視してcommitするため、誤ったsuccessになる)。
+fn hardware_rotation_for(transform: Transform, plane_rotation: bool) -> bool {
+    transform == Transform::_180 && plane_rotation
+}
+
+/// connectorを停止するatomic requestを作る (D-2)。
 /// connectorのCRTC_IDを外し、CRTCをinactiveにして、対象CRTCに紐づくplaneの
 /// framebufferを解除する。kernelはCRTCを無効化する時にplaneも同時に
 /// 無効化することを要求するため、planeの解除も同じrequestへ含める。
@@ -357,6 +429,31 @@ struct AwaitingModeSet {
     committed: Vec<String>,
 }
 
+/// 1出力分のtransform変更内容 (D-3)。
+#[derive(Debug, Clone)]
+struct TransformTarget {
+    /// 出力名。
+    output: String,
+    /// 変更前のtransform (revert用)。
+    old_transform: Transform,
+    /// 変更後のtransform。
+    new_transform: Transform,
+}
+
+/// 出力transform変更のcommit待ち (D-3)。
+///
+/// transform変更は次のatomic commitで実画面へ反映される。応答 (`succeeded`)
+/// はcommit成功まで保留し、commitに失敗した場合は `failed` + revertする
+/// (誤ったsuccessを返さない)。
+struct AwaitingTransform {
+    /// 保留要求 (応答するconfigurationと適用する設定、期限を含む)。
+    request: crate::output_management::PendingTransformChanges,
+    /// 変更対象。
+    targets: Vec<TransformTarget>,
+    /// commitに成功した出力名。
+    committed: Vec<String>,
+}
+
 /// libinput deviceからDRM connectorへの安定関連付け。
 ///
 /// `Device::output_name()`がkernel connector名と一致する出力preferする。
@@ -428,6 +525,13 @@ struct DrmBackend {
     /// opt-in (`NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1`) が無い場合は
     /// disable要求を `failed` にする (誤ったsuccessを返さない)。
     physical_output_disable: bool,
+    /// 出力transformの変更を実出力へ適用するか (D-3)。
+    ///
+    /// opt-in (`NEXUS_DRM_HARDWARE_TRANSFORM=1`) が無い場合はtransform変更を
+    /// `failed` にする (誤ったsuccessを返さない)。
+    physical_output_transform: bool,
+    /// 出力transform変更のcommit待ち (D-3)。
+    awaiting_transform: Option<AwaitingTransform>,
 }
 
 /// Nexusのbottom-to-top要素列をDRM compositorのfront-to-back境界へ変換する。
@@ -557,6 +661,297 @@ impl DrmBackend {
         display_handle.remove_global::<NexusState>(self.outputs[index].global.clone());
         tracing::info!("DRM: output {} disabled (connector stopped)", output.name());
         crate::backend::OutputToggleResult::Applied
+    }
+
+    /// 出力のtransformを実出力へ適用する (D-3)。
+    ///
+    /// transformの変更は次のatomic commitで実画面へ反映されるため、応答は
+    /// commit成功まで保留する (D-1のmode setと同じ考え方)。
+    ///
+    /// 手順:
+    /// 1. opt-inが無ければ `Failed` (誤ったsuccessを返さない)。
+    /// 2. 出力のtransform stateとscene texture (display spaceサイズ) を更新する。
+    /// 3. 180度だけ hardware plane rotation (`rotation` property) を使い、
+    ///    90/270度は renderer (software) で回転させる。
+    fn prepare_output_transform(
+        &mut self,
+        state: &mut NexusState,
+        output: &Output,
+        transform: Transform,
+    ) -> crate::backend::OutputTransformResult {
+        if !self.physical_output_transform {
+            return crate::backend::OutputTransformResult::Failed(
+                "physical output transform is not enabled (NEXUS_DRM_HARDWARE_TRANSFORM=1)"
+                    .to_string(),
+            );
+        }
+        let Some(index) = self
+            .outputs
+            .iter()
+            .position(|entry| entry.output == *output)
+        else {
+            return crate::backend::OutputTransformResult::Failed(format!(
+                "output {} is not managed by the DRM backend",
+                output.name()
+            ));
+        };
+        let old_transform = self.outputs[index].output.current_transform();
+        if old_transform == transform {
+            // 変更なし。既に適用済みなので成功扱いでよい。
+            return crate::backend::OutputTransformResult::Applied;
+        }
+        if !self.apply_transform_state(index, transform) {
+            // scene textureの作り直しに失敗した。状態を元へ戻す。
+            self.apply_transform_state(index, old_transform);
+            return crate::backend::OutputTransformResult::Failed(
+                "failed to prepare the transformed scene".to_string(),
+            );
+        }
+        // transformで論理サイズが変わるため、layer-shellとlayoutを更新する。
+        crate::layer_shell::arrange_output(&self.outputs[index].output);
+        state.layout_dirty = true;
+        state.redraw_dirty = true;
+        tracing::info!(
+            "DRM: output {} transform {:?} -> {:?}",
+            output.name(),
+            old_transform,
+            transform
+        );
+        crate::backend::OutputTransformResult::Applied
+    }
+
+    /// 出力のtransform stateとscene textureを新しいtransformへ更新する (D-3)。
+    ///
+    /// scene textureはdisplay space (transform後のmodeサイズ) で焼く。 Wayland
+    /// 可視のlogical spaceもpost-transformなので、window・layer・cursorと
+    /// 同じ座標系になる。
+    ///
+    /// 180度はprimary planeの `rotation` property (hardware rotation) を使う。
+    /// 90/270度はplaneの回転ではframebuffer寸法が合わないため、renderer
+    /// (software) 側の回転に任せる。
+    ///
+    /// planeが `rotation` property を持たない場合もhardware rotationは
+    /// 使わない (kernelがrotationを無視してcommitするため、誤ったsuccessに
+    /// なる)。その場合はrenderer側の回転へ落とす。
+    fn apply_transform_state(&mut self, index: usize, transform: Transform) -> bool {
+        // 1. transformを状態へ反映する (display spaceのサイズを導出するため)。
+        self.outputs[index]
+            .output
+            .change_current_state(None, Some(transform), None, None);
+        let display_size = crate::outputs::display_physical_size(&self.outputs[index].output);
+        // 2. scene textureをdisplay spaceサイズで作り直す。
+        let scene = match render::DrmScene::new(&mut self.renderer, display_size) {
+            Ok(scene) => scene,
+            Err(error) => {
+                tracing::warn!("DRM: failed to recreate the scene for the transform: {error:?}");
+                return false;
+            }
+        };
+        self.outputs[index].scene = scene;
+        // 3. hardware plane rotationは180度だけ使う (fb寸法がmodeと一致する
+        //    必要があるため)。planeが `rotation` property を持たない場合も
+        //    renderer側の回転へ落とす。
+        let hardware_rotation = hardware_rotation_for(transform, self.outputs[index].plane_rotation);
+        self.outputs[index]
+            .compositor
+            .set_primary_plane_rotation(hardware_rotation);
+        // 4. 出力全体が再描画されるよう、damage trackingを破棄する。
+        //    (transformが変わると旧内容のまま混ざる)
+        self.outputs[index].compositor.invalidate_damage();
+        true
+    }
+
+    /// transform変更を元に戻す (commit失敗・timeout時の復旧)。
+    fn revert_transform(&mut self, targets: &[TransformTarget]) {
+        for target in targets {
+            let Some(index) = self
+                .outputs
+                .iter()
+                .position(|output| output.output.name() == target.output)
+            else {
+                continue;
+            };
+            if !self.apply_transform_state(index, target.old_transform) {
+                tracing::warn!(
+                    "DRM: failed to restore the previous transform of {}",
+                    target.output
+                );
+            }
+        }
+    }
+
+    /// 保留中の出力transform変更要求を処理する (D-3)。
+    ///
+    /// 1. 期限切れの要求を `failed` で片付ける (状態も元へ戻す)。
+    /// 2. 対象出力と目標transformを解決する (無ければ `failed`)。
+    /// 3. transform stateとsceneを新しいtransformへ更新し、commit待ちにする。
+    ///
+    /// 実際の画面切替は次の `render` 内のatomic commitで行われるため、
+    /// `succeeded` の応答は commit成功まで保留する。
+    fn process_transform_requests(&mut self, state: &mut NexusState) {
+        let now = Instant::now();
+        // 期限切れの要求を先に片付ける (queueに残り続けない)。
+        let mut expired = Vec::new();
+        state.pending_output_transforms.retain(|request| {
+            if now > request.deadline {
+                expired.push(request.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for request in expired {
+            tracing::warn!("output-management: output transform change timed out");
+            // 期限切れの要求はまだ適用前 (queueにあるものは適用前のまま)。
+            // 適用済みの分は `awaiting_transform` 側で復元する。
+            request.config.failed();
+            state.layout_dirty = true;
+            state.redraw_dirty = true;
+        }
+        // commit待ちの要求が期限切れなら旧transformへ戻して `failed`。
+        if let Some(awaiting) = self.awaiting_transform.take() {
+            if now > awaiting.request.deadline {
+                tracing::warn!("output-management: output transform commit timed out");
+                self.revert_transform(&awaiting.targets);
+                Self::refresh_output_snapshot(state);
+                awaiting.request.config.failed();
+                state.layout_dirty = true;
+                state.redraw_dirty = true;
+            } else {
+                self.awaiting_transform = Some(awaiting);
+            }
+        }
+        // commit待ちの要求がある間は新しい要求を開始しない (完了を待つ)。
+        if self.awaiting_transform.is_some() {
+            return;
+        }
+        let Some(request) = state.pending_output_transforms.first().cloned() else {
+            return;
+        };
+        let mut targets: Vec<TransformTarget> = Vec::new();
+        for change in &request.changes {
+            let Some(index) = self
+                .outputs
+                .iter()
+                .position(|output| output.output.name() == change.output)
+            else {
+                tracing::warn!(
+                    "output-management: output {} disappeared before the transform change",
+                    change.output
+                );
+                request.config.failed();
+                return;
+            };
+            let old_transform = self.outputs[index].output.current_transform();
+            if old_transform == change.transform {
+                continue;
+            }
+            match self.prepare_output_transform(state, &self.outputs[index].output.clone(), change.transform)
+            {
+                crate::backend::OutputTransformResult::Applied => {
+                    targets.push(TransformTarget {
+                        output: change.output.clone(),
+                        old_transform,
+                        new_transform: change.transform,
+                    });
+                }
+                crate::backend::OutputTransformResult::Deferred => return,
+                crate::backend::OutputTransformResult::Failed(reason) => {
+                    tracing::warn!("output-management: output transform change failed: {reason}");
+                    self.revert_transform(&targets);
+                    Self::refresh_output_snapshot(state);
+                    state.pending_output_transforms.remove(0);
+                    request.config.failed();
+                    state.layout_dirty = true;
+                    state.redraw_dirty = true;
+                    return;
+                }
+            }
+        }
+        if targets.is_empty() {
+            // 実際に変更什么都没ない (既に同じtransformだった)。
+            state.pending_output_transforms.remove(0);
+            crate::output_management::complete_output_transforms(state, &request, true);
+            return;
+        }
+        state.pending_output_transforms.remove(0);
+        self.awaiting_transform = Some(AwaitingTransform {
+            request,
+            targets,
+            committed: Vec::new(),
+        });
+        tracing::info!(
+            "output-management: output transform prepared ({} output(s))",
+            self.awaiting_transform
+                .as_ref()
+                .map(|awaiting| awaiting.targets.len())
+                .unwrap_or(0)
+        );
+    }
+
+    /// 実commitの結果を変換要求の応答へ反映する (D-3)。
+    ///
+    /// 対象の出力だけ処理し、全ての対象出力がcommitできた時点で `succeeded` を
+    /// 返してposition/scaleの論理状態を反映する。対象出力のcommit失敗は
+    /// `failed` にして旧transformへ戻す。
+    fn resolve_transform_commit(
+        &mut self,
+        state: &mut NexusState,
+        output_name: &str,
+        committed: bool,
+    ) {
+        let Some(mut awaiting) = self.awaiting_transform.take() else {
+            return;
+        };
+        if !awaiting
+            .targets
+            .iter()
+            .any(|target| target.output == output_name)
+        {
+            // 対象外の出力のcommit。transform変更とは無関係なので保留する。
+            self.awaiting_transform = Some(awaiting);
+            return;
+        }
+        if !committed {
+            // commit失敗。旧transformへ戻して `failed` を返す。
+            self.revert_transform(&awaiting.targets);
+            Self::refresh_output_snapshot(state);
+            awaiting.request.config.failed();
+            state.layout_dirty = true;
+            state.redraw_dirty = true;
+            tracing::warn!(
+                "output-management: output transform commit failed on {output_name}"
+            );
+            return;
+        }
+        if !awaiting.committed.iter().any(|name| name == output_name) {
+            awaiting.committed.push(output_name.to_string());
+        }
+        let all_committed = awaiting
+            .targets
+            .iter()
+            .all(|target| awaiting.committed.iter().any(|name| name == &target.output));
+        if !all_committed {
+            // 残りの出力がまだcommitされていない。pending transformは維持する。
+            self.awaiting_transform = Some(awaiting);
+            return;
+        }
+        // 全部commitできた: 論理状態 (position/scale) を反映して `succeeded`。
+        crate::output_management::apply_logical_configuration(state, &awaiting.request.shared);
+        crate::output_management::notify_output_state_changed(state);
+        awaiting.request.config.succeeded();
+        let details = awaiting
+            .targets
+            .iter()
+            .map(|target| {
+                format!(
+                    "{}: {:?} -> {:?}",
+                    target.output, target.old_transform, target.new_transform
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        tracing::info!("output-management: output transform succeeded ({details})");
     }
 
     /// 保留中のhardware mode set要求を処理する (D-1)。
@@ -1049,6 +1444,19 @@ impl crate::backend::Backend for DrmBackend {
         self.toggle_output(state, output, enable)
     }
 
+    /// 出力のtransformを物理的に適用する (D-3)。
+    ///
+    /// opt-in (`NEXUS_DRM_HARDWARE_TRANSFORM=1`) が無い場合は `Failed`
+    /// (誤ったsuccessを返さない)。
+    fn apply_output_transform(
+        &mut self,
+        state: &mut NexusState,
+        output: &Output,
+        transform: Transform,
+    ) -> crate::backend::OutputTransformResult {
+        self.prepare_output_transform(state, output, transform)
+    }
+
     fn reconcile_outputs(&mut self, state: &mut NexusState) -> bool {
         // udev通知または定期scanを出力入力より先に反映する。scan_outputs()は
         // Spaceから消えたoutputをunmapするため、この後のregistry syncとinput
@@ -1070,6 +1478,8 @@ impl crate::backend::Backend for DrmBackend {
         self.process_mode_sets(state);
         // 出力のenable/disable要求を処理する (D-2)。
         crate::backend::process_output_toggles(self, state);
+        // 出力のtransform変更要求を処理する (D-3)。
+        self.process_transform_requests(state);
         changed
     }
 
@@ -1282,6 +1692,8 @@ impl crate::backend::Backend for DrmBackend {
                                                // (対象以外の出力が最後にcommitされますと、対象の結果を上書きして
                                                //  誤って失敗扱いにするため)。
         let mut mode_set_commits: Vec<(String, bool)> = Vec::new();
+        // 出力transform変更のcommit結果 (D-3)。D-1と同じ扱い。
+        let mut transform_commits: Vec<(String, bool)> = Vec::new();
 
         for o in &mut self.outputs {
             // disable済み出力 (D-2) は描画しない。connectorを停止した
@@ -1309,7 +1721,7 @@ impl crate::backend::Backend for DrmBackend {
                 .iter()
                 .map(|r| r.size.w.max(0) as u64 * r.size.h.max(0) as u64)
                 .sum();
-            let full = damage.len() == 1 && damage[0] == Rectangle::from_size(o.size);
+            let full = damage.len() == 1 && damage[0] == Rectangle::from_size(o.scene.size());
 
             // DrmCompositorはfront-to-backexpects。Nexusのbottom-to-top
             // cursor groupだけを境界で反転し、scene textureは背面へ置く。
@@ -1350,6 +1762,10 @@ impl crate::backend::Backend for DrmBackend {
                                 if self.awaiting_mode_set.is_some() {
                                     mode_set_commits.push((o.output.name(), true));
                                 }
+                                // atomic commitが成功したらtransformも確定。
+                                if self.awaiting_transform.is_some() {
+                                    transform_commits.push((o.output.name(), true));
+                                }
                             }
                             Err(e) => {
                                 first_err.get_or_insert_with(|| {
@@ -1360,6 +1776,9 @@ impl crate::backend::Backend for DrmBackend {
                                 });
                                 if self.awaiting_mode_set.is_some() {
                                     mode_set_commits.push((o.output.name(), false));
+                                }
+                                if self.awaiting_transform.is_some() {
+                                    transform_commits.push((o.output.name(), false));
                                 }
                             }
                         }
@@ -1379,6 +1798,11 @@ impl crate::backend::Backend for DrmBackend {
         // commit結果をmode setの応答へ反映する (D-1)。
         for (output, committed) in mode_set_commits {
             self.resolve_mode_set_commit(state, &output, committed);
+        }
+
+        // commit結果を出力transformの応答へ反映する (D-3)。
+        for (output, committed) in transform_commits {
+            self.resolve_transform_commit(state, &output, committed);
         }
 
         match first_err {
@@ -1558,6 +1982,11 @@ fn create_output(
     let size = Size::<i32, Physical>::from((w as i32, h as i32));
     let refresh_hz = (mode.vrefresh() as i32).clamp(24, 360);
     let wl_mode = drm_mode_to_wl_mode(mode);
+    // connectorの `panel orientation` から実monitorのtransformを読む (D-3)。
+    // immutableなpropertyでuserspaceが補正する向きを示しているため、
+    // `wl_output.transform` にも同じ値を持たせる。
+    let panel_transform = panel_orientation_transform(drm, conn);
+    let initial_transform = panel_transform.unwrap_or(Transform::Normal);
     let output = Output::new(
         name.clone(),
         PhysicalProperties {
@@ -1569,10 +1998,13 @@ fn create_output(
     );
     output.change_current_state(
         Some(wl_mode),
-        Some(Transform::Normal),
+        Some(initial_transform),
         Some(OutputScale::Fractional(output_scale)),
         Some((x, 0).into()),
     );
+    if let Some(transform) = panel_transform {
+        tracing::info!("DRM: output {name} panel orientation -> {transform:?}");
+    }
     output.set_preferred(wl_mode);
     // connectorが持つmodeを全て広告する。`wlr-output-management-v1` の
     // set_modeは広告済みmodeしか選べないため、hardware mode setの要求に
@@ -1604,7 +2036,21 @@ fn create_output(
     )
     .map_err(|e| anyhow::anyhow!("drm compositor {name}: {e:?}"))?;
 
-    let scene = render::DrmScene::new(renderer, size)
+    // 180度のpanel orientationはprimary planeの `rotation` property
+    // (hardware rotation) で補正する。90/270度はrenderer側で回転させる。
+    // planeが `rotation` property を持たない場合はkernelがrotationを
+    // 無視してcommitするだけなので、誤ったsuccessを避けるために
+    // renderer側へ落とす。
+    let mut compositor = compositor;
+    let plane_rotation = plane_supports_rotation(drm, compositor.plane());
+    if initial_transform == Transform::_180 && hardware_rotation_for(initial_transform, plane_rotation)
+    {
+        compositor.set_primary_plane_rotation(true);
+    }
+
+    // scene textureはdisplay space (transform後のmodeサイズ) で焼く。
+    let display_size = crate::outputs::display_physical_size(&output);
+    let scene = render::DrmScene::new(renderer, display_size)
         .map_err(|e| anyhow::anyhow!("scene target {name}: {e:?}"))?;
 
     let global = output.create_global::<NexusState>(display_handle);
@@ -1628,6 +2074,7 @@ fn create_output(
         global,
         frame_pending: false,
         disabling: false,
+        plane_rotation,
     })
 }
 
@@ -1739,6 +2186,18 @@ pub(crate) fn run() -> Result<()> {
     if crate::env_flag("NEXUS_DRM_HARDWARE_MODESET") {
         state.drm_hardware_modeset = true;
         tracing::info!("DRM: hardware mode set enabled (NEXUS_DRM_HARDWARE_MODESET=1)");
+    }
+    // 出力transformの変更もopt-in (D-3)。既定のままなら transform変更は
+    // `failed` (誤ったsuccessを返さない)。
+    let physical_output_transform = crate::env_flag("NEXUS_DRM_HARDWARE_TRANSFORM");
+    if physical_output_transform {
+        state.output_transform_supported = true;
+        tracing::info!("DRM: hardware output transform enabled (NEXUS_DRM_HARDWARE_TRANSFORM=1)");
+    } else {
+        state.output_transform_supported = false;
+        tracing::warn!(
+            "DRM: output transform change is disabled (NEXUS_DRM_HARDWARE_TRANSFORM=1 required)"
+        );
     }
 
     match renderer.bind_wl_display(&display_handle) {
@@ -1935,6 +2394,8 @@ pub(crate) fn run() -> Result<()> {
         next_scan: Instant::now(),
         awaiting_mode_set: None,
         physical_output_disable,
+        physical_output_transform,
+        awaiting_transform: None,
     };
     backend.scan_outputs(&mut state);
     if backend.outputs.is_empty() {
@@ -2008,6 +2469,28 @@ mod tests {
 
     fn conn(id: u32) -> connector::Handle {
         connector::Handle::from(std::num::NonZeroU32::new(id).unwrap())
+    }
+
+    /// hardware plane rotationは180度だけで使う (D-3)。
+    ///
+    /// 90/270度はframebufferの寸法がmodeと合わなくなるため renderer側で
+    /// 回転させる。planeが `rotation` property を持たない場合も kernelが
+    /// rotationを無視してcommitするだけなので、誤ったsuccessを避けるために
+    /// renderer側へ落とす。
+    #[test]
+    fn hardware_rotation_is_limited_to_180_degrees_with_plane_support() {
+        // 180度 + planeが `rotation` property を持つ → hardware rotation。
+        assert!(hardware_rotation_for(Transform::_180, true));
+        // 180度 + planeが `rotation` property を持たない → software回転。
+        assert!(!hardware_rotation_for(Transform::_180, false));
+        // 90/270度は寸法が変わらないplane rotationが使えない。
+        assert!(!hardware_rotation_for(Transform::_90, true));
+        assert!(!hardware_rotation_for(Transform::_270, true));
+        assert!(!hardware_rotation_for(Transform::_90, false));
+        assert!(!hardware_rotation_for(Transform::_270, false));
+        // 無回転はsoftware回転のまま。
+        assert!(!hardware_rotation_for(Transform::Normal, true));
+        assert!(!hardware_rotation_for(Transform::Normal, false));
     }
 
     #[test]

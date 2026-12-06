@@ -268,12 +268,13 @@ fn draw_physical_texture(
     tex: &GlesTexture,
     damage: &[Rectangle<i32, Physical>],
     alpha: f32,
+    transform: Transform,
 ) -> Result<(), RenderError> {
     use smithay::backend::renderer::{Frame, Texture};
     // 出力原点 (0,0) から描画する。出力サイズと一致する的前提下では
     // 出力絶対damageとdest-relative damageは同じだが、サイズ不一致でも
     // 崩れないように変換する。
-    let dest = texture_at_dest(tex.size(), (0, 0), Scale::from(1.0));
+    let dest = texture_at_dest(tex.size(), (0, 0), Scale::from(1.0), transform);
     let rel = dest_relative_damage(damage, dest);
     frame
         .render_texture_at(
@@ -281,7 +282,7 @@ fn draw_physical_texture(
             (0, 0).into(),
             1,
             Scale::from(1.0),
-            Transform::Normal,
+            transform,
             &rel,
             &[],
             alpha,
@@ -306,9 +307,16 @@ impl CursorCompositing {
 }
 
 /// DRM cursorはHW cursor planeへだけ渡し、retained sceneへは焼かない。
+///
+/// ただし回転出力 (D-3) ではHW cursor planeがカーソル画像を回転しないため、
+/// sceneへ焼いてrendererの回転に載せる (位置はdisplay spaceで計算される)。
 #[cfg_attr(not(feature = "drm"), allow(dead_code))]
-fn drm_cursor_compositing() -> CursorCompositing {
-    CursorCompositing::Separate
+fn drm_cursor_compositing(output: &Output) -> CursorCompositing {
+    if output.current_transform() == Transform::Normal {
+        CursorCompositing::Separate
+    } else {
+        CursorCompositing::Scene
+    }
 }
 
 /// 出力絶対damageを、要素の dest-relative damageへ変換する。
@@ -345,12 +353,15 @@ fn dest_relative_damage(
 /// サイズが分かっていないと dest-relative へ変換できない。
 /// `render_texture_at` と同じ計算式 (texture.size を texture_scale で logical
 /// にしてから output_scale で physical へ) を使う。
+///
+/// `transform` はテクスチャの向き。90/270度では dest 寸法も入れ替わる。
 fn texture_at_dest(
     tex_size: Size<i32, smithay::utils::Buffer>,
     pos: (i32, i32),
     output_scale: Scale<f64>,
+    transform: Transform,
 ) -> Rectangle<i32, Physical> {
-    let logical = tex_size.to_logical(1, Transform::Normal);
+    let logical = tex_size.to_logical(1, transform);
     Rectangle::new(
         Point::from(pos),
         logical.to_physical_precise_round(output_scale),
@@ -380,6 +391,11 @@ fn draw_main_scene(
     cursor_elements: &[NexusRenderElement],
     cursor: &[NexusRenderElement],
     cursor_compositing: CursorCompositing,
+    // overlay (source space) → display space のtransform (D-3)。
+    //
+    // overlay DOMはtransform前のmodeサイズ (source space) で焼かれるため、
+    // 回転出力ではこのtransformでdisplay spaceへ移して描く。
+    overlay_transform: Transform,
 ) -> Result<(), RenderError> {
     use smithay::backend::renderer::{Frame, Texture};
 
@@ -388,8 +404,9 @@ fn draw_main_scene(
         .map_err(|e| RenderError::Other(anyhow::anyhow!("clear: {e:?}")))?;
 
     // 方眼グリッド (背景。Marks・窓より背面に敷く)
+    // gridはdisplay spaceサイズで生成済みなので回転不要。
     if let Some((tex, alpha)) = grid_draw {
-        draw_physical_texture(frame, tex, damage, *alpha)?;
+        draw_physical_texture(frame, tex, damage, *alpha, Transform::Normal)?;
     }
 
     for elem in elements.iter() {
@@ -400,7 +417,7 @@ fn draw_main_scene(
     // 出力別layer (窓の上・オーバーレイの下。z-order: background → window → layer → overlay)
     // layerテクスチャはlayer矩形の物理pxサイズで生成済みなので等倍描画する。
     for (tex, x, y) in layer_draws {
-        let dest = texture_at_dest(tex.size(), (*x, *y), Scale::from(1.0));
+        let dest = texture_at_dest(tex.size(), (*x, *y), Scale::from(1.0), Transform::Normal);
         let rel = dest_relative_damage(damage, dest);
         frame
             .render_texture_at(
@@ -417,15 +434,18 @@ fn draw_main_scene(
     }
 
     // 内蔵HTMLオーバーレイ (窓・layerの上、Marks・カーソルの下)
+    //
+    // overlayはsource space (transform前のmodeサイズ) で焼かれているため、
+    // 回転出力では `overlay_transform` でdisplay spaceへ移して描く (D-3)。
     if let Some(tex) = overlay {
-        draw_physical_texture(frame, tex, damage, 1.0)?;
+        draw_physical_texture(frame, tex, damage, 1.0, overlay_transform)?;
     }
 
     // 通知 (E-5): overlay より前面 (OSD として常に手前に出す)。
     // 通知テクスチャは通知矩形の物理pxサイズで生成済みなので等倍描画する。
     // 通知ゾーン枠 (通知ゾーン表示) は通知の背面・overlay より前面に描く。
     if let Some((tex, x, y)) = zone_hint {
-        let dest = texture_at_dest(tex.size(), (*x, *y), Scale::from(1.0));
+        let dest = texture_at_dest(tex.size(), (*x, *y), Scale::from(1.0), Transform::Normal);
         let rel = dest_relative_damage(damage, dest);
         frame
             .render_texture_at(
@@ -441,7 +461,7 @@ fn draw_main_scene(
             .map_err(|e| RenderError::Other(anyhow::anyhow!("notification zone draw: {e:?}")))?;
     }
     for (tex, x, y) in notification_draws {
-        let dest = texture_at_dest(tex.size(), (*x, *y), Scale::from(1.0));
+        let dest = texture_at_dest(tex.size(), (*x, *y), Scale::from(1.0), Transform::Normal);
         let rel = dest_relative_damage(damage, dest);
         frame
             .render_texture_at(
@@ -459,7 +479,7 @@ fn draw_main_scene(
 
     // Marks縁 (注釈。オーバーレイの上・カーソルの下)
     for (tex, x, y) in mark_draws {
-        let dest = texture_at_dest(tex.size(), (*x, *y), scale);
+        let dest = texture_at_dest(tex.size(), (*x, *y), scale, Transform::Normal);
         let rel = dest_relative_damage(damage, dest);
         frame
             .render_texture_at(
@@ -933,16 +953,25 @@ fn prepare_scene(
     // (DOM/hover/focus/texture/アニメ判定をscene内で分離する)
     let transform = output.current_transform();
     let ov_scale = outputs::scale(output);
+    // overlay DOMはsource space (transform前のmodeサイズ) のまま焼く (D-3)。
+    // 描画時に `transform` でdisplay spaceへ移す。
+    let overlay_size = crate::outputs::overlay_physical_size(output);
 
     // この出力に描くHTML: 出力専用 → 全出力共通 → 内蔵既定 の順。
     let html: String = state
         .overlay
         .source_for_output(&out_name)
         .map(str::to_owned)
-        .unwrap_or_else(|| default_overlay_html(size.w, size.h, ov_scale));
+        .unwrap_or_else(|| default_overlay_html(overlay_size.w, overlay_size.h, ov_scale));
     // インスペクタ HUD は出力ごとに出力名・scale を出す。
     let hud: Option<String> = if state.inspect {
-        Some(inspect_html(state, &out_name, ov_scale, size.w, size.h))
+        Some(inspect_html(
+            state,
+            &out_name,
+            ov_scale,
+            overlay_size.w,
+            overlay_size.h,
+        ))
     } else {
         None
     };
@@ -968,7 +997,7 @@ fn prepare_scene(
             &mut ov,
             &mut ui_scene.engine,
             &html,
-            size,
+            overlay_size,
             ov_scale,
             periodic,
             hud.is_some(),
@@ -977,11 +1006,12 @@ fn prepare_scene(
         // HUDは独立engineで描画し、interactive DOMのdocumentを奪わない。
         if let Some(h) = hud.as_deref() {
             if let Some(pm) = new_overlay.as_mut() {
-                if let Some(hud_pixmap) =
-                    state
-                        .hud_engine
-                        .render_html(h, size.w as u32, size.h as u32, ov_scale)
-                {
+                if let Some(hud_pixmap) = state.hud_engine.render_html(
+                    h,
+                    overlay_size.w as u32,
+                    overlay_size.h as u32,
+                    ov_scale,
+                ) {
                     blend_premul_over(pm.data_mut(), hud_pixmap.data());
                 }
             }
@@ -2229,6 +2259,13 @@ impl DrmScene {
         self.texture.clone()
     }
 
+    /// scene textureの物理サイズ (display space)。
+    ///
+    /// transform変更で作り直されるため、damageの全体判定に使う。
+    pub(crate) fn size(&self) -> Size<i32, Physical> {
+        self.size
+    }
+
     /// DrmCompositorへ渡す主面要素。
     ///
     /// シーンテクスチャは**物理px**で焼いてあるので、要素の論理サイズを
@@ -2428,7 +2465,8 @@ pub(crate) fn render_drm_frame(
                     marks,
                     cursor_layer,
                     cursor,
-                    drm_cursor_compositing(),
+                    drm_cursor_compositing(output),
+                    output.current_transform(),
                 )
             },
         )?;
@@ -2450,11 +2488,18 @@ pub(crate) fn render_drm_frame(
         &layer_shell::frame_surfaces(output),
     );
 
+    // 回転出力ではカーソルをsceneへ焼いたので、HW cursor planeには渡さない
+    // (二重描画になる)。
     let cursor = std::mem::take(&mut prepared.cursor);
+    let hw_cursor = if drm_cursor_compositing(output).draws_in_scene() {
+        Vec::new()
+    } else {
+        cursor
+    };
     state
         .scenes
         .insert(output.name().to_string(), prepared.scene_cache);
-    Ok((damage, cursor, callbacks))
+    Ok((damage, hw_cursor, callbacks))
 }
 
 pub(crate) fn render(
@@ -2519,6 +2564,7 @@ pub(crate) fn render(
                         &prepared.cursor_elements,
                         &prepared.cursor,
                         CursorCompositing::Scene,
+                        output.current_transform(),
                     )?;
                     let _ = frame.finish().map_err(|e| {
                         RenderError::Other(anyhow::anyhow!("offscreen finish: {e:?}"))
@@ -2567,6 +2613,7 @@ pub(crate) fn render(
                 &prepared.cursor_elements,
                 &prepared.cursor,
                 CursorCompositing::Scene,
+                output.current_transform(),
             )?;
             // finish()の返すSyncPointは単一バックエンドでは不要なので破棄する
             // (swapが暗黙同期を提供する)
@@ -2992,9 +3039,52 @@ mod element_tests {
     fn drm_cursor_is_not_baked_into_the_retained_scene() {
         // 半透明cursorをsceneとHW planeの双方へ入れると二重合成され、
         // 50% alphaが約75%になる。DRM境界では片方だけへ渡す。
-        assert_eq!(drm_cursor_compositing(), CursorCompositing::Separate);
-        assert!(!drm_cursor_compositing().draws_in_scene());
+        let output = Output::new(
+            "cursor".into(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Nexus".into(),
+                model: "Test".into(),
+            },
+        );
+        output.change_current_state(
+            Some(Mode {
+                size: (1920, 1080).into(),
+                refresh: 60000,
+            }),
+            Some(Transform::Normal),
+            Some(OutputScale::Fractional(1.0)),
+            Some((0, 0).into()),
+        );
+        assert_eq!(drm_cursor_compositing(&output), CursorCompositing::Separate);
+        assert!(!drm_cursor_compositing(&output).draws_in_scene());
         assert!(CursorCompositing::Scene.draws_in_scene());
+    }
+
+    /// 回転出力ではHW cursor planeが画像を回転しないため、sceneへ焼く (D-3)。
+    #[test]
+    fn drm_cursor_is_baked_into_the_scene_for_rotated_outputs() {
+        let output = Output::new(
+            "cursor-rotated".into(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Nexus".into(),
+                model: "Test".into(),
+            },
+        );
+        output.change_current_state(
+            Some(Mode {
+                size: (1920, 1080).into(),
+                refresh: 60000,
+            }),
+            Some(Transform::_90),
+            Some(OutputScale::Fractional(1.0)),
+            Some((0, 0).into()),
+        );
+        assert_eq!(drm_cursor_compositing(&output), CursorCompositing::Scene);
+        assert!(drm_cursor_compositing(&output).draws_in_scene());
     }
 
     #[test]
@@ -3185,6 +3275,7 @@ mod element_tests {
             Size::<i32, smithay::utils::Buffer>::from((200, 40)),
             (10, 20),
             Scale::from(1.0),
+            Transform::Normal,
         );
         assert_eq!(dest.loc, Point::from((10, 20)));
         assert_eq!(dest.size, Size::from((200, 40)));
@@ -3193,6 +3284,7 @@ mod element_tests {
             Size::<i32, smithay::utils::Buffer>::from((200, 40)),
             (10, 20),
             Scale::from(1.5),
+            Transform::Normal,
         );
         assert_eq!(scaled.loc, Point::from((10, 20)));
         assert_eq!(scaled.size, Size::from((300, 60)));
@@ -3202,7 +3294,29 @@ mod element_tests {
             Size::<i32, smithay::utils::Buffer>::from((200, 40)),
             (0, 0),
             Scale::from((2.0, 3.0)),
+            Transform::Normal,
         );
         assert_eq!(anisotropic.size, Size::from((400, 120)));
+    }
+
+    /// 90/270度回転では `render_texture_at` の dest 寸法が入れ替わる (D-3)。
+    ///
+    /// overlay は source space (modeサイズ) のまま焼かれ、描画時に回転して
+    /// display spaceへ移すため、dest-relative damageの前提も回転後の矩形で
+    /// なければならない。
+    #[test]
+    fn texture_at_dest_swaps_dimensions_for_quarter_turn_transforms() {
+        let size = Size::<i32, smithay::utils::Buffer>::from((1920, 1080));
+
+        let rotated90 = texture_at_dest(size, (0, 0), Scale::from(1.0), Transform::_90);
+        assert_eq!(rotated90.loc, Point::from((0, 0)));
+        assert_eq!(rotated90.size, Size::from((1080, 1920)));
+
+        let rotated270 = texture_at_dest(size, (0, 0), Scale::from(1.0), Transform::_270);
+        assert_eq!(rotated270.size, Size::from((1080, 1920)));
+
+        // 180度は寸法不変。
+        let rotated180 = texture_at_dest(size, (0, 0), Scale::from(1.0), Transform::_180);
+        assert_eq!(rotated180.size, Size::from((1920, 1080)));
     }
 }

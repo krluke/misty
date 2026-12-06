@@ -190,6 +190,27 @@ pub(crate) fn overlay_physical_size(output: &Output) -> Size<i32, Physical> {
         })
 }
 
+/// 出力のdisplay space物理サイズ (transform適用後のmodeサイズ)。
+///
+/// scene (窓・layer・cursor) はこの領域へ描画する。Wayland可視のlogical spaceは
+/// post-transformなので、`logical_size` の物理版に相当する。
+///
+/// overlay DOM は source space (mode.size) のまま焼き、描画時にtransformする。
+pub(crate) fn display_physical_size(output: &Output) -> Size<i32, Physical> {
+    let transform = output.current_transform();
+    output
+        .current_mode()
+        .map(|mode| transform.transform_size(mode.size))
+        .unwrap_or_else(|| {
+            let (w, h) = logical_size(output);
+            let scale = scale(output);
+            Size::from((
+                (w as f64 * scale).round() as i32,
+                (h as f64 * scale).round() as i32,
+            ))
+        })
+}
+
 /// transform前のsource logical領域の正確なサイズ。
 fn source_logical_size_f64(output: &Output) -> Size<f64, Logical> {
     let scale = scale(output).max(0.1);
@@ -568,6 +589,40 @@ mod tests {
         let flipped = transform_overlay_rect(&output, rect);
         assert_eq!(flipped.loc, Point::<f64, Logical>::from((1790.0, 200.0)));
         assert_eq!(flipped.size, Size::<f64, Logical>::from((30.0, 40.0)));
+    }
+
+    #[test]
+    fn display_physical_size_swaps_dimensions_for_quarter_turns() {
+        let output = Output::new(
+            "display-size".into(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Nexus".into(),
+                model: "Test".into(),
+            },
+        );
+        output.change_current_state(
+            Some(Mode {
+                size: (1920, 1080).into(),
+                refresh: 60000,
+            }),
+            Some(Transform::Normal),
+            Some(OutputScale::Fractional(1.0)),
+            Some((0, 0).into()),
+        );
+        // 非回転: modeサイズそのまま (display space = source space)。
+        assert_eq!(display_physical_size(&output), (1920, 1080).into());
+
+        // 90/270度: display spaceは幅高が入れ替わる。
+        output.change_current_state(None, Some(Transform::_90), None, None);
+        assert_eq!(display_physical_size(&output), (1080, 1920).into());
+        output.change_current_state(None, Some(Transform::_270), None, None);
+        assert_eq!(display_physical_size(&output), (1080, 1920).into());
+
+        // 180度: 寸法は変わらず、向きだけ変わる。
+        output.change_current_state(None, Some(Transform::_180), None, None);
+        assert_eq!(display_physical_size(&output), (1920, 1080).into());
     }
 
     #[test]

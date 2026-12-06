@@ -43,6 +43,18 @@ pub(crate) enum OutputToggleResult {
     Failed(String),
 }
 
+/// 出力transform変更の結果 (D-3)。
+pub(crate) enum OutputTransformResult {
+    /// transformの変更が完了した。
+    Applied,
+    /// まだ完了できない (atomic commitの完了待ち等)。次の周回で再試行する。
+    #[cfg_attr(not(feature = "drm"), allow(dead_code))]
+    Deferred,
+    /// 変更に失敗した。backendは状態を元へ戻し、output-managementは
+    /// `failed` を返す (誤ったsuccessは返さない)。
+    Failed(String),
+}
+
 /// output-managementの保留enable/disable要求を処理する (D-2)。
 ///
 /// backend固有の切替 (`wl_output` globalの破棄/再生成、DRMのconnector停止/
@@ -147,6 +159,104 @@ pub(crate) fn revert_output_toggles<B: Backend>(
     }
 }
 
+/// output-managementの保留transform変更要求を処理する (D-3)。
+///
+/// backend固有のtransform適用 (DRMのatomic commit、headless/winitのsoftware
+/// 相当) を呼び、成功/失敗をoutput-managementへ返す。timeoutは `failed`。
+///
+/// 途中で失敗した場合は、適用済みの変更を元へ戻す (best effort)。
+pub(crate) fn process_output_transforms<B: Backend>(backend: &mut B, state: &mut NexusState) {
+    let now = Instant::now();
+    // 期限切れの要求を先に片付ける (queueに残り続けない)。
+    let mut expired = Vec::new();
+    state.pending_output_transforms.retain(|request| {
+        if now > request.deadline {
+            expired.push(request.clone());
+            false
+        } else {
+            true
+        }
+    });
+    for request in expired {
+        tracing::warn!("output-management: output transform change timed out");
+        // timeout前に適用済みの変更を元へ戻す (状態復元)。
+        revert_output_transforms(backend, state, &request.applied);
+        request.config.failed();
+    }
+
+    let Some(request) = state.pending_output_transforms.first().cloned() else {
+        return;
+    };
+    for change in request.changes.iter() {
+        let Some(output) = crate::output_management::output_by_name(state, &change.output) else {
+            tracing::warn!(
+                "output-management: output {} disappeared before the transform change",
+                change.output
+            );
+            revert_output_transforms(backend, state, &request.applied);
+            state.pending_output_transforms.remove(0);
+            request.config.failed();
+            return;
+        };
+        // 復元用に変更前のtransformを覚えておく。
+        let previous = output.current_transform();
+        match backend.apply_output_transform(state, &output, change.transform) {
+            OutputTransformResult::Applied => {
+                // 適用済みとして記録する (timeout時の状態復元用)。
+                if let Some(pending) = state.pending_output_transforms.first_mut() {
+                    pending.applied.push(
+                        crate::output_management::AppliedTransform {
+                            output: change.output.clone(),
+                            previous,
+                        },
+                    );
+                }
+            }
+            OutputTransformResult::Deferred => {
+                // まだ完了できない。requestはqueueに残し、次の周回で再試行する。
+                return;
+            }
+            OutputTransformResult::Failed(reason) => {
+                tracing::warn!(
+                    "output-management: output transform change failed: {reason}"
+                );
+                revert_output_transforms(backend, state, &request.applied);
+                state.pending_output_transforms.remove(0);
+                request.config.failed();
+                return;
+            }
+        }
+    }
+    state.pending_output_transforms.remove(0);
+    crate::output_management::complete_output_transforms(state, &request, true);
+}
+
+/// 適用済みのtransform変更を元へ戻す (best effort)。
+///
+/// timeout や失敗で応答が `failed` になるとき、途中まで適用された変更を
+/// 元へ戻して、状態が変わらないことを保証する。
+pub(crate) fn revert_output_transforms<B: Backend>(
+    backend: &mut B,
+    state: &mut NexusState,
+    changes: &[crate::output_management::AppliedTransform],
+) {
+    for change in changes.iter().rev() {
+        let Some(output) = crate::output_management::output_by_name(state, &change.output) else {
+            continue;
+        };
+        match backend.apply_output_transform(state, &output, change.previous) {
+            OutputTransformResult::Applied => {}
+            OutputTransformResult::Deferred => {}
+            OutputTransformResult::Failed(reason) => {
+                tracing::warn!(
+                    "output-management: failed to revert the transform of {}: {reason}",
+                    change.output
+                );
+            }
+        }
+    }
+}
+
 /// バックエンドが提供する描画・入力のプリミティブ。
 pub(crate) trait Backend {
     fn refresh_hz(&self) -> i32;
@@ -197,6 +307,27 @@ pub(crate) trait Backend {
         _enable: bool,
     ) -> OutputToggleResult {
         OutputToggleResult::Failed("output enable/disable is not supported by this backend".into())
+    }
+
+    /// output-managementのtransform変更要求を適用する (D-3)。
+    ///
+    /// `wl_output.transform` は出力のmonitor transformを保持するため、transformの
+    /// 変更は出力の描画内容を回転させることを意味する。DRM backendではkernelの
+    /// atomic commit (plane rotation) が必要で、opt-in
+    /// (`NEXUS_DRM_HARDWARE_TRANSFORM=1`) が無い場合は `Failed` を返す
+    /// (誤ったsuccessを出さない)。
+    ///
+    /// software相当のheadless/winitでは出力のtransform stateを書き換えるだけで
+    /// よい (座標系は `outputs::logical_size` 等がtransformから導出する)。
+    fn apply_output_transform(
+        &mut self,
+        _state: &mut NexusState,
+        _output: &Output,
+        _transform: Transform,
+    ) -> OutputTransformResult {
+        OutputTransformResult::Failed(
+            "output transform change is not supported by this backend".into(),
+        )
     }
 
     /// winit用の推定damage記録。DRMはrender内で実damageを記録する。

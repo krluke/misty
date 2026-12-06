@@ -323,13 +323,28 @@ pub(crate) struct OutputToggle {
     pub(crate) enable: bool,
 }
 
-/// configurationの適用計画 (D-1のmode変更 + D-2のenable/disable)。
+/// 出力のtransform変更要求 (D-3)。
+///
+/// `wl_output.transform` は出力のmonitor transformを保持するため、transformの
+/// 変更は「出力の描画内容を回転させる」ことを意味する。DRM backendでは
+/// kernelのatomic commit (plane rotation) が必要なため、要求をbackendへ委譲する。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TransformChange {
+    /// 出力名 (`wl_output` の名前)。
+    pub(crate) output: String,
+    /// 目標のtransform。
+    pub(crate) transform: Transform,
+}
+
+/// configurationの適用計画 (D-1のmode変更 + D-2のenable/disable + D-3のtransform)。
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ConfigurationPlan {
     /// hardware modesetへ委譲するmode変更要求。
     pub(crate) mode_changes: Vec<ModeChange>,
     /// backendへ委譲するenable/disable要求。
     pub(crate) toggles: Vec<OutputToggle>,
+    /// backendへ委譲するtransform変更要求。
+    pub(crate) transform_changes: Vec<TransformChange>,
 }
 
 /// DRM hardware mode set の保留要求 (D-1)。
@@ -371,6 +386,40 @@ pub(crate) struct PendingOutputToggles {
     /// 1つのconfigurationで複数の出力を切り替えるため、途中まで適用されて
     /// timeoutすると、適用済みの分だけ元へ戻す必要がある。
     pub(crate) applied: Vec<OutputToggle>,
+    /// 応答するconfiguration resource。
+    pub(crate) config: ZwlrOutputConfigurationV1,
+    /// 適用する設定 (position/scale等)。成功後に反映する。
+    pub(crate) shared: Arc<Mutex<ConfigState>>,
+    /// 応答期限。超過時は `failed` を返す。
+    pub(crate) deadline: Instant,
+}
+
+/// 出力のtransform変更の応答期限 (D-3)。
+///
+/// kernelのatomic commit (plane rotation) が完了しないまま応答しない状態を
+/// 避けるための上限。超過時は `failed` を返し、状態は変更しない。
+pub(crate) const OUTPUT_TRANSFORM_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 適用済みtransform変更の記録 (timeout・失敗時の状態復元用)。
+#[derive(Debug, Clone)]
+pub(crate) struct AppliedTransform {
+    /// 出力名 (`wl_output` の名前)。
+    pub(crate) output: String,
+    /// 変更前のtransform (復元先)。
+    pub(crate) previous: Transform,
+}
+
+/// 出力のtransform変更の保留要求 (D-3)。
+///
+/// transformの変更はbackend固有の処理 (DRMのatomic commit、headlessの
+/// software相当) が必要なため、要求をキューへ積み、backendが処理して応答する
+/// (timeoutは `failed`)。
+#[derive(Clone)]
+pub(crate) struct PendingTransformChanges {
+    /// 変更する出力 (出力ごとのtransform要求)。
+    pub(crate) changes: Vec<TransformChange>,
+    /// すでに適用済みの変更 (timeout時の状態復元用)。
+    pub(crate) applied: Vec<AppliedTransform>,
     /// 応答するconfiguration resource。
     pub(crate) config: ZwlrOutputConfigurationV1,
     /// 適用する設定 (position/scale等)。成功後に反映する。
@@ -1127,9 +1176,14 @@ fn mark_configuration_used(shared: &Arc<Mutex<ConfigState>>) -> bool {
 /// 出力のdisable/enable (D-2) は backend へ委譲する.toggle要求を返す。
 /// 既にdisable済みの出力のenableは物理的な再接続を伴うため、backendの
 /// 処理結果で `succeeded` / `failed` を決める。
+///
+/// transform変更 (D-3) も backend へ委譲する。`transform_supported` が false
+/// (DRMのopt-in無し等) のままのtransform変更は、誤ったsuccessを返さず
+/// `failed` にする。
 fn validate_configuration(
     s: &ConfigState,
     hardware_modeset: bool,
+    transform_supported: bool,
     disabled_outputs: &HashSet<WeakOutput>,
 ) -> Result<ConfigurationPlan, &'static str> {
     let mut plan = ConfigurationPlan::default();
@@ -1157,7 +1211,7 @@ fn validate_configuration(
                 .transform
                 .is_some_and(|transform| output.current_transform() != transform)
             {
-                return Err("hardware output transform change is not supported");
+                return Err("transform change on a disabled output is not supported");
             }
             plan.toggles.push(OutputToggle {
                 output: output.name(),
@@ -1182,12 +1236,20 @@ fn validate_configuration(
             }
         }
         if let Some(transform) = settings.transform {
-            // `Output::current_transform`は実際のmonitor transformだけを保持する。
-            // hardware mode/transformをcommitできないbackendでlogical stateだけ
-            // 書き換えると、Wayland geometry・pointer/DOM・描画の座標系が
-            // 別物になる。現在の実transformと同じ指定だけを受け付ける。
+            // `Output::current_transform` は出力のmonitor transformを保持する。
+            // 現在の実transformと同じ指定は「変更なし」なので受理する。
+            // 異なる指定はbackendへ委譲する (DRMはkernel commit、
+            // headless/winitはsoftware相当)。
             if output.current_transform() != transform {
-                return Err("hardware output transform change is not supported");
+                if !transform_supported {
+                    // backendが実出力へtransformを適用できない (DRMの
+                    // opt-in無し等)。誤ったsuccessを返さず拒否する。
+                    return Err("output transform change is not supported");
+                }
+                plan.transform_changes.push(TransformChange {
+                    output: output.name(),
+                    transform,
+                });
             }
         }
     }
@@ -1208,6 +1270,14 @@ fn validate_configuration(
         // enable/disableとmode変更は同じ周では適用できない (順序と
         // kernel commitの境界が衝突する)。誤ったsuccessを返さず拒否する。
         return Err("combining output enable/disable with a mode change is not supported");
+    }
+    if !plan.transform_changes.is_empty() && (!plan.toggles.is_empty() || !plan.mode_changes.is_empty())
+    {
+        // transform変更もkernel commitを伴い、mode/connector停止と同じ周では
+        // 適用できない (commitの境界が衝突する)。誤ったsuccessを返さず拒否する。
+        return Err(
+            "combining output transform change with a mode or enable/disable change is not supported",
+        );
     }
     Ok(plan)
 }
@@ -1289,8 +1359,12 @@ fn apply_configuration(
         );
         return;
     }
-    let plan = match validate_configuration(&s, state.drm_hardware_modeset, &state.disabled_outputs)
-    {
+    let plan = match validate_configuration(
+        &s,
+        state.drm_hardware_modeset,
+        state.output_transform_supported,
+        &state.disabled_outputs,
+    ) {
         Ok(plan) => plan,
         Err(reason) => {
             tracing::warn!("output-management configuration rejected: {reason}");
@@ -1340,6 +1414,24 @@ fn apply_configuration(
             config: config.clone(),
             shared: shared.clone(),
             deadline: Instant::now() + MODE_SET_TIMEOUT,
+        });
+        return;
+    }
+    if !plan.transform_changes.is_empty() {
+        // transform変更はbackend固有の処理 (DRMのatomic commit、headlessの
+        // software相当) が必要なため、応答は完了まで保留し、backendが
+        // succeeded/failedを返す (timeout時はfailed)。
+        tracing::info!(
+            "output-management: deferring output transform change ({} output(s))",
+            plan.transform_changes.len()
+        );
+        drop(s);
+        state.pending_output_transforms.push(PendingTransformChanges {
+            changes: plan.transform_changes,
+            applied: Vec::new(),
+            config: config.clone(),
+            shared: shared.clone(),
+            deadline: Instant::now() + OUTPUT_TRANSFORM_TIMEOUT,
         });
         return;
     }
@@ -1578,6 +1670,31 @@ pub(crate) fn complete_output_toggles(
     );
 }
 
+/// backendが出力transform変更を完了した後の応答処理 (D-3)。
+///
+/// 成功時は位置/スケール/transformを反映し、manager headのtransformとserialを
+/// 更新してから `succeeded` を返す。失敗時は `failed` を返す
+/// (backend側で状態を元へ戻す responsibilities)。
+pub(crate) fn complete_output_transforms(
+    state: &mut NexusState,
+    request: &PendingTransformChanges,
+    success: bool,
+) {
+    if !success {
+        request.config.failed();
+        return;
+    }
+    // 位置/スケール/transformを反映する。
+    apply_logical_configuration(state, &request.shared);
+    // manager headのtransform stateとserialを反映する。
+    notify_output_state_changed(state);
+    request.config.succeeded();
+    tracing::info!(
+        "output-management: output transform change succeeded ({} output(s))",
+        request.changes.len()
+    );
+}
+
 fn publish_manager_updates(state: &mut NexusState) {
     let mut runtime = match state.protocols.output_management_state.runtime.lock() {
         Ok(runtime) => runtime,
@@ -1773,7 +1890,7 @@ mod tests {
             ..ConfigState::default()
         };
         assert_eq!(
-            validate_configuration(&config, false, &HashSet::new()),
+            validate_configuration(&config, false, true, &HashSet::new()),
             Ok(ConfigurationPlan::default())
         );
     }
@@ -1865,7 +1982,7 @@ mod tests {
                 ..ConfigState::default()
             };
             assert_eq!(
-                validate_configuration(&config, false, &HashSet::new()),
+                validate_configuration(&config, false, true, &HashSet::new()),
                 Err("output scale is outside the supported range")
             );
         }
@@ -1889,11 +2006,13 @@ mod tests {
             used: false,
             ..ConfigState::default()
         };
+        // backendがtransformを適用できない (DRMのopt-in無し) なら拒否する。
         assert_eq!(
-            validate_configuration(&config, false, &HashSet::new()),
-            Err("hardware output transform change is not supported")
+            validate_configuration(&config, false, false, &HashSet::new()),
+            Err("output transform change is not supported")
         );
 
+        // 現在のtransformと同じ指定は「変更なし」なので受理する。
         let config = ConfigState {
             base_serial: 1,
             manager_id: None,
@@ -1910,7 +2029,7 @@ mod tests {
             ..ConfigState::default()
         };
         assert_eq!(
-            validate_configuration(&config, false, &HashSet::new()),
+            validate_configuration(&config, false, true, &HashSet::new()),
             Ok(ConfigurationPlan::default())
         );
     }
@@ -1924,13 +2043,13 @@ mod tests {
         };
         let config = mode_change_config(&output, Some(changed_mode));
         assert_eq!(
-            validate_configuration(&config, false, &HashSet::new()),
+            validate_configuration(&config, false, true, &HashSet::new()),
             Err("hardware mode change is not supported")
         );
 
         let config = mode_change_config(&output, Some(current_mode));
         assert_eq!(
-            validate_configuration(&config, false, &HashSet::new()),
+            validate_configuration(&config, false, true, &HashSet::new()),
             Ok(ConfigurationPlan::default())
         );
     }
@@ -1950,7 +2069,7 @@ mod tests {
         };
         let config = mode_change_config(&output, Some(changed_mode));
         assert_eq!(
-            validate_configuration(&config, false, &HashSet::new()),
+            validate_configuration(&config, false, true, &HashSet::new()),
             Err("hardware mode change is not supported")
         );
     }
@@ -1965,7 +2084,7 @@ mod tests {
         };
         let config = mode_change_config(&output, Some(changed_mode));
         assert_eq!(
-            validate_configuration(&config, true, &HashSet::new()),
+            validate_configuration(&config, true, true, &HashSet::new()),
             Err("requested mode is not available on this output")
         );
     }
@@ -1981,7 +2100,7 @@ mod tests {
         // connectorが持つmodeとして広告する。
         output.add_mode(changed_mode);
         let config = mode_change_config(&output, Some(changed_mode));
-        let plan = validate_configuration(&config, true, &HashSet::new())
+        let plan = validate_configuration(&config, true, true, &HashSet::new())
             .expect("mode change must be accepted");
         assert_eq!(plan.mode_changes.len(), 1);
         assert_eq!(plan.mode_changes[0].output, output.name());
@@ -1997,7 +2116,7 @@ mod tests {
         let custom = custom_mode(1234, 567, 60_000).expect("valid custom mode");
         let config = mode_change_config(&output, Some(custom));
         assert_eq!(
-            validate_configuration(&config, true, &HashSet::new()),
+            validate_configuration(&config, true, true, &HashSet::new()),
             Err("requested mode is not available on this output")
         );
     }
@@ -2019,7 +2138,7 @@ mod tests {
             used: false,
             ..ConfigState::default()
         };
-        let plan = validate_configuration(&config, false, &HashSet::new())
+        let plan = validate_configuration(&config, false, true, &HashSet::new())
             .expect("disable must be accepted");
         assert_eq!(plan.toggles.len(), 1);
         assert_eq!(plan.toggles[0].output, output.name());
@@ -2041,7 +2160,7 @@ mod tests {
             used: false,
             ..ConfigState::default()
         };
-        let plan = validate_configuration(&config, false, &disabled)
+        let plan = validate_configuration(&config, false, true, &disabled)
             .expect("enable of a disabled output must be accepted");
         assert_eq!(plan.toggles.len(), 1);
         assert_eq!(plan.toggles[0].output, output.name());
@@ -2063,7 +2182,7 @@ mod tests {
             used: false,
             ..ConfigState::default()
         };
-        let plan = validate_configuration(&config, false, &disabled)
+        let plan = validate_configuration(&config, false, true, &disabled)
             .expect("re-disabling an already disabled output must be accepted");
         assert!(plan.toggles.is_empty());
     }
@@ -2095,7 +2214,7 @@ mod tests {
             ..ConfigState::default()
         };
         assert_eq!(
-            validate_configuration(&config, true, &disabled),
+            validate_configuration(&config, true, true, &disabled),
             Err("mode change on a disabled output is not supported")
         );
     }
@@ -2121,8 +2240,8 @@ mod tests {
             ..ConfigState::default()
         };
         assert_eq!(
-            validate_configuration(&config, true, &disabled),
-            Err("hardware output transform change is not supported")
+            validate_configuration(&config, true, true, &disabled),
+            Err("transform change on a disabled output is not supported")
         );
     }
 
@@ -2153,8 +2272,145 @@ mod tests {
             ..ConfigState::default()
         };
         assert_eq!(
-            validate_configuration(&config, true, &HashSet::new()),
+            validate_configuration(&config, true, true, &HashSet::new()),
             Err("combining output enable/disable with a mode change is not supported")
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // D-3: 出力transform変更の入力契約
+    // -----------------------------------------------------------------
+
+    /// transform変更を持つconfigurationを作る (D-3のテスト用)。
+    fn transform_change_config(output: &Output, transform: Transform) -> ConfigState {
+        ConfigState {
+            base_serial: 1,
+            manager_id: None,
+            heads: vec![output.downgrade()],
+            enabled: vec![(
+                output.downgrade(),
+                HeadSettings {
+                    transform: Some(transform),
+                    ..HeadSettings::default()
+                },
+            )],
+            disabled: Vec::new(),
+            used: false,
+            ..ConfigState::default()
+        }
+    }
+
+    /// transform変更は backend へ委譲する要求になる (D-3)。
+    ///
+    /// opt-in済み (transform_supported=true) なら plan に入る。
+    #[test]
+    fn transform_change_produces_a_backend_transform_request() {
+        let (output, _) = test_output();
+        let config = transform_change_config(&output, Transform::_90);
+        let plan = validate_configuration(&config, false, true, &HashSet::new())
+            .expect("transform change must be accepted");
+        assert_eq!(plan.transform_changes.len(), 1);
+        assert_eq!(plan.transform_changes[0].output, output.name());
+        assert_eq!(plan.transform_changes[0].transform, Transform::_90);
+        assert!(plan.mode_changes.is_empty());
+        assert!(plan.toggles.is_empty());
+    }
+
+    /// opt-inが無い (DRMの `NEXUS_DRM_HARDWARE_TRANSFORM` 未設定) 時は
+    /// transform変更を拒否する (誤ったsuccessを返さない)。
+    #[test]
+    fn transform_change_is_rejected_without_the_backend_support() {
+        let (output, _) = test_output();
+        let config = transform_change_config(&output, Transform::_90);
+        assert_eq!(
+            validate_configuration(&config, false, false, &HashSet::new()),
+            Err("output transform change is not supported")
+        );
+    }
+
+    /// 現在のtransformと同じ指定は「変更なし」なので backend 要求を作らない。
+    #[test]
+    fn setting_the_current_transform_needs_no_backend_request() {
+        let (output, _) = test_output();
+        let config = transform_change_config(&output, Transform::Normal);
+        let plan = validate_configuration(&config, false, false, &HashSet::new())
+            .expect("unchanged transform must be accepted");
+        assert!(plan.transform_changes.is_empty());
+    }
+
+    /// transform変更とmode変更の併用は kernel commit の境界が衝突するため
+    /// 拒否する (誤ったsuccess防止)。
+    #[test]
+    fn combining_a_transform_change_with_a_mode_change_is_rejected() {
+        let (output, _) = test_output();
+        let changed_mode = smithay::output::Mode {
+            size: (1280, 720).into(),
+            refresh: 60_000,
+        };
+        output.add_mode(changed_mode);
+        let config = ConfigState {
+            base_serial: 1,
+            manager_id: None,
+            heads: vec![output.downgrade()],
+            enabled: vec![(
+                output.downgrade(),
+                HeadSettings {
+                    mode: Some(changed_mode),
+                    transform: Some(Transform::_90),
+                    ..HeadSettings::default()
+                },
+            )],
+            disabled: Vec::new(),
+            used: false,
+            ..ConfigState::default()
+        };
+        assert_eq!(
+            validate_configuration(&config, true, true, &HashSet::new()),
+            Err(
+                "combining output transform change with a mode or enable/disable change is not supported"
+            )
+        );
+    }
+
+    /// transform変更とenable/disableの併用も kernel commit の境界が衝突する
+    /// ため拒否する (誤ったsuccess防止)。
+    #[test]
+    fn combining_a_transform_change_with_a_toggle_is_rejected() {
+        let (output, _) = test_output();
+        let (other, _) = test_output();
+        let config = ConfigState {
+            base_serial: 1,
+            manager_id: None,
+            heads: vec![output.downgrade(), other.downgrade()],
+            enabled: vec![(
+                output.downgrade(),
+                HeadSettings {
+                    transform: Some(Transform::_90),
+                    ..HeadSettings::default()
+                },
+            )],
+            // 別の出力を同時にdisableする。
+            disabled: vec![other.downgrade()],
+            used: false,
+            ..ConfigState::default()
+        };
+        assert_eq!(
+            validate_configuration(&config, false, true, &HashSet::new()),
+            Err(
+                "combining output transform change with a mode or enable/disable change is not supported"
+            )
+        );
+    }
+
+    /// disable済み出力のtransform変更も拒否する (誤ったsuccess防止)。
+    #[test]
+    fn transform_change_on_a_disabled_output_is_rejected_for_the_new_path() {
+        let (output, _) = test_output();
+        let disabled = HashSet::from([output.downgrade()]);
+        let config = transform_change_config(&output, Transform::_90);
+        assert_eq!(
+            validate_configuration(&config, true, true, &disabled),
+            Err("transform change on a disabled output is not supported")
         );
     }
 
