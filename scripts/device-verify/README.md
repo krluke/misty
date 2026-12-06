@@ -46,6 +46,7 @@ export WAYLAND_DISPLAY=wayland-nexus-0
 | `config-parity-check.sh` | JS/HTTP API の入力契約 (parity, Q-6) を客観検証 | HTTP が `layout.preset`・`keybinds.when` を受け付ける / 同じキーが JS 経路でも効く / HTTP は未知キーを400 / JS は無視＋警告ログ |
 | `mode-check.sh` | DRM hardware mode set (D-1) を客観検証 | opt-in が有効 / Test・Apply が `succeeded` / current mode が別のmodeへ更新される / 適用modeのサイズが一致 / 出力サイズが実際に変わる / 元のmodeへ戻せる |
 | `disable-check.sh` | physical output disable (D-2) を客観検証 | opt-in が有効 / disable の Apply が `succeeded` / head の enabled が 0 になる / `wl_output` global が Wayland から消える / `/api/outputs` からも消える / 再 enable で復活する |
+| `transform-check.sh` | monitor transform 変更 (D-3) を客観検証 | opt-in が有効 / Test・Apply が `succeeded` / head の transform が新しい値へ更新される / 出力の logical size が post-transform へ変わる / 元の transform へ戻せる / 復元後に出力サイズが元へ戻る |
 | `tile-check.sh` / `tile-check.py` | カスタムタイル (E-1c) を実ピクセルで検証 | global は各出力の指定矩形に出る / per-output はその出力だけ / 窓より背面 / DOM変更はタイルだけ / 入力奪取なし / 削除でscene破棄 / overlayより背面 |
 | `sigterm-measure.sh` | SIGTERM → 終了までの時間 | 10秒未満 (graceful 終了) |
 
@@ -148,6 +149,16 @@ NEXUS_DISABLE_HEAD_INDEX=1 bash scripts/device-verify/disable-check.sh
 
 # 目視確認用 (disable状態分钟后保持してから再enableする)
 bash scripts/device-verify/disable-manual.sh
+
+# monitor transform 変更 (D-3。NEXUS_DRM_HARDWARE_TRANSFORM=1 起動が前提)
+bash scripts/device-verify/transform-check.sh
+
+# 2枚目の出力 (HDMI) を対象にする / 回転角度を指定する
+NEXUS_TRANSFORM_HEAD_INDEX=1 NEXUS_TRANSFORM_TARGET=90 \
+  bash scripts/device-verify/transform-check.sh
+
+# 目視確認用 (回転状態を20秒保持してから元へ戻す)
+bash scripts/device-verify/transform-manual.sh
 
 # カスタムタイル (E-1c)
 bash scripts/device-verify/tile-check.sh
@@ -408,6 +419,70 @@ opt-in 無し起動でも disable の Apply は `failed` で、出力は disable
 目視確認の実施結果 (2026-12-05, ユーザー実施): 内蔵 eDP (head index 0) と外付け
 HDMI (head index 1) の **両方** で判定 **A (対象画面が消灯)** を確認。他画面の
 描画停止・復帰後の BAR/DOCK/窓のずれは無し。
+
+## monitor transform 変更 (D-3) の客観検証
+
+`transform-check.sh` は `wlr-output-management-v1` の transform 変更を通して、
+**出力の logical space が post-transform へ変わる** かを判定する。物理ポインタ
+も目視も不要 (head の transform と `GET /api/outputs` のサイズで観測する)。
+
+前提は compositor が **`NEXUS_DRM_HARDWARE_TRANSFORM=1`** 付きで起動されている
+こと。opt-in が無い場合は transform 変更の Apply が `failed` になる (software
+fallback) ので、このスクリプトは opt-in 済みの起動を前提とする。
+
+| # | 判定 | 観測 |
+|---|---|---|
+| 1 | compositor が hardware transform を有効にしている | ログの `hardware output transform enabled` |
+| 2 | Test と Apply が `succeeded` になる | client の `expected=succeeded` / `outcomes` |
+| 3 | head の transform が新しい値へ更新される | client の `transform_changed=true` / `applied_transform` |
+| 4 | 出力の logical size が post-transform へ変わる | `GET /api/outputs` の `w`/`h` (90/270度は入れ替わる) |
+| 5 | 元の transform へ戻せる | client の `restored=true` |
+| 6 | 復元後に出力サイズが元へ戻る | `GET /api/outputs` の `w`/`h` |
+
+client binary は実機で `cargo build --release --features drm --example
+fake-output-mgmt` して使う (`NEXUS_OUTPUT_MGMT_BIN` で上書き可)。
+
+| 環境変数 | 意味 |
+|---|---|
+| `NEXUS_TRANSFORM_TARGET=90\|180\|270` | 目標transformを指定する (既定90) |
+| `NEXUS_TRANSFORM_HEAD_INDEX=N` | 対象のhead (active head の並び、0始まり) を指定する (既定0 = eDP、1 = HDMI) |
+| `NEXUS_TRANSFORM_HOLD_SECS=N` | 適用後・復元前の保持秒数 (この間だけ回転した状態で出力される。既定4) |
+
+スクリプトは最後に元の transform へ戻すため、**恒久的な状態変更は残さない**。
+
+座標系の注意:
+
+- `wl_output.transform` は **monitor transform** であり、Wayland logical space
+  は **post-transform** (`outputs::logical_size` / `Space::output_geometry` /
+  `xdg_output.logical_size` はすべて回転後のサイズ)。
+- **overlay DOM は source space (mode.size) のまま**焼かれ、描画時に回転する。
+  HTML 内の固定px配置は回転前サイズを基準に組まれる。
+- scene (窓・layer・cursor) は display space なので回転する。回転出力では HW
+  cursor plane が画像を回転しないため、カーソルは scene へ焼く。
+
+#### 目視確認 (transform-manual.sh)
+
+`transform-check.sh` は transform 変更→復元を短時間で往復するため、肉眼では
+回転前後を区別しにくい。`transform-manual.sh` は回転状態を一定時間 (既定20秒)
+保持してから元へ戻すので、pointer routing / logical size / IME caret を目視
+できる。
+
+| 環境変数 | 意味 |
+|---|---|
+| `NEXUS_TRANSFORM_HEAD_INDEX=N` | 対象のhead (既定0 = eDP、1 = HDMI) |
+| `NEXUS_TRANSFORM_TARGET=90\|180\|270` | 目標transform (既定90) |
+| `NEXUS_TRANSFORM_HOLD_SECS=N` | 回転状態を保持する秒数 (既定20) |
+| `NEXUS_TRANSFORM_KEEP_ROTATED=1` | 最後に復元しない (回転状態のまま残す) |
+
+目視で確認する点:
+
+1. 対象出力の画面全体が回転し、BAR (上端・両画面共通) / DOCK (下端・HDMI専用) /
+   窓が表示外へはみ出さず配置が保たれる。
+2. 赤い `OVERLAY` の四角が回転後のどこに来ても出力外へはみ出さない
+   (overlay は source space で焼かれるため、位置は回転前サイズ基準になる)。
+3. ポインタを端まで動かしても座標の向きが反転しない。
+4. IME の入力欄でキャレットが入力位置と同じ向き・位置にある。
+5. 復元後に元の向き・配置へ戻る。
 
 
 ## screencopy の制約

@@ -1080,6 +1080,9 @@ FAKE_OUTPUT_MGMT_SCENARIO=lifecycle \
   atomic非対応はいずれも `failed` になり、誤って「変更成功」にしないこと。
   headless/winit は software 相当 (Space の unmap/map ＋ `wl_output` global の
   破棄/再生成) で常に成功します。
+- **monitor transform 変更** (D-3) は `NEXUS_DRM_HARDWARE_TRANSFORM=1` の
+  ときだけ成功します。opt-inなしは `failed` (誤ったsuccessにしない)。
+  headless/winit は software 相当で常に成功します。
 - custom modeの寸法不正、負のrefresh、0/負のscaleがprotocol errorになること。
   refresh `0` (unspecified) は正当値として受理されること。未知のtransform enumは
   `invalid_transform` ですが、generated clientは未知enumを生成できないため、
@@ -1229,6 +1232,70 @@ FAKE_OUTPUT_MGMT_MODE_RESTORE=1 \
 
 実機での客観計測結果 (2026-12-05) は「実DRM hardware mode set (D-1, 2026-12-05)」
 節に記録しています。
+
+#### monitor transform の実機確認 (D-3)
+
+`NEXUS_DRM_HARDWARE_TRANSFORM=1` 付きで起動した実機では、kernelのatomic commit
+(plane rotation / renderer回転) まで待って `succeeded` を返すことを確認できます。
+
+```bash
+# compositor は NEXUS_DRM_HARDWARE_TRANSFORM=1 付きで起動済み
+bash scripts/device-verify/transform-check.sh
+
+# 2枚目の出力 (HDMI) を対象にする
+NEXUS_TRANSFORM_HEAD_INDEX=1 bash scripts/device-verify/transform-check.sh
+
+# 回転角度を指定する (90 / 180 / 270)
+NEXUS_TRANSFORM_HEAD_INDEX=1 NEXUS_TRANSFORM_TARGET=90 \
+  bash scripts/device-verify/transform-check.sh
+```
+
+client を直接叩く場合:
+
+```bash
+WAYLAND_DISPLAY=wayland-nexus-0 \
+  FAKE_OUTPUT_MGMT_SCENARIO=transform \
+  FAKE_OUTPUT_MGMT_TRANSFORM_EXPECT=succeeded \
+  FAKE_OUTPUT_MGMT_TRANSFORM_TARGET=90 \
+  FAKE_OUTPUT_MGMT_TRANSFORM_RESTORE=1 \
+    ./target/release/examples/fake-output-mgmt
+```
+
+期待:
+
+- `Test` と `Apply` が `succeeded` になり、headの `transform` が新しい値へ
+  更新されること (`zwlr_output_head_v1.transform`)。
+- `GET /api/outputs` の `w`/`h` が **post-transform** の logical size になること
+  (90/270度では幅高が入れ替わる)。scene (窓・layer・cursor) も同じ座標系に
+  なるため、pointer routing と IME caret も整合する。
+- **overlay DOM は source space (mode.size) のまま**焼かれ、描画時に回転する。
+  そのため HTML 内の `vw`/`vh` や固定px配置は回転前サイズを基準に組まれる
+  (これは Wayland の overlay と同じ「source space」契約)。
+- `FAKE_OUTPUT_MGMT_TRANSFORM_RESTORE=1` で元のtransformへ戻せること
+  (恒久的な変更を残さない)。
+- opt-in無しで起動したcompositorでは `Test`/`Apply` とも `failed` になり、
+  headのtransformも出力サイズも変わらないこと。
+- transform変更とmode変更 / enable・disable の併用は `failed`
+  (kernel commit の境界が衝突するため) になること。
+
+座標系の注意:
+
+- `wl_output.transform` は **monitor transform** であり、Wayland logical space
+  は **post-transform** です (smithay の `Space::output_geometry` と
+  `xdg_output.logical_size` はどちらも回転後のサイズ)。
+- 実機の connector は `panel orientation` (immutable) を持つだけなので、
+  userspace が補正する。本機 i915 では CRTC の `__ROTATION` が無いため
+  hardware rotation は primary plane の `rotation` property を使い、
+  **180度のみ** plane rotation (framebuffer 寸法が mode と一致する条件)、
+  90/270度は renderer (software) 側の回転になる。primary plane が
+  `rotation` property を持たない場合は 180度も renderer 側へ落ちる
+  (kernel は rotation を無視して commit するだけなので、そのままでは
+  「回転しないのに `succeeded`」という誤った success になる)。
+- 回転出力では HW cursor plane がカーソル画像を回転しないため、カーソルは
+  scene へ焼く (二重描画を避けるため HW cursor plane には渡さない)。
+
+実機客観計測は `scripts/device-verify/transform-check.sh`、目視確認用の
+保持スクリプトは `scripts/device-verify/transform-manual.sh` を使う。
 
 ### 9.5 page-flip timing / tearing / surface-tree描画順
 

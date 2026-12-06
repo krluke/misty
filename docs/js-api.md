@@ -1646,7 +1646,7 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
 | `ext_data_control_v1` | wlr-data-controlの後継。クリップボードマネージャ向け。primary選択も可 | `ext-data-control` |
 | `wp_tearing_control_v1` | ヒントを受理 (winitのため描画には未反映) | `tearing-control` |
 | `ext_session_lock_v1` | lock要求直後から通常描画/入力を停止。pendingはopaque blackのみ表示し、全出力のblack frame present後だけ`locked`を送出、その次frameからlock contentを表示。surface破棄時はblack fallback、denied objectはactive lockから隔離 | `session-lock` |
-| `zwlr_output_manager_v1` | 全headをちょうど一度ずつ設定するconfiguration状態機械。test/apply、stale serial、protocol error、apply後・hotplug時のmanager通知を実装。DRM hardware mode切替は opt-in (`NEXUS_DRM_HARDWARE_MODESET=1`)、physical output disableも opt-in (`NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1`) | `output-management` |
+| `zwlr_output_manager_v1` | 全headをちょうど一度ずつ設定するconfiguration状態機械。test/apply、stale serial、protocol error、apply後・hotplug時のmanager通知を実装。DRM hardware mode切替は opt-in (`NEXUS_DRM_HARDWARE_MODESET=1`)、physical output disableも opt-in (`NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1`)、monitor transform変更も opt-in (`NEXUS_DRM_HARDWARE_TRANSFORM=1`) | `output-management` |
 | `zwlr_screencopy_manager_v1` | 出力を wl_shm バッファへコピー (grim等)。`capture_output`/`capture_output_region`、`copy`/`copy_with_damage` (ready前に全画面 `damage`)、`flags`(y-invert)/`ready`/`failed`。dmabuf コピーとカーソル除外は未対応 | `screencopy` |
 | `zwp_pointer_gestures_v1` | swipe/pinch/hold のグローバルを広告。疑似入力 (`/api/input` の `gesture-*`) で `PointerHandle` へ流せる (実入力はDRM後) | `pointer-gestures` |
 | `zxdg_exporter_v2` / `zxdg_importer_v2` | サーフェスを他クライアントへエクスポート/インポート (タブ共有等) | `xdg-foreign` |
@@ -1716,8 +1716,9 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
   protocol errorです。
 - 別headのmodeを指定するとprotocol errorです。custom modeは寸法positive、
   refresh非負が条件で、refresh `0` はunspecifiedとして正当です。
-- manager serialより古いconfigurationは `cancelled`、未対応のhardware mode変更と
-  physical output disableは `failed` です。誤ったsuccessは返しません。
+- manager serialより古いconfigurationは `cancelled`、未対応のhardware mode変更・
+  physical output disable・monitor transform変更は `failed` です。誤ったsuccessは
+  返しません。
 - 出力scaleの共通サポート範囲は0.5〜4.0です。0/負数は `invalid_scale` protocol
   error、範囲外の正のscaleはconfiguration `failed` として扱います。
 - Apply成功後はhead変更・layer-shell再配置と新しい `manager.done` を通知します。
@@ -1760,6 +1761,33 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
   - enable/disable と mode変更を同一configurationで重ねる指定は `failed`
     (順序とkernel commitの境界が衝突するため) になります。disable済み出力への
     mode/transform変更も `failed` です。
+- **monitor transform 変更 (D-3)** も backend 固有の処理が必要なため、
+  `state.pending_output_transforms` へ queue してから backend が実行します。
+  - `Test` は適用可否の検査だけなので `succeeded` になります (実際に適用する
+    のは `Apply` の側)。
+  - `Apply` の応答はbackendが適用 (DRMのatomic commit) を完了するまで保留します。
+    成功で `succeeded`、失敗で `failed`、5秒 (`OUTPUT_TRANSFORM_TIMEOUT`) を
+    超えても応答しない場合は timeoutとして `failed` です。
+  - headless/winit は software 相当 (出力の transform state を書き換えるだけ) で
+    常に成功します。
+  - DRM は **opt-in** (`NEXUS_DRM_HARDWARE_TRANSFORM=1`) のときだけ成功します。
+    opt-in無し・commit失敗・atomic非対応はいずれも `failed` です (誤ったsuccessは
+    返しません)。
+  - transform変更と mode変更 / enable・disable の併用は `failed`
+    (kernel commitの境界が衝突するため) になります。
+  - 座標系: `wl_output.transform` は monitor transform、Wayland logical space は
+    **post-transform** (`outputs::logical_size` / `Space::output_geometry` /
+    `xdg_output.logical_size` はすべて回転後のサイズ)、scene (窓・layer・cursor) は
+    display space、**overlay DOM は source space (mode.size) のまま**焼いて描画時に
+    回転します。回転出力では HW cursor plane が画像を回転しないため、カーソルを
+    scene へ焼きます。
+  - hardware rotation は primary plane の `rotation` property を使い、**180度のみ**
+    plane rotation (framebuffer寸法がmodeと一致する条件)、90/270度は renderer
+    (software) 側の回転です。primary plane が `rotation` property を持たない場合は
+    180度も renderer 側へ落とします (kernel は rotation を無視して commit する
+    だけなので、そのままでは回転しないのに `succeeded` になります)。
+    connector の `panel orientation` (immutable) から
+    初期値を読む際には enum **名前** で対応付けます (kernel enum 値順の変化に耐える)。
 - 未知のtransform enum
   は `invalid_transform` として拒否しますが、generated clientは未知enumを生成できな
   いため、この境界はraw-wire E2Eではなく単体テストで検証しています。
