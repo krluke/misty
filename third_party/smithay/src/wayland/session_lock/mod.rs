@@ -137,7 +137,7 @@ where
 {
     fn request(
         state: &mut D,
-        _client: &Client,
+        client: &Client,
         _manager: &ExtSessionLockManagerV1,
         request: Request,
         _data: &(),
@@ -149,7 +149,7 @@ where
                 let lock_state = SessionLockState::new();
                 let lock_status = lock_state.lock_status.clone();
                 let lock = data_init.init(id, lock_state);
-                state.lock(SessionLocker::new(lock, lock_status));
+                state.lock(SessionLocker::new(lock, lock_status, client.clone()));
             }
             Request::Destroy => (),
             _ => unreachable!(),
@@ -189,6 +189,12 @@ pub trait SessionLockHandler {
 pub struct SessionLocker {
     lock: Option<ExtSessionLockV1>,
     lock_status: Arc<AtomicBool>,
+    /// The client that requested this lock.
+    ///
+    /// Compositors that implement a secure recovery path (a new privileged
+    /// client taking over the responsibility of a dead lock owner) need the
+    /// requester's identity to authorize the takeover.
+    client: Option<Client>,
 }
 
 impl Drop for SessionLocker {
@@ -201,16 +207,22 @@ impl Drop for SessionLocker {
 }
 
 impl SessionLocker {
-    fn new(lock: ExtSessionLockV1, lock_status: Arc<AtomicBool>) -> Self {
+    fn new(lock: ExtSessionLockV1, lock_status: Arc<AtomicBool>, client: Client) -> Self {
         Self {
             lock: Some(lock),
             lock_status,
+            client: Some(client),
         }
     }
 
     /// Get the underlying [`ExtSessionLockV1`]
     pub fn ext_session_lock(&self) -> &ExtSessionLockV1 {
         self.lock.as_ref().unwrap()
+    }
+
+    /// Get the client that requested this lock.
+    pub fn client(&self) -> Option<&Client> {
+        self.client.as_ref()
     }
 
     /// Notify the client that the session lock was successful.

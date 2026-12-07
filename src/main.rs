@@ -1102,6 +1102,12 @@ struct NexusState {
     screencopy_frames: Vec<screencopy::PendingFrame>,
     /// ロック画面の状態 (ロック中はロック面のみ描画する)。
     session_lock: session_lock::LockState,
+    /// session-lock recovery (owner引き継ぎ) を許す実行ファイル (D-4)。
+    ///
+    /// 死亡したlock ownerを別clientが引き継ぎ、unlock責任を引き受けるための
+    /// 許可リスト。`NEXUS_SESSION_LOCK_RECOVERY_CLIENTS` にcanonical path +
+    /// device/inode + metadata を指定する。未設定は空 (= 誰も引き継げない)。
+    pub(crate) session_lock_recovery_clients: Arc<Vec<privileged::ExecutableIdentity>>,
     /// idle-inhibit中のsurface
     inhibitors: std::collections::HashSet<WlSurface>,
     seat: Seat<NexusState>,

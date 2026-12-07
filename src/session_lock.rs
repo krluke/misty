@@ -60,8 +60,30 @@ pub enum LockPhase {
     Idle,
     /// lock要求は受けたが、全出力のlock frameが未present。
     Pending,
+    /// 死亡したownerをrecovery clientが引き継いだ。全出力のlock frameが
+    /// 未present (引き継ぎ中も通常contentは黒で隠す)。
+    RecoveryPending,
     /// 全出力のlock frameをpresent済みで、clientへ`locked` eventを送った。
     Locked,
+}
+
+/// 現在のlock ownerの種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockOwner {
+    /// 最初のlock要求.client。
+    Primary,
+    /// 死亡したownerを引き継いだrecovery client。
+    Recovery,
+}
+
+impl LockOwner {
+    /// 統計用の名前。
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            LockOwner::Primary => "primary",
+            LockOwner::Recovery => "recovery",
+        }
+    }
 }
 
 /// lock client切断時の状態遷移。
@@ -69,6 +91,8 @@ pub enum LockPhase {
 enum ClientDisconnectAction {
     /// pending要求は破棄して通常状態へ戻す。
     AbortPending,
+    /// recovery引き継ぎ要求は破棄するが、sessionはlockedのまま維持する。
+    AbortRecovery,
     /// locked sessionはprotocol上unlockしてはいけない。black fallbackを維持する。
     KeepLocked,
 }
@@ -76,6 +100,7 @@ enum ClientDisconnectAction {
 fn client_disconnect_action(phase: LockPhase) -> ClientDisconnectAction {
     match phase {
         LockPhase::Pending => ClientDisconnectAction::AbortPending,
+        LockPhase::RecoveryPending => ClientDisconnectAction::AbortRecovery,
         LockPhase::Locked => ClientDisconnectAction::KeepLocked,
         LockPhase::Idle => ClientDisconnectAction::AbortPending,
     }
@@ -382,6 +407,12 @@ pub struct LockState {
     /// lock surface treeのsurfaceからroot/output所属を引く。
     surface_ownership: SurfaceTreeOwnership<WlSurface, Output>,
     saved_input: Option<SavedInputState>,
+    /// 現在のlock owner (D-4)。
+    owner: LockOwner,
+    /// ownerの世代。recovery引き継ぎごとに加算する (unlock後もmonotonic)。
+    owner_generation: u64,
+    /// 現在のownerのclientが死亡したか (locked中の切断)。
+    owner_dead: bool,
 }
 
 impl Default for LockState {
@@ -399,6 +430,9 @@ impl Default for LockState {
             committed_surfaces: HashSet::new(),
             surface_ownership: SurfaceTreeOwnership::default(),
             saved_input: None,
+            owner: LockOwner::Primary,
+            owner_generation: 0,
+            owner_dead: false,
         }
     }
 }
@@ -407,6 +441,27 @@ impl LockState {
     /// pending/lockedの間は通常contentを隠す。
     pub(crate) fn active(&self) -> bool {
         self.phase != LockPhase::Idle
+    }
+
+    /// 現在のowner。IdleならNone。
+    pub(crate) fn owner(&self) -> Option<LockOwner> {
+        match self.phase {
+            LockPhase::Idle => None,
+            _ => Some(self.owner),
+        }
+    }
+
+    /// ownerの世代 (recovery引き継ぎ回数)。
+    pub(crate) fn owner_generation(&self) -> u64 {
+        self.owner_generation
+    }
+
+    /// recovery clientがownerを引き継げる状態か (D-4)。
+    ///
+    /// 现任のownerが死亡し、sessionがlockedのまま残使用时だけ true。
+    /// ownerが生きている間は二重lockを許さない (DoS・画面takeover防止)。
+    pub(crate) fn recovery_available(&self) -> bool {
+        self.phase == LockPhase::Locked && self.owner_dead
     }
 
     /// 現在のlock要求世代。lock frameのpresent tagへ持たせる。
@@ -422,7 +477,7 @@ impl LockState {
     pub(crate) fn present_tag(&self, output: &Output) -> Option<PresentTag> {
         let lock_epoch = self.lock_epoch()?;
         let entry = self.outputs.get(output)?;
-        let content_epoch = if self.locked {
+        let content_epoch = if self.phase == LockPhase::Locked {
             entry
                 .surface
                 .as_ref()
@@ -445,6 +500,8 @@ impl LockState {
         self.lock_resource = Some(locker.ext_session_lock().clone());
         self.locker = Some(locker);
         self.epoch = self.epoch.wrapping_add(1);
+        self.owner = LockOwner::Primary;
+        self.owner_dead = false;
         // clientがlock surfaceを即時作成する猶予。ただしblack fallbackでも
         // protocol上はlock frameをpresentできるため、期限後はfallbackを許可する。
         self.surface_deadline = Some(Instant::now() + Duration::from_secs(2));
@@ -452,6 +509,36 @@ impl LockState {
         self.presented.clear();
         self.content_presented.clear();
         self.surface_ownership = SurfaceTreeOwnership::default();
+        self.committed_surfaces.clear();
+    }
+
+    /// 死亡したownerをrecovery clientへ引き継ぐ (D-4)。
+    ///
+    /// sessionは既にlockedなので `locked` はtrueのまま維持する。通常contentは
+    /// 引き続き黒で隠し、入力隔離も維持する (saved_inputは元のlock時の値を
+    /// 保持し、最終unlockで元のfocusへ戻す)。引き継ぎ世代は単調に増える。
+    fn begin_recovery(&mut self, locker: SessionLocker) {
+        self.reset_for_recovery();
+        self.lock_resource = Some(locker.ext_session_lock().clone());
+        self.locker = Some(locker);
+    }
+
+    /// recovery引き継ぎ用の状態リセット (owner/registry/epoch)。
+    fn reset_for_recovery(&mut self) {
+        self.phase = LockPhase::RecoveryPending;
+        self.locked = true;
+        self.epoch = self.epoch.wrapping_add(1);
+        self.owner = LockOwner::Recovery;
+        self.owner_generation = self.owner_generation.wrapping_add(1);
+        self.owner_dead = false;
+        self.surface_deadline = Some(Instant::now() + Duration::from_secs(2));
+        // 死亡したownerのlock surface registryは破棄する。recovery clientは
+        // 同じoutputへ自分のlock surfaceを作り直す (duplicate_output回避)。
+        self.outputs.clear();
+        self.presented.clear();
+        self.content_presented.clear();
+        self.surface_ownership = SurfaceTreeOwnership::default();
+        self.committed_surfaces.clear();
     }
 
     fn reset_idle(&mut self) {
@@ -460,6 +547,8 @@ impl LockState {
         self.locker = None;
         self.lock_resource = None;
         self.epoch = self.epoch.wrapping_add(1);
+        self.owner = LockOwner::Primary;
+        self.owner_dead = false;
         self.surface_deadline = None;
         self.outputs.clear();
         self.presented.clear();
@@ -742,7 +831,7 @@ fn create_lock_surface(
     if !is_active_lock(state, lock)
         || !matches!(
             state.session_lock.phase,
-            LockPhase::Pending | LockPhase::Locked
+            LockPhase::Pending | LockPhase::RecoveryPending | LockPhase::Locked
         )
     {
         // `finished`を受け取ivistのdenied objectは、active sessionへ
@@ -926,8 +1015,10 @@ impl Dispatch<ExtSessionLockV1, SessionLockState> for NexusState {
                     );
                     return;
                 }
-                if state.session_lock.phase == LockPhase::Pending {
-                    abort_pending(state);
+                match state.session_lock.phase {
+                    LockPhase::Pending => abort_pending(state),
+                    LockPhase::RecoveryPending => abort_recovery(state),
+                    LockPhase::Locked | LockPhase::Idle => {}
                 }
             }
             _ => {}
@@ -949,9 +1040,18 @@ impl Dispatch<ExtSessionLockV1, SessionLockState> for NexusState {
                 abort_pending(state);
                 tracing::warn!("session lock client disconnected while pending; request aborted");
             }
+            LockPhase::RecoveryPending => {
+                abort_recovery(state);
+                tracing::warn!(
+                    "session lock recovery client disconnected; session remains locked with black fallback"
+                );
+            }
             LockPhase::Locked => {
                 state.session_lock.lock_resource = None;
                 state.session_lock.locker = None;
+                // 现任ownerの死亡を記録する。次のrecovery clientが
+                // unlock責任を引き継げる状態になる (D-4)。
+                state.session_lock.owner_dead = true;
                 state.redraw_dirty = true;
                 tracing::warn!(
                     "session lock client disconnected while locked; session remains locked with black fallback"
@@ -1200,6 +1300,33 @@ fn abort_pending(state: &mut NexusState) {
     tracing::info!("session lock request aborted");
 }
 
+/// recovery引き継ぎ要求を破棄する (D-4)。
+///
+/// 引き継ぎに失敗しても **sessionはlockedのまま** 維持する。protocol上、
+/// clientが死亡したsessionをcompositorが勝手にunlockしてはならないため、
+/// 通常contentの復帰・入力focusの復元は行わない。black fallbackのまま
+/// 次のrecovery clientが引き継げる状態へ戻す。
+fn abort_recovery(state: &mut NexusState) {
+    if state.session_lock.phase != LockPhase::RecoveryPending {
+        return;
+    }
+    // SessionLockerをdropするとrecovery clientへ`finished` eventが送られる。
+    state.session_lock.locker = None;
+    state.session_lock.lock_resource = None;
+    state.session_lock.phase = LockPhase::Locked;
+    state.session_lock.locked = true;
+    state.session_lock.owner = LockOwner::Primary;
+    state.session_lock.owner_dead = true;
+    state.session_lock.surface_deadline = None;
+    state.session_lock.outputs.clear();
+    state.session_lock.presented.clear();
+    state.session_lock.content_presented.clear();
+    state.session_lock.surface_ownership = SurfaceTreeOwnership::default();
+    state.session_lock.committed_surfaces.clear();
+    state.redraw_dirty = true;
+    tracing::warn!("session lock recovery request aborted; session remains locked");
+}
+
 /// lock clientの切断を検出する。
 ///
 /// `ext_session_lock_v1` はclientが切断するとserver resourceも死滅する。
@@ -1225,9 +1352,17 @@ pub(crate) fn check_client_alive(state: &mut NexusState) {
             abort_pending(state);
             tracing::warn!("session lock client disconnected while pending; request aborted");
         }
+        ClientDisconnectAction::AbortRecovery => {
+            abort_recovery(state);
+            tracing::warn!(
+                "session lock recovery client disconnected; session remains locked with black fallback"
+            );
+        }
         ClientDisconnectAction::KeepLocked => {
             // 切断済みlock surfaceは描画できず、render_surfacesは空を返すため
             // opaque black fallbackになる。通常入力focusもrestoreしない。
+            // 现任ownerの死亡を記録し、recovery clientの引き継ぎを許可する (D-4)。
+            state.session_lock.owner_dead = true;
             state.redraw_dirty = true;
             tracing::warn!(
                 "session lock client disconnected while locked; session remains locked with black fallback"
@@ -1236,24 +1371,101 @@ pub(crate) fn check_client_alive(state: &mut NexusState) {
     }
 }
 
+/// lock要求の判定結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LockAdmission {
+    /// 新しいlock要求 (通常lock)。
+    Primary,
+    /// 死亡したownerの引き継ぎ (recovery)。
+    Recovery,
+    /// 拒否 (`finished` を返す)。
+    Denied,
+}
+
+/// `ext_session_lock_manager_v1.lock` をどう扱うか判定する (D-4)。
+///
+/// - activeでない場合は通常のlock。
+/// - 现任ownerが死亡し、かつrecovery clientとして認可済みなら引き継ぎ。
+/// - それ以外 (owner生存中の二重lock、認可されないclient) は拒否。
+fn lock_admission(
+    active: bool,
+    recovery_available: bool,
+    recovery_authorized: bool,
+) -> LockAdmission {
+    if !active {
+        return LockAdmission::Primary;
+    }
+    if recovery_available && recovery_authorized {
+        return LockAdmission::Recovery;
+    }
+    LockAdmission::Denied
+}
+
+/// recovery clientとして認可されているか (D-4)。
+///
+/// 引き継ぎは「画面を奪う」操作なので、lock global itself.allowlistとは別の
+/// allowlist (`NEXUS_SESSION_LOCK_RECOVERY_CLIENTS`) で認可する。
+/// 未設定 (空リスト) なら誰も引き継げない (fail-closed)。
+fn recovery_client_allowed(state: &NexusState, locker: &SessionLocker) -> bool {
+    let allowed = &state.session_lock_recovery_clients;
+    if allowed.is_empty() {
+        tracing::warn!("session lock recovery denied: no recovery client is allowlisted");
+        return false;
+    }
+    let Some(client) = locker.client() else {
+        tracing::warn!("session lock recovery denied: requesting client is unknown");
+        return false;
+    };
+    let Ok(creds) = client.get_credentials(&state.display_handle) else {
+        tracing::warn!("session lock recovery denied: client credentials are unavailable");
+        return false;
+    };
+    if !crate::privileged::client_exe_allowed(creds.pid, allowed) {
+        tracing::warn!(
+            "session lock recovery denied: pid={} is not an allowlisted recovery client",
+            creds.pid
+        );
+        return false;
+    }
+    true
+}
+
 impl SessionLockHandler for NexusState {
     fn lock_state(&mut self) -> &mut SessionLockManagerState {
         &mut self.protocols.session_lock_state
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
-        if self.session_lock.active() {
-            // 2個目の要求はdropすると`finished`が返る。
-            tracing::warn!("session lock request denied: already pending or locked");
-            drop(confirmation);
-            return;
+        // 2個目の要求はdropすると`finished`が返る。ただし现任ownerが死亡し
+        // ている場合だけ、認可済みのrecovery clientがunlock責任を引き継げる
+        // (D-4)。sessionはlockedのまま維持し、通常の二重lockは拒否する。
+        let recovery_available = self.session_lock.recovery_available();
+        let recovery_authorized =
+            recovery_available && recovery_client_allowed(self, &confirmation);
+        match lock_admission(
+            self.session_lock.active(),
+            recovery_available,
+            recovery_authorized,
+        ) {
+            LockAdmission::Primary => {
+                let saved = save_input_state(self);
+                self.session_lock.begin(confirmation);
+                self.session_lock.saved_input = Some(saved);
+                isolate_input(self);
+                tracing::info!("session lock pending");
+            }
+            LockAdmission::Recovery => {
+                self.session_lock.begin_recovery(confirmation);
+                // 死亡したownerのfocusが残っていれば外す。saved_inputは保持し、
+                // 最終unlockで元のfocusへ戻す。
+                isolate_input(self);
+                tracing::info!("session lock recovery takeover accepted");
+            }
+            LockAdmission::Denied => {
+                tracing::warn!("session lock request denied: already pending or locked");
+                drop(confirmation);
+            }
         }
-
-        let saved = save_input_state(self);
-        self.session_lock.begin(confirmation);
-        self.session_lock.saved_input = Some(saved);
-        isolate_input(self);
-        tracing::info!("session lock pending");
     }
 
     fn unlock(&mut self) {
@@ -1476,9 +1688,10 @@ pub(crate) fn record_presented(state: &mut NexusState, output: &Output, tag: Pre
         return;
     }
     match state.session_lock.phase {
-        LockPhase::Pending => {
+        LockPhase::Pending | LockPhase::RecoveryPending => {
             // pending frameはopaque black content。lock surface frameを
-            // black frameとして誤認しない。
+            // black frameとして誤認しない。recovery引き継ぎ中も、引き継ぎ
+            // clientへ`locked` eventを送るまではblack frameだけを数える。
             if tag.content_epoch.is_none() {
                 state.session_lock.presented.insert(output.clone());
             }
@@ -1513,22 +1726,34 @@ pub(crate) fn record_presented(state: &mut NexusState, output: &Output, tag: Pre
 /// 確定する。期限までに1出力でもpresentできなければ、安全性を保証できない
 /// ためrequestを`finished`で終端する。
 pub(crate) fn maybe_confirm_lock(state: &mut NexusState) {
-    if state.session_lock.phase != LockPhase::Pending {
+    if !matches!(
+        state.session_lock.phase,
+        LockPhase::Pending | LockPhase::RecoveryPending
+    ) {
         return;
     }
+    let recovery = state.session_lock.phase == LockPhase::RecoveryPending;
     let locker_alive = state
         .session_lock
         .locker
         .as_ref()
         .is_some_and(|locker| locker.ext_session_lock().is_alive());
     if !locker_alive {
-        abort_pending(state);
+        if recovery {
+            abort_recovery(state);
+        } else {
+            abort_pending(state);
+        }
         return;
     }
 
     let outputs: Vec<Output> = state.space.outputs().cloned().collect();
     if outputs.is_empty() {
-        abort_pending(state);
+        if recovery {
+            abort_recovery(state);
+        } else {
+            abort_pending(state);
+        }
         tracing::warn!("session lock request denied: no outputs are present");
         return;
     }
@@ -1549,15 +1774,30 @@ pub(crate) fn maybe_confirm_lock(state: &mut NexusState) {
                 locker.lock();
                 // locked event後の次frameからlock surfaceを表示する。
                 state.redraw_dirty = true;
-                tracing::info!("session locked");
+                if recovery {
+                    tracing::info!(
+                        "session lock recovery owner locked (generation {})",
+                        state.session_lock.owner_generation
+                    );
+                } else {
+                    tracing::info!("session locked");
+                }
             }
         }
         PendingLockDecision::Wait => {}
         PendingLockDecision::Deny => {
             // SessionLockerをdropすると`finished` eventが送られ、pending requestは
-            // 必ずlocked/finishedのどちらかへ終端する。
-            abort_pending(state);
-            tracing::warn!("session lock request denied: locked frame deadline expired");
+            // 必ずlocked/finishedのどちらかへ終端する。recovery引き継ぎが
+            // 失敗してもsessionはlockedのまま維持する (unlockしない)。
+            if recovery {
+                abort_recovery(state);
+                tracing::warn!(
+                    "session lock recovery request denied: locked frame deadline expired"
+                );
+            } else {
+                abort_pending(state);
+                tracing::warn!("session lock request denied: locked frame deadline expired");
+            }
         }
     }
 }
@@ -1571,8 +1811,9 @@ pub fn render_surfaces(
 ) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
     // protocol上、lock surfaceは`locked` eventを送った後にだけ表示できる。
     // pending中はsecurity-sensitiveな通常contentを消したopaque black frameだけを
-    // presentする。
-    if !state.session_lock.locked {
+    // presentする。recovery引き継ぎ中 (RecoveryPending) も、引き継ぎclientへ
+    // `locked` eventを送るまではblack fallbackのままとする。
+    if state.session_lock.phase != LockPhase::Locked {
         return Vec::new();
     }
     let Some(surface) = surface_for_output(state, output) else {
@@ -1591,7 +1832,7 @@ pub fn render_surfaces(
 pub fn send_frames<T: Into<Duration>>(state: &NexusState, output: &Output, time: T) {
     // pending中のblack frameはlock surfaceのcontentをpresentしていない。
     // frame callbackも現在のcontent世代が実際にpresentされるまで送らない。
-    if !state.session_lock.locked {
+    if state.session_lock.phase != LockPhase::Locked {
         return;
     }
     let Some(entry) = state.session_lock.outputs.get(output) else {
@@ -1620,10 +1861,11 @@ pub fn send_frames<T: Into<Duration>>(state: &NexusState, output: &Output, time:
 mod tests {
     use super::{
         client_disconnect_action, content_epoch_matches, effective_lock_buffer,
-        effective_lock_surface_size, lock_output_config, lock_surface_is_constructed,
-        lock_surface_size, pending_lock_decision, presentation_epoch_matches,
-        ClientDisconnectAction, LockBuffer, LockBufferError, LockPhase, LockState,
-        LockSurfaceConfigure, LockSurfaceConfigureState, PendingLockDecision, SurfaceTreeOwnership,
+        effective_lock_surface_size, lock_admission, lock_output_config,
+        lock_surface_is_constructed, lock_surface_size, pending_lock_decision,
+        presentation_epoch_matches, ClientDisconnectAction, LockAdmission, LockBuffer,
+        LockBufferError, LockOwner, LockPhase, LockState, LockSurfaceConfigure,
+        LockSurfaceConfigureState, PendingLockDecision, SurfaceTreeOwnership,
     };
     use smithay::{
         output::{Mode, Output, PhysicalProperties, Scale as OutputScale, Subpixel},
@@ -1670,6 +1912,85 @@ mod tests {
             client_disconnect_action(LockPhase::Locked),
             ClientDisconnectAction::KeepLocked
         );
+    }
+
+    #[test]
+    fn recovery_client_disconnect_aborts_recovery_but_keeps_locked() {
+        // recovery引き継ぎ中のclient切断でsessionがunlockしてはいけない。
+        assert_eq!(
+            client_disconnect_action(LockPhase::RecoveryPending),
+            ClientDisconnectAction::AbortRecovery
+        );
+    }
+
+    #[test]
+    fn recovery_takeover_requires_dead_owner() {
+        let mut state = LockState {
+            phase: LockPhase::Locked,
+            locked: true,
+            ..Default::default()
+        };
+        assert!(!state.recovery_available());
+
+        // lockedだがownerが生きている間は引き継げない (二重lockの防止)。
+        assert!(!state.recovery_available());
+
+        // ownerが死亡したら引き継ぎ可能になる。
+        state.owner_dead = true;
+        assert!(state.recovery_available());
+    }
+
+    #[test]
+    fn lock_admission_allows_recovery_only_for_authorized_dead_owner() {
+        // 通常lock (activeでない)。
+        assert_eq!(lock_admission(false, false, false), LockAdmission::Primary);
+        // owner生存中の二重lockは拒否。
+        assert_eq!(lock_admission(true, false, true), LockAdmission::Denied);
+        // ownerが死亡していても認可されないclientは拒否。
+        assert_eq!(lock_admission(true, true, false), LockAdmission::Denied);
+        // owner死亡 + 認可済みclientのみ引き継ぎできる。
+        assert_eq!(lock_admission(true, true, true), LockAdmission::Recovery);
+    }
+
+    #[test]
+    fn begin_recovery_keeps_session_locked_and_bumps_generation() {
+        let mut state = LockState {
+            phase: LockPhase::Locked,
+            locked: true,
+            owner_dead: true,
+            ..Default::default()
+        };
+        let epoch = state.epoch;
+
+        state.reset_for_recovery();
+
+        // sessionはlockedのまま (通常contentは黒で隠す)。
+        assert_eq!(state.phase, LockPhase::RecoveryPending);
+        assert!(state.locked);
+        assert!(state.active());
+        assert_eq!(state.owner(), Some(LockOwner::Recovery));
+        assert_eq!(state.owner_generation(), 1);
+        assert!(!state.owner_dead);
+        assert_ne!(state.epoch, epoch);
+        // 引き継ぎ中のblack frame待ち (present済み出力は空から)。
+        assert!(state.presented.is_empty());
+        assert!(state.outputs.is_empty());
+        // 失敗しても次のrecoveryを試せる (ownerは死亡したまま)。
+        assert!(!state.recovery_available());
+    }
+
+    #[test]
+    fn recovery_owner_is_reported_in_stats() {
+        let state = LockState::default();
+        assert_eq!(state.owner(), None);
+        let state = LockState {
+            phase: LockPhase::Locked,
+            locked: true,
+            ..Default::default()
+        };
+        assert_eq!(state.owner(), Some(LockOwner::Primary));
+        assert_eq!(LockOwner::Primary.as_str(), "primary");
+        assert_eq!(LockOwner::Recovery.as_str(), "recovery");
     }
 
     #[test]

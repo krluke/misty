@@ -578,6 +578,7 @@ impl NexusState {
             dmabuf_formats: FormatSet::default(),
             screencopy_frames: Vec::new(),
             session_lock: session_lock::LockState::default(),
+            session_lock_recovery_clients: client_allowlist("NEXUS_SESSION_LOCK_RECOVERY_CLIENTS"),
             inhibitors: std::collections::HashSet::new(),
             seat,
             pointer,

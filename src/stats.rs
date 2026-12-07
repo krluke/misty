@@ -78,6 +78,14 @@ impl NexusState {
             "session_locked": self.session_lock.active(),
             "session_lock_confirmed": self.session_lock.locked,
             "session_lock_fallback_outputs": session_lock::fallback_output_count(self),
+            // D-4: 現在のlock ownerとgeneration、recovery引き継ぎの可否。
+            "session_lock_owner": self
+                .session_lock
+                .owner()
+                .map(|owner| owner.as_str())
+                .unwrap_or("none"),
+            "session_lock_owner_generation": self.session_lock.owner_generation(),
+            "session_lock_recovery_available": self.session_lock.recovery_available(),
             "layer_surfaces": layer_shell::count(self),
             "damage_full": self.stats.damage_full,
             "damage_rects": self.stats.damage_rects,
