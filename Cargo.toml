@@ -87,6 +87,9 @@ anyrender_vello_cpu = { version = "0.18", features = ["multithreading"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 # virtual-keyboard回帰clientが決定的なXKB keymapを生成する。
 xkbcommon = "0.8"
+# session-lock recovery client (examples/fake-session-lock-recovery.rs) が
+# recovery UIのtext描画に使うTrueType rasterizer。
+ab_glyph = "0.2"
 # テスト用の output-management クライアント (examples/fake-output-mgmt.rs)。
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 

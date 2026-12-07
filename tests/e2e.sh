@@ -240,6 +240,8 @@ cleanup() {
         "${P0_SESSION_DENIED_STATE:-}" "${P0_SESSION_DENIED_CLIENT_STATE:-}" \
         "${P0_SESSION_COMMIT_STATE:-}" "${P0_SESSION_VIEWPORT_STATE:-}" \
         "${P0_SESSION_CONSTRUCTED_STATE:-}" \
+        "${P0_SESSION_RECOVERY_STATE:-}" "${P0_SESSION_RECOVERY_WRONG_STATE:-}" \
+        "${P0_SESSION_RECOVERY_HOLD_STATE:-}" \
         "${P0_XDG_ROLE_STATE:-}" "${P0_XDG_ROLE_LOG:-}" \
         "${INVALID_XDG_ROLE_STATE:-}" "${INVALID_XDG_ROLE_LOG:-}" \
         "${P0_DEADLINE_STATE:-}" "${P0_OUTPUT_STATE:-}" \
@@ -248,6 +250,8 @@ cleanup() {
         "${P0_SESSION_LOG:-}" "${P0_SESSION_RETRY_LOG:-}" "${P0_SESSION_DENIED_LOG:-}" \
         "${P0_SESSION_DENIED_CLIENT_LOG:-}" "${P0_SESSION_COMMIT_LOG:-}" \
         "${P0_SESSION_VIEWPORT_LOG:-}" "${P0_SESSION_CONSTRUCTED_LOG:-}" \
+        "${P0_SESSION_RECOVERY_LOG:-}" "${P0_SESSION_RECOVERY_WRONG_LOG:-}" \
+        "${P0_SESSION_RECOVERY_HOLD_LOG:-}" \
         "${P0_DEADLINE_LOG:-}" "${P0_OUTPUT_LOG:-}" \
         "${P0_OUTPUT_HOTPLUG_CONTROL:-}" "${P0_OUTPUT_RESIZE_CONTROL:-}" \
         "${P0_BRIDGE_SOCK:-}" "${P0_DEADLINE_BRIDGE_SOCK:-}" "${P0_LOG:-}" \
@@ -457,6 +461,8 @@ cargo build --example fake-pointer-constraints --quiet || exit 2
 cargo build --example fake-pointer-leaf --quiet || exit 2
 cargo build --example fake-close-stack --quiet || exit 2
 cargo build --example fake-session-lock --quiet || exit 2
+# session-lock recovery (owner引き継ぎ) 検証用クライアント (D-4)。
+cargo build --example fake-session-lock-recovery --quiet || exit 2
 cargo build --example fake-invalid-xdg-role --quiet || exit 2
 
 # privileged globalの許可対象を、build済みの絶対パスで固定する。
@@ -473,6 +479,7 @@ FAKE_POINTER_LEAF_BIN="$ROOT/target/debug/examples/fake-pointer-leaf"
 FAKE_CLOSE_STACK_BIN="$ROOT/target/debug/examples/fake-close-stack"
 FAKE_INVALID_XDG_ROLE_BIN="$ROOT/target/debug/examples/fake-invalid-xdg-role"
 FAKE_SESSION_LOCK_BIN="$ROOT/target/debug/examples/fake-session-lock"
+FAKE_SESSION_LOCK_RECOVERY_BIN="$ROOT/target/debug/examples/fake-session-lock-recovery"
 WLOCK_STATE="/tmp/nexus-winit-session-lock-$$-$RANDOM.state"
 WLOCK_LOG="/tmp/nexus-winit-session-lock-$$-$RANDOM.log"
 export NEXUS_IME_CLIENTS="$FAKE_IME_BIN,$WAYLAND_INFO_BIN"
@@ -6888,6 +6895,9 @@ P0_SESSION_DENIED_CLIENT_STATE="/tmp/nexus-p0-session-denied-client-$$-$RANDOM.s
 P0_SESSION_COMMIT_STATE="/tmp/nexus-p0-session-commit-$$-$RANDOM.state"
 P0_SESSION_VIEWPORT_STATE="/tmp/nexus-p0-session-viewport-$$-$RANDOM.state"
 P0_SESSION_CONSTRUCTED_STATE="/tmp/nexus-p0-session-constructed-$$-$RANDOM.state"
+P0_SESSION_RECOVERY_STATE="/tmp/nexus-p0-session-recovery-$$-$RANDOM.state"
+P0_SESSION_RECOVERY_WRONG_STATE="/tmp/nexus-p0-session-recovery-wrong-$$-$RANDOM.state"
+P0_SESSION_RECOVERY_HOLD_STATE="/tmp/nexus-p0-session-recovery-hold-$$-$RANDOM.state"
 P0_DEADLINE_STATE="/tmp/nexus-p0-session-deadline-$$-$RANDOM.state"
 P0_OUTPUT_STATE="/tmp/nexus-p0-output-$$-$RANDOM.state"
 P0_POINTER_LOG="/tmp/nexus-p0-pointer-$$-$RANDOM.log"
@@ -6901,6 +6911,9 @@ P0_SESSION_DENIED_CLIENT_LOG="/tmp/nexus-p0-session-denied-client-$$-$RANDOM.log
 P0_SESSION_COMMIT_LOG="/tmp/nexus-p0-session-commit-$$-$RANDOM.log"
 P0_SESSION_VIEWPORT_LOG="/tmp/nexus-p0-session-viewport-$$-$RANDOM.log"
 P0_SESSION_CONSTRUCTED_LOG="/tmp/nexus-p0-session-constructed-$$-$RANDOM.log"
+P0_SESSION_RECOVERY_LOG="/tmp/nexus-p0-session-recovery-$$-$RANDOM.log"
+P0_SESSION_RECOVERY_WRONG_LOG="/tmp/nexus-p0-session-recovery-wrong-$$-$RANDOM.log"
+P0_SESSION_RECOVERY_HOLD_LOG="/tmp/nexus-p0-session-recovery-hold-$$-$RANDOM.log"
 P0_DEADLINE_LOG="/tmp/nexus-p0-session-deadline-$$-$RANDOM.log"
 P0_OUTPUT_LOG="/tmp/nexus-p0-output-$$-$RANDOM.log"
 P0_OUTPUT_HOTPLUG_CONTROL="/tmp/nexus-p0-output-hotplug-$$-$RANDOM.control"
@@ -6918,12 +6931,16 @@ rm -f "$P0_POINTER_STATE" "$P0_POINTER_CONFINED_STATE" "$P0_POINTER_UNMAP_STATE"
     "$P0_POINTER_LEAF_STATE" "$P0_SESSION_STATE" "$P0_SESSION_RETRY_STATE" \
     "$P0_SESSION_DENIED_STATE" "$P0_SESSION_DENIED_CLIENT_STATE" \
     "$P0_SESSION_COMMIT_STATE" "$P0_SESSION_VIEWPORT_STATE" \
-    "$P0_SESSION_CONSTRUCTED_STATE" "$P0_DEADLINE_STATE" "$P0_OUTPUT_STATE" \
+    "$P0_SESSION_CONSTRUCTED_STATE" "$P0_SESSION_RECOVERY_STATE" \
+    "$P0_SESSION_RECOVERY_WRONG_STATE" "$P0_SESSION_RECOVERY_HOLD_STATE" \
+    "$P0_DEADLINE_STATE" "$P0_OUTPUT_STATE" \
     "$P0_POINTER_LOG" "$P0_POINTER_CONFINED_LOG" "$P0_POINTER_UNMAP_LOG" \
     "$P0_POINTER_LEAF_LOG" "$P0_SESSION_LOG" "$P0_SESSION_RETRY_LOG" \
     "$P0_SESSION_DENIED_LOG" "$P0_SESSION_DENIED_CLIENT_LOG" \
     "$P0_SESSION_COMMIT_LOG" "$P0_SESSION_VIEWPORT_LOG" \
-    "$P0_SESSION_CONSTRUCTED_LOG" "$P0_DEADLINE_LOG" \
+    "$P0_SESSION_CONSTRUCTED_LOG" "$P0_SESSION_RECOVERY_LOG" \
+    "$P0_SESSION_RECOVERY_WRONG_LOG" "$P0_SESSION_RECOVERY_HOLD_LOG" \
+    "$P0_DEADLINE_LOG" \
     "$P0_OUTPUT_LOG" "$P0_OUTPUT_HOTPLUG_CONTROL" "$P0_OUTPUT_RESIZE_CONTROL" \
     "$RUNTIME_DIR/$P0_SOCK" "$RUNTIME_DIR/$P0_SOCK.lock" "$P0_BRIDGE_SOCK" \
     "$P0_DEADLINE_BRIDGE_SOCK" \
@@ -6934,7 +6951,9 @@ NEXUS_HEADLESS_HOTPLUG_CONTROL="$P0_OUTPUT_HOTPLUG_CONTROL" \
 NEXUS_HEADLESS_RESIZE_CONTROL="$P0_OUTPUT_RESIZE_CONTROL" \
 NEXUS_HEADLESS_SESSION_LOCK_SIMULATE_PRESENT=1 \
 NEXUS_SOCKET="$P0_SOCK" NEXUS_BRIDGE_PORT="$P0_PORT" NEXUS_BRIDGE_SOCK="$P0_BRIDGE_SOCK" \
-NEXUS_BRIDGE_INSECURE=1 NEXUS_SESSION_LOCK_CLIENTS="$FAKE_SESSION_LOCK_BIN" \
+NEXUS_BRIDGE_INSECURE=1 \
+NEXUS_SESSION_LOCK_CLIENTS="$FAKE_SESSION_LOCK_BIN,$FAKE_SESSION_LOCK_RECOVERY_BIN" \
+NEXUS_SESSION_LOCK_RECOVERY_CLIENTS="$FAKE_SESSION_LOCK_RECOVERY_BIN" \
     "$BIN" >"$P0_LOG" 2>&1 &
 P0_PID=$!
 p0_booted=0
@@ -7494,6 +7513,130 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_BIN" ]; then
         pass "P0 session-lock: client disconnect keeps session locked"
     else
         fail "P0 session-lock unlocked after client disconnect ($p0_stats)"
+    fi
+fi
+
+if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_RECOVERY_BIN" ]; then
+    # D-4: 死亡したlock ownerをrecovery clientが引き継ぐ (protocol上、
+    # Compositors may allow a new client to take responsibility for unlocking)。
+    # 1) 引き継ぎ後のownerはrecoveryになり、sessionはlockedのまま維持される。
+    # 2) recovery clientの切断で引き継ぎが失敗しても、sessionはunlockされない。
+    # 3) 誤ったtokenではunlockできず、sessionはlockedのまま維持される。
+    # 4) 正しいtokenならrecovery clientが`locked` eventを受け取り、
+    #    `unlock_and_destroy` で通常状態へ戻る。
+    rm -f "$P0_SESSION_RECOVERY_STATE" "$P0_SESSION_RECOVERY_WRONG_STATE" \
+        "$P0_SESSION_RECOVERY_HOLD_STATE"
+    # 现任ownerの死亡をcompositorが検知する (recovery引き継ぎ可) まで待つ。
+    p0_recovery_ready=0
+    for _ in $(seq 1 100); do
+        p0_stats=$(command curl -sf --max-time 2 "$P0_BASE/api/stats/frame" 2>/dev/null)
+        if echo "$p0_stats" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("session_locked") is True, d; assert d.get("session_lock_confirmed") is True, d; assert d.get("session_lock_recovery_available") is True, d' 2>/dev/null; then
+            p0_recovery_ready=1
+            break
+        fi
+        sleep 0.05
+    done
+    if [ "$p0_recovery_ready" -eq 1 ]; then
+        pass "P0 session-lock recovery: dead owner exposes recovery takeover"
+    else
+        fail "P0 session-lock recovery: takeover is not available ($p0_stats)"
+    fi
+
+    # recovery clientを起動し、ownerの引き継ぎが成立する (owner=recovery,
+    # さらにrecovery_available=false ＝ 现任ownerが生きている) まで待つ。
+    WAYLAND_DISPLAY="$P0_SOCK" NEXUS_RECOVERY_STATE="$P0_SESSION_RECOVERY_HOLD_STATE" \
+    NEXUS_RECOVERY_TOKEN="correct-recovery-token" NEXUS_RECOVERY_SCRIPT=hold \
+    NEXUS_RECOVERY_TIMEOUT_SECONDS=30 \
+        "$FAKE_SESSION_LOCK_RECOVERY_BIN" >"$P0_SESSION_RECOVERY_HOLD_LOG" 2>&1 &
+    p0_recovery_hold_pid=$!
+    p0_recovery_taken_over=0
+    for _ in $(seq 1 200); do
+        p0_stats=$(command curl -sf --max-time 2 "$P0_BASE/api/stats/frame" 2>/dev/null)
+        if grep -q '^status=locked$' "$P0_SESSION_RECOVERY_HOLD_STATE" 2>/dev/null && \
+            grep -q '^surfaces=2$' "$P0_SESSION_RECOVERY_HOLD_STATE" 2>/dev/null && \
+            echo "$p0_stats" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("session_locked") is True, d; assert d.get("session_lock_owner")=="recovery", d; assert d.get("session_lock_recovery_available") is False, d; assert d.get("session_lock_owner_generation")>=1, d' 2>/dev/null; then
+            p0_recovery_taken_over=1
+            break
+        fi
+        sleep 0.05
+    done
+    if [ "$p0_recovery_taken_over" -eq 1 ]; then
+        pass "P0 session-lock recovery: recovery client takes over the dead owner"
+    else
+        fail "P0 session-lock recovery: takeover did not happen ($p0_stats)"
+        cat "$P0_SESSION_RECOVERY_HOLD_STATE" 2>/dev/null || true
+        cat "$P0_SESSION_RECOVERY_HOLD_LOG" 2>/dev/null || true
+    fi
+
+    # recovery clientを切断する。引き継ぎが失敗しても **sessionはlockedのまま**
+    # 維持され (unlockしない)、次のrecovery clientが引き継げる状態へ戻る。
+    kill "$p0_recovery_hold_pid" 2>/dev/null || true
+    wait "$p0_recovery_hold_pid" 2>/dev/null || true
+    p0_recovery_ready=0
+    for _ in $(seq 1 100); do
+        p0_stats=$(command curl -sf --max-time 2 "$P0_BASE/api/stats/frame" 2>/dev/null)
+        if echo "$p0_stats" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("session_locked") is True, d; assert d.get("session_lock_confirmed") is True, d; assert d.get("session_lock_recovery_available") is True, d' 2>/dev/null; then
+            p0_recovery_ready=1
+            break
+        fi
+        sleep 0.05
+    done
+    if [ "$p0_recovery_ready" -eq 1 ]; then
+        pass "P0 session-lock recovery: recovery client disconnect keeps the session locked"
+    else
+        fail "P0 session-lock recovery: session was unlocked after recovery disconnect ($p0_stats)"
+    fi
+
+    WAYLAND_DISPLAY="$P0_SOCK" NEXUS_RECOVERY_STATE="$P0_SESSION_RECOVERY_WRONG_STATE" \
+    NEXUS_RECOVERY_TOKEN="correct-recovery-token" NEXUS_RECOVERY_SCRIPT=wrong \
+        "$FAKE_SESSION_LOCK_RECOVERY_BIN" >"$P0_SESSION_RECOVERY_WRONG_LOG" 2>&1
+    p0_recovery_wrong_rc=$?
+    p0_stats=$(command curl -sf --max-time 2 "$P0_BASE/api/stats/frame" 2>/dev/null)
+    if [ "$p0_recovery_wrong_rc" -eq 0 ] && \
+        grep -q '^status=rejected$' "$P0_SESSION_RECOVERY_WRONG_STATE" && \
+        echo "$p0_stats" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("session_locked") is True, d; assert d.get("session_lock_confirmed") is True, d' 2>/dev/null; then
+        pass "P0 session-lock recovery: wrong token keeps the session locked"
+    else
+        fail "P0 session-lock recovery: wrong token (rc=$p0_recovery_wrong_rc, $p0_stats)"
+        cat "$P0_SESSION_RECOVERY_WRONG_STATE" 2>/dev/null || true
+        cat "$P0_SESSION_RECOVERY_WRONG_LOG" 2>/dev/null || true
+    fi
+
+    # recovery clientは切断済み → 次のrecovery clientが引き継げる。
+    p0_recovery_ready=0
+    for _ in $(seq 1 100); do
+        p0_stats=$(command curl -sf --max-time 2 "$P0_BASE/api/stats/frame" 2>/dev/null)
+        if echo "$p0_stats" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("session_locked") is True, d; assert d.get("session_lock_recovery_available") is True, d' 2>/dev/null; then
+            p0_recovery_ready=1
+            break
+        fi
+        sleep 0.05
+    done
+    if [ "$p0_recovery_ready" -ne 1 ]; then
+        fail "P0 session-lock recovery: second takeover is not available ($p0_stats)"
+    fi
+
+    WAYLAND_DISPLAY="$P0_SOCK" NEXUS_RECOVERY_STATE="$P0_SESSION_RECOVERY_STATE" \
+    NEXUS_RECOVERY_TOKEN="correct-recovery-token" NEXUS_RECOVERY_SCRIPT=unlock \
+        "$FAKE_SESSION_LOCK_RECOVERY_BIN" >"$P0_SESSION_RECOVERY_LOG" 2>&1
+    p0_recovery_rc=$?
+    p0_recovery_unlocked=0
+    for _ in $(seq 1 100); do
+        p0_stats=$(command curl -sf --max-time 2 "$P0_BASE/api/stats/frame" 2>/dev/null)
+        if echo "$p0_stats" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("session_locked") is False, d; assert d.get("session_lock_confirmed") is False, d; assert d.get("session_lock_owner")=="none", d' 2>/dev/null; then
+            p0_recovery_unlocked=1
+            break
+        fi
+        sleep 0.05
+    done
+    if [ "$p0_recovery_rc" -eq 0 ] && [ "$p0_recovery_unlocked" -eq 1 ] && \
+        grep -q '^status=unlocked$' "$P0_SESSION_RECOVERY_STATE" && \
+        grep -q '^surfaces=2$' "$P0_SESSION_RECOVERY_STATE"; then
+        pass "P0 session-lock recovery: takeover unlocks the session"
+    else
+        fail "P0 session-lock recovery: takeover unlock (rc=$p0_recovery_rc, $p0_stats)"
+        cat "$P0_SESSION_RECOVERY_STATE" 2>/dev/null || true
+        cat "$P0_SESSION_RECOVERY_LOG" 2>/dev/null || true
     fi
 fi
 
