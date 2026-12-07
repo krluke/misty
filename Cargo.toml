@@ -16,6 +16,12 @@ path = "src/main.rs"
 name = "drm-props"
 required-features = ["drm"]
 
+# session-lock recovery client (examples/fake-session-lock-recovery.rs) の
+# 回帰テストを `cargo test` で走らせる (keymap fd のoffset共有など)。
+[[example]]
+name = "fake-session-lock-recovery"
+test = true
+
 [features]
 default = []
 # 実機DRM/GBM/libinput/sessionバックエンド (要: seat/DRM環境での検証)。

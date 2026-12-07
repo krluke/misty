@@ -242,6 +242,7 @@ cleanup() {
         "${P0_SESSION_CONSTRUCTED_STATE:-}" \
         "${P0_SESSION_RECOVERY_STATE:-}" "${P0_SESSION_RECOVERY_WRONG_STATE:-}" \
         "${P0_SESSION_RECOVERY_HOLD_STATE:-}" \
+        "${P0_SESSION_RECOVERY_KBD_STATE:-}" \
         "${P0_XDG_ROLE_STATE:-}" "${P0_XDG_ROLE_LOG:-}" \
         "${INVALID_XDG_ROLE_STATE:-}" "${INVALID_XDG_ROLE_LOG:-}" \
         "${P0_DEADLINE_STATE:-}" "${P0_OUTPUT_STATE:-}" \
@@ -252,6 +253,7 @@ cleanup() {
         "${P0_SESSION_VIEWPORT_LOG:-}" "${P0_SESSION_CONSTRUCTED_LOG:-}" \
         "${P0_SESSION_RECOVERY_LOG:-}" "${P0_SESSION_RECOVERY_WRONG_LOG:-}" \
         "${P0_SESSION_RECOVERY_HOLD_LOG:-}" \
+        "${P0_SESSION_RECOVERY_KBD_LOG:-}" \
         "${P0_DEADLINE_LOG:-}" "${P0_OUTPUT_LOG:-}" \
         "${P0_OUTPUT_HOTPLUG_CONTROL:-}" "${P0_OUTPUT_RESIZE_CONTROL:-}" \
         "${P0_BRIDGE_SOCK:-}" "${P0_DEADLINE_BRIDGE_SOCK:-}" "${P0_LOG:-}" \
@@ -6898,6 +6900,7 @@ P0_SESSION_CONSTRUCTED_STATE="/tmp/nexus-p0-session-constructed-$$-$RANDOM.state
 P0_SESSION_RECOVERY_STATE="/tmp/nexus-p0-session-recovery-$$-$RANDOM.state"
 P0_SESSION_RECOVERY_WRONG_STATE="/tmp/nexus-p0-session-recovery-wrong-$$-$RANDOM.state"
 P0_SESSION_RECOVERY_HOLD_STATE="/tmp/nexus-p0-session-recovery-hold-$$-$RANDOM.state"
+P0_SESSION_RECOVERY_KBD_STATE="/tmp/nexus-p0-session-recovery-kbd-$$-$RANDOM.state"
 P0_DEADLINE_STATE="/tmp/nexus-p0-session-deadline-$$-$RANDOM.state"
 P0_OUTPUT_STATE="/tmp/nexus-p0-output-$$-$RANDOM.state"
 P0_POINTER_LOG="/tmp/nexus-p0-pointer-$$-$RANDOM.log"
@@ -6914,6 +6917,7 @@ P0_SESSION_CONSTRUCTED_LOG="/tmp/nexus-p0-session-constructed-$$-$RANDOM.log"
 P0_SESSION_RECOVERY_LOG="/tmp/nexus-p0-session-recovery-$$-$RANDOM.log"
 P0_SESSION_RECOVERY_WRONG_LOG="/tmp/nexus-p0-session-recovery-wrong-$$-$RANDOM.log"
 P0_SESSION_RECOVERY_HOLD_LOG="/tmp/nexus-p0-session-recovery-hold-$$-$RANDOM.log"
+P0_SESSION_RECOVERY_KBD_LOG="/tmp/nexus-p0-session-recovery-kbd-$$-$RANDOM.log"
 P0_DEADLINE_LOG="/tmp/nexus-p0-session-deadline-$$-$RANDOM.log"
 P0_OUTPUT_LOG="/tmp/nexus-p0-output-$$-$RANDOM.log"
 P0_OUTPUT_HOTPLUG_CONTROL="/tmp/nexus-p0-output-hotplug-$$-$RANDOM.control"
@@ -6933,6 +6937,7 @@ rm -f "$P0_POINTER_STATE" "$P0_POINTER_CONFINED_STATE" "$P0_POINTER_UNMAP_STATE"
     "$P0_SESSION_COMMIT_STATE" "$P0_SESSION_VIEWPORT_STATE" \
     "$P0_SESSION_CONSTRUCTED_STATE" "$P0_SESSION_RECOVERY_STATE" \
     "$P0_SESSION_RECOVERY_WRONG_STATE" "$P0_SESSION_RECOVERY_HOLD_STATE" \
+    "$P0_SESSION_RECOVERY_KBD_STATE" \
     "$P0_DEADLINE_STATE" "$P0_OUTPUT_STATE" \
     "$P0_POINTER_LOG" "$P0_POINTER_CONFINED_LOG" "$P0_POINTER_UNMAP_LOG" \
     "$P0_POINTER_LEAF_LOG" "$P0_SESSION_LOG" "$P0_SESSION_RETRY_LOG" \
@@ -6940,6 +6945,7 @@ rm -f "$P0_POINTER_STATE" "$P0_POINTER_CONFINED_STATE" "$P0_POINTER_UNMAP_STATE"
     "$P0_SESSION_COMMIT_LOG" "$P0_SESSION_VIEWPORT_LOG" \
     "$P0_SESSION_CONSTRUCTED_LOG" "$P0_SESSION_RECOVERY_LOG" \
     "$P0_SESSION_RECOVERY_WRONG_LOG" "$P0_SESSION_RECOVERY_HOLD_LOG" \
+    "$P0_SESSION_RECOVERY_KBD_LOG" \
     "$P0_DEADLINE_LOG" \
     "$P0_OUTPUT_LOG" "$P0_OUTPUT_HOTPLUG_CONTROL" "$P0_OUTPUT_RESIZE_CONTROL" \
     "$RUNTIME_DIR/$P0_SOCK" "$RUNTIME_DIR/$P0_SOCK.lock" "$P0_BRIDGE_SOCK" \
@@ -7638,6 +7644,56 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_RECOVERY_BIN" ]; then
         cat "$P0_SESSION_RECOVERY_STATE" 2>/dev/null || true
         cat "$P0_SESSION_RECOVERY_LOG" 2>/dev/null || true
     fi
+
+    # 対話モード (keyboard入力) の回帰。
+    # `wl_keyboard` は global ではないので `wl_seat.get_keyboard` 経由で取得
+    # する。加えて、keymap fd は SCM_RIGHTS で受け取った **sender と同じ
+    # open file description** を共有するため file offset も共有され、seek
+    # せずに読むと **空** になる (key event を解釈できない)。
+    # ここでは「keymap を受け取って解釈できた」こと (keymap=true) を観測する。
+    # lock 中は合成入力 (`/api/input`) が意図的にdropされるため、token 入力
+    # 自体は実キーボードによる目視確認に委ねる。
+    rm -f "$P0_SESSION_RECOVERY_KBD_STATE"
+    WAYLAND_DISPLAY="$P0_SOCK" FAKE_SESSION_LOCK_STATE="$P0_SESSION_STATE" \
+        "$FAKE_SESSION_LOCK_BIN" >"$P0_SESSION_LOG" 2>&1 &
+    p0_kbd_primary_pid=$!
+    for _ in $(seq 1 100); do
+        p0_stats=$(command curl -sf --max-time 2 "$P0_BASE/api/stats/frame" 2>/dev/null)
+        if echo "$p0_stats" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("session_lock_owner")=="primary", d' 2>/dev/null; then
+            break
+        fi
+        sleep 0.05
+    done
+    kill -9 "$p0_kbd_primary_pid" 2>/dev/null || true
+    wait "$p0_kbd_primary_pid" 2>/dev/null || true
+    for _ in $(seq 1 100); do
+        p0_stats=$(command curl -sf --max-time 2 "$P0_BASE/api/stats/frame" 2>/dev/null)
+        if echo "$p0_stats" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("session_lock_recovery_available") is True, d' 2>/dev/null; then
+            break
+        fi
+        sleep 0.05
+    done
+    WAYLAND_DISPLAY="$P0_SOCK" NEXUS_RECOVERY_STATE="$P0_SESSION_RECOVERY_KBD_STATE" \
+    NEXUS_RECOVERY_TOKEN="correct-recovery-token" NEXUS_RECOVERY_TIMEOUT_SECONDS=20 \
+        "$FAKE_SESSION_LOCK_RECOVERY_BIN" >"$P0_SESSION_RECOVERY_KBD_LOG" 2>&1 &
+    p0_kbd_recovery_pid=$!
+    p0_kbd_keymap=0
+    for _ in $(seq 1 200); do
+        if grep -q '^keymap=true$' "$P0_SESSION_RECOVERY_KBD_STATE" 2>/dev/null; then
+            p0_kbd_keymap=1
+            break
+        fi
+        sleep 0.05
+    done
+    if [ "$p0_kbd_keymap" -eq 1 ]; then
+        pass "P0 session-lock recovery: interactive mode receives the keyboard keymap"
+    else
+        fail "P0 session-lock recovery: interactive mode did not receive the keymap"
+        cat "$P0_SESSION_RECOVERY_KBD_STATE" 2>/dev/null || true
+        cat "$P0_SESSION_RECOVERY_KBD_LOG" 2>/dev/null || true
+    fi
+    kill "$p0_kbd_recovery_pid" 2>/dev/null || true
+    wait "$p0_kbd_recovery_pid" 2>/dev/null || true
 fi
 
 if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_OUTPUT_MGMT_BIN" ]; then

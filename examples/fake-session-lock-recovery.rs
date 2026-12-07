@@ -20,8 +20,8 @@
 use std::{
     env,
     fs::{self, OpenOptions},
-    io::{self, Read, Seek, Write},
-    os::unix::io::AsFd,
+    io::{self, Read, Seek, SeekFrom, Write},
+    os::unix::io::{AsFd, OwnedFd},
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -29,8 +29,8 @@ use std::{
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 use wayland_client::{
     protocol::{
-        wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_registry, wl_shm,
-        wl_shm_pool, wl_surface,
+        wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_registry, wl_seat,
+        wl_shm, wl_shm_pool, wl_surface,
     },
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
 };
@@ -101,6 +101,8 @@ struct State {
     shm_formats: Vec<wl_shm::Format>,
     outputs: Vec<wl_output::WlOutput>,
     manager: Option<ExtSessionLockManagerV1>,
+    /// seat (`wl_seat`)。keyboardはglobalではないのでseat経由で取得する。
+    seat: Option<wl_seat::WlSeat>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     lock: Option<ExtSessionLockV1>,
     surfaces: Vec<LockSurface>,
@@ -110,6 +112,12 @@ struct State {
     finished: bool,
     /// keymap (keyboard eventの解釈用)。
     keymap: Option<Keymap>,
+    /// keymap を受け取って **解釈** できたか。
+    ///
+    /// `wl_keyboard` は global ではないので `wl_seat.get_keyboard` 経由で取得
+    /// する。keymap が取れなければ key event を解釈できず、対話モードの
+    /// token 入力ができない。
+    keymap_ready: bool,
     /// keyboard state。
     key_state: Option<XkbState>,
     /// 入力中のtoken。
@@ -136,12 +144,14 @@ impl State {
             shm_formats: Vec::new(),
             outputs: Vec::new(),
             manager: None,
+            seat: None,
             keyboard: None,
             lock: None,
             surfaces: Vec::new(),
             locked: false,
             finished: false,
             keymap: None,
+            keymap_ready: false,
             key_state: None,
             typed: String::new(),
             status: String::new(),
@@ -648,6 +658,25 @@ fn create_lock_surfaces(
     Ok(())
 }
 
+/// compositor が送ってきた keymap fd を読む。
+///
+/// compositor は keymap を sealed memfd で配る。SCM_RIGHTS で受け取ったfdは
+/// **sender と同じ open file description** を共有するため、file offset も
+/// 共有される。先に別のclientがkeymapを読んでいると offset が末尾にある
+/// ので、0 へ seek してから event の `size` バイトだけ読む (mmap と同じ
+/// 扱いにする)。seek せず読むと **keymapが空** になって、key event を
+/// 解釈できなくなる。
+fn read_keymap(fd: OwnedFd, size: u32) -> Option<String> {
+    let mut file = fs::File::from(fd);
+    if file.seek(SeekFrom::Start(0)).is_err() {
+        return None;
+    }
+    let mut map = String::new();
+    let mut limited = file.take(size as u64);
+    limited.read_to_string(&mut map).ok()?;
+    Some(map)
+}
+
 /// keymapからkeypressを文字へ変換する。
 fn key_to_char(state: &mut State, key: u32) -> Option<char> {
     let keymap = state.keymap.as_ref()?;
@@ -708,6 +737,8 @@ fn write_state(path: &str, status: &str, state: &State) {
     let _ = writeln!(file, "rejected={}", state.rejected);
     let _ = writeln!(file, "unlocked={}", state.unlocked);
     let _ = writeln!(file, "surfaces={}", state.surfaces.len());
+    let _ = writeln!(file, "keymap={}", state.keymap_ready);
+    let _ = writeln!(file, "typed={}", state.typed.chars().count());
 }
 
 /// 状態ファイルpath。
@@ -952,14 +983,20 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     );
                     state.outputs.push(output);
                 }
-                "wl_keyboard" => {
-                    if state.keyboard.is_none() {
-                        state.keyboard = Some(registry.bind::<wl_keyboard::WlKeyboard, (), Self>(
+                "wl_seat" => {
+                    // `wl_keyboard` は global ではない。`wl_seat.get_keyboard`
+                    // 経由で取得するSeatから取り出す。
+                    if state.seat.is_none() {
+                        let seat = registry.bind::<wl_seat::WlSeat, (), Self>(
                             name,
-                            version.min(8),
+                            version.min(5),
                             qh,
                             (),
-                        ));
+                        );
+                        if state.keyboard.is_none() {
+                            state.keyboard = Some(seat.get_keyboard(qh, ()));
+                        }
+                        state.seat = Some(seat);
                     }
                 }
                 "ext_session_lock_manager_v1" => {
@@ -974,6 +1011,19 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
             }
             _ => {}
         }
+    }
+}
+
+impl Dispatch<wl_seat::WlSeat, ()> for State {
+    fn event(
+        _state: &mut Self,
+        _seat: &wl_seat::WlSeat,
+        _event: wl_seat::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        // seat の capability は使わない (keyboardは `get_keyboard` で取得済み)。
     }
 }
 
@@ -1034,22 +1084,26 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                     return;
                 }
                 let context = Context::new(CONTEXT_NO_FLAGS);
-                let mut map = String::new();
-                let mut file = fs::File::from(fd);
-                if file.read_to_string(&mut map).is_err() {
+                let Some(map) = read_keymap(fd, size) else {
+                    eprintln!("recovery: failed to read the keymap");
                     return;
-                }
+                };
                 let Some(keymap) = Keymap::new_from_string(
                     &context,
                     map,
                     KEYMAP_FORMAT_TEXT_V1,
                     KEYMAP_COMPILE_NO_FLAGS,
                 ) else {
+                    eprintln!("recovery: failed to compile the received keymap");
                     return;
                 };
                 state.key_state = Some(XkbState::new(&keymap));
                 state.keymap = Some(keymap);
-                let _ = size;
+                state.keymap_ready = true;
+                // keymap を受け取ったことを状態ファイルへ反映する。
+                // (keymap event は `locked` event より先に届く場合がある)
+                let status = if state.locked { "locked" } else { "waiting" };
+                write_state(&state_path(), status, state);
             }
             wl_keyboard::Event::Key {
                 key,
@@ -1174,5 +1228,59 @@ impl Dispatch<ExtSessionLockSurfaceV1, ()> for State {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::io::{FromRawFd, IntoRawFd};
+
+    /// SCM_RIGHTS で受け取ったfdは sender と同じ open file description を
+    /// 共有するため、file offset も共有される。先に別のclientがkeymapを
+    /// 読んでいた場合、seek しなければ **空** になる。
+    #[test]
+    fn keymap_fd_is_read_from_the_beginning_even_after_another_reader() {
+        let content = "xkb_keymap {\n  xkb_keycodes \"minimal\" { };\n};\n";
+        let path = std::env::temp_dir().join(format!(
+            "nexus-recovery-keymap-{}-{}.xkb",
+            std::process::id(),
+            content.len()
+        ));
+        std::fs::write(&path, content).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let size = content.len() as u32;
+
+        // 1つ目を「別のclientが読んだ」状態にする (offset が末尾へ)。
+        let first = file.try_clone().unwrap();
+        let mut sink = String::new();
+        let mut first = first;
+        first.read_to_string(&mut sink).unwrap();
+        assert_eq!(sink, content);
+
+        // 共有された open file description なので offset は末尾のまま。
+        let fd = unsafe { OwnedFd::from_raw_fd(file.into_raw_fd()) };
+        let map = read_keymap(fd, size).expect("the keymap must be readable");
+        assert_eq!(map, content);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// seek しない実装 (offset 共有を考慮しない) は空文字を返す。
+    /// 回帰として、read_keymap が常に先頭から読むことを確認する。
+    #[test]
+    fn keymap_fd_read_returns_the_whole_content() {
+        let content = "xkb_keymap { xkb_keycodes \"minimal\" { <ESC> = 9; }; };";
+        let path = std::env::temp_dir().join(format!(
+            "nexus-recovery-keymap-full-{}-{}.xkb",
+            std::process::id(),
+            content.len()
+        ));
+        std::fs::write(&path, content).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let fd = unsafe { OwnedFd::from_raw_fd(file.into_raw_fd()) };
+        let map = read_keymap(fd, content.len() as u32).expect("the keymap must be readable");
+        assert_eq!(map, content);
+        let _ = std::fs::remove_file(&path);
     }
 }
