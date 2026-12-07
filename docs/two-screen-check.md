@@ -1092,6 +1092,39 @@ chmod 600 ~/.config/nexus/recovery.token
 (`NEXUS_RECOVERY_STATE`) には `status` (`locked`/`rejected`/`unlocked`/`held`)、
 `locked`/`finished`/`rejected`/`unlocked`/`surfaces` が出力されます。
 
+#### 客観検証 (スクリプト)
+
+目視が不要な範囲は `scripts/device-verify/session-lock-recovery-check.sh` で
+客観判定できます (実 DRM backend なので physical present を伴います)。
+
+```bash
+cd ~/Compositor
+nix develop --command bash scripts/device-verify/session-lock-recovery-check.sh
+```
+
+判定6項目:
+
+| # | 判定 | 観測 |
+|---|---|---|
+| 1 | primary owner でlockできる | `session_lock_owner=primary` / `session_locked=true` |
+| 2 | ownerの死亡後もlockedのまま引き継ぎが募集される | `session_locked=true` / `session_lock_recovery_available=true` |
+| 3 | recovery clientがownerを引き継げる | `session_lock_owner=recovery` / `session_lock_owner_generation>=1` / `session_lock_recovery_available=false` |
+| 4 | recovery clientの切断でもunlockされない | `session_locked=true` / `session_lock_recovery_available=true` へ戻る |
+| 5 | 正しいtokenでunlockできる | `session_locked=false` / `session_lock_owner=none` |
+| 6 | 誤tokenは拒否される | 状態ファイルが `status=rejected` / `session_locked=true` のまま |
+
+**実機客観計測 (2026-12-07, 2画面 DRM / eDP=0,0 1920x1080 + HDMI=1920,0
+1920x1080)**: 判定6項目すべて PASS。primary owner で lock した直後は
+`session_lock_owner=primary`、owner を kill すると `session_locked=true` を
+保ったまま `session_lock_recovery_available=true`、recovery client は
+`session_lock_owner=recovery` / `session_lock_owner_generation=3` /
+`session_lock_recovery_available=false` へ引き継ぎ、recovery client を kill
+しても `session_locked=true` のまま `session_lock_recovery_available=true` へ
+戻り、正しい token では `session_locked=false` / `session_lock_owner=none` へ
+復帰、誤 token は `status=rejected` で `session_locked=true` のまま維持された。
+
+残るのは **目視確認** (recovery UI の描画・token入力・unlock復帰) だけ。
+
 ### 9.3 pointer-constraints (focus/region/relative motion)
 
 ```bash

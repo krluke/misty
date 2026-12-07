@@ -47,6 +47,7 @@ export WAYLAND_DISPLAY=wayland-nexus-0
 | `mode-check.sh` | DRM hardware mode set (D-1) を客観検証 | opt-in が有効 / Test・Apply が `succeeded` / current mode が別のmodeへ更新される / 適用modeのサイズが一致 / 出力サイズが実際に変わる / 元のmodeへ戻せる |
 | `disable-check.sh` | physical output disable (D-2) を客観検証 | opt-in が有効 / disable の Apply が `succeeded` / head の enabled が 0 になる / `wl_output` global が Wayland から消える / `/api/outputs` からも消える / 再 enable で復活する |
 | `transform-check.sh` | monitor transform 変更 (D-3) を客観検証 | opt-in が有効 / Test・Apply が `succeeded` / head の transform が新しい値へ更新される / 出力の logical size が post-transform へ変わる / 元の transform へ戻せる / 復元後に出力サイズが元へ戻る |
+| `session-lock-recovery-check.sh` | session-lock secure recovery / takeover (D-4) を客観検証 | primary owner でlockできる / ownerの死亡後もlockedのまま引き継ぎが募集される / recovery clientがownerを引き継ぐ / recovery clientの切断でもunlockされない / 正しいtokenでunlockできる / 誤tokenは拒否される |
 | `tile-check.sh` / `tile-check.py` | カスタムタイル (E-1c) を実ピクセルで検証 | global は各出力の指定矩形に出る / per-output はその出力だけ / 窓より背面 / DOM変更はタイルだけ / 入力奪取なし / 削除でscene破棄 / overlayより背面 |
 | `sigterm-measure.sh` | SIGTERM → 終了までの時間 | 10秒未満 (graceful 終了) |
 
@@ -159,6 +160,9 @@ NEXUS_TRANSFORM_HEAD_INDEX=1 NEXUS_TRANSFORM_TARGET=90 \
 
 # 目視確認用 (回転状態を20秒保持してから元へ戻す)
 bash scripts/device-verify/transform-manual.sh
+
+# session-lock secure recovery / takeover (D-4。allowlist 設定済みの起動が前提)
+bash scripts/device-verify/session-lock-recovery-check.sh
 
 # カスタムタイル (E-1c)
 bash scripts/device-verify/tile-check.sh
@@ -507,6 +511,59 @@ nix develop .#runtime -c bash scripts/device-verify/transform-check.sh
 4. IME の入力欄でキャレットが入力位置と同じ向き・位置にある。
 5. 復元後に元の向き・配置へ戻る。
 
+## session-lock secure recovery / takeover (D-4) の客観検証
+
+`session-lock-recovery-check.sh` は **死亡したlock ownerをrecovery clientが
+引き継いでunlockできる** かを、実機 (DRM backend = physical present が
+伴う) で客観検証する。物理ポインタも目視も不要 (状態は
+`GET /api/stats/frame` の `session_lock_owner` /
+`session_lock_owner_generation` / `session_lock_recovery_available` と、
+recovery client の状態ファイルで観測する)。
+
+前提は compositor が **allowlist 設定済み** で起動されていること。
+`NEXUS_SESSION_LOCK_RECOVERY_CLIENTS` が空/未設定だと fail-closed で
+recovery client は一切引き継げない。
+
+```bash
+export NEXUS_SESSION_LOCK_CLIENTS="$PWD/target/release/examples/fake-session-lock,$PWD/target/release/examples/fake-session-lock-recovery"
+export NEXUS_SESSION_LOCK_RECOVERY_CLIENTS="$PWD/target/release/examples/fake-session-lock-recovery"
+```
+
+| # | 判定 | 観測 |
+|---|---|---|
+| 1 | primary owner でlockできる | `session_lock_owner=primary` / `session_locked=true` |
+| 2 | ownerの死亡後もlockedのまま維持され、引き継ぎが募集される | `session_locked=true` / `session_lock_recovery_available=true` |
+| 3 | recovery clientがownerを引き継げる | `session_lock_owner=recovery` / `session_lock_owner_generation>=1` / `session_lock_recovery_available=false` |
+| 4 | recovery clientの切断でもunlockされない | `session_locked=true` / `session_lock_recovery_available=true` へ戻る |
+| 5 | 正しいtokenでunlockできる | `session_locked=false` / `session_lock_owner=none` |
+| 6 | 誤tokenは拒否される | 状態ファイルが `status=rejected` / `session_locked=true` のまま |
+
+client binary は実機で `cargo build --release --features drm --example
+fake-session-lock --example fake-session-lock-recovery` して使う
+(`NEXUS_SESSION_LOCK_BIN` / `NEXUS_SESSION_LOCK_RECOVERY_BIN` で上書き可)。
+
+token は recovery client 側 only の概念で、既定は
+`~/.config/nexus/recovery.token` (または `NEXUS_RECOVERY_TOKEN` /
+`NEXUS_RECOVERY_TOKEN_FILE`) から読む。スクリプト側で token を指定したい
+場合は `NEXUS_RECOVERY_TOKEN` を渡す。
+
+**スクリプトは「session が unlocked の状態」から始める。** 既にlockedだと
+primary owner が `finished` を受けて判定できないため、その場合は明示的に
+FAIL する (引き継ぎ可能なownerがいる状態で手動解除する)。
+
+スクリプトは最後に session を unlocked へ戻すため、**恒久的な状態変更は
+残さない**。
+
+実機客観計測 (2026-12-07, 2画面 DRM / eDP=0,0 1920x1080 + HDMI=1920,0
+1920x1080): **判定6項目すべて PASS**。primary owner で lock した直後の
+snapshot は `session_lock_owner=primary`、owner を kill すると
+`session_locked=true` を保ったまま `session_lock_recovery_available=true`、
+recovery client は `session_lock_owner=recovery` /
+`session_lock_owner_generation=3` / `session_lock_recovery_available=false`
+へ引き継ぎ、recovery client を kill しても `session_locked=true` のまま
+`session_lock_recovery_available=true` へ戻り、正しい token では
+`session_locked=false` / `session_lock_owner=none` へ復帰、誤 token は
+`status=rejected` で `session_locked=true` のまま維持された。
 
 ## screencopy の制約
 `grim` 等の screencopy は compositor に「全画面damageで描画せよ」と強制する
