@@ -1695,8 +1695,7 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
 - pending中のlock object destroyはrequestを破棄して通常状態へ戻し、同一接続で
   新しいlock object/output_surfaceを生成して再試行できます。pending中のclient切断も
   同じabort動作です。locked event送信後の切断ではprotocol仕様どおりsessionを
-  unlockせず、opaque black fallbackのままlockedを維持します。認証済みのsecure
-  recovery UIは未実装で、この状態からの画面復帰にはCompositor再起動が必要です。
+  unlockせず、opaque black fallbackのままlockedを維持します。
 - unlock時はlock前のkeyboard/pointer focusとclipboard focusを復元します。
 - session-lock権限は `NEXUS_SESSION_LOCK_CLIENTS` で許可します。各項目は
   PATH検索名または絶対pathとしてcanonical path + device/inode + size/mode/owner/ctimeを
@@ -1707,6 +1706,51 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
   `/proc/<pid>/exe` で再照合します。接続済みfdの委譲やbind後の`exec`では既に得た
   接続権限は維持され、`LD_PRELOAD` や起動前のsame-user改変も判別できません。
   強い境界にはcompositor-launched helperのinherited fd/token等が必要です。
+
+#### session-lock secure recovery (takeover, D-4)
+
+- 当リポジトリの `ext-session-lock-v1` (wayland-protocols 0.32.13) に
+  **`authenticate` request は存在しません**。認証は **client 責務** であり、
+  compositor へ成功を伝える手段は **`unlock_and_destroy` のみ** です。
+  そのため compositor は「Compositors may allow a new client to create an
+  ext_session_lock_v1 object and take responsibility for unlocking the session」を
+  **compositor policy** として許可し、**takeover (引き継ぎ)** を実装しています。
+- **takeover 条件** (すべて満たす場合のみ):
+  1. 现任 owner の client が死亡している (`owner_dead`)。
+  2. recovery client が **別 allowlist** `NEXUS_SESSION_LOCK_RECOVERY_CLIENTS`
+     に含まれる (`NEXUS_SESSION_LOCK_CLIENTS` とは別。画面を奪う操作のため
+     独立に認可する)。
+- owner が生存中の二重 lock は `finished` で拒否します。allowlist 未設定は
+  **空リスト＝誰も引き継げない** fail-closed 動作です。recovery client の
+  identity は要求時の connection credential (`/proc/<pid>/exe`) で照合します。
+- **状態機械**: `LockPhase` は `Idle` / `Pending` / `RecoveryPending` / `Locked`。
+  `RecoveryPending` は **session は locked のまま** で、lock surface を
+  持ち替える前の black fallback 状態として通常 content を隠し、入力隔離も
+  維持します。`saved_input` は元の lock 時の値を保持し、最終 unlock で復元します。
+- **owner モデル**: `LockOwner::Primary` / `LockOwner::Recovery` と
+  `owner_generation` (monotonic。引き継ぎごとに増加し unlock 後も維持) を持ちます。
+  `/api/stats/frame` の `session_lock_owner` (`none`/`primary`/`recovery`)、
+  `session_lock_owner_generation`、`session_lock_recovery_available`
+  (现任ownerが死亡していて引き継ぎ可能か) で観測できます。
+- **失敗時は unlock しない**: 引き継ぎの失敗 (lock frame deadline 超過・recovery
+  client の切断) は **session を locked のまま** 維持します
+  (`abort_recovery` は owner を Primary/死亡扱いに戻し、次の recovery client が
+  引き継げる状態へ戻す)。protocol 上、client が死亡した session を
+  compositor が勝手に unlock してはならないためです。
+- **stale primary 防护**: `unlock_and_destroy` は `lock_resource` の identity 一致
+  (`is_active_lock`) を要求します。現 owner 以外の lock object からの unlock は
+  `invalid_unlock` protocol error です。
+- **recovery UI は client 側** で描画します (lock surface へ SHM buffer)。
+  compositor の overlay/DOM pipeline は lock 中 bypass されるため再利用できません。
+  参照実装は `examples/fake-session-lock-recovery.rs` です。token 比較は
+  **定数時間比較** で行い、token は `NEXUS_RECOVERY_TOKEN` または
+  `NEXUS_RECOVERY_TOKEN_FILE` (既定 `~/.config/nexus/recovery.token`) から
+  読みます。**PAM 等の OS 認証 backend 連携は production 側の課題** で、
+  本実装には含まない (token 検証は client 責務)。
+- `unlock_and_destroy` の直後に client が exit する場合は、protocol 規定どおり
+  `wl_display.sync` (roundtrip) で **server が request を処理した事** を確認して
+  から切断します。flush だけだと server が切断を先に処理し、session が
+  locked のまま残ります。
 
 ### `zwlr_output_manager_v1` の実挙動
 

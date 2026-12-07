@@ -1017,6 +1017,81 @@ FAKE_SESSION_LOCK_STATE=/tmp/fake-session-lock.state \
 - unlock後は `session_locked: false` と `session_lock_confirmed: false` へ戻り、
   lock前のfocus/clipboard focusが戻ること。
 
+#### 9.2.1 session-lock secure recovery (takeover, D-4)
+
+`ext-session-lock-v1` に `authenticate` request は無い (wayland-protocols 0.32) なので、
+認証は **client 責務**、成功の合図は `unlock_and_destroy` のみです。Compositor は
+**takeover (引き継ぎ)** を compositor policy として許可しています。引き継ぎには
+**別 allowlist** `NEXUS_SESSION_LOCK_RECOVERY_CLIENTS` が必要です
+(`NEXUS_SESSION_LOCK_CLIENTS` とは別。空/未設定なら誰も引き継げない fail-closed)。
+
+準備 (Compositor 起動前に **絶対path** で指定):
+
+```bash
+cd ~/Compositor
+export NEXUS_SESSION_LOCK_CLIENTS="$PWD/target/debug/examples/fake-session-lock,$PWD/target/debug/examples/fake-session-lock-recovery"
+export NEXUS_SESSION_LOCK_RECOVERY_CLIENTS="$PWD/target/debug/examples/fake-session-lock-recovery"
+```
+
+recovery client 側の token を用意します (既定は
+`~/.config/nexus/recovery.token`、または `NEXUS_RECOVERY_TOKEN` /
+`NEXUS_RECOVERY_TOKEN_FILE`):
+
+```bash
+install -d -m 700 ~/.config/nexus
+printf '%s\n' 'my-recovery-token' > ~/.config/nexus/recovery.token
+chmod 600 ~/.config/nexus/recovery.token
+```
+
+手順:
+
+1. **primary owner** を起動して `locked` まで進めます。
+
+   ```bash
+   cd ~/Compositor
+   export WAYLAND_DISPLAY=wayland-nexus-0
+   FAKE_SESSION_LOCK_STATE=/tmp/fake-session-lock.state \
+     ./target/debug/examples/fake-session-lock
+   ```
+
+2. primary owner を **kill** します (`Ctrl-C` / `kill`)。Compositor は
+   session を locked のまま維持し (black fallback)、
+   `session_lock_recovery_available: true` を公開します。
+
+3. **recovery client** を起動します。lock surface へ recovery UI (token入力欄) が
+   描画されます。
+
+   ```bash
+   cd ~/Compositor
+   export WAYLAND_DISPLAY=wayland-nexus-0
+   NEXUS_RECOVERY_STATE=/tmp/fake-session-recovery.state \
+     ./target/debug/examples/fake-session-lock-recovery
+   ```
+
+   対話モードでは token を打ち、Enter で確定します。自動操作лава
+   `NEXUS_RECOVERY_SCRIPT=unlock` / `wrong` / `hold` を使えます。
+
+期待:
+
+- **両出力** のlock surfaceへ recovery UI が描画されること (片出力だけ、という
+  状態にならないこと)。
+- recovery client へ引き継いだ後、`/api/stats/frame` の
+  `session_lock_owner` が `recovery`、`session_lock_owner_generation` が1以上、
+  `session_lock_recovery_available` が `false` (现任ownerが生きている) になること。
+- recovery client を **切断** しても、session は **unlock されず**
+  (`session_locked: true` のまま) black fallback で維持されること。
+  `session_lock_recovery_available` が `true` へ戻り、次の recovery client が
+  引き継げること。
+- **誤ったtoken** では unlock されず、session が locked のまま維持されること。
+- **正しいtoken** では `unlock_and_destroy` が送られ、`session_locked: false`、
+  `session_lock_owner: "none"` へ戻り、lock前のfocusが復元されること。
+- owner 生存中 (primary が生きている状態) の二重 lock は `finished` で拒否され、
+  `session_lock_owner` は `primary` のままであること。
+
+参考: `examples/fake-session-lock-recovery.rs` の状態ファイル
+(`NEXUS_RECOVERY_STATE`) には `status` (`locked`/`rejected`/`unlocked`/`held`)、
+`locked`/`finished`/`rejected`/`unlocked`/`surfaces` が出力されます。
+
 ### 9.3 pointer-constraints (focus/region/relative motion)
 
 ```bash

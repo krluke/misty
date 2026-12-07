@@ -79,6 +79,7 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | `NEXUS_IME_CLIENTS` | 外部IMEとして許可する実行ファイル (カンマ区切り。項目はPATH上の名前 or 絶対パス)。既定 `fcitx5,fcitx,ibus-daemon,ibus`。canonical path + device/inode + metadataを起動時に固定。空でIME無効 |
 | `NEXUS_DATA_CONTROL_CLIENTS` | data-control (クリップボード非フォーカス読取) を許可する実行ファイル (カンマ区切り。PATH上の名前 or 絶対パス)。canonical path + device/inode + metadataを起動時に固定。**未設定なら誰も使えない** (fail-closed) |
 | `NEXUS_SESSION_LOCK_CLIENTS` | session-lock を許可する実行ファイル (カンマ区切り。PATH検索名 or 絶対path。`./foo`等の相対path不可)。canonical path + device/inode + metadata (size/mode/owner/ctime) を照合。**未設定なら誰も使えない** (fail-closed) |
+| `NEXUS_SESSION_LOCK_RECOVERY_CLIENTS` | 死亡したsession-lock ownerを **引き継ぐ (takeover)** ことを許可する実行ファイル (カンマ区切り。形式は `NEXUS_SESSION_LOCK_CLIENTS` と同じ)。`NEXUS_SESSION_LOCK_CLIENTS` とは別allowlist (画面を奪う操作のため独立に認可)。**未設定なら誰も引き継げない** (fail-closed) |
 | `NEXUS_TRUST_CWD` | `1` で作業ディレクトリ相対の設定 (`./nexus.js` 等) を無条件に読込 (既定は自分所有or root所有かつgroup/other書込不可なら読込、他は無視) |
 | `NEXUS_JS_TEST` | `1` でJS→foot起動の非同期往復テスト |
 | `NEXUS_SESSION_RESTORE` | `1` でセッション復元を有効化 (起動argv/フラグを自動保存、次回起動時に再実行) |
@@ -118,7 +119,7 @@ Wayland core・描画・運用を5観点で監査し、優先度付きのP0修�
 
 | 優先度 | 項目 | 実装内容 | 回帰確認 | 残課題 |
 |---|---|---|---|---|
-| P0 | session-lock | `Idle → Pending → Locked` 状態機械。通常描画・通常入力はpending中から停止し、pending中はlock surfaceではなくopaque blackだけを表示。全出力のlock-only frameがpresent境界を越えた後だけ`locked` eventを送り、その次frameからlock surfaceを表示。DRMはvblankだけをphysical present境界として使う。Winitはscan-out通知がないため期限で`finished`、headlessは明示opt-inのprotocol simulatorでありphysical evidenceではない。全出力のblack frameが2秒以内にpresentできなければrequestは`finished`で終了。lock surface未作成やunderlying `wl_surface`破棄、`ext_session_lock_surface_v1` resource単独破棄はopaque black fallback。subsurface descendantの所属とcontent epochを保持し、古いcontentのframe callbackを進めない。source-only viewport寸法とsurface resource単位のconfigure/ackを検証し、denied lock objectのsurface/destroy/disconnectをactive sessionから隔離。pending中のlock destroy/切断はrequestを破棄して再試行可能。locked中の切断はprotocol仕様どおりunlockせずblack fallbackでlocked維持。lock中のscreencopy requestはunlockまで保留せず現在のlock frameを即時返す。DRMはlock scene textureから直接copyし、Winitはlock frameをoffscreen textureへ描画してcopy後、同じtextureをwindowへblitする | 状態/scale/90度回転/descendant/content epoch/source viewport/configure-ackの単体テスト、2出力protocol client e2e、pending再試行/denied object/resource destroy/frame callback/unlock/切断e2e、pending中black frameのWinit E2E、実DRM全出力lock capture | 実2画面のlock画面・page-flip視認はPASS。hotplugと認証済みsecure recovery UIは将来課題 |
+| P0 | session-lock | `Idle → Pending → RecoveryPending → Locked` 状態機械。通常描画・通常入力はpending中から停止し、pending中はlock surfaceではなくopaque blackだけを表示。全出力のlock-only frameがpresent境界を越えた後だけ`locked` eventを送り、その次frameからlock surfaceを表示。DRMはvblankだけをphysical present境界として使う。Winitはscan-out通知がないため期限で`finished`、headlessは明示opt-inのprotocol simulatorでありphysical evidenceではない。全出力のblack frameが2秒以内にpresentできなければrequestは`finished`で終了。lock surface未作成やunderlying `wl_surface`破棄、`ext_session_lock_surface_v1` resource単独破棄はopaque black fallback。subsurface descendantの所属とcontent epochを保持し、古いcontentのframe callbackを進めない。source-only viewport寸法とsurface resource単位のconfigure/ackを検証し、denied lock objectのsurface/destroy/disconnectをactive sessionから隔離。pending中のlock destroy/切断はrequestを破棄して再試行可能。locked中の切断はprotocol仕様どおりunlockせずblack fallbackでlocked維持。lock中のscreencopy requestはunlockまで保留せず現在のlock frameを即時返す。DRMはlock scene textureから直接copyし、Winitはlock frameをoffscreen textureへ描画してcopy後、同じtextureをwindowへblitする。**secure recovery (D-4)**: `ext-session-lock-v1` に`authenticate` requestは無い (wayland-protocols 0.32) なので認証はclient責務・成功の合図は`unlock_and_destroy`のみ。Compositorは「死亡したownerを別allowlist `NEXUS_SESSION_LOCK_RECOVERY_CLIENTS` のrecovery clientへ引き継ぐ (takeover)」policyを実装。owner生存中の二重lockは`finished`で拒否、allowlist未設定はfail-closed。引き継ぎ失敗 (deadline超過・切断) はsessionを **lockedのまま** 維持しunlockしない。`lock_resource` identity照合で現owner以外の`unlock_and_destroy`は`invalid_unlock`。`/api/stats/frame`に`session_lock_owner`/`session_lock_owner_generation`/`session_lock_recovery_available`を公開 | 状態/scale/90度回転/descendant/content epoch/source viewport/configure-ackの単体テスト、2出力protocol client e2e、pending再試行/denied object/resource destroy/frame callback/unlock/切断e2e、pending中black frameのWinit E2E、実DRM全出力lock capture、recovery takeoverの単体テスト5件＋headless E2E 5項目 (死亡ownerの引き継ぎ可/owner=recovery/切断後もlocked維持/誤tokenでlocked維持/正tokenでunlock) | 実2画面のlock画面・page-flip視認はPASS。hotplugとrecovery UIの実機目視確認は残。PAM等のOS認証backend連携は未実装 (production側の課題) |
 | P0 | output-management | 全headをちょうど一度ずつenable/disableするconfiguration state machineを実装。duplicate/omitted head、test/apply後のrequest、property重複、foreign-head modeをprotocol error化。古いserialは`cancelled`、未接続/未対応hardware modeは`failed`にして誤ったsuccessを返さない。apply成功後はhead変更・layer-shell再配置と新しい`manager.done`を通知。live output set変更時はremoved headへ`finished`、added headを再広告してserialを進め、古いconfigurationを`cancelled`にする。custom modeは寸法positive/refresh非負、`refresh=0` (unspecified)を許容。共通scale範囲は0.5〜4.0、0/負数は`invalid_scale`、未対応の正のscaleはconfiguration `failed`。切断callbackでmanager recordを回収し、1clientあたり8件・全体64件へ制限。manager上限超過や`manager.stop`ではmanagerへ`finished`を送ってserver resourceを無効化するが、`manager.stop`はmonitorのunplugを意味せず、残存head/modeへ`finished`は送らない。**DRM hardware mode切替は opt-in** (`NEXUS_DRM_HARDWARE_MODESET=1`): connectorの全modeを広告し、apply時はkernelのatomic commit (modeset) 完了まで応答を保留して` succeeded`を返す。opt-in無し・connectorに無いmode・custom mode・commit失敗・5秒timeoutはいずれも`failed`で、旧modeへrevertする。**physical output disable (D-2) も実装**: disable/enable要求はbackend固有処理が必要なためqueue経由でbackendが実行する。`Test`は適用可否の検査のみで`succeeded`、`Apply`はbackendが物理切替完了まで保留し、成功で`succeeded`、失敗/timeout (5秒) で`failed`。headless/winitはsoftware相当 (Space unmap/map ＋ `wl_output` globalの破棄/再生成)、DRMは **opt-in** (`NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1`) のときだけconnectorをatomic commitで物理停止 (connectorの`CRTC_ID=None`、CRTCの`ACTIVE=false`/`MODE_ID=0`、planeの`FB_ID=0`/`CRTC_ID=0`)。opt-in無し・commit失敗・atomic非対応は`failed`。disable済み出力はheadをretireせず`enabled(0)`で広告継続し、再enableできる。再enable時は出力の並びもdisable前へ戻す。**monitor transform変更 (D-3) も実装**: transform変更要求もbackend固有処理が必要なためqueue経由でbackendが実行する。`Test`は適用可否の検査のみで`succeeded`、`Apply`はbackendが適用完了まで保留し、成功で`succeeded`、失敗/timeout (5秒) で`failed`。headless/winitはsoftware相当 (出力のtransform stateを書き換えるだけ)、DRMは **opt-in** (`NEXUS_DRM_HARDWARE_TRANSFORM=1`) のときだけ成功し、opt-in無しは`failed` (誤ったsuccessは返さない)。transform変更とmode変更 / enable・disable の併用は`failed` (kernel commitの境界が衝突するため)。座標系は`wl_output.transform`=monitor transform、Wayland logical space=post-transform、scene (窓・layer・cursor)=display space、overlay DOM=source space (mode.size) のまま焼く | custom mode/transform/scale/`refresh=0`/manager上限の単体テスト、terminal event・protocol error・切断再bind・hotplug・manager stop/capacityのE2E、mode変更が`failed`で出力サイズ不変であるE2E、disable/enableのtoggle要求・mode変更併用拒否・known outputs・出力並びの単体テスト9件、disableでWaylandと`/api/outputs`から消え再enableで復帰するE2E 6件、transform変更のbackend委譲・opt-in無し拒否・mode/toggle併用拒否・disabled出力拒否の単体テスト7件、display sizeの90/270入れ替えとtexture destの90度入れ替えの単体テスト、transform変更でheadのtransformと出力サイズが更新されるE2E 2件 | DRM hardware mode切替は実機 (2画面 DRM) で客観計測済み (mode identity 変化・出力サイズの変化・元modeへの復元・opt-in無しのfailed)。physical output disableも実機 (2画面 DRM) で客観計測済み (connector停止・`wl_output`消滅・`/api/outputs`からの消滅・再enableで復活・出力集合の復元・opt-in無しのfailed)。eDP/HDMI の両出力で目視確認も済み (対象画面が消灯し、再enableで復帰)。monitor transform変更も実機 (2画面 DRM) で客観計測済み (eDP/HDMI × 90/180/270度 の全6組み合わせで Test/Apply が `succeeded`・headのtransform更新・post-transformのlogical size・元transformへの復元・opt-in無しの `failed`)。目視確認も eDP/HDMI の両出力で完了 (画面全体の回転・BAR/DOCK/窓・overlay が画面外へ出ない・ポインタの向きが反転しない・IMEキャレットが入力位置と一致・復元後に元へ戻る) |
 | P0 | pointer-constraints | 要求直後の即時activeを廃止。現在のpointer focusとcommitted underlying `wl_surface` bounds/input region/constraint regionの交差条件成立後にactive化。XDG window geometryのsurface-local offsetは光学ズーム倍率でscaleせず、global→surface-local変換へ正しく戻す。focus/hit-testはXDG subsurface/popupの実際のleaf surfaceを対象とし、constraintもleaf-localのcommitted bounds/input region/constraint regionで判定する。lockedはabsolute motionを抑止し、absolute入力から算出したdeltaもrelative-pointer eventとして維持する。confinedも領域外ではabsolute位置を保持してmotionを抑止するが、clipping前のrelative motionはdropせず、別surfaceのhit targetでbypassしない。target破棄/unmap時に解除 | activation/motion policy/座標変換の単体テスト、XDG geometry offset＋非1倍光学ズームの回帰テスト、subsurface leaf focus/leaf-local motion、locked/confinedのabsolute→relative保持を含むprotocol client e2e | 実機mouseのconstraint motion停止と解除後の復帰はPASS。absolute deviceとclick grab併用は未検証。tablet-tool pen eventsは対象外 |
 | P0 | privileged allowlist | basename照合を廃止。許可項目をcanonical path + device/inode + size/mode/owner/ctimeへ固定し、global bind clientの`/proc/<pid>/exe`と全項目を照合。root/current user所有とgroup/other非書込を要求し、PATH検索名（PATH directoryは絶対directoryのみ）または絶対pathのみ許可。allowlist未設定はfail-closed | identity/metadata更新検知/owner/書込権限/相対path/basename衝突の単体テスト、許可済みsession-lock clientと未設定fail-closedのE2E | pathname/device/inode方式は`LD_PRELOAD`や起動前のsame-user改変を認証できない。security境界にはcompositor-launched helperのinherited fd/token等が必要 |
@@ -263,14 +264,26 @@ commit、ライセンス、同梱範囲、local差分は
 
 - session-lockのlock/lock-surface request dispatchはNexus側へ実装し、
   `ext_session_lock_surface_v1` resource単独のdestroyもfallbackへ反映します。
-  ただしlock中のhotplugによる出力再広告と認証済みsecure recovery UIは未実装です。
+  ただしlock中のhotplugによる出力再広告とrecovery UIのclient実装は未実装です。
 - physical presentを保証できるsession-lock backendはDRMのvblankだけです。Winitは
   swap submitしか得られずscan-out通知がないため、requestはdeadlineで`finished`に
   なります。headlessの`NEXUS_HEADLESS_SESSION_LOCK_SIMULATE_PRESENT=1`は
   protocol状態機械の回帰用simulatorで、conformance/physical evidenceではありません。
 - locked event送信後にlock clientが切断された場合、protocol仕様によりunlockは
   できません。compositorはopaque black fallbackでsessionをlockedのまま維持します。
-  認証済みのsecure recovery UIは未実装で、画面復帰にはCompositor再起動が必要です。
+  ただし **takeover (引き継ぎ)** で復帰できます: 现任ownerの死亡をcompositorが
+  検知し、別allowlist `NEXUS_SESSION_LOCK_RECOVERY_CLIENTS` に含まれるrecovery
+  clientが `ext_session_lock_v1` を引き継いでunlock責任を果たします。
+  allowlistは空/未設定なら誰も引き継げないfail-closedで、owner生存中の二重lockは
+  `finished` で拒否されます。引き継ぎに失敗してもsessionは **lockedのまま** 維持
+  されます (Compositor再起動は不要です)。
+  `ext-session-lock-v1` に `authenticate` requestは無い (wayland-protocols 0.32)
+  ため、認証は **client責務** で、成功の合図は `unlock_and_destroy` のみです。
+  recovery UIはlock surfaceへSHMで描画するclient実装で、参照実装は
+  `examples/fake-session-lock-recovery.rs` です。tokenは定数時間比較し
+  (`NEXUS_RECOVERY_TOKEN` / `NEXUS_RECOVERY_TOKEN_FILE`、既定
+  `~/.config/nexus/recovery.token`)、**PAM等のOS認証backend連携は未実装**
+  (production側の課題) です。
 - privileged allowlistのpathname/device/inode + metadata照合は、`LD_PRELOAD` や
   compositor起動前のsame-userによる実行file改変をspoof-proofには区別できません。
   真正的境界には、compositorが起動するhelperがinherited fd/tokenを引き継ぐ方式が
@@ -1090,14 +1103,14 @@ XWayland (X11窓のマップ/close)・ログ衛生・golden画像一致 (CPU描�
 出力別layer scene・画像/SVGアセット (読込・LRUキャッシュ・壊れた画像)・
 アニメーションtimeline (scene横断・easing一括管理・reduceMotion・frame budget・
 動的品質)・窓装飾scene (per-window HTML/CSS frame・focus/hover連動・closure時破棄)
-を検証します。自動回帰の現時点のbaselineは構造的な **unit 410件**、
-DRM feature込みの **unit 428件**、実compositor/pixelを含む
-**integration E2E 395項目**と、実DRM session-lock screencopyの **1項目**です。
-default unitは410 passed / 0 failed、DRM unitは428 passed / 0 failed、
-full E2Eは395 passed / 0 failed、対象UiScene E2Eは27 passed / 0 failedを
+を検証します。自動回帰の現時点のbaselineは構造的な **unit 512件**、
+DRM feature込みの **unit 531件**、実compositor/pixelを含む
+**integration E2E 465項目**と、実DRM session-lock screencopyの **1項目**です。
+default unitは512 passed / 0 failed、DRM unitは531 passed / 0 failed、
+full E2Eは465 passed / 0 failed、対象UiScene E2Eは27 passed / 0 failedを
 確認済みです (CI runnerにはAlacrittyのdesktop entryが無く
 「launch Alacritty via app id」1項目がSKIPされるため、CI側の集計は
-394 passed / 0 failed / 1 skipped になります)。default/DRM release buildも
+464 passed / 0 failed / 1 skipped になります)。default/DRM release buildも
 成功済みです。CIは
 `.github/workflows/ci.yml` (fmt/clippy/test/e2e、`--features drm` のテスト含む)。
 Cargo registryと `target/` は依存lock/rustc/nixpkgsをキーにした `actions/cache` で
@@ -1222,7 +1235,7 @@ physical output disable (D-2)・実monitor transform変更 (D-3) も,opt-in付�
 | 入力 | ○ | 生入力フック・IME・拘束/抑止/ロック・touch・疑似ジェスチャAPI対応。**XKBレイアウト/リピートを実行時設定可 (`Nexus.configure({keyboard})`)、libinputデバイス設定 (タップ/自然スクロール/加速/左右入替) 対応**。実ジェスチャ未配線・tablet protocol/eventは未実装・未広告 |
 | 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。xwayland の潜在panicも修正済み |
 | セキュリティ | ○ | ブリッジは unix socket＋トークン+Origin検査で堅牢。`/api/eval` は既定無効 (`NEXUS_ALLOW_EVAL=1`)、設定JSの読込は所有権検査 (本人/root所有かつgroup/other書込不可)、CWD設定は `NEXUS_TRUST_CWD=1` 限定、privileged globalは canonical path + device/inode + metadata許可リスト、未設定なら **広告しない** (fail-closed)、screencopy保留は64件上限、接続処理は固定ワーカープool。残: `spawn`とLD_PRELOAD耐性を持つhelper token方式 |
-| テスト | ○ | baselineは構造的unit 410 (golden/Blitz描画含む)/DRM feature込みunit 428＋実compositor/pixel integration E2E 395項目＋実DRM session-lock screencopy 1項目。default unit 410、DRM unit 428、full E2E 395はいずれもpassed / 0 failedを確認済み。default/DRM release buildも成功済み。CI (fmt/clippy/test/e2e、`--features drm` 含む) |
+| テスト | ○ | baselineは構造的unit 512 (golden/Blitz描画含む)/DRM feature込みunit 531＋実compositor/pixel integration E2E 465項目＋実DRM session-lock screencopy 1項目。default unit 512、DRM unit 531、full E2E 465はいずれもpassed / 0 failedを確認済み。default/DRM release buildも成功済み。CI (fmt/clippy/test/e2e、`--features drm` 含む) |
 | 構造 | ○− | `main.rs` 2.4k行。共通コアループ (`backend::run_loop`)・描画要素 (`render`)・CLI (`cli`)・ポインタ/ヒットテスト (`pointer`)・全ハンドラ群 (`handlers`)・`NexusState` メソッド (`state`)・キーバインド型 (`keybinds`) は抽出済み。残るは `NexusState` struct 定義とプロトコル global 初期化 |
 
 詳細な課題・セキュリティ所見・改善計画は「[総合レビューと改善計画](#総合レビューと改善計画-2026-10)」を参照。
@@ -1238,7 +1251,7 @@ Atlas固有の評価は [Atlas README](templates/atlas/README.md#評価-2026-10)
 
 | 優先度 | テーマ | 主な項目 |
 |---|---|---|
-| **P0** | daily driver 化 | DRM hardware mode set (**実装済 / opt-in**) / physical output disable / 実 monitor transform、session-lock の secure recovery、XWayland HiDPI、入力経路の実機検証 (F1–F4)、複数 monitor 運用モデル |
+| **P0** | daily driver 化 | DRM hardware mode set (**実装済 / opt-in**) / physical output disable / 実 monitor transform、session-lock の secure recovery (**実装済 / 実機目視は残**)、XWayland HiDPI、入力経路の実機検証 (F1–F4)、複数 monitor 運用モデル |
 | **P1** | 表現力の中核 | 統合 scene model (出力別layer / window decoration / custom tile)、画像・SVGアセット、テーマ、アニメ予算、通知/OSD、アクセシビリティ、外部browser content 連携 |
 | **P2** | renderer / platform | overlay dirty 領域再描画、GPU renderer 一括移行、explicit-sync、direct scanout、GPUテキスト、occlusion 短絡 |
 | **P1 (継続)** | 運用・検証 | `main.rs` 分割、DRM 自動 CI (vkms/VM)、fuzz、release/bisect 整備、観測 API 拡張 |
@@ -1248,7 +1261,7 @@ Atlas固有の評価は [Atlas README](templates/atlas/README.md#評価-2026-10)
 
 1. **Wave 0 土台** — 実機入力検証の残手順、`NexusState` 分割、出力別layer scene、画像アセット、アニメ予算
 2. **Wave 1 表現力** — window decoration → custom tile → テーマ → 通知/OSD
-3. **Wave 2 daily driver** — DRM hardware control (mode/disable/transform) → session-lock recovery → XWayland HiDPI
+3. **Wave 2 daily driver** — DRM hardware control (mode/disable/transform、完了) → session-lock recovery (完了、実機目視は残) → XWayland HiDPI
 4. **Wave 3 性能と検証** — dirty 領域再描画 → DRM 自動 CI → fuzz → explicit-sync
 5. **Wave 4 GPU / a11y** — GPU renderer 一括移行 (CPU fallback 維持) → アクセシビリティ
 6. **Wave 5 外部表現 (任意)** — 外部 browser content → portal/lease/WPE
@@ -1378,7 +1391,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | **3. 描画性能** | 大部分完了 (DPMS・部分再描画・HWカーソル・dmabuf feedback) | 体感品質 | 部分再描画、HWカーソル(DRM)、direct scanout、explicit-sync、GPUテキスト | アイドル低負荷・スクロール滑らか |
 | **4. マルチ出力/ホットプラグ** | 一部 | daily driverの必須要件 | 複数connector/CRTC同時駆動、udevイベント＋2秒ポーリングで挿抜追従、`NEXUS_OUTPUT`、`wlr-output-management-v1` (読み出し＋apply/test＋apply後/hotplug時のmanager通知、opt-inのDRM hardware mode切替・physical output disable・monitor transform変更)。出力別オーバーレイ (`Nexus.setOverlayFor`) も実装。基本的な2画面描画とuser実施のprotocol/page-flipチェックは完了。残: physical connector hotplug | 抜き差し・2画面が安定 |
 | **5. セッション/運用** | 概ね完了 | 実運用 | NixOS module (`programs.nexus`)・flake app/package・自動再起動・CLI。残: DRM lease、`wp-security-context` | display-manager から起動可 |
-| **6. 自動テスト/リリース** | 一部 (baseline: default unit 410 / DRM feature込みunit 428 / 実compositor・実ピクセルE2E 395項目 / 実DRM session-lock screencopy 1項目、flake app/package あり。default/DRM unitとfull E2Eはpassed / 0 failed、default/DRM release buildも確認済み) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
+| **6. 自動テスト/リリース** | 一部 (baseline: default unit 512 / DRM feature込みunit 531 / 実compositor・実ピクセルE2E 465項目 / 実DRM session-lock screencopy 1項目、flake app/package あり。default/DRM unitとfull E2Eはpassed / 0 failed、default/DRM release buildも確認済み) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
 
 > 現況 (2026-11-28): Phase 1・2 完了。Phase 3 は DPMS・部分再描画・
 > HWカーソル・linux-dmabuf v4 feedback を実機 (i915) 確認済み。Phase 4 は
@@ -1400,7 +1413,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 - [~] ネット・クリップボード・スクショ (screencopy→grim) は動く。音は対象外、
   画面共有は portal/xdg-desktop-portal 未対応
 - [~] 蓋を閉じてスリープ→復帰は logind＋libseat で追従 (inhibitor は無し)
-- [~] 外部モニタの挿抜は udev＋ポーリングで追従。基本的な2画面同時駆動とsession-lock/pointer-constraints/page-flip timingのuser実施チェックは完了。output-managementのsoftware lifecycleは自動/headless regressionの対象ですが、physical connector hotplugは未検証。実機monitorのmode切替 (D-1)・physical output disable (D-2)・実monitor transform変更 (D-3) は,opt-in付きで実機客観計測と目視確認まで完了
+- [~] 外部モニタの挿抜は udev＋ポーリングで追従。基本的な2画面同時駆動とsession-lock/pointer-constraints/page-flip timingのuser実施チェックは完了。output-managementのsoftware lifecycleは自動/headless regressionの対象ですが、physical connector hotplugは未検証。実機monitorのmode切替 (D-1)・physical output disable (D-2)・実monitor transform変更 (D-3) は,opt-in付きで実機客観計測と目視確認まで完了。session-lock secure recovery (D-4) も自動検証 (unit＋headless E2E) まで完了し、実機の目視確認 (recovery UI描画・token入力・unlock復帰) が残
 - [~] 2〜3時間の電池/ファンは部分再描画・DPMS・HWカーソルで改善 (連続計測は未)
 - [x] クラッシュ時は `programs.nexus` の `Restart=always` で自動再起動
 - [x] `programs.nexus.enable = true;` のように入れて更新できる (再現性)
