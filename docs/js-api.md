@@ -1751,6 +1751,20 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
   `wl_display.sync` (roundtrip) で **server が request を処理した事** を確認して
   から切断します。flush だけだと server が切断を先に処理し、session が
   locked のまま残ります。
+- **対話モードの keymap 取得**: recovery client が token をキーボード入力で
+  受け取るには `wl_keyboard` が必要です。`wl_keyboard` は global ではないので
+  `wl_seat.get_keyboard` 経由で取得します。加えて keymap fd は SCM_RIGHTS で
+  受け取った **sender と同じ open file description** を共有するため、file offset
+  も共有されます。先に別の client が keymap を読んでいると offset が末尾にある
+  ので、**0 へ seek してから event の `size` バイトだけ読む** 必要があります
+  (mmap と同じ扱い)。さもなくば keymap が空になり、key event を解釈できません。
+  参照実装の `examples/fake-session-lock-recovery.rs` は状態ファイルに
+  `keymap=true` を出力するので、keymap の受領を観測できます。
+- **合成入力は lock 中に drop されます**: `POST /api/input` の疑似入力は
+  session lock が active な間は意図的に無視されます (bridge token 保持者が
+  lock を迂回できないようにするため)。実キーボードからの入力は lock surface
+  の client へ配送されるため、recovery UI の token 入力は実キーボードで
+  行えます。
 
 ### `zwlr_output_manager_v1` の実挙動
 

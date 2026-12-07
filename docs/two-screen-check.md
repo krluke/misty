@@ -1068,8 +1068,18 @@ chmod 600 ~/.config/nexus/recovery.token
      ./target/debug/examples/fake-session-lock-recovery
    ```
 
-   対話モードでは token を打ち、Enter で確定します。自動操作лава
+   対話モードでは token を打ち、Enter で確定します。自動操作には
    `NEXUS_RECOVERY_SCRIPT=unlock` / `wrong` / `hold` を使えます。
+
+   **対話モードの前提**: `wl_keyboard` は global ではないので recovery client は
+   `wl_seat.get_keyboard` 経由で keyboard を取得します。また keymap fd は
+   SCM_RIGHTS で受け取った **sender と同じ open file description** を共有して
+   いるため、file offset も共有されます。recovery client は 0 へ seek してから
+   event の `size` バイトだけ読んで keymap を解釈します (さもなくば keymap が
+   空になり、token 入力が解釈できません)。状態ファイルに
+   `keymap=true` が現れることで「keymap を受領して解釈できた」ことを確認できます。
+   **合成入力 (`POST /api/input`) は lock 中に意図的に drop される** ため、
+   token 入力の自動検証はできず、実キーボードによる目視確認に委ねます。
 
 期待:
 
