@@ -1114,6 +1114,10 @@ cargo build --release --features drm --example fake-session-lock --example fake-
    実キーボードの入力は compositor の seat 経由で lock surface の client へ
    配送されるため、terminal には echo されません (入力できたかは画面上の
    ● の個数で確認)。
+   **入力バッファには token の実文字だけが入ります**: `Enter` / `Backspace` /
+   `Esc` は文字ではなく操作なので文字数に数えません (状態ファイルの `typed=`
+   は実文字数)。`Backspace` は直前の1文字を削除します。token が違うと
+   `Authentication failed` が出て入力欄はクリアされるので、そのまま打ち直せます。
 
 期待:
 

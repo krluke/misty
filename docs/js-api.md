@@ -1760,6 +1760,12 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
   (mmap と同じ扱い)。さもなくば keymap が空になり、key event を解釈できません。
   参照実装の `examples/fake-session-lock-recovery.rs` は状態ファイルに
   `keymap=true` を出力するので、keymap の受領を観測できます。
+- **入力バッファには token の実文字だけが入る**: `Enter` / `Backspace` / `Esc`
+  は「文字」ではなく操作なので、入力バッファには積まれません。状態ファイルの
+  `typed=` は **実文字数** なので、進捗表示としてそのまま使えます
+  (`Enter` で文字数は増えません)。`Backspace` は直前の1文字を **削除** します
+  (削除しないと typo を修正できません)。token が違うと `Authentication failed`
+  が出て入力欄はクリアされるので、そのまま打ち直せます。
 - **合成入力は lock 中に drop されます**: `POST /api/input` の疑似入力は
   session lock が active な間は意図的に無視されます (bridge token 保持者が
   lock を迂回できないようにするため)。実キーボードからの入力は lock surface

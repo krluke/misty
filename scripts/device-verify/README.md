@@ -594,6 +594,11 @@ nix develop --command bash scripts/device-verify/session-lock-recovery-manual.sh
 client へ配送されるので、terminal には echo されない (入力できたかは画面上
 の ● の個数で確認)。
 
+**入力バッファには token の実文字だけが入る。** `Enter` / `Backspace` / `Esc`
+は文字ではなく操作なので文字数に数えない (状態ファイルの `typed=` は実文字数)。
+`Backspace` は直前の1文字を削除する。token が違うと `Authentication failed`
+が出て入力欄はクリアされる。
+
 実機客観計測 (2026-12-07, 2画面 DRM / eDP=0,0 1920x1080 + HDMI=1920,0
 1920x1080): **判定6項目すべて PASS**。primary owner で lock した直後の
 snapshot は `session_lock_owner=primary`、owner を kill すると
