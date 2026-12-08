@@ -22,6 +22,9 @@
 #   - NEXUS_IME_CLIENTS を空にすると IME global が全面無効化される。
 #   - NEXUS_SESSION_LOCK_CLIENTS を省略すると session-lock global が
 #     fail-closed で全面無効化される (IME とは別の許可リスト)。
+#   - NEXUS_SESSION_LOCK_RECOVERY_CLIENTS を省略すると、死亡したlock ownerを
+#     引き継ぐrecovery client が一 nobody も許されない (fail-closed)。
+#     session-lock recovery (D-4) の目視確認にはこれが必須。
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -56,7 +59,12 @@ if [ -z "$IME_REAL" ]; then
     echo "run-nexus-release: IME executable not found (set NEXUS_IME_BIN)" >&2
     exit 1
 fi
-SESSION_LOCK_CLIENTS="${NEXUS_SESSION_LOCK_CLIENTS:-$ROOT/target/debug/examples/fake-session-lock}"
+# session-lock を許すclient。primary (lockする側) と recovery (引き継ぐ側) は
+# 別の allowlist になる (`NEXUS_SESSION_LOCK_RECOVERY_CLIENTS`)。
+# recovery を許さないと takeover が一切成立しない (fail-closed)。
+LOCK_EXAMPLE_DIR="$ROOT/target/debug/examples"
+SESSION_LOCK_CLIENTS="${NEXUS_SESSION_LOCK_CLIENTS:-$LOCK_EXAMPLE_DIR/fake-session-lock,$LOCK_EXAMPLE_DIR/fake-session-lock-recovery}"
+SESSION_LOCK_RECOVERY_CLIENTS="${NEXUS_SESSION_LOCK_RECOVERY_CLIENTS:-$LOCK_EXAMPLE_DIR/fake-session-lock-recovery}"
 # compositor は nix closure 内の libEGL が必要なので runtime shell 内で起動する。
 NIX_BIN="${NIX_BIN:-$(command -v nix || echo /run/current-system/sw/bin/nix)}"
 
@@ -129,6 +137,7 @@ nohup "$NIX_BIN" develop .#runtime -c env \
     NEXUS_DPMS_TIMEOUT="${NEXUS_DPMS_TIMEOUT:-0}" \
     NEXUS_IME_CLIENTS="$IME_REAL" \
     NEXUS_SESSION_LOCK_CLIENTS="$SESSION_LOCK_CLIENTS" \
+    NEXUS_SESSION_LOCK_RECOVERY_CLIENTS="$SESSION_LOCK_RECOVERY_CLIENTS" \
     NEXUS_SOCKET="$WAYLAND_SOCKET" \
     NEXUS_BRIDGE_PORT="$BRIDGE_PORT" \
     NEXUS_BRIDGE_TOKEN="$BRIDGE_TOKEN" \
@@ -137,6 +146,8 @@ nohup "$NIX_BIN" develop .#runtime -c env \
     "$BIN" >>"$LOG" 2>&1 &
 echo "compositor pid=$! config=$CONFIG"
 echo "ime allowlist (real binary): $IME_REAL"
+echo "session-lock allowlist: $SESSION_LOCK_CLIENTS"
+echo "session-lock recovery allowlist: $SESSION_LOCK_RECOVERY_CLIENTS"
 
 for _ in $(seq 1 120); do
     if curl -sf --max-time 2 -H "X-Nexus-Token: $BRIDGE_TOKEN" "$BRIDGE/api/outputs" >/dev/null 2>&1; then
@@ -163,4 +174,4 @@ echo "--- processes ---"
 pgrep -af "nexus-compositor" || echo "compositor NOT RUNNING"
 pgrep -af "fcitx5" || echo "fcitx5 NOT RUNNING"
 echo "--- allowlist log ---"
-grep -iE "NEXUS_IME_CLIENTS|NEXUS_SESSION_LOCK_CLIENTS|ime global denied" "$LOG" | tail -8
+grep -iE "NEXUS_IME_CLIENTS|NEXUS_SESSION_LOCK_CLIENTS|NEXUS_SESSION_LOCK_RECOVERY_CLIENTS|ime global denied" "$LOG" | tail -8

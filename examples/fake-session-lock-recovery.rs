@@ -1116,6 +1116,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 if let Some(ch) = key_to_char(state, key) {
                     state.typed.push(ch);
                     state.dirty = true;
+                    // 入力の進捗 (typed=<文字数>) を状態ファイルへ反映する。
+                    // 目視確認スクリプトが進捗を表示するために使う。
+                    let status = if state.locked { "locked" } else { "waiting" };
+                    write_state(&state_path(), status, state);
                 }
             }
             _ => {}
