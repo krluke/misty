@@ -48,6 +48,7 @@ export WAYLAND_DISPLAY=wayland-nexus-0
 | `disable-check.sh` | physical output disable (D-2) を客観検証 | opt-in が有効 / disable の Apply が `succeeded` / head の enabled が 0 になる / `wl_output` global が Wayland から消える / `/api/outputs` からも消える / 再 enable で復活する |
 | `transform-check.sh` | monitor transform 変更 (D-3) を客観検証 | opt-in が有効 / Test・Apply が `succeeded` / head の transform が新しい値へ更新される / 出力の logical size が post-transform へ変わる / 元の transform へ戻せる / 復元後に出力サイズが元へ戻る |
 | `session-lock-recovery-check.sh` | session-lock secure recovery / takeover (D-4) を客観検証 | primary owner でlockできる / ownerの死亡後もlockedのまま引き継ぎが募集される / recovery clientがownerを引き継ぐ / recovery clientの切断でもunlockされない / 正しいtokenでunlockできる / 誤tokenは拒否される |
+| `session-lock-recovery-manual.sh` | session-lock secure recovery / takeover (D-4) を **目視** 確認 (recovery UI描画・token入力・unlock復帰) | 3ステップを自動進行し、ユーザーの操作は「実キーボードで token を打って Enter」だけ。両出力にrecovery UIが出る / ● (masked dot) が増える / Enter で通常画面へ戻る を人が見る |
 | `tile-check.sh` / `tile-check.py` | カスタムタイル (E-1c) を実ピクセルで検証 | global は各出力の指定矩形に出る / per-output はその出力だけ / 窓より背面 / DOM変更はタイルだけ / 入力奪取なし / 削除でscene破棄 / overlayより背面 |
 | `sigterm-measure.sh` | SIGTERM → 終了までの時間 | 10秒未満 (graceful 終了) |
 
@@ -163,6 +164,9 @@ bash scripts/device-verify/transform-manual.sh
 
 # session-lock secure recovery / takeover (D-4。allowlist 設定済みの起動が前提)
 bash scripts/device-verify/session-lock-recovery-check.sh
+
+# 目視確認用 (1コマンド。操作は「実キーボードで token を打って Enter」だけ)
+bash scripts/device-verify/session-lock-recovery-manual.sh
 
 # カスタムタイル (E-1c)
 bash scripts/device-verify/tile-check.sh
@@ -553,6 +557,42 @@ FAIL する (引き継ぎ可能なownerがいる状態で手動解除する)。
 
 スクリプトは最後に session を unlocked へ戻すため、**恒久的な状態変更は
 残さない**。
+
+## session-lock secure recovery / takeover (D-4) の目視検証
+
+`session-lock-recovery-check.sh` は **機械判定** everything だが、
+recovery UI の描画・token入力・unlock復帰の **見た目は人** が見る必要がある。
+`session-lock-recovery-manual.sh` はそのためのスクリプトで、**1コマンド**で
+3ステップを自動進行する。ユーザーが行う操作は **「実キーボードで token を
+打って Enter」だけ**。
+
+```bash
+cd ~/Compositor
+nix develop --command bash scripts/device-verify/session-lock-recovery-manual.sh
+```
+
+| ステップ | スクリプトが行うこと | 画面で見るべきこと |
+|---|---|---|
+| [1] | `fake-session-lock` (primary owner) で lock させる。この client は lock 確定後にプロセス終了するので **owner 死亡** になる。Compositor は locked のまま維持し引き継ぎを募集する | 画面は **真っ黒** が正常 (primary の lock surface は不透明黒。owner 死亡後の fallback も黒) |
+| [2] | `fake-session-lock-recovery` を **対話モード** で起動し、Compositor に owner を引き継がせる | **両出力** に recovery UI が出る (暗い背景＋中央パネル＋見出し `NEXUS SESSION LOCKED`＋入力欄＋`Enter: unlock / Esc: cancel`)。片出力だけなら **bug** |
+| [3] | token 入力と Enter を待つ | 打った文字が入力欄に **● (masked dot)** で1文字ずつ増える (増えないなら keyboard が届いていない)。Enter 後 **通常画面 (BAR/DOCK/窓) へ戻る** (戻らないなら bug) |
+
+| 環境変数 | 意味 |
+|---|---|
+| `NEXUS_RECOVERY_TIMEOUT_SECONDS=N` | 入力待ちの猶予秒数 (既定120) |
+| `NEXUS_SESSION_LOCK_MANUAL_KEEP_LOCKED=1` | 最後に session を unlocked へ戻さない (locked のまま残す) |
+| `NEXUS_RECOVERY_TOKEN_FILE=path` | token ファイル (既定 `~/.config/nexus/recovery.token`) |
+| `NEXUS_SESSION_LOCK_BIN` / `NEXUS_SESSION_LOCK_RECOVERY_BIN` | client binary の path 上書き |
+
+スクリプトは最後に session を unlocked へ戻すため、**恒久的な状態変更は
+残さない**。前回の中断で locked のまま残っていた場合は、自動で解除してから
+本題へ進む。
+
+**token は実キーボードで打つ必要がある。** lock 中は合成入力
+(`POST /api/input`) が意図的に drop されるため、token 入力の自動検証は
+できない。実キーボードの入力は compositor の seat 経由で lock surface の
+client へ配送されるので、terminal には echo されない (入力できたかは画面上
+の ● の個数で確認)。
 
 実機客観計測 (2026-12-07, 2画面 DRM / eDP=0,0 1920x1080 + HDMI=1920,0
 1920x1080): **判定6項目すべて PASS**。primary owner で lock した直後の

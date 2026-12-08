@@ -1025,12 +1025,35 @@ FAKE_SESSION_LOCK_STATE=/tmp/fake-session-lock.state \
 **別 allowlist** `NEXUS_SESSION_LOCK_RECOVERY_CLIENTS` が必要です
 (`NEXUS_SESSION_LOCK_CLIENTS` とは別。空/未設定なら誰も引き継げない fail-closed)。
 
-準備 (Compositor 起動前に **絶対path** で指定):
+##### 【推奨】1コマンドで完了する目視確認
 
 ```bash
 cd ~/Compositor
-export NEXUS_SESSION_LOCK_CLIENTS="$PWD/target/debug/examples/fake-session-lock,$PWD/target/debug/examples/fake-session-lock-recovery"
-export NEXUS_SESSION_LOCK_RECOVERY_CLIENTS="$PWD/target/debug/examples/fake-session-lock-recovery"
+nix develop --command bash scripts/device-verify/session-lock-recovery-manual.sh
+```
+
+このスクリプトが **手順の全部** を自動進行します。ユーザーがやることは
+**「実キーボードで token を打って Enter」だけ** です。
+
+| ステップ | 脚本が行うこと | 画面で見るべきこと |
+|---|---|---|
+| [1] | `fake-session-lock` (primary owner) で lock させる。この client は lock 確定後にプロセス終了するので **owner 死亡** になる。Compositor は locked のまま維持し引き継ぎを募集する | 画面は **真っ黒** が正常 (primary の lock surface は不透明黒。owner 死亡後の fallback も黒) |
+| [2] | `fake-session-lock-recovery` を **対話モード** で起動し、Compositor に owner を引き継がせる | **両出力** に recovery UI が出る (暗い背景＋中央パネル＋見出し `NEXUS SESSION LOCKED`＋入力欄＋`Enter: unlock / Esc: cancel`)。片出力だけなら **bug** |
+| [3] | token 入力と Enter を待つ | 打った文字が入力欄に **● (masked dot)** で1文字ずつ増える (増えないなら keyboard が届いていない)。Enter 後 **通常画面 (BAR/DOCK/窓) へ戻る** (戻らないなら bug) |
+
+スクリプトは最後に session を unlocked へ戻します (恒久的な状態変更を残さない)。
+locked のまま残す場合は `NEXUS_SESSION_LOCK_MANUAL_KEEP_LOCKED=1` を付けます。
+入力待ちの既定は 120 秒 (`NEXUS_RECOVERY_TIMEOUT_SECONDS=300` で変更可)。
+
+##### 前提の準備
+
+Compositor の起動 (allowlist は **絶対path** で指定):
+
+```bash
+cd ~/Compositor
+export NEXUS_SESSION_LOCK_CLIENTS="$PWD/target/release/examples/fake-session-lock,$PWD/target/release/examples/fake-session-lock-recovery"
+export NEXUS_SESSION_LOCK_RECOVERY_CLIENTS="$PWD/target/release/examples/fake-session-lock-recovery"
+bash scripts/run-nexus-release.sh scripts/device-verify/config.js
 ```
 
 recovery client 側の token を用意します (既定は
@@ -1043,7 +1066,13 @@ printf '%s\n' 'my-recovery-token' > ~/.config/nexus/recovery.token
 chmod 600 ~/.config/nexus/recovery.token
 ```
 
-手順:
+client binary の build (実機):
+
+```bash
+cargo build --release --features drm --example fake-session-lock --example fake-session-lock-recovery
+```
+
+##### 手動で各clientを操作する場合 (スクリプトを使わない場合)
 
 1. **primary owner** を起動して `locked` まで進めます。
 
@@ -1051,12 +1080,14 @@ chmod 600 ~/.config/nexus/recovery.token
    cd ~/Compositor
    export WAYLAND_DISPLAY=wayland-nexus-0
    FAKE_SESSION_LOCK_STATE=/tmp/fake-session-lock.state \
-     ./target/debug/examples/fake-session-lock
+     ./target/release/examples/fake-session-lock
    ```
 
 2. primary owner を **kill** します (`Ctrl-C` / `kill`)。Compositor は
    session を locked のまま維持し (black fallback)、
    `session_lock_recovery_available: true` を公開します。
+   (既定の `fake-session-lock` は lock 確定後に自動終了するので、その時点で
+   kill 済みです。`FAKE_SESSION_LOCK_HOLD_SECONDS=N` を付けると N 秒保持します。)
 
 3. **recovery client** を起動します。lock surface へ recovery UI (token入力欄) が
    描画されます。
@@ -1065,7 +1096,7 @@ chmod 600 ~/.config/nexus/recovery.token
    cd ~/Compositor
    export WAYLAND_DISPLAY=wayland-nexus-0
    NEXUS_RECOVERY_STATE=/tmp/fake-session-recovery.state \
-     ./target/debug/examples/fake-session-lock-recovery
+     ./target/release/examples/fake-session-lock-recovery
    ```
 
    対話モードでは token を打ち、Enter で確定します。自動操作には
@@ -1080,6 +1111,9 @@ chmod 600 ~/.config/nexus/recovery.token
    `keymap=true` が現れることで「keymap を受領して解釈できた」ことを確認できます。
    **合成入力 (`POST /api/input`) は lock 中に意図的に drop される** ため、
    token 入力の自動検証はできず、実キーボードによる目視確認に委ねます。
+   実キーボードの入力は compositor の seat 経由で lock surface の client へ
+   配送されるため、terminal には echo されません (入力できたかは画面上の
+   ● の個数で確認)。
 
 期待:
 
