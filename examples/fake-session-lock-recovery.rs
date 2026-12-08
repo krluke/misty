@@ -1342,6 +1342,76 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// `wl_keyboard` の keycode から **特殊キーが操作として解釈される** こと。
+    ///
+    /// wl_keyboard の keycode は evdev の keycode + 8 (= xkbcommon の keycode)。
+    /// 実際の keymap を通して解決，所以 Enter / Backspace / Esc が
+    /// `KeyAction::Char` ではなく操作へ落ちることを確認する。
+    /// (文字として解釈する実装だと `typed=` の文字数が嘘になる。)
+    #[test]
+    fn special_keycodes_resolve_to_actions_not_characters() {
+        // 実際に必要なキーだけを持つ最小のkeymap。
+        let map = r#"xkb_keymap {
+    xkb_keycodes "minimal" {
+        <ESC>  = 9;
+        <BKSP> = 22;
+        <RTRN> = 36;
+        <AE01> = 38;
+    };
+    xkb_types "minimal" {
+        virtual_modifiers NumLock;
+        type "ONE_LEVEL" {
+            modifiers = None;
+            level_name[Level1] = "Any";
+        };
+    };
+    xkb_compat "minimal" { };
+    xkb_symbols "minimal" {
+        key <ESC>  { [ Escape ] };
+        key <BKSP> { [ BackSpace ] };
+        key <RTRN> { [ Return ] };
+        key <AE01> { [ a ] };
+    };
+};"#;
+        let ctx = Context::new(CONTEXT_NO_FLAGS);
+        let keymap = Keymap::new_from_string(
+            &ctx,
+            map.to_string(),
+            KEYMAP_FORMAT_TEXT_V1,
+            KEYMAP_COMPILE_NO_FLAGS,
+        )
+        .expect("the minimal keymap must compile");
+
+        let mut state = State::new();
+        state.key_state = Some(XkbState::new(&keymap));
+        state.keymap = Some(keymap);
+
+        // Enter (evdev KEY_ENTER=28 → wl keycode=36)。
+        assert_eq!(
+            resolve_key(&mut state, 36),
+            Some(KeyAction::Enter),
+            "Enter must resolve to the Enter action"
+        );
+        // Backspace (evdev KEY_BACKSPACE=14 → wl keycode=22)。
+        assert_eq!(
+            resolve_key(&mut state, 22),
+            Some(KeyAction::Backspace),
+            "Backspace must resolve to the Backspace action"
+        );
+        // Escape (evdev KEY_ESC=1 → wl keycode=9)。
+        assert_eq!(
+            resolve_key(&mut state, 9),
+            Some(KeyAction::Escape),
+            "Escape must resolve to the Escape action"
+        );
+        // 通常の文字 (evdev KEY_A=30 → wl keycode=38) は文字のまま。
+        assert_eq!(
+            resolve_key(&mut state, 38),
+            Some(KeyAction::Char('a')),
+            "a normal key must resolve to a character"
+        );
+    }
+
     /// Enter / Backspace / Esc は **文字として数えない**。
     ///
     /// 文字として積むと、入力文字数が嘘になる (typed= の値と画面のマスキング
