@@ -365,6 +365,14 @@ RECOVERY_RC=$?
 # --- 結果判定 ----------------------------------------------------------
 echo "--- [3] unlock の結果 ---"
 cat "$RECOVERY_STATE" 2>/dev/null || true
+# key event が1件も届いていなかったのか (keyboard が lock surface へ
+# 届いていないのか) と、「届いたが文字数が合わない」のかを区別する。
+KEY_EVENTS="$(sed -n 's/^key_events=//p' "$RECOVERY_STATE" 2>/dev/null | tail -1)"
+if [ "${KEY_EVENTS:-0}" = "0" ]; then
+    ng "recovery client は key event を 1件も受け取っていません (keyboard が届いていません)"
+else
+    ok "recovery client が key event を ${KEY_EVENTS} 件解釈した (Enter/Backspace の扱いも key trace で確認できます)"
+fi
 SNAPSHOT="$(wait_for_snapshot 'd.get("session_locked") is False' 10)"
 if [ "$RECOVERY_RC" -eq 0 ] && \
     grep -q '^status=unlocked$' "$RECOVERY_STATE" 2>/dev/null && \
