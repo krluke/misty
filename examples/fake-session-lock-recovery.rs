@@ -40,9 +40,9 @@ use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_v1::{self, ExtSessionLockV1},
 };
 use xkbcommon::xkb::{
-    keysym_to_utf32, keysyms::KEY_BackSpace, keysyms::KEY_Escape, keysyms::KEY_Return, Context,
-    KeyDirection, Keycode, Keymap, State as XkbState, CONTEXT_NO_FLAGS, KEYMAP_COMPILE_NO_FLAGS,
-    KEYMAP_FORMAT_TEXT_V1,
+    keysym_to_utf32, keysyms::KEY_BackSpace, keysyms::KEY_Escape, keysyms::KEY_KP_Enter,
+    keysyms::KEY_Return, Context, KeyDirection, Keycode, Keymap, State as XkbState,
+    CONTEXT_NO_FLAGS, KEYMAP_COMPILE_NO_FLAGS, KEYMAP_FORMAT_TEXT_V1,
 };
 
 /// tokenファイルの既定path (HOME相対)。
@@ -131,6 +131,8 @@ struct State {
     /// 実機で「Enter と Backspace が文字扱いされる」等の症状が出たときに、
     /// **どの key がどう解釈されたか** を状態ファイルから追えるようにする。
     last_action: String,
+    /// 最後に解釈したkeyの wl_keyboard keycode (診断用)。
+    last_keycode: u32,
     /// 解釈できたkey event の総数 (診断用)。
     key_events: usize,
     /// Enter が押された (認証を試行する)。
@@ -170,6 +172,7 @@ impl State {
             key_state: None,
             typed: String::new(),
             last_action: String::new(),
+            last_keycode: 0,
             key_events: 0,
             pending_enter: false,
             pending_escape: false,
@@ -733,7 +736,7 @@ fn resolve_key(state: &mut State, key: u32) -> Option<KeyAction> {
     key_state.update_key(keycode, KeyDirection::Down);
     let sym = key_state.key_get_one_sym(keycode);
     key_state.update_key(keycode, KeyDirection::Up);
-    if sym.raw() == KEY_Return {
+    if sym.raw() == KEY_Return || sym.raw() == KEY_KP_Enter {
         return Some(KeyAction::Enter);
     }
     if sym.raw() == KEY_BackSpace {
@@ -791,6 +794,7 @@ fn handle_key_event(state: &mut State, key: u32) -> bool {
         KeyAction::Escape => state.pending_escape = true,
     }
     state.last_action = action.label();
+    state.last_keycode = key;
     state.key_events += 1;
     true
 }
@@ -837,6 +841,7 @@ fn write_state(path: &str, status: &str, state: &State) {
     // 動いている」のか判定する時に使う。
     let _ = writeln!(file, "input_model=action");
     let _ = writeln!(file, "last_action={}", state.last_action);
+    let _ = writeln!(file, "last_keycode={}", state.last_keycode);
     let _ = writeln!(file, "key_events={}", state.key_events);
 }
 
@@ -1223,7 +1228,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 let status = if state.locked { "locked" } else { "waiting" };
                 write_state(&state_path(), status, state);
                 eprintln!(
-                    "recovery: key action={} typed={}",
+                    "recovery: key code={} action={} typed={}",
+                    key,
                     state.last_action,
                     state.typed.chars().count()
                 );
@@ -1403,6 +1409,7 @@ mod tests {
         <ESC>  = 9;
         <BKSP> = 22;
         <RTRN> = 36;
+        <KPE>  = 96;
         <AE01> = 38;
     };
     xkb_types "minimal" {
@@ -1417,6 +1424,7 @@ mod tests {
         key <ESC>  { [ Escape ] };
         key <BKSP> { [ BackSpace ] };
         key <RTRN> { [ Return ] };
+        key <KPE>  { [ KP_Enter ] };
         key <AE01> { [ a ] };
     };
 };"#;
@@ -1471,6 +1479,13 @@ mod tests {
             resolve_key(&mut state, 38),
             Some(KeyAction::Char('a')),
             "a normal key must resolve to a character"
+        );
+        // テンキーの Enter (evdev KEY_KPENTER=88 → wl keycode=96) も
+        // Enter として扱う (Enter が効かない原因になる)。
+        assert_eq!(
+            resolve_key(&mut state, 96),
+            Some(KeyAction::Enter),
+            "keypad Enter must resolve to the Enter action"
         );
     }
 

@@ -303,6 +303,24 @@ else
     exit 1
 fi
 
+# 入力モデルの識別子。Enter / Backspace / Esc を文字として数えない実装
+# (action ベース) だけが `input_model=action` を書く。無い ＝ **古い
+# binary が動いている** ので、そのままだと「文字数が合わない」現象が
+# 再現する。ここで FAIL にして原因を確定させる。
+if grep -q '^input_model=action$' "$RECOVERY_STATE" 2>/dev/null; then
+    ok "recovery client は action ベースの入力モデル (Enter/Backspace を文字に数えない)"
+else
+    ng "recovery client が古いビルドです (input_model=action が無い) — 再ビルドが必要です"
+    echo "  実機での再ビルド:"
+    echo "    cd ~/Compositor && nix develop --command bash -c \\"
+    echo "      'cargo build --release --locked --features drm --example fake-session-lock-recovery'"
+    cat "$RECOVERY_STATE" 2>/dev/null || true
+    kill "$RECOVERY_PID" 2>/dev/null || true
+    wait "$RECOVERY_PID" 2>/dev/null || true
+    echo "SOME FAILED"
+    exit 1
+fi
+
 # --- [3] ユーザー入力待ち ---------------------------------------------
 # token の文字数を求める (何文字打てば完了なのかが分かるようにするため)。
 if [ -n "${NEXUS_RECOVERY_TOKEN:-}" ]; then
@@ -366,8 +384,20 @@ echo "   * [2] の直後、**両出力** に recovery UI が出たか"
 echo "   * token を打ったとき入力欄に ● が増えたか"
 echo "   * Enter 後、通常画面 (BAR/DOCK/窓) へ戻ったか"
 echo "------------------------------------------------------------"
+echo " recovery client が解釈した key (最後の12件):"
+grep -a "recovery: key action=" "$RECOVERY_LOG" 2>/dev/null | tail -12 | cut -c1-120
 echo " compositor ログ (session lock の行):"
 grep -a -E "session lock" "$LOG" 2>/dev/null | tail -8 | cut -c1-160
+
+# --- 診断情報を残す (事後解析用) ---------------------------------------
+# 入力の解釈履歴と状態を固定pathへ保存する。「Enter/Backspace が文字として
+# カウントされる」等の症状が出たときに、どの key がどう解釈されたかを
+# 後から追えるようにする。
+DIAG_DIR="${NEXUS_SESSION_LOCK_MANUAL_DIAG_DIR:-/tmp/nexus-session-recovery-manual}"
+mkdir -p "$DIAG_DIR" 2>/dev/null || true
+cp "$RECOVERY_STATE" "$DIAG_DIR/recovery.state" 2>/dev/null || true
+cp "$RECOVERY_LOG" "$DIAG_DIR/recovery.log" 2>/dev/null || true
+echo " 診断情報を保存しました: $DIAG_DIR/recovery.state / recovery.log"
 
 # --- 後始末: session を unlocked へ戻す (恒久的な状態変更を残さない) -----
 if [ "${NEXUS_SESSION_LOCK_MANUAL_KEEP_LOCKED:-0}" = "1" ]; then
