@@ -1103,10 +1103,10 @@ XWayland (X11窓のマップ/close)・ログ衛生・golden画像一致 (CPU描�
 出力別layer scene・画像/SVGアセット (読込・LRUキャッシュ・壊れた画像)・
 アニメーションtimeline (scene横断・easing一括管理・reduceMotion・frame budget・
 動的品質)・窓装飾scene (per-window HTML/CSS frame・focus/hover連動・closure時破棄)
-を検証します。自動回帰の現時点のbaselineは構造的な **unit 517件**、
-DRM feature込みの **unit 536件**、実compositor/pixelを含む
+を検証します。自動回帰の現時点のbaselineは構造的な **unit 518件**、
+DRM feature込みの **unit 537件**、実compositor/pixelを含む
 **integration E2E 466項目**と、実DRM session-lock screencopyの **1項目**です。
-default unitは517 passed / 0 failed、DRM unitは536 passed / 0 failed、
+default unitは518 passed / 0 failed、DRM unitは537 passed / 0 failed、
 full E2Eは466 passed / 0 failed、対象UiScene E2Eは27 passed / 0 failedを
 確認済みです (CI runnerにはAlacrittyのdesktop entryが無く
 「launch Alacritty via app id」1項目がSKIPされるため、CI側の集計は
@@ -1235,7 +1235,7 @@ physical output disable (D-2)・実monitor transform変更 (D-3) も,opt-in付�
 | 入力 | ○ | 生入力フック・IME・拘束/抑止/ロック・touch・疑似ジェスチャAPI対応。**XKBレイアウト/リピートを実行時設定可 (`Nexus.configure({keyboard})`)、libinputデバイス設定 (タップ/自然スクロール/加速/左右入替) 対応**。実ジェスチャ未配線・tablet protocol/eventは未実装・未広告 |
 | 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。xwayland の潜在panicも修正済み |
 | セキュリティ | ○ | ブリッジは unix socket＋トークン+Origin検査で堅牢。`/api/eval` は既定無効 (`NEXUS_ALLOW_EVAL=1`)、設定JSの読込は所有権検査 (本人/root所有かつgroup/other書込不可)、CWD設定は `NEXUS_TRUST_CWD=1` 限定、privileged globalは canonical path + device/inode + metadata許可リスト、未設定なら **広告しない** (fail-closed)、screencopy保留は64件上限、接続処理は固定ワーカープool。残: `spawn`とLD_PRELOAD耐性を持つhelper token方式 |
-| テスト | ○ | baselineは構造的unit 517 (golden/Blitz描画含む)/DRM feature込みunit 536＋実compositor/pixel integration E2E 466項目＋実DRM session-lock screencopy 1項目。default unit 517、DRM unit 536、full E2E 466はいずれもpassed / 0 failedを確認済み。default/DRM release buildも成功済み。CI (fmt/clippy/test/e2e、`--features drm` 含む) |
+| テスト | ○ | baselineは構造的unit 518 (golden/Blitz描画含む)/DRM feature込みunit 537＋実compositor/pixel integration E2E 466項目＋実DRM session-lock screencopy 1項目。default unit 518、DRM unit 537、full E2E 466はいずれもpassed / 0 failedを確認済み。default/DRM release buildも成功済み。CI (fmt/clippy/test/e2e、`--features drm` 含む) |
 | 構造 | ○− | `main.rs` 2.4k行。共通コアループ (`backend::run_loop`)・描画要素 (`render`)・CLI (`cli`)・ポインタ/ヒットテスト (`pointer`)・全ハンドラ群 (`handlers`)・`NexusState` メソッド (`state`)・キーバインド型 (`keybinds`) は抽出済み。残るは `NexusState` struct 定義とプロトコル global 初期化 |
 
 詳細な課題・セキュリティ所見・改善計画は「[総合レビューと改善計画](#総合レビューと改善計画-2026-10)」を参照。
@@ -1391,7 +1391,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | **3. 描画性能** | 大部分完了 (DPMS・部分再描画・HWカーソル・dmabuf feedback) | 体感品質 | 部分再描画、HWカーソル(DRM)、direct scanout、explicit-sync、GPUテキスト | アイドル低負荷・スクロール滑らか |
 | **4. マルチ出力/ホットプラグ** | 一部 | daily driverの必須要件 | 複数connector/CRTC同時駆動、udevイベント＋2秒ポーリングで挿抜追従、`NEXUS_OUTPUT`、`wlr-output-management-v1` (読み出し＋apply/test＋apply後/hotplug時のmanager通知、opt-inのDRM hardware mode切替・physical output disable・monitor transform変更)。出力別オーバーレイ (`Nexus.setOverlayFor`) も実装。基本的な2画面描画とuser実施のprotocol/page-flipチェックは完了。残: physical connector hotplug | 抜き差し・2画面が安定 |
 | **5. セッション/運用** | 概ね完了 | 実運用 | NixOS module (`programs.nexus`)・flake app/package・自動再起動・CLI。残: DRM lease、`wp-security-context` | display-manager から起動可 |
-| **6. 自動テスト/リリース** | 一部 (baseline: default unit 517 / DRM feature込みunit 536 / 実compositor・実ピクセルE2E 466項目 / 実DRM session-lock screencopy 1項目、flake app/package あり。default/DRM unitとfull E2Eはpassed / 0 failed、default/DRM release buildも確認済み) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
+| **6. 自動テスト/リリース** | 一部 (baseline: default unit 518 / DRM feature込みunit 537 / 実compositor・実ピクセルE2E 466項目 / 実DRM session-lock screencopy 1項目、flake app/package あり。default/DRM unitとfull E2Eはpassed / 0 failed、default/DRM release buildも確認済み) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
 
 > 現況 (2026-11-28): Phase 1・2 完了。Phase 3 は DPMS・部分再描画・
 > HWカーソル・linux-dmabuf v4 feedback を実機 (i915) 確認済み。Phase 4 は
