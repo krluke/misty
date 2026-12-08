@@ -304,23 +304,30 @@ else
 fi
 
 # --- [3] ユーザー入力待ち ---------------------------------------------
+# token の文字数を求める (何文字打てば完了なのかが分かるようにするため)。
+if [ -n "${NEXUS_RECOVERY_TOKEN:-}" ]; then
+    EXPECTED_TOKEN="$NEXUS_RECOVERY_TOKEN"
+else
+    EXPECTED_TOKEN="$(cat "$TOKEN_FILE" 2>/dev/null | head -1)"
+fi
+EXPECTED_LEN="${#EXPECTED_TOKEN}"
 echo
 echo "############################################################"
 echo "# ★ 実キーボードで recovery token を打ってください ★"
 echo "#"
-if [ -n "${NEXUS_RECOVERY_TOKEN:-}" ]; then
-    echo "#   token: $NEXUS_RECOVERY_TOKEN"
-else
-    echo "#   token: $(cat "$TOKEN_FILE" 2>/dev/null | head -1)"
-fi
+echo "#   token: $EXPECTED_TOKEN  (${EXPECTED_LEN} 文字)"
 echo "#"
 echo "#   * 入力した文字は入力欄に ● (masked dot) で表示されます。"
 echo "#     増えない = keyboard が届いていません (報告してください)。"
+echo "#   * **Backspace** は直前の1文字を消します (文字数に反映されます)。"
 echo "#   * 打ち終えたら **Enter** を押してください (→ unlock)。"
+echo "#     ※ Enter は文字数に **数えません** (typed= は実文字数)。"
 echo "#   *  やめる場合は **Esc** (画面に 'Cancelled' と出ます)。"
+echo "#   * token が違うと赤い 'Authentication failed' が出て入力欄は空に"
+echo "#     なるので、そのまま打ち直せます。"
 echo "#"
 echo "#   ※ terminal には入力が echo されません。入力できたかは"
-echo "#     画面の ● の個数で確認してください。"
+echo "#     画面の ● の個数 (と下の進捗表示) で確認してください。"
 echo "#   ※ 猶予は ${INPUT_TIMEOUT} 秒です。"
 echo "############################################################"
 echo
@@ -328,7 +335,7 @@ last_typed=-1
 while kill -0 "$RECOVERY_PID" 2>/dev/null; do
     typed="$(sed -n 's/^typed=//p' "$RECOVERY_STATE" 2>/dev/null | tail -1)"
     if [ -n "$typed" ] && [ "$typed" != "$last_typed" ]; then
-        printf "\r  入力済み: %s 文字   " "$typed"
+        printf "\r  入力済み: %s / %s 文字   " "$typed" "$EXPECTED_LEN"
         last_typed="$typed"
     fi
     sleep 0.2

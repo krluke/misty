@@ -121,7 +121,14 @@ struct State {
     /// keyboard state。
     key_state: Option<XkbState>,
     /// 入力中のtoken。
+    ///
+    /// **token の実文字だけ** を保持する。Enter/Backspace/Esc は文字ではなく
+    /// 操作なので、ここには積まない (文字数が嘘になるのを防ぐ)。
     typed: String,
+    /// Enter が押された (認証を試行する)。
+    pending_enter: bool,
+    /// Esc が押された (入力をキャンセルする)。
+    pending_escape: bool,
     /// 認証結果のメッセージ。
     status: String,
     /// 認証に失敗したか。
@@ -154,6 +161,8 @@ impl State {
             keymap_ready: false,
             key_state: None,
             typed: String::new(),
+            pending_enter: false,
+            pending_escape: false,
             status: String::new(),
             rejected: false,
             unlocked: false,
@@ -677,8 +686,25 @@ fn read_keymap(fd: OwnedFd, size: u32) -> Option<String> {
     Some(map)
 }
 
-/// keymapからkeypressを文字へ変換する。
-fn key_to_char(state: &mut State, key: u32) -> Option<char> {
+/// key event の解釈結果。
+///
+/// **Enter / Backspace / Esc は「文字」ではない** ので、token の入力バッファへ
+/// 文字として積んではいけない (文字数が嘘になる。画面のマスキングdotの数も
+/// 合わなくなる)。操作として別立てで扱う。
+#[derive(Debug, PartialEq, Eq)]
+enum KeyAction {
+    /// 通常の文字 (token の1文字分)。
+    Char(char),
+    /// Backspace (直前の1文字を削除する)。
+    Backspace,
+    /// Enter (認証を試行する)。
+    Enter,
+    /// Esc (入力をキャンセルする)。
+    Escape,
+}
+
+/// keymapからkeypressを文字/操作へ変換する。
+fn resolve_key(state: &mut State, key: u32) -> Option<KeyAction> {
     let keymap = state.keymap.as_ref()?;
     let key_state = state.key_state.as_mut()?;
     let keycode = Keycode::new(key);
@@ -686,20 +712,38 @@ fn key_to_char(state: &mut State, key: u32) -> Option<char> {
     let sym = key_state.key_get_one_sym(keycode);
     key_state.update_key(keycode, KeyDirection::Up);
     if sym.raw() == KEY_Return {
-        return Some('\n');
+        return Some(KeyAction::Enter);
     }
     if sym.raw() == KEY_BackSpace {
-        return Some('\u{8}');
+        return Some(KeyAction::Backspace);
     }
     if sym.raw() == KEY_Escape {
-        return Some('\u{1b}');
+        return Some(KeyAction::Escape);
     }
     let _ = keymap;
     let codepoint = keysym_to_utf32(sym);
     if codepoint == 0 {
         return None;
     }
-    char::from_u32(codepoint)
+    char::from_u32(codepoint).map(KeyAction::Char)
+}
+
+/// key action を入力バッファへ適用する。
+///
+/// - 通常の文字は末尾へ追加する。
+/// - Backspace は直前の1文字を **削除する** (消えないと typo を修正できない)。
+/// - Enter / Escape は文字として数えない (バッファに挟まない)。
+///
+/// 戻り値は「バッファが変化したか」。
+fn apply_key_action(typed: &mut String, action: &KeyAction) -> bool {
+    match action {
+        KeyAction::Char(ch) => {
+            typed.push(*ch);
+            true
+        }
+        KeyAction::Backspace => typed.pop().is_some(),
+        KeyAction::Enter | KeyAction::Escape => false,
+    }
 }
 
 /// 入力されたtokenを検証する。
@@ -875,23 +919,23 @@ fn run() -> Result<i32, String> {
         if state.unlocked {
             break;
         }
-        // 特殊キー (Enter/Backspace/Esc) の処理を先に行う。
-        if state.typed.contains('\n') {
-            state.typed.retain(|c| c != '\n');
+        // Enter は認証を試行する (文字数には数えない)。
+        if state.pending_enter {
+            state.pending_enter = false;
             if verify_token(&mut state) {
                 unlock(&mut state, &qh, &mut queue)?;
                 break;
             }
             state.dirty = true;
+            // 認証失敗を状態ファイルへ反映する (typed はクリアされる)。
+            write_state(&state_path(), "rejected", &state);
         }
-        if state.typed.contains('\u{8}') {
-            state.typed.retain(|c| c != '\u{8}');
-            state.dirty = true;
-        }
-        if state.typed.contains('\u{1b}') {
-            state.typed.retain(|c| c != '\u{1b}');
+        // Esc は入力をキャンセルする (文字数には数えない)。
+        if state.pending_escape {
+            state.pending_escape = false;
             state.status = "Cancelled".to_string();
             state.dirty = true;
+            write_state(&state_path(), "cancelled", &state);
         }
         if state.dirty {
             state.dirty = false;
@@ -1113,14 +1157,24 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 if key_state != WEnum::Value(wl_keyboard::KeyState::Pressed) {
                     return;
                 }
-                if let Some(ch) = key_to_char(state, key) {
-                    state.typed.push(ch);
-                    state.dirty = true;
-                    // 入力の進捗 (typed=<文字数>) を状態ファイルへ反映する。
-                    // 目視確認スクリプトが進捗を表示するために使う。
-                    let status = if state.locked { "locked" } else { "waiting" };
-                    write_state(&state_path(), status, state);
+                let Some(action) = resolve_key(state, key) else {
+                    return;
+                };
+                match action {
+                    // 文字と Backspace は入力バッファへ即反映する。
+                    KeyAction::Char(_) | KeyAction::Backspace => {
+                        apply_key_action(&mut state.typed, &action);
+                        state.dirty = true;
+                    }
+                    // Enter / Esc は文字数を増やさない。main loop が処理する
+                    // (unlock には queue が必要なので、ここでは処理できない)。
+                    KeyAction::Enter => state.pending_enter = true,
+                    KeyAction::Escape => state.pending_escape = true,
                 }
+                // 入力の進捗 (typed=<実文字数>) を状態ファイルへ反映する。
+                // 目視確認スクリプトが進捗を表示するために使う。
+                let status = if state.locked { "locked" } else { "waiting" };
+                write_state(&state_path(), status, state);
             }
             _ => {}
         }
@@ -1286,5 +1340,49 @@ mod tests {
         let map = read_keymap(fd, content.len() as u32).expect("the keymap must be readable");
         assert_eq!(map, content);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Enter / Backspace / Esc は **文字として数えない**。
+    ///
+    /// 文字として積むと、入力文字数が嘘になる (typed= の値と画面のマスキング
+    /// dot の数が合わなくなる) ので、操作として別立てで扱う。
+    #[test]
+    fn special_keys_are_not_counted_as_characters() {
+        let mut typed = String::new();
+        for ch in "abc".chars() {
+            assert!(apply_key_action(&mut typed, &KeyAction::Char(ch)));
+        }
+        assert_eq!(typed, "abc");
+        assert_eq!(typed.chars().count(), 3);
+
+        // Enter / Escape はバッファを変えない (文字数が増えない)。
+        assert!(!apply_key_action(&mut typed, &KeyAction::Enter));
+        assert!(!apply_key_action(&mut typed, &KeyAction::Escape));
+        assert_eq!(typed, "abc");
+        assert_eq!(typed.chars().count(), 3);
+    }
+
+    /// Backspace は直前の1文字を **削除する**。
+    ///
+    /// 削除しない実装では typo を修正できず、入力文字数も合わなくなる。
+    #[test]
+    fn backspace_removes_the_last_character() {
+        let mut typed = String::new();
+        for ch in "abc".chars() {
+            apply_key_action(&mut typed, &KeyAction::Char(ch));
+        }
+        assert!(apply_key_action(&mut typed, &KeyAction::Backspace));
+        assert_eq!(typed, "ab");
+        assert_eq!(typed.chars().count(), 2);
+
+        // 続けて打てば「abd」になる (Backspace が削除しない実装では
+        // 「abcd」のまま)。
+        apply_key_action(&mut typed, &KeyAction::Char('d'));
+        assert_eq!(typed, "abd");
+
+        // 空バッファでの Backspace は何も変えない (panic しない)。
+        let mut empty = String::new();
+        assert!(!apply_key_action(&mut empty, &KeyAction::Backspace));
+        assert!(empty.is_empty());
     }
 }
