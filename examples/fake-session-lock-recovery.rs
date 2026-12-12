@@ -729,10 +729,27 @@ impl KeyAction {
 }
 
 /// keymapからkeypressを文字/操作へ変換する。
+///
+/// **`wl_keyboard.key` は evdev keycode** (xkb keycode ではない)。
+/// Wayland protocol の `wl_keyboard.keymap` は
+/// 「to determine the xkb keycode, clients must add 8 to the key event
+/// keycode」と明記しており、compositor も同じ規約で key event を送る
+/// (物理キーボード: xkb keycode − 8、virtual-keyboard: evdev keycode のまま)。
+///
+/// ここで +8 を忘れると、**keymap の別のキーへ解決される**:
+///
+/// - Backspace (evdev 14) → xkb 14 = `5` キー → 文字 `5` として数えられる
+/// - Enter (evdev 28)    → xkb 28 = `t` キー → 文字 `t` として数えられる
+/// - `d` (evdev 32)      → xkb 32 = `o` キー → 別の文字になる
+///
+/// つまり「Enter と Backspace が文字としてカウントされる」だけでなく
+/// **入力したtokenの中身も全部化成している** (入力欄は ● でマスクされる
+/// ため気付きにくい)。
 fn resolve_key(state: &mut State, key: u32) -> Option<KeyAction> {
     let keymap = state.keymap.as_ref()?;
     let key_state = state.key_state.as_mut()?;
-    let keycode = Keycode::new(key);
+    // evdev keycode → xkb keycode (protocol 規定の +8)。
+    let keycode = Keycode::new(key.saturating_add(8));
     key_state.update_key(keycode, KeyDirection::Down);
     let sym = key_state.key_get_one_sym(keycode);
     key_state.update_key(keycode, KeyDirection::Up);
@@ -1448,45 +1465,75 @@ mod tests {
 
     /// `wl_keyboard` の keycode から **特殊キーが操作として解釈される** こと。
     ///
-    /// wl_keyboard の keycode は evdev の keycode + 8 (= xkbcommon の keycode)。
-    /// 実際の keymap を通して解決，所以 Enter / Backspace / Esc が
-    /// `KeyAction::Char` ではなく操作へ落ちることを確認する。
-    /// (文字として解釈する実装だと `typed=` の文字数が嘘になる。)
+    /// `wl_keyboard.key` は **evdev keycode** (xkb keycode ではない)。
+    /// client は protocol 規定どおり +8 して xkb keycode へ変換する。
+    /// 変換し忘れると Backspace が `5` キー、Enter が `t` キーへ解決され、
+    /// **文字として数えられる** (=all token が化ける)。
+    ///
+    /// 実際に使うkeymap を通して検証する。
     #[test]
     fn special_keycodes_resolve_to_actions_not_characters() {
         let mut state = state_with_minimal_keymap();
 
-        // Enter (evdev KEY_ENTER=28 → wl keycode=36)。
+        // Enter (evdev KEY_ENTER=28)。
         assert_eq!(
-            resolve_key(&mut state, 36),
+            resolve_key(&mut state, 28),
             Some(KeyAction::Enter),
             "Enter must resolve to the Enter action"
         );
-        // Backspace (evdev KEY_BACKSPACE=14 → wl keycode=22)。
+        // Backspace (evdev KEY_BACKSPACE=14)。
         assert_eq!(
-            resolve_key(&mut state, 22),
+            resolve_key(&mut state, 14),
             Some(KeyAction::Backspace),
             "Backspace must resolve to the Backspace action"
         );
-        // Escape (evdev KEY_ESC=1 → wl keycode=9)。
+        // Escape (evdev KEY_ESC=1)。
         assert_eq!(
-            resolve_key(&mut state, 9),
+            resolve_key(&mut state, 1),
             Some(KeyAction::Escape),
             "Escape must resolve to the Escape action"
         );
-        // 通常の文字 (evdev KEY_A=30 → wl keycode=38) は文字のまま。
+        // 通常の文字 (evdev KEY_A=30) は文字のまま。
         assert_eq!(
-            resolve_key(&mut state, 38),
+            resolve_key(&mut state, 30),
             Some(KeyAction::Char('a')),
             "a normal key must resolve to a character"
         );
-        // テンキーの Enter (evdev KEY_KPENTER=88 → wl keycode=96) も
-        // Enter として扱う (Enter が効かない原因になる)。
+        // テンキーの Enter (evdev KEY_KPENTER=88) も Enter として扱う
+        // (Enter が効かない原因になる)。
         assert_eq!(
-            resolve_key(&mut state, 96),
+            resolve_key(&mut state, 88),
             Some(KeyAction::Enter),
             "keypad Enter must resolve to the Enter action"
         );
+    }
+
+    /// `wl_keyboard.key` は **evdev keycode** であること (protocol 規定)。
+    ///
+    /// ここを間違えると keymap の別のキーへ解決され、Enter/Backspace が
+    /// 文字として数えられる (token も全部化ける)。
+    /// evdev → xkb の +8 変換が正しく行われていることを、
+    /// **実際の US keymap** で確認する。
+    #[test]
+    fn evdev_keycodes_are_offset_by_eight_to_xkb_keycodes() {
+        let ctx = Context::new(CONTEXT_NO_FLAGS);
+        let keymap =
+            Keymap::new_from_names(&ctx, "", "pc105", "us", "", None, KEYMAP_COMPILE_NO_FLAGS)
+                .expect("the us keymap must compile");
+        let mut state = State::new();
+        state.key_state = Some(XkbState::new(&keymap));
+        state.keymap = Some(keymap);
+
+        // Enter (evdev 28) が文字 `t` ではなく Enter へ解決される。
+        assert_eq!(resolve_key(&mut state, 28), Some(KeyAction::Enter));
+        // Backspace (evdev 14) が文字 `5` ではなく Backspace へ解決される。
+        assert_eq!(resolve_key(&mut state, 14), Some(KeyAction::Backspace));
+        // `d` (evdev 32) が文字 `o` ではなく `d` へ解決される。
+        assert_eq!(resolve_key(&mut state, 32), Some(KeyAction::Char('d')));
+        // `a` (evdev 30) が文字 `u` ではなく `a` へ解決される。
+        assert_eq!(resolve_key(&mut state, 30), Some(KeyAction::Char('a')));
+        // `s` (evdev 31) が文字 `i` ではなく `s` へ解決される。
+        assert_eq!(resolve_key(&mut state, 31), Some(KeyAction::Char('s')));
     }
 
     /// `wl_keyboard` の Key event が **文字数に数えない** こと。
@@ -1498,32 +1545,32 @@ mod tests {
     fn key_events_are_applied_as_actions() {
         let mut state = state_with_minimal_keymap();
 
-        // 'a' を打つ → 1文字入る。
-        assert!(handle_key_event(&mut state, 38));
+        // 'a' を打つ → 1文字入る (evdev KEY_A=30)。
+        assert!(handle_key_event(&mut state, 30));
         assert_eq!(state.typed, "a");
         assert_eq!(state.last_action, "char:a");
         assert_eq!(state.key_events, 1);
 
-        // Backspace → 1文字消える (文字数は増えない)。
-        assert!(handle_key_event(&mut state, 22));
+        // Backspace → 1文字消える (文字数は増えない)。evdev KEY_BACKSPACE=14。
+        assert!(handle_key_event(&mut state, 14));
         assert_eq!(state.typed, "");
         assert_eq!(state.last_action, "backspace");
         assert_eq!(state.key_events, 2);
 
         // 'b' 'c' → 2文字。
-        assert!(handle_key_event(&mut state, 38));
-        assert!(handle_key_event(&mut state, 38));
+        assert!(handle_key_event(&mut state, 30));
+        assert!(handle_key_event(&mut state, 30));
         assert_eq!(state.typed.chars().count(), 2);
 
-        // Enter → 文字数は変わらず、認証のトリガだけ立てる。
-        assert!(handle_key_event(&mut state, 36));
+        // Enter → 文字数は変わらず、認証のトリガだけ立てる。evdev KEY_ENTER=28。
+        assert!(handle_key_event(&mut state, 28));
         assert_eq!(state.typed.chars().count(), 2);
         assert_eq!(state.last_action, "enter");
         assert!(state.pending_enter);
         assert!(!state.pending_escape);
 
-        // Esc → 文字数は変わらず、キャンセルだけ立てる。
-        assert!(handle_key_event(&mut state, 9));
+        // Esc → 文字数は変わらず、キャンセルだけ立てる。evdev KEY_ESC=1。
+        assert!(handle_key_event(&mut state, 1));
         assert_eq!(state.typed.chars().count(), 2);
         assert_eq!(state.last_action, "escape");
         assert!(state.pending_escape);
