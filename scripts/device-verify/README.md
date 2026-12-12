@@ -49,6 +49,7 @@ export WAYLAND_DISPLAY=wayland-nexus-0
 | `transform-check.sh` | monitor transform 変更 (D-3) を客観検証 | opt-in が有効 / Test・Apply が `succeeded` / head の transform が新しい値へ更新される / 出力の logical size が post-transform へ変わる / 元の transform へ戻せる / 復元後に出力サイズが元へ戻る |
 | `session-lock-recovery-check.sh` | session-lock secure recovery / takeover (D-4) を客観検証 | primary owner でlockできる / ownerの死亡後もlockedのまま引き継ぎが募集される / recovery clientがownerを引き継ぐ / recovery clientの切断でもunlockされない / 正しいtokenでunlockできる / 誤tokenは拒否される |
 | `session-lock-recovery-manual.sh` | session-lock secure recovery / takeover (D-4) を **目視** 確認 (recovery UI描画・token入力・unlock復帰) | 3ステップを自動進行し、ユーザーの操作は「実キーボードで token を打って Enter」だけ。両出力にrecovery UIが出る / ● (masked dot) が増える / Enter で通常画面へ戻る を人が見る |
+| `session-lock-recovery-vk-check.sh` | session-lock secure recovery / takeover (D-4) の **token入力** を人手なしで検証 | virtual-keyboard で実 key event を送信し、token入力 → Backspaceで文字数が減る → Enterで文字数が変わらずunlock まで自動判定 |
 | `tile-check.sh` / `tile-check.py` | カスタムタイル (E-1c) を実ピクセルで検証 | global は各出力の指定矩形に出る / per-output はその出力だけ / 窓より背面 / DOM変更はタイルだけ / 入力奪取なし / 削除でscene破棄 / overlayより背面 |
 | `sigterm-measure.sh` | SIGTERM → 終了までの時間 | 10秒未満 (graceful 終了) |
 
@@ -167,6 +168,9 @@ bash scripts/device-verify/session-lock-recovery-check.sh
 
 # 目視確認用 (1コマンド。操作は「実キーボードで token を打って Enter」だけ)
 bash scripts/device-verify/session-lock-recovery-manual.sh
+
+# token 入力の自動検証 (virtual-keyboard 経路・人手不要)
+bash scripts/device-verify/session-lock-recovery-vk-check.sh
 
 # カスタムタイル (E-1c)
 bash scripts/device-verify/tile-check.sh
@@ -598,6 +602,41 @@ client へ配送されるので、terminal には echo されない (入力で�
 は文字ではなく操作なので文字数に数えない (状態ファイルの `typed=` は実文字数)。
 `Backspace` は直前の1文字を削除する。token が違うと `Authentication failed`
 が出て入力欄はクリアされる。
+
+## session-lock secure recovery / takeover (D-4) の token 入力の自動検証
+
+`session-lock-recovery-vk-check.sh` は **token 入力まで** を人手なしで検証する。
+実キーボードは自動注入できない (実機の `/dev/uinput` は root 専用) ため、
+`zwp_virtual_keyboard_v1` 経路で **実 key event と同じ evdev keycode** を
+送る。keymap 解決 (evdev→xkb の **+8** 変換、**Shift の保持**) まで含めて
+本物の key event として検証できる。
+
+```bash
+cd ~/Compositor
+nix develop --command bash scripts/device-verify/session-lock-recovery-vk-check.sh
+```
+
+| # | 判定 | 観測 |
+|---|---|---|
+| 1 | virtual keyboard クライアントが起動する | 状態ファイルに `virtual-keyboard-created` |
+| 2 | primary owner で lock して owner が死亡する | `session_lock_owner=primary` → `session_lock_recovery_available=true` |
+| 3 | recovery client が owner を引き継ぐ | `session_lock_owner=recovery` / `keymap=true` |
+| 4 | token + 余分な1文字を入力できる | 状態ファイルの `typed=` が token長+1 |
+| 5 | **Backspace が直前の1文字を削除する** (文字に数えない) | `typed=` が token長+1 → token長 (**減る**) |
+| 6 | **Enter が文字数に数えない** ＋ token が一致して unlock | `typed=` が token長のまま / `status=unlocked` / `session_lock_owner=none` |
+
+**前提**: compositor の起動時に `NEXUS_IME_CLIENTS` に `fake-ime` の
+絶対path が入っていること (未設定だと `zwp_virtual_keyboard_manager_v1` が
+広告されない)。また allowlist は **canonical path + device/inode** で解決
+されるため、**client binary を rebuild したら compositor を起動し直す** こと
+(古い inode のままだと global が広告されない)。
+
+実機客観計測 (2026-12-12, 2画面 DRM / eDP=0,0 1920x1080 + HDMI=192,0
+1920x1080): **全項目 PASS**。key trace は
+`code=45 action=char:X typed=21` → `code=14 action=backspace typed=20` →
+`code=28 action=enter typed=20` となり、**Backspace は文字数を減らし、
+Enter は文字数を変えていない** (これが「Enter と Backspace が文字として
+カウントされる」バグの修正の直接証拠)。
 
 実機客観計測 (2026-12-07, 2画面 DRM / eDP=0,0 1920x1080 + HDMI=1920,0
 1920x1080): **判定6項目すべて PASS**。primary owner で lock した直後の
