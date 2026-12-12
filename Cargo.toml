@@ -22,6 +22,12 @@ required-features = ["drm"]
 name = "fake-session-lock-recovery"
 test = true
 
+# テスト用の最小IME (examples/fake-ime.rs) の evdev keycode 回帰テストを
+# `cargo test` で走らせる (US layout の keycode と xkb への round trip)。
+[[example]]
+name = "fake-ime"
+test = true
+
 [features]
 default = []
 # 実機DRM/GBM/libinput/sessionバックエンド (要: seat/DRM環境での検証)。

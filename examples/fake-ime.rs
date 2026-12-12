@@ -10,7 +10,15 @@
 //! 対応commandは `mode` (english/japanese), `virtual-a`, `virtual-release-a`,
 //! `shift-a`, `virtual-a-burst`, `virtual-a-multiple-release`,
 //! `virtual-a-repeat`, `virtual-a-fcitx-repeat`, `virtual-a-ime-consumed`,
-//! `japanese-commit`。
+//! `japanese-commit`, `virtual-type` (US layoutで文字列を入力), `virtual-keys`
+//! (evdev keycode列を入力)。
+//!
+//! `virtual-type` / `virtual-keys` は **key event と同じ evdev keycode** を
+//! `zwp_virtual_keyboard_v1.key` へ送る。compositor はそれをそのまま
+//! `wl_keyboard.key` へ流す (evdev keycode のまま) ので、key を受け取る側の
+//! client は protocol 規定どおり **+8** して xkb keycode へ変換しなければ
+//! ならない。session-lock recovery の E2E (対話モードの token 入力) は
+//! この経路を使う。
 //!
 //! 使い方:
 //!   WAYLAND_DISPLAY=wayland-nexus-0 cargo run --example fake-ime
@@ -45,6 +53,92 @@ const DEFAULT_COMMIT: &str = "テスト";
 const DEFAULT_JAPANESE_COMMIT: &str = "日";
 const EVDEV_KEY_A: u32 = 30;
 const EVDEV_KEY_SHIFT_L: u32 = 42;
+
+/// US layout の英数字記号 → evdev keycode (+ Shift が必要ならtrue)。
+///
+/// `zwp_virtual_keyboard_v1.key` は evdev keycode を受け取る。実キーボードの
+/// key event と同じ keycode を送ることで、受け取る client の keymap 解決
+/// (evdev → xkb の +8 変換) をそのまま検証できる。
+///
+/// **evdev keycode はアルファベット順ではない。** Linux の
+/// `input-event-codes.h` は QWERTY 配列順に並んでいる:
+/// `KEY_Q=16, KEY_W=17, KEY_E=18, ... KEY_A=30, KEY_S=31, ...`。
+/// アルファベット順 (A=30, B=31, ...) と平方米的すると別のキーへ送って
+/// しまい、受け取った client は **別の文字** として解決する。
+const US_LETTER_KEYS: [(char, u32); 26] = [
+    ('a', 30),
+    ('b', 48),
+    ('c', 46),
+    ('d', 32),
+    ('e', 18),
+    ('f', 33),
+    ('g', 34),
+    ('h', 35),
+    ('i', 23),
+    ('j', 36),
+    ('k', 37),
+    ('l', 38),
+    ('m', 50),
+    ('n', 49),
+    ('o', 24),
+    ('p', 25),
+    ('q', 16),
+    ('r', 19),
+    ('s', 31),
+    ('t', 20),
+    ('u', 22),
+    ('v', 47),
+    ('w', 17),
+    ('x', 45),
+    ('y', 21),
+    ('z', 44),
+];
+
+/// US layout の数字記号 → evdev keycode。
+const US_SYMBOL_KEYS: [(char, u32); 21] = [
+    ('1', 2),
+    ('2', 3),
+    ('3', 4),
+    ('4', 5),
+    ('5', 6),
+    ('6', 7),
+    ('7', 8),
+    ('8', 9),
+    ('9', 10),
+    ('0', 11),
+    ('-', 12),
+    ('=', 13),
+    ('[', 26),
+    (']', 27),
+    (';', 39),
+    ('\'', 40),
+    ('`', 41),
+    ('\\', 43),
+    (',', 51),
+    ('.', 52),
+    ('/', 53),
+];
+
+/// US layout の英数字記号 → evdev keycode (+ Shift が必要ならtrue)。
+fn us_layout_key(ch: char) -> Option<(u32, bool)> {
+    if ch == ' ' {
+        return Some((57, false));
+    }
+    if let Some((_, key)) = US_SYMBOL_KEYS.iter().find(|(symbol, _)| *symbol == ch) {
+        return Some((*key, false));
+    }
+    if let Some((_, key)) = US_LETTER_KEYS.iter().find(|(letter, _)| *letter == ch) {
+        return Some((*key, false));
+    }
+    // 大文字は小文字と同じ keycode + Shift。
+    let lower = ch.to_ascii_lowercase();
+    if ch.is_ascii_uppercase() {
+        if let Some((_, key)) = US_LETTER_KEYS.iter().find(|(letter, _)| *letter == lower) {
+            return Some((*key, true));
+        }
+    }
+    None
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ImeMode {
@@ -382,6 +476,61 @@ impl State {
                 ]);
             }
             "japanese-commit" => self.commit_japanese(),
+            "virtual-type" => {
+                // US layoutで文字列を入力する (key eventと同じevdev keycode)。
+                let text = value
+                    .get("text")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let mut sequence: Vec<(u32, u32)> = Vec::new();
+                let mut supported = true;
+                for ch in text.chars() {
+                    match us_layout_key(ch) {
+                        Some((key, shift)) => {
+                            if shift {
+                                sequence.push((EVDEV_KEY_SHIFT_L, 1));
+                            }
+                            sequence.push((key, 1));
+                            sequence.push((key, 0));
+                            if shift {
+                                sequence.push((EVDEV_KEY_SHIFT_L, 0));
+                            }
+                        }
+                        None => {
+                            supported = false;
+                            break;
+                        }
+                    }
+                }
+                if supported {
+                    self.send_virtual_sequence(&sequence);
+                } else {
+                    eprintln!("fake-ime: virtual-type got an unsupported character");
+                    self.events.push("virtual-type-unsupported".to_string());
+                }
+            }
+            "virtual-keys" => {
+                // evdev keycode列をそのまま入力する (Enter / Backspace 等の
+                // 特殊キーも含む)。
+                let keys: Vec<u32> = value
+                    .get("keys")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(serde_json::Value::as_u64)
+                            .map(|key| key as u32)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut sequence: Vec<(u32, u32)> = Vec::new();
+                for key in keys {
+                    sequence.push((key, 1));
+                    sequence.push((key, 0));
+                }
+                self.send_virtual_sequence(&sequence);
+            }
             _ => {}
         }
         self.write_state();
@@ -678,5 +827,116 @@ fn main() {
             state.write_state();
         }
         conn.flush().expect("flush fake-ime requests");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// US layout の keycode が **実際の evdev keycode** であること。
+    ///
+    /// evdev keycode はアルファベット順 **ではなく** QWERTY 配列順
+    /// (`input-event-codes.h`: KEY_Q=16, KEY_W=17, KEY_E=18, ...,
+    /// KEY_A=30, KEY_S=31, ...) である。ここを混同すると別のキーを
+    /// 送ってしまい、受け取った client は別の文字として解決する。
+    #[test]
+    fn us_layout_keycodes_match_linux_evdev_codes() {
+        // QWERTY 順の evdev keycode (Linux input-event-codes.h)。
+        let expected = [
+            ('a', 30),
+            ('b', 48),
+            ('c', 46),
+            ('d', 32),
+            ('e', 18),
+            ('f', 33),
+            ('g', 34),
+            ('h', 35),
+            ('i', 23),
+            ('j', 36),
+            ('k', 37),
+            ('l', 38),
+            ('m', 50),
+            ('n', 49),
+            ('o', 24),
+            ('p', 25),
+            ('q', 16),
+            ('r', 19),
+            ('s', 31),
+            ('t', 20),
+            ('u', 22),
+            ('v', 47),
+            ('w', 17),
+            ('x', 45),
+            ('y', 21),
+            ('z', 44),
+        ];
+        for (letter, keycode) in expected {
+            assert_eq!(
+                us_layout_key(letter),
+                Some((keycode, false)),
+                "lowercase {letter} must use evdev keycode {keycode}"
+            );
+            assert_eq!(
+                us_layout_key(letter.to_ascii_uppercase()),
+                Some((keycode, true)),
+                "uppercase {} must use evdev keycode {keycode} + shift",
+                letter.to_ascii_uppercase()
+            );
+        }
+        // 記号・数字。
+        assert_eq!(us_layout_key(' '), Some((57, false)));
+        assert_eq!(us_layout_key('-'), Some((12, false)));
+        assert_eq!(us_layout_key('0'), Some((11, false)));
+        assert_eq!(us_layout_key('1'), Some((2, false)));
+        assert_eq!(us_layout_key('9'), Some((10, false)));
+        assert_eq!(us_layout_key('/'), Some((53, false)));
+        assert_eq!(us_layout_key('\\'), Some((43, false)));
+        // 非対応文字は None (黙って別のキーを送らない)。
+        assert_eq!(us_layout_key('あ'), None);
+        assert_eq!(us_layout_key('!'), None);
+    }
+
+    /// `us_layout_key` が返した evdev keycode が、**受け取る側の client が
+    /// 解釈する文字と一致する** こと (round trip)。
+    ///
+    /// 受け取る client は protocol 規定どおり evdev keycode に **+8** して
+    /// xkb keycode へ変換し、keymap 其它の修飾キー状態から keysym を解く。
+    /// ここに **evdev → xkb の +8** と **Shift の保持** の両方が要る。
+    #[test]
+    fn typed_characters_round_trip_through_the_xkb_keymap() {
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let keymap = xkb::Keymap::new_from_names(
+            &context,
+            "",
+            "pc105",
+            "us",
+            "",
+            None,
+            xkb::KEYMAP_COMPILE_NO_FLAGS,
+        )
+        .expect("the us keymap must compile");
+        let mut state = xkb::State::new(&keymap);
+        let shift = xkb::Keycode::new(EVDEV_KEY_SHIFT_L + 8);
+
+        for ch in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-".chars() {
+            let (evdev, needs_shift) = us_layout_key(ch).expect("the character must be supported");
+            if needs_shift {
+                state.update_key(shift, xkb::KeyDirection::Down);
+            }
+            let keycode = xkb::Keycode::new(evdev + 8);
+            state.update_key(keycode, xkb::KeyDirection::Down);
+            let sym = state.key_get_one_sym(keycode);
+            state.update_key(keycode, xkb::KeyDirection::Up);
+            if needs_shift {
+                state.update_key(shift, xkb::KeyDirection::Up);
+            }
+            let codepoint = xkb::keysym_to_utf32(sym);
+            assert_eq!(
+                char::from_u32(codepoint),
+                Some(ch),
+                "the client must resolve evdev keycode {evdev} back to {ch:?}"
+            );
+        }
     }
 }
