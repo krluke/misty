@@ -683,23 +683,43 @@ client scale は `ceil(max 出力scale)` (最低1)。
 |---|---|---|
 | 1 | `/api/xwayland` が HiDPI の実効値を公開する | `hidpi` / `clientScale` / `dpi` |
 | 2 | API の DPI が `96 × clientScale` | `/api/xwayland` の `dpi` |
-| 3 | X11 screen の pixel サイズが `logical × clientScale` | プローブの `screenPx` と `GET /api/outputs` の `w`/`h` |
+| 3 | X11 screen の pixel サイズが `全出力のlogical bbox × clientScale` | プローブの `screenPx` と `GET /api/outputs` の `x`/`y`/`w`/`h` |
 | 4 | X11 screen の DPI (mm から算出) が `96 × clientScale` | プローブの `dpi` |
 | 5 | XSettings の `Xft/DPI` が `96 × clientScale` (スケール済みDPI) | プローブの `xftDpi` |
 | 6 | XSettings の `Gdk/UnscaledDPI` が 96 のまま (GTK3 の二重スケール防止) | プローブの `gdkUnscaledDpi` |
 | 7 | XSettings の `Gdk/WindowScalingFactor` が `clientScale` | プローブの `gdkWindowScalingFactor` |
-| 8 | runtime の scale 変更で DPI / XSettings が追随する | 変更中の連続プローブで `xftDpi` が目標値に到達する |
+| 8 | runtime の scale 変更で X11 screen / XSettings が追随する | 変更中の連続プローブで `xftDpi` が目標値に到達し、`screenPx` も bbox×clientScale に一致 |
 | 9 | 元の scale へ戻せる (revert可能) | client の `restored=true` ＋ 復元後に DPI が元へ戻る |
+
+判定3の X11 screen サイズは **先頭の出力ではなく全出力の union** で判定する
+(実機は eDP + HDMI の2出力)。X11 client space は logical 空間全体の
+`clientScale` 倍なので、bbox 全体を `clientScale` 倍したものが screen
+サイズになる。
 
 判定8・9 は `wlr-output-management-v1` の scale 変更を使う。client binary は
 実機で `cargo build --release --features drm --example fake-output-mgmt` して
 使う (`NEXUS_OUTPUT_MGMT_BIN` で上書き可)。
 
+**注意**: `fake-output-mgmt` は wayland-client を **dlopen** するため、
+`libwayland-client.so.0` が探索できないと
+`The wayland library could not be loaded` で起動に失敗する。スクリプトは
+起動前に `nix develop` の `LD_LIBRARY_PATH` を取得して export する
+(`NEXUS_CLIENT_LD_LIBRARY_PATH` で明示指定もできる)。
+
+**制限**: Xwayland の server DPI (`-dpi`) は **spawn 時固定** のため、runtime の
+scale 変更では X11 screen の **mm 由来DPI** は追従しない (mm は pixel サイズに
+追随するため、DPI は spawn 時の値のままになる)。DPI を参照するアプリ
+(libXft / GTK3) は XSettings (`Xft/DPI` / `Gdk/*`) を見るのでこちらは
+追従する。起動時から scale>1 の場合は `-dpi 96×scale` が渡るため mm 由来DPI
+も正しい。
+
 | 環境変数 | 意味 |
 |---|---|
-| `NEXUS_HIDPI_RUNTIME=0` | runtime の scale 変更判定 (7・8) を省略する |
+| `NEXUS_HIDPI_RUNTIME=0` | runtime の scale 変更判定 (8・9) を省略する |
 | `NEXUS_HIDPI_HEAD_INDEX=N` | 対象のhead (active head の並び、0始まり) を指定する (既定0 = eDP) |
 | `NEXUS_HIDPI_HOLD_SECS=N` | 適用後・復元前の保持秒数 (この間だけ変更された scale で X11 を観測する。既定4) |
+| `NEXUS_CLIENT_LD_LIBRARY_PATH=path` | client binary 用の `LD_LIBRARY_PATH` (libwayland-client の探索パス) |
+| `NEXUS_WAYLAND_DISPLAY=name` | client binary が接続する Wayland socket (既定 `wayland-nexus-0`) |
 
 スクリプトは最後に元のscaleへ戻すため、**恒久的な状態変更は残さない**。
 
@@ -726,12 +746,21 @@ nix develop --command bash scripts/device-verify/xwayland-hidpi-manual.sh
 | `NEXUS_XTERM_FONT=name` | `xterm` のフォント (既定 `monospace`) |
 | `NEXUS_XTERM_FONT_SIZE=N` | `xterm` のフォントサイズ (pt, 既定10) |
 | `NEXUS_HIDPI_HEAD_INDEX=N` | scale を変更する head (active head の並び、0始まり) を指定する (既定0 = eDP) |
+| `NEXUS_CLIENT_LD_LIBRARY_PATH=path` | client binary 用の `LD_LIBRARY_PATH` (libwayland-client の探索パス) |
+| `NEXUS_WAYLAND_DISPLAY=name` | client binary が接続する Wayland socket (既定 `wayland-nexus-0`) |
 
 **注意**: 既に起動している X11 アプリは、実行中に DPI が変わっても追従しない
 (libXft は起動時に DPI を読む)。そのためスクリプトは scale 変更後に
 `xterm` を起動し直す。GTK3 は `Gdk/UnscaledDPI` / `Gdk/WindowScalingFactor`
 を XSettings で受け取るため、X11 アプリの中でも **runtime 変更に追従する**
 数少ない toolkit である。
+
+**注意**: `fake-output-mgmt` は wayland-client を **dlopen** するため、
+`libwayland-client.so.0` が探索できないと起動に失敗する。スクリプトは
+起動前に `nix develop` の `LD_LIBRARY_PATH` を取得して export する
+(`NEXUS_CLIENT_LD_LIBRARY_PATH` で明示指定もできる)。また開発シェルの
+`WAYLAND_DISPLAY` は実機の socket ではないため、接続先は
+`NEXUS_WAYLAND_DISPLAY` (既定 `wayland-nexus-0`) で明示する。
 
 ## screencopy の制約
 `grim` 等の screencopy は compositor に「全画面damageで描画せよ」と強制する

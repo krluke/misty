@@ -17,13 +17,15 @@
 #
 # 判定する項目 (物理ポインタ・目視不要):
 #   1. `/api/xwayland` が HiDPI の実効値 (hidpi / clientScale / dpi) を公開する
-#   2. X11 screen の pixel サイズが logical size × clientScale に一致する
-#   3. X11 screen の DPI (mm から算出) が 96 × clientScale に一致する
-#   4. XSettings の `Xft/DPI` が 96 × clientScale に一致する (1024分単位)
-#   5. XSettings の `Gdk/UnscaledDPI` が 96 のまま (GTK3 の二重スケール防止)
-#   6. XSettings の `Gdk/WindowScalingFactor` が clientScale に一致する
-#   7. runtime の scale 変更 (wlr-output-management-v1) で DPI / XSettings が
-#      追随し、元の scale へ戻せる (revert可能。恒久的な状態変更を残さない)
+#   2. API の DPI が 96 × clientScale に一致する
+#   3. X11 screen の pixel サイズが「全出力の logical bbox × clientScale」に一致する
+#   4. X11 screen の DPI (mm から算出) が 96 × clientScale に一致する
+#   5. XSettings の `Xft/DPI` が 96 × clientScale に一致する (1024分単位)
+#   6. XSettings の `Gdk/UnscaledDPI` が 96 のまま (GTK3 の二重スケール防止)
+#   7. XSettings の `Gdk/WindowScalingFactor` が clientScale に一致する
+#   8. runtime の scale 変更 (wlr-output-management-v1) で X11 screen / XSettings
+#      が追随する
+#   9. 元の scale へ戻せる (revert可能。恒久的な状態変更を残さない)
 set -uo pipefail
 
 TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
@@ -36,6 +38,8 @@ RUNTIME="${NEXUS_HIDPI_RUNTIME:-1}"
 HEAD_INDEX="${NEXUS_HIDPI_HEAD_INDEX:-0}"
 # 適用後・復元前の保持秒数 (この間だけ変更された scale で X11 を観測する)。
 HOLD_SECS="${NEXUS_HIDPI_HOLD_SECS:-4}"
+# compositor の Wayland socket (client binary の接続先)。
+WAYLAND_SOCKET_NAME="${NEXUS_WAYLAND_DISPLAY:-wayland-nexus-0}"
 
 FAILED=0
 ok() { echo "PASS: $1"; }
@@ -44,6 +48,7 @@ ng() {
     FAILED=1
 }
 skip() { echo "SKIP: $1"; }
+note() { echo "NOTE: $1"; }
 
 # client binary の探索 (release → debug)。
 find_client() {
@@ -62,6 +67,51 @@ find_client() {
     return 1
 }
 
+# `fake-output-mgmt` は wayland-client を dlopen するため、
+# libwayland-client.so.0 が探索できないと起動できない ("The wayland library
+# could not be loaded")。nix の開発シェルの LD_LIBRARY_PATH には Wayland の
+# 共有ライブラリが入るので、一度だけ取得して export する。
+# (NEXUS_CLIENT_LD_LIBRARY_PATH で明示指定もできる)
+wayland_client_found() {
+    local dir
+    for dir in $(printf '%s' "${LD_LIBRARY_PATH:-}" | tr ':' ' '); do
+        if [ -e "$dir/libwayland-client.so.0" ] || [ -e "$dir/libwayland-client.so" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+prepare_client_env() {
+    if [ -n "${NEXUS_CLIENT_LD_LIBRARY_PATH:-}" ]; then
+        export LD_LIBRARY_PATH="${NEXUS_CLIENT_LD_LIBRARY_PATH}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        return 0
+    fi
+    # 既に探索可能なら何もしない (nix develop の中で実行した場合など)。
+    if wayland_client_found; then
+        return 0
+    fi
+    if command -v nix >/dev/null 2>&1; then
+        local nix_ld
+        nix_ld="$(cd "$ROOT" && nix develop --command printenv 2>/dev/null \
+            | grep -E '^LD_LIBRARY_PATH=' | tail -n1 | sed 's/^LD_LIBRARY_PATH=//')"
+        # 前後のコロンを除去する (開発シェルの値は ":" で始まることがある)。
+        nix_ld="${nix_ld#:}"
+        nix_ld="${nix_ld%:}"
+        if [ -n "$nix_ld" ]; then
+            export LD_LIBRARY_PATH="$nix_ld${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            return 0
+        fi
+    fi
+    echo "WARNING: libwayland-client.so.0 not found; the client binary may fail" >&2
+    return 0
+}
+
+# client binary の実行ラッパ (Wayland socket を明示して接続する)。
+run_client() {
+    WAYLAND_DISPLAY="$WAYLAND_SOCKET_NAME" "$@"
+}
+
 # `/api/xwayland` から display / xauthority を取得する。
 xwayland_api() {
     curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/xwayland" 2>/dev/null
@@ -75,26 +125,48 @@ probe_x11() {
     python3 "$PROBE" "$display" "$xauth" 2>/dev/null
 }
 
-# `/api/outputs` から指定headの logical size と scale を読む。
-# 出力: "<w> <h> <scale>" (空白区切り)
-output_size_scale() {
-    local name="${1:-}"
+# 出力一覧から logical bbox (全出力の union) と対象 head の情報を読む。
+# 出力: "<bbox_w> <bbox_h> <head_scale> <head_w> <head_h>"
+# X11 screen は logical bbox × clientScale になる (mutter と同じ Model B)。
+outputs_bbox_scale() {
     curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/outputs" 2>/dev/null \
         | python3 -c '
 import json, sys
-name = sys.argv[1]
+index = int(sys.argv[1]) if len(sys.argv) > 1 else 0
 try:
     outs = json.load(sys.stdin) or []
 except Exception:
     outs = []
-if name:
-    outs = [o for o in outs if o.get("name") == name]
 if not outs:
-    print("")
-else:
-    o = outs[0]
-    print("%s %s %s" % (o.get("w", 0), o.get("h", 0), o.get("scale", 1.0)))
-' "$name" 2>/dev/null
+    print("0 0 1 0 0")
+    sys.exit(0)
+x0 = min(o.get("x", 0) for o in outs)
+y0 = min(o.get("y", 0) for o in outs)
+x1 = max(o.get("x", 0) + o.get("w", 0) for o in outs)
+y1 = max(o.get("y", 0) + o.get("h", 0) for o in outs)
+head = outs[index] if 0 <= index < len(outs) else outs[0]
+print("%d %d %s %d %d" % (x1 - x0, y1 - y0, head.get("scale", 1.0),
+                         head.get("w", 0), head.get("h", 0)))
+' "$HEAD_INDEX" 2>/dev/null
+}
+
+# 出力一覧と X11 プローブの組を 1 サンプルとして JSON 行で出す。
+poll_sample() {
+    local outputs probe
+    outputs="$(curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/outputs" 2>/dev/null)"
+    probe="$(probe_x11 "$DISPLAY_NUM" "$XAUTHORITY")"
+    python3 - "$outputs" "$probe" <<'PY'
+import json, sys
+try:
+    outs = json.loads(sys.argv[1]) or []
+except Exception:
+    outs = []
+try:
+    pr = json.loads(sys.argv[2]) if sys.argv[2].strip() else {}
+except Exception:
+    pr = {}
+print(json.dumps({"outputs": outs, "probe": pr}))
+PY
 }
 
 echo "=== xwayland hidpi scaling (D-5) ==="
@@ -155,14 +227,16 @@ if [ -z "$PROBE_JSON" ]; then
 fi
 echo "$PROBE_JSON"
 
-# 出力の logical size (先頭の出力) を基準に screen px を判定する。
-OUT_SIG="$(output_size_scale "")"
-read -r OUT_W OUT_H OUT_SCALE <<EOF
+# 全出力の logical bbox を基準に screen px を判定する。
+# (X11 client space = logical × clientScale なので、bbox 全体を
+#  clientScale 倍したものが X11 screen の pixel サイズになる)
+OUT_SIG="$(outputs_bbox_scale)"
+read -r BBOX_W BBOX_H HEAD_SCALE HEAD_W HEAD_H <<EOF
 $OUT_SIG
 EOF
-echo "output logical size=${OUT_W:-?} x ${OUT_H:-?} scale=${OUT_SCALE:-?}"
+echo "outputs logical bbox=${BBOX_W:-?} x ${BBOX_H:-?} (head scale=${HEAD_SCALE:-?})"
 
-if python3 - "$PROBE_JSON" "$OUT_W" "$OUT_H" "$EXPECTED_SCALE" "$EXPECTED_DPI" <<'PY'
+if python3 - "$PROBE_JSON" "$BBOX_W" "$BBOX_H" "$EXPECTED_SCALE" "$EXPECTED_DPI" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1])
 w, h = int(sys.argv[2]), int(sys.argv[3])
@@ -203,13 +277,14 @@ elif ! CLIENT="$(find_client)"; then
     skip "fake-output-mgmt client binary is missing (runtime scale change skipped)"
 else
     echo "--- 6) the runtime scale change updates the DPI and can be reverted ---"
+    prepare_client_env
     STATE="$(mktemp /tmp/nexus-device-hidpi-XXXXXX.state)"
     CLIENT_LOG="$(mktemp /tmp/nexus-device-hidpi-XXXXXX.log)"
     OBSERVED="$(mktemp /tmp/nexus-device-hidpi-XXXXXX.observed)"
     STOP_FILE="$(mktemp /tmp/nexus-device-hidpi-XXXXXX.stop)"
 
-    # 現在の scale とは別为目标にする (1 と 2 を往復する)。
-    CURRENT_SCALE="$(python3 -c 'import sys; print(float(sys.argv[1]))' "${OUT_SCALE:-1}" 2>/dev/null)"
+    # 現在の scale とは別を目標にする (1 と 2 を往復する)。
+    CURRENT_SCALE="$(python3 -c 'import sys; print(float(sys.argv[1]))' "${HEAD_SCALE:-1}" 2>/dev/null)"
     if [ -z "$CURRENT_SCALE" ]; then
         CURRENT_SCALE=1.0
     fi
@@ -225,21 +300,20 @@ else
     # 変更中・復元前のX11状態を連続採取する (DPI の Live 更新を捕捉する)。
     (
         while [ ! -f "$STOP_FILE" ]; do
-            probe_x11 "$DISPLAY_NUM" "$XAUTHORITY" >>"$OBSERVED" 2>/dev/null
+            poll_sample >>"$OBSERVED" 2>/dev/null
             sleep 0.2
         done
     ) >/dev/null 2>&1 &
     POLLER=$!
 
-    if WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-nexus-0}" \
-        FAKE_OUTPUT_MGMT_STATE="$STATE" \
+    if FAKE_OUTPUT_MGMT_STATE="$STATE" \
         FAKE_OUTPUT_MGMT_SCENARIO=scale-change \
         FAKE_OUTPUT_MGMT_SCALE_EXPECT=succeeded \
         FAKE_OUTPUT_MGMT_SCALE_TARGET="$TARGET_SCALE" \
         FAKE_OUTPUT_MGMT_SCALE_RESTORE=1 \
         FAKE_OUTPUT_MGMT_SCALE_HEAD_INDEX="$HEAD_INDEX" \
         FAKE_OUTPUT_MGMT_SCALE_HOLD_SECS="$HOLD_SECS" \
-        "$CLIENT" >"$CLIENT_LOG" 2>&1; then
+        run_client "$CLIENT" >"$CLIENT_LOG" 2>&1; then
         ok "the runtime scale change client completed (succeeded)"
     else
         ng "the runtime scale change client failed"
@@ -255,27 +329,47 @@ else
         ng "Test and Apply returned succeeded"
     fi
 
+    # 変更中のサンプルで「XSettings が目標 DPI に到達し、X11 screen の pixel
+    # サイズも logical bbox × clientScale に追従している」ことを確認する。
     if python3 - "$OBSERVED" "$TARGET_DPI" <<'PY'
-import json, sys
-target = int(sys.argv[2])
-seen = False
+import json, math, sys
+target_dpi = int(sys.argv[2])
+seen_dpi = False
+seen_px = False
+seen_gdk = False
 for line in open(sys.argv[1]):
     line = line.strip()
     if not line:
         continue
     try:
-        d = json.loads(line)
+        s = json.loads(line)
     except Exception:
         continue
-    if d.get("xftDpi") == target:
-        seen = True
-        break
-sys.exit(0 if seen else 1)
+    pr = s.get("probe") or {}
+    outs = s.get("outputs") or []
+    if not pr or not outs:
+        continue
+    if pr.get("xftDpi") == target_dpi:
+        seen_dpi = True
+        if pr.get("gdkUnscaledDpi") == 96 and \
+                pr.get("gdkWindowScalingFactor") == int(target_dpi // 96):
+            seen_gdk = True
+        x0 = min(o.get("x", 0) for o in outs)
+        y0 = min(o.get("y", 0) for o in outs)
+        x1 = max(o.get("x", 0) + o.get("w", 0) for o in outs)
+        y1 = max(o.get("y", 0) + o.get("h", 0) for o in outs)
+        cs = max(1.0, math.ceil(max(float(o.get("scale", 1.0)) for o in outs)))
+        expect = [int(round((x1 - x0) * cs)), int(round((y1 - y0) * cs))]
+        if (pr.get("screenPx") or []) == expect:
+            seen_px = True
+if not (seen_dpi and seen_px and seen_gdk):
+    print("dpi=%s px=%s gdk=%s" % (seen_dpi, seen_px, seen_gdk))
+    sys.exit(1)
 PY
     then
-        ok "Xft/DPI reached $TARGET_DPI while the new scale was active"
+        ok "Xft/DPI reached $TARGET_DPI and the X11 screen px followed the client scale"
     else
-        ng "Xft/DPI reached $TARGET_DPI while the new scale was active (observed: $(sort -u "$OBSERVED" 2>/dev/null | head -n3 | tr '\n' ' '))"
+        ng "Xft/DPI reached $TARGET_DPI and the X11 screen px followed the client scale (observed: $(sort -u "$OBSERVED" 2>/dev/null | head -n3 | tr '\n' ' '))"
     fi
 
     if grep -q '^restored=true$' "$STATE" 2>/dev/null; then
@@ -292,6 +386,9 @@ PY
     else
         ng "the DPI is back to the original ($AFTER_DPI, expected $API_DPI)"
     fi
+
+    note "Xwayland の server DPI (-dpi) は spawn 時固定のため、runtime の scale 変更では"
+    note "X11 screen の mm 由来DPIは追従しない (XSettings 経由のDPIは追従する)"
 
     rm -f "$STATE" "$CLIENT_LOG" "$OBSERVED" "$STOP_FILE"
 fi

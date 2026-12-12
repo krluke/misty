@@ -49,6 +49,51 @@ fail() {
     FAILED=1
 }
 
+# compositor の Wayland socket (client binary の接続先)。
+# `nix develop` の開発シェルは WAYLAND_DISPLAY=wayland-2 之类を预设している
+# ので、既存環境には依存せず明示的に指定する。
+WAYLAND_SOCKET_NAME="${NEXUS_WAYLAND_DISPLAY:-wayland-nexus-0}"
+
+# `fake-output-mgmt` は wayland-client を dlopen するため、
+# libwayland-client.so.0 が探索できないと起動できない ("The wayland library
+# could not be loaded")。nix の開発シェルの LD_LIBRARY_PATH には Wayland の
+# 共有ライブラリが入るので、一度だけ取得して export する。
+# (NEXUS_CLIENT_LD_LIBRARY_PATH で明示指定もできる)
+wayland_client_found() {
+    local dir
+    for dir in $(printf '%s' "${LD_LIBRARY_PATH:-}" | tr ':' ' '); do
+        if [ -e "$dir/libwayland-client.so.0" ] || [ -e "$dir/libwayland-client.so" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+prepare_client_env() {
+    if [ -n "${NEXUS_CLIENT_LD_LIBRARY_PATH:-}" ]; then
+        export LD_LIBRARY_PATH="${NEXUS_CLIENT_LD_LIBRARY_PATH}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        return 0
+    fi
+    # 既に探索可能なら何もしない (nix develop の中で実行した場合など)。
+    if wayland_client_found; then
+        return 0
+    fi
+    if command -v nix >/dev/null 2>&1; then
+        local nix_ld
+        nix_ld="$(cd "$ROOT" && nix develop --command printenv 2>/dev/null \
+            | grep -E '^LD_LIBRARY_PATH=' | tail -n1 | sed 's/^LD_LIBRARY_PATH=//')"
+        # 前後のコロンを除去する (開発シェルの値は ":" で始まることがある)。
+        nix_ld="${nix_ld#:}"
+        nix_ld="${nix_ld%:}"
+        if [ -n "$nix_ld" ]; then
+            export LD_LIBRARY_PATH="$nix_ld${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            return 0
+        fi
+    fi
+    echo "WARNING: libwayland-client.so.0 not found; the client binary may fail" >&2
+    return 0
+}
+
 # client binary の探索 (release → debug)。
 find_client() {
     if [ -n "${NEXUS_OUTPUT_MGMT_BIN:-}" ] && [ -x "$NEXUS_OUTPUT_MGMT_BIN" ]; then
@@ -103,7 +148,7 @@ show_probe() {
 # 出力の scale を変更する (wlr-output-management-v1)。
 apply_scale() {
     local target="$1"
-    WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-nexus-0}" \
+    WAYLAND_DISPLAY="$WAYLAND_SOCKET_NAME" \
         FAKE_OUTPUT_MGMT_SCENARIO=scale-change \
         FAKE_OUTPUT_MGMT_SCALE_TARGET="$target" \
         FAKE_OUTPUT_MGMT_SCALE_EXPECT=succeeded \
@@ -148,6 +193,7 @@ if ! CLIENT="$(find_client)"; then
     fail "fake-output-mgmt client binary is missing (build it with --features drm)"
     exit 1
 fi
+prepare_client_env
 if ! XTERM="$(find_xterm)"; then
     fail "xterm is missing (set NEXUS_XTERM_BIN)"
     exit 1
