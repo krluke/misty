@@ -1907,6 +1907,19 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
   `/api/xwayland` から外部からも取得できる。クリップボード/Primaryは双方向:
   Wayland側の選択はX11クライアントから読め、X11クライアントの選択はWayland
   (data_device / primary / data-control) から読める。
+- `xwayland-hidpi`: X11 client space を **logical × scale** にする (mutter と同じ
+  Model B)。client scale は `ceil(max 出力scale)` (最低1)。`NEXUS_XWAYLAND_HIDPI`
+  で制御する:
+  - `auto` (既定): 出力scaleが1より大きいときだけ有効。scale 1 では従来と
+    完全に同じ挙動。
+  - `on`: 常に有効 (scale 1 なら実効値は1で不変)。
+  - `off`: 常に無効。client scale は1のまま (X11 client space = logical px)。
+
+  起動時に Xwayland へ `-dpi 96×client_scale` を渡し、`Xft.dpi` と
+  `Gdk/WindowScalingFactor` も XSettings で通知する。出力scaleの変更
+  (`wlr-output-management-v1`) にも追随し、既存X11窓は論理サイズ不変のまま
+  再 configure される。実効値は `/api/xwayland` の `hidpi` / `clientScale` /
+  `dpi` で観測できる。
 - `backend-winit` / `backend-drm`: 使用バックエンド。DRMは `--features drm` +
   `NEXUS_BACKEND=drm` で選択 (現状は足場)。
 
@@ -1957,7 +1970,7 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 | GET | `/api/version` | `{api, compositor}` |
 | GET | `/api/state` | 状態スナップショット `{appliedSeq,js,configPath,configWatch,workspace,windows,hiddenWindows,keybinds,keyboard,activeWindow,uiScenes,decorations,overlaySources,overlayIme,theme}` |
 | GET | `/api/config` | 現在の設定スナップショット (`render/grid/layout/window/input/wm/keybinds/windowRules`。ルールは件数のみ) |
-| GET | `/api/xwayland` | XWayland状態 (`{running,display,displayString,xauthority}`)。外部ランチャーが `DISPLAY`/`XAUTHORITY` を再利用できる |
+| GET | `/api/xwayland` | XWayland状態 (`{running,display,displayString,xauthority,hidpi,clientScale,dpi}`)。外部ランチャーが `DISPLAY`/`XAUTHORITY` を再利用できる。`hidpi` は `NEXUS_XWAYLAND_HIDPI` の実効ポリシー (`auto`/`on`/`off`)、`clientScale` は X11 client space の倍率 (logical × scale)、`dpi` は X11 screen の DPI (96 × clientScale) |
 | GET | `/api/errors` | JS例外リングバッファ (`{errors:[{ts,message}],count,current:[{ts,message}]}`)。`current` は現在の設定エラー |
 | GET | `/api/capabilities` | 機能一覧 |
 | GET | `/api/apps` | `Nexus.apps.list()` と同内容 |

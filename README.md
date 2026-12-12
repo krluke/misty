@@ -55,6 +55,7 @@ WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
 | `NEXUS_BRIDGE_INSECURE` | `1` で認証を無効化 (テスト専用) |
 | `NEXUS_NO_FULLSCREEN` | `1` で起動時フルスクリーン要求を無効化 |
 | `NEXUS_NO_XWAYLAND` | `1` でXWayland起動を無効化 (既定は `Xwayland` がPATHにあれば有効) |
+| `NEXUS_XWAYLAND_HIDPI` | XWayland HiDPI scaling のポリシー: `auto` (既定) / `on` / `off`。`auto`/`on` は X11 client space を logical × scale (mutter と同じ Model B、client scale = `ceil(max 出力scale)`) にし、scale 1 では従来と不変。`off` は常に無効 |
 | `NEXUS_SCALE` | 出力のフラクショナルスケール (既定 `1.0`、0.5〜4.0)。入力座標も自動変換 |
 | `NEXUS_OUTPUT` | DRM: 使用する出力 (カンマ区切りの名前/コネクタid/接続順index)。未設定で全出力 |
 | `NEXUS_REFRESH` | winit: 出力リフレッシュレートHz (既定 `60`)。DRM: 優先するモードのHz |
@@ -1328,8 +1329,9 @@ CORSは `*` にしない、接続上限 (64/16)、変更系の監査ログ、乱
   残: P0 protocol/vblankと実機monitorの物理mode/transform変更の検証。
 - **explicit-sync 無し**: GPUアプリのカクつき/tearing (linux-dmabuf v4 feedback
   は実装済み)。
-- **XWaylandスケーリング無し** (HiDPIでX11アプリが小さい/ぼやける)、X11の
-  interactive move/resizeも空実装。
+- **XWayland HiDPI scaling は実装済み** (mutter と同じ Model B: X11 client space =
+  logical × scale、`NEXUS_XWAYLAND_HIDPI` で `auto`/`on`/`off`)。X11の
+  interactive move/resizeは空実装。
 - **パーム検出・感度カーブの細かい調整は未対応** (XKBレイアウト/リピートと
   libinputのタップ/自然スクロール/加速/左右入替は `Nexus.configure` で設定可)。
 - **suspend/蓋は logind＋libseat で pause/activate に追従**。inhibitor は無し。

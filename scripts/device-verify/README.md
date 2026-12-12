@@ -50,6 +50,7 @@ export WAYLAND_DISPLAY=wayland-nexus-0
 | `session-lock-recovery-check.sh` | session-lock secure recovery / takeover (D-4) を客観検証 | primary owner でlockできる / ownerの死亡後もlockedのまま引き継ぎが募集される / recovery clientがownerを引き継ぐ / recovery clientの切断でもunlockされない / 正しいtokenでunlockできる / 誤tokenは拒否される |
 | `session-lock-recovery-manual.sh` | session-lock secure recovery / takeover (D-4) を **目視** 確認 (recovery UI描画・token入力・unlock復帰) | 3ステップを自動進行し、ユーザーの操作は「実キーボードで token を打って Enter」だけ。両出力にrecovery UIが出る / ● (masked dot) が増える / Enter で通常画面へ戻る を人が見る |
 | `session-lock-recovery-vk-check.sh` | session-lock secure recovery / takeover (D-4) の **token入力** を人手なしで検証 | virtual-keyboard で実 key event を送信し、token入力 → Backspaceで文字数が減る → Enterで文字数が変わらずunlock まで自動判定 |
+| `xwayland-hidpi-check.sh` | XWayland HiDPI scaling (D-5) を客観検証 | API が hidpi/clientScale/dpi を公開 / X11 screen px が logical×scale / X11 DPI が 96×scale / `Xft.dpi`・`Gdk/WindowScalingFactor` が scale に一致 / runtime scale 変更で DPI が追随し元へ戻せる |
 | `tile-check.sh` / `tile-check.py` | カスタムタイル (E-1c) を実ピクセルで検証 | global は各出力の指定矩形に出る / per-output はその出力だけ / 窓より背面 / DOM変更はタイルだけ / 入力奪取なし / 削除でscene破棄 / overlayより背面 |
 | `sigterm-measure.sh` | SIGTERM → 終了までの時間 | 10秒未満 (graceful 終了) |
 
@@ -662,6 +663,43 @@ recovery client は `session_lock_owner=recovery` /
 `session_lock_recovery_available=true` へ戻り、正しい token では
 `session_locked=false` / `session_lock_owner=none` へ復帰、誤 token は
 `status=rejected` で `session_locked=true` のまま維持された。
+
+## XWayland HiDPI scaling (D-5) の客観検証
+
+`xwayland-hidpi-check.sh` は **X11 client space が出力 scale に追従する** かを
+実機で客観検証する。物理ポインタも目視も不要 (X11 screen の pixel サイズ・mm・
+DPI と XSettings は X11 core protocol を直接叩いて観測する)。
+
+前提は compositor が **Xwayland 付きで起動している** こと (既定) と、`python3`
+と `Xwayland` が PATH にあること。プローブは
+[`scripts/x11-hidpi-probe.py`](../../scripts/x11-hidpi-probe.py) を使う
+(`xprop` / `xdpyinfo` が無くても動く)。
+
+採用モデルは **mutter と同じ Model B** — X11 client space = **logical × scale**。
+client scale は `ceil(max 出力scale)` (最低1)。
+
+| # | 判定 | 観測 |
+|---|---|---|
+| 1 | `/api/xwayland` が HiDPI の実効値を公開する | `hidpi` / `clientScale` / `dpi` |
+| 2 | API の DPI が `96 × clientScale` | `/api/xwayland` の `dpi` |
+| 3 | X11 screen の pixel サイズが `logical × clientScale` | プローブの `screenPx` と `GET /api/outputs` の `w`/`h` |
+| 4 | X11 screen の DPI (mm から算出) が `96 × clientScale` | プローブの `dpi` |
+| 5 | XSettings の `Xft.dpi` が `96 × clientScale` | プローブの `xftDpi` |
+| 6 | XSettings の `Gdk/WindowScalingFactor` が `clientScale` | プローブの `gdkWindowScalingFactor` |
+| 7 | runtime の scale 変更で DPI / XSettings が追随する | 変更中の連続プローブで `xftDpi` が目標値に到達する |
+| 8 | 元の scale へ戻せる (revert可能) | client の `restored=true` ＋ 復元後に DPI が元へ戻る |
+
+判定7・8 は `wlr-output-management-v1` の scale 変更を使う。client binary は
+実機で `cargo build --release --features drm --example fake-output-mgmt` して
+使う (`NEXUS_OUTPUT_MGMT_BIN` で上書き可)。
+
+| 環境変数 | 意味 |
+|---|---|
+| `NEXUS_HIDPI_RUNTIME=0` | runtime の scale 変更判定 (7・8) を省略する |
+| `NEXUS_HIDPI_HEAD_INDEX=N` | 対象のhead (active head の並び、0始まり) を指定する (既定0 = eDP) |
+| `NEXUS_HIDPI_HOLD_SECS=N` | 適用後・復元前の保持秒数 (この間だけ変更された scale で X11 を観測する。既定4) |
+
+スクリプトは最後に元のscaleへ戻すため、**恒久的な状態変更は残さない**。
 
 ## screencopy の制約
 `grim` 等の screencopy は compositor に「全画面damageで描画せよ」と強制する
