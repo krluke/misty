@@ -905,4 +905,97 @@ mod tests {
     fn pid_alive_detects_current_process() {
         assert!(pid_alive(std::process::id() as i32));
     }
+
+    #[test]
+    fn hidpi_mode_parse_accepts_documented_values() {
+        assert_eq!(HidpiMode::parse("on"), HidpiMode::On);
+        assert_eq!(HidpiMode::parse("1"), HidpiMode::On);
+        assert_eq!(HidpiMode::parse("true"), HidpiMode::On);
+        assert_eq!(HidpiMode::parse("YES"), HidpiMode::On);
+        assert_eq!(HidpiMode::parse("always"), HidpiMode::On);
+        assert_eq!(HidpiMode::parse("off"), HidpiMode::Off);
+        assert_eq!(HidpiMode::parse("0"), HidpiMode::Off);
+        assert_eq!(HidpiMode::parse("false"), HidpiMode::Off);
+        assert_eq!(HidpiMode::parse("NO"), HidpiMode::Off);
+        assert_eq!(HidpiMode::parse("never"), HidpiMode::Off);
+    }
+
+    #[test]
+    fn hidpi_mode_parse_falls_back_to_auto() {
+        // 未設定相当 (空文字) と未知の値は auto。
+        assert_eq!(HidpiMode::parse(""), HidpiMode::Auto);
+        assert_eq!(HidpiMode::parse("   "), HidpiMode::Auto);
+        assert_eq!(HidpiMode::parse("auto"), HidpiMode::Auto);
+        assert_eq!(HidpiMode::parse("bogus"), HidpiMode::Auto);
+        assert_eq!(HidpiMode::parse("2"), HidpiMode::Auto);
+    }
+
+    #[test]
+    fn hidpi_mode_parse_ignores_surrounding_whitespace_and_case() {
+        assert_eq!(HidpiMode::parse("  On  "), HidpiMode::On);
+        assert_eq!(HidpiMode::parse("\tOFF\n"), HidpiMode::Off);
+        assert_eq!(HidpiMode::parse("Auto"), HidpiMode::Auto);
+    }
+
+    #[test]
+    fn hidpi_mode_as_str_is_stable() {
+        assert_eq!(HidpiMode::Auto.as_str(), "auto");
+        assert_eq!(HidpiMode::On.as_str(), "on");
+        assert_eq!(HidpiMode::Off.as_str(), "off");
+    }
+
+    #[test]
+    fn client_scale_uses_ceiling_of_max_output_scale() {
+        // mutter と同じ: 出力scaleは切り上げ整数にして最大値を取る。
+        assert_eq!(xwayland_client_scale(&[1.0]), 1.0);
+        assert_eq!(xwayland_client_scale(&[1.5]), 2.0);
+        assert_eq!(xwayland_client_scale(&[2.0]), 2.0);
+        assert_eq!(xwayland_client_scale(&[1.25, 2.0]), 2.0);
+        assert_eq!(xwayland_client_scale(&[1.0, 3.0]), 3.0);
+    }
+
+    #[test]
+    fn client_scale_ignores_invalid_and_non_positive_scales() {
+        assert_eq!(xwayland_client_scale(&[]), 1.0);
+        assert_eq!(xwayland_client_scale(&[0.0]), 1.0);
+        assert_eq!(xwayland_client_scale(&[-2.0]), 1.0);
+        assert_eq!(xwayland_client_scale(&[f64::NAN]), 1.0);
+        assert_eq!(xwayland_client_scale(&[f64::INFINITY]), 1.0);
+        // 不正値だけなら既定の 1 へ戻る。
+        assert_eq!(xwayland_client_scale(&[f64::NAN, 2.0]), 2.0);
+    }
+
+    #[test]
+    fn effective_client_scale_respects_hidpi_policy() {
+        // off は出力scaleに関係なく常に 1。
+        assert_eq!(effective_client_scale(HidpiMode::Off, &[2.0]), 1.0);
+        assert_eq!(effective_client_scale(HidpiMode::Off, &[1.0]), 1.0);
+        // auto / on は出力scaleに従う (scale 1 なら 1 のまま = 挙動不変)。
+        assert_eq!(effective_client_scale(HidpiMode::Auto, &[1.0]), 1.0);
+        assert_eq!(effective_client_scale(HidpiMode::Auto, &[2.0]), 2.0);
+        assert_eq!(effective_client_scale(HidpiMode::On, &[1.0]), 1.0);
+        assert_eq!(effective_client_scale(HidpiMode::On, &[1.5]), 2.0);
+        assert_eq!(effective_client_scale(HidpiMode::Auto, &[]), 1.0);
+    }
+
+    #[test]
+    fn dpi_scales_with_client_scale() {
+        assert_eq!(xwayland_dpi(1.0), 96);
+        assert_eq!(xwayland_dpi(2.0), 192);
+        assert_eq!(xwayland_dpi(3.0), 288);
+    }
+
+    #[test]
+    fn dpi_falls_back_to_96_for_invalid_client_scale() {
+        assert_eq!(xwayland_dpi(0.0), 96);
+        assert_eq!(xwayland_dpi(-1.0), 96);
+        assert_eq!(xwayland_dpi(f64::NAN), 96);
+        assert_eq!(xwayland_dpi(f64::INFINITY), 96);
+    }
+
+    #[test]
+    fn dpi_is_clamped_to_a_sane_range() {
+        // 巨大値は 16x まで (Xwayland の dpi 引数は現実的な範囲に制限する)。
+        assert_eq!(xwayland_dpi(1_000_000.0), 96 * 16);
+    }
 }

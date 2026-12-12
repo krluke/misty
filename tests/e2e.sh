@@ -2320,6 +2320,183 @@ else
     echo "SKIP: Xwayland/xeyes not installed"
 fi
 
+echo "== xwayland hidpi scaling =="
+# D-5: X11 client space = logical x scale (mutter と同じ Model B)。
+#
+# 出力scale=1 のとき X11 screen は logical px と同じ 1920x1080 / DPI 96、
+# 出力scale=2 のとき 1920x1080 (physical px) / DPI 192 になる。
+# XSettings (`Xft.dpi` / `Gdk/WindowScalingFactor`) も DPI に追随すること。
+# さらに runtime の scale 変更 (wlr-output-management) でも DPI が
+# Live 更新されることを確認する。
+HIDPI_PROBE="$ROOT/scripts/x11-hidpi-probe.py"
+HIDPI_PID=""
+HIDPI_SOCK=""
+HIDPI_PORT=""
+HIDPI_LOG=""
+HIDPI_BRIDGE_SOCK=""
+
+hidpi_stop() {
+    stop_pid "${HIDPI_PID:-}"
+    HIDPI_PID=""
+    if [ -n "$HIDPI_SOCK" ]; then
+        rm -f "$RUNTIME_DIR/$HIDPI_SOCK" "$RUNTIME_DIR/$HIDPI_SOCK.lock"
+    fi
+    HIDPI_SOCK=""
+}
+
+# headless compositorを起動して X11 状態をプローブする準備をする。
+# 引数: <出力scale> <NEXUS_XWAYLAND_HIDPI値>
+hidpi_boot() {
+    local scale="$1" mode="$2"
+    hidpi_stop
+    HIDPI_SOCK="wayland-nexus-hidpi-$$-$RANDOM"
+    HIDPI_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+    HIDPI_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-hidpi-$$-$RANDOM.sock"
+    HIDPI_LOG=$(mktemp /tmp/nexus-hidpi-XXXXXX.log)
+    NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=1920x1080 \
+        NEXUS_SCALE="$scale" NEXUS_XWAYLAND_HIDPI="$mode" \
+        NEXUS_SOCKET="$HIDPI_SOCK" NEXUS_BRIDGE_PORT="$HIDPI_PORT" \
+        NEXUS_BRIDGE_SOCK="$HIDPI_BRIDGE_SOCK" \
+        "$BIN" >"$HIDPI_LOG" 2>&1 &
+    HIDPI_PID=$!
+    for _ in $(seq 1 120); do
+        if command curl -sf --max-time 1 -H "X-Nexus-Token: $TOKEN" \
+            "http://127.0.0.1:$HIDPI_PORT/api/xwayland" >/dev/null 2>&1; then
+            # Xwayland の Wayland 接続準備完了を待つ。
+            local st=""
+            for _ in $(seq 1 120); do
+                st=$(command curl -sf --max-time 1 -H "X-Nexus-Token: $TOKEN" \
+                    "http://127.0.0.1:$HIDPI_PORT/api/xwayland" 2>/dev/null || true)
+                case "$st" in
+                    *'"running":true'*) return 0 ;;
+                esac
+                if ! kill -0 "$HIDPI_PID" 2>/dev/null; then return 1; fi
+                sleep 0.1
+            done
+            return 1
+        fi
+        if ! kill -0 "$HIDPI_PID" 2>/dev/null; then return 1; fi
+        sleep 0.1
+    done
+    return 1
+}
+
+# 現在起動中の compositor に対して X11 screen / XSettings をプローブする。
+# XSettings は X11 WM 準備完了後に送られるため、Xft.dpi が現れるまで
+# 少し待ってリトライする。
+hidpi_probe() {
+    local st disp xauth out=""
+    for _ in $(seq 1 40); do
+        st=$(command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" \
+            "http://127.0.0.1:$HIDPI_PORT/api/xwayland" 2>/dev/null || true)
+        disp=$(printf '%s' "$st" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("display") or 0)' 2>/dev/null)
+        xauth=$(printf '%s' "$st" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("xauthority") or "")' 2>/dev/null)
+        if [ -n "$disp" ] && [ "$disp" != "0" ]; then
+            out=$(python3 "$HIDPI_PROBE" "$disp" "$xauth" 2>/dev/null)
+            case "$out" in
+                *'"xftDpi"'*) printf '%s' "$out"; return 0 ;;
+            esac
+        fi
+        sleep 0.1
+    done
+    [ -n "$out" ] || return 1
+    printf '%s' "$out"
+    return 0
+}
+
+if command -v Xwayland >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 && \
+    [ -f "$HIDPI_PROBE" ]; then
+    # --- 出力scale=1: 従来と同じ (screen 1920x1080 / DPI 96) ---
+    if hidpi_boot 1 auto; then
+        hidpi_px=$(hidpi_probe)
+        if printf '%s' "$hidpi_px" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("screenPx") or []; ok=(s==[1920,1080] and d.get("xftDpi")==96 and d.get("gdkWindowScalingFactor")==1 and d.get("dpi",[0])[0]>95.0 and d.get("dpi",[0])[0]<97.0); sys.exit(0 if ok else 1)' 2>/dev/null; then
+            pass "xwayland hidpi: scale=1 keeps 1920x1080 / DPI 96"
+        else
+            fail "xwayland hidpi: scale=1 keeps 1920x1080 / DPI 96 ($hidpi_px)"
+        fi
+        # /api/xwayland も clientScale / dpi を公開する。
+        hidpi_api=$(command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" \
+            "http://127.0.0.1:$HIDPI_PORT/api/xwayland" 2>/dev/null || true)
+        if printf '%s' "$hidpi_api" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("hidpi")=="auto" and d.get("clientScale")==1.0 and d.get("dpi")==96); sys.exit(0 if ok else 1)' 2>/dev/null; then
+            pass "xwayland hidpi: api exposes clientScale / dpi"
+        else
+            fail "xwayland hidpi: api exposes clientScale / dpi ($hidpi_api)"
+        fi
+
+        # --- runtime scale 変更 (wlr-output-management) でも DPI が追随する ---
+        # scale 1 -> 2 に変更すると client space は logical x 2 になり、
+        # X11 screen px は 1920x1080 のまま / DPI は 192 へ更新される。
+        if [ -x "$FAKE_OUTPUT_MGMT_BIN" ]; then
+            if WAYLAND_DISPLAY="$HIDPI_SOCK" FAKE_OUTPUT_MGMT_SCENARIO=scale-change \
+                FAKE_OUTPUT_MGMT_SCALE_TARGET=2 FAKE_OUTPUT_MGMT_SCALE_EXPECT=succeeded \
+                FAKE_OUTPUT_MGMT_SCALE_RESTORE=0 \
+                "$FAKE_OUTPUT_MGMT_BIN" >/tmp/nexus-hidpi-scalechange-$$.log 2>&1; then
+                hidpi_after=""
+                for _ in $(seq 1 40); do
+                    sleep 0.1
+                    hidpi_after=$(hidpi_probe)
+                    case "$hidpi_after" in
+                        *'"xftDpi":192'*) break ;;
+                    esac
+                done
+                if printf '%s' "$hidpi_after" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("screenPx") or []; ok=(s==[1920,1080] and d.get("xftDpi")==192 and d.get("gdkWindowScalingFactor")==2); sys.exit(0 if ok else 1)' 2>/dev/null; then
+                    pass "xwayland hidpi: runtime scale change updates XSettings DPI"
+                else
+                    fail "xwayland hidpi: runtime scale change updates XSettings DPI ($hidpi_after)"
+                fi
+            else
+                fail "xwayland hidpi: runtime scale change request"
+                tail -20 /tmp/nexus-hidpi-scalechange-$$.log 2>/dev/null || true
+            fi
+        else
+            echo "SKIP: fake-output-mgmt not built"
+        fi
+    else
+        fail "xwayland hidpi: headless boot (scale=1)"
+        tail -20 "$HIDPI_LOG" 2>/dev/null || true
+    fi
+
+    # --- 出力scale=2: client space = logical x 2 (screen px は据え置き) ---
+    if hidpi_boot 2 auto; then
+        hidpi_px=$(hidpi_probe)
+        if printf '%s' "$hidpi_px" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("screenPx") or []; ok=(s==[1920,1080] and d.get("xftDpi")==192 and d.get("gdkWindowScalingFactor")==2 and d.get("dpi",[0])[0]>191.0 and d.get("dpi",[0])[0]<193.0); sys.exit(0 if ok else 1)' 2>/dev/null; then
+            pass "xwayland hidpi: scale=2 keeps 1920x1080 / DPI 192"
+        else
+            fail "xwayland hidpi: scale=2 keeps 1920x1080 / DPI 192 ($hidpi_px)"
+        fi
+    else
+        fail "xwayland hidpi: headless boot (scale=2)"
+        tail -20 "$HIDPI_LOG" 2>/dev/null || true
+    fi
+
+    # --- NEXUS_XWAYLAND_HIDPI=off: scale=2 でも client scale は 1 のまま ---
+    # off は「HiDPI scaling しない」= 従来の X11 client space (logical px) の
+    # まま。出力scale=2 なら logical は 960x540 なので X screen も 960x540、
+    # DPI は 96 のまま。
+    if hidpi_boot 2 off; then
+        hidpi_px=$(hidpi_probe)
+        if printf '%s' "$hidpi_px" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("screenPx") or []; ok=(s==[960,540] and d.get("xftDpi")==96 and d.get("gdkWindowScalingFactor")==1); sys.exit(0 if ok else 1)' 2>/dev/null; then
+            pass "xwayland hidpi: off keeps client scale 1"
+        else
+            fail "xwayland hidpi: off keeps client scale 1 ($hidpi_px)"
+        fi
+        hidpi_api=$(command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" \
+            "http://127.0.0.1:$HIDPI_PORT/api/xwayland" 2>/dev/null || true)
+        if printf '%s' "$hidpi_api" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("hidpi")=="off" and d.get("clientScale")==1.0 and d.get("dpi")==96); sys.exit(0 if ok else 1)' 2>/dev/null; then
+            pass "xwayland hidpi: api reports off / clientScale 1"
+        else
+            fail "xwayland hidpi: api reports off / clientScale 1 ($hidpi_api)"
+        fi
+    else
+        fail "xwayland hidpi: headless boot (hidpi=off)"
+        tail -20 "$HIDPI_LOG" 2>/dev/null || true
+    fi
+    hidpi_stop
+    rm -f /tmp/nexus-hidpi-scalechange-$$.log
+else
+    echo "SKIP: Xwayland/python3 or x11-hidpi-probe.py missing"
+fi
+
 echo "== session restore =="
 stop_pid "$NEXUS_PID"
 sleep 1

@@ -38,6 +38,11 @@
 //!   `FAKE_OUTPUT_MGMT_TRANSFORM_EXPECT=succeeded` で成功時の反映も検証できる。
 //!   `FAKE_OUTPUT_MGMT_TRANSFORM_TARGET=normal|90|180|270` で目標transformを
 //!   指定し、`FAKE_OUTPUT_MGMT_TRANSFORM_RESTORE=1` で元へ戻す。
+//! - `scale-change`: 出力scaleの変更を要求し、headのscale反映と
+//!   manager.doneを確認する (D-5: X11 clientのHiDPI scaling追随)。
+//!   `FAKE_OUTPUT_MGMT_SCALE_TARGET` で目標scale (例: 2) を指定し、
+//!   `FAKE_OUTPUT_MGMT_SCALE_EXPECT=succeeded|failed` で期待結果を、
+//!   `FAKE_OUTPUT_MGMT_SCALE_RESTORE=1` で元へ戻す。
 //! - `disconnect-rebind`: manager clientを多数切断してもserver recordが回収され、
 //!   新しいclientが引き続き`done`を受信できることを確認する。
 //! - `manager-stop`: manager.stop後のdestructor eventとserver-side invalidationを
@@ -287,7 +292,9 @@ impl Dispatch<ZwlrOutputHeadV1, ()> for State {
                 head.transform = Some(transform_value(transform));
             }
             zwlr_output_head_v1::Event::Scale { scale } => {
-                head.scale = Some(scale / 120.0);
+                // `scale` は fixed (24.8) 型なので、wayland-scanner が
+                // 変換済みの f64 で渡してくる (1/120単位ではない)。
+                head.scale = Some(scale);
             }
             zwlr_output_head_v1::Event::Finished => head.finished = true,
             _ => {}
@@ -1234,6 +1241,199 @@ fn transform_scenario(
     Ok(())
 }
 
+/// 出力scaleの変更 (D-5: X11 clientのHiDPI scaling追随)。
+///
+/// scale変更は hardware mode set を要しないため、通常は `succeeded` になる。
+/// 変更後は head が新しいscaleを通知し、manager.doneが進むことを確認する。
+fn scale_change_scenario(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    qh: &QueueHandle<State>,
+) -> Result<(), String> {
+    let manager = state.manager.clone().ok_or("manager is not bound")?;
+    let serial = state.serial.ok_or("manager serial is missing")?;
+    let expected =
+        env::var("FAKE_OUTPUT_MGMT_SCALE_EXPECT").unwrap_or_else(|_| "succeeded".to_string());
+    if expected != "failed" && expected != "succeeded" {
+        return Err(format!("unknown scale expectation {expected:?}"));
+    }
+    let restore = env::var("FAKE_OUTPUT_MGMT_SCALE_RESTORE")
+        .map(|value| value == "1" || value == "true")
+        .unwrap_or(false);
+    let target_scale = env::var("FAKE_OUTPUT_MGMT_SCALE_TARGET")
+        .ok()
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .ok_or("FAKE_OUTPUT_MGMT_SCALE_TARGET is missing or invalid")?;
+    if !target_scale.is_finite() || target_scale <= 0.0 {
+        return Err(format!("invalid target scale {target_scale}"));
+    }
+    // 適用後・復元前の保持秒数 (実機計測用)。
+    let hold_secs = env::var("FAKE_OUTPUT_MGMT_SCALE_HOLD_SECS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let target_head_index = env::var("FAKE_OUTPUT_MGMT_SCALE_HEAD_INDEX")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    let active_heads: Vec<usize> = state
+        .heads
+        .iter()
+        .enumerate()
+        .filter(|(_, head)| !head.finished)
+        .map(|(index, _)| index)
+        .collect();
+    let head_index = *active_heads
+        .get(target_head_index)
+        .ok_or_else(|| format!("no active head (index={target_head_index})"))?;
+    let active_index = target_head_index;
+    let head = state.heads[head_index].clone();
+    let head_id = head.head.id();
+    let head_name = head.name.clone();
+    let current_scale = head.scale.ok_or("head scale is missing")?;
+    let done_before = state.done_count;
+
+    // 1. test: 適用可否の検査だけ。
+    let config = manager.create_configuration(serial, qh, ());
+    let config_heads = enable_active_all(&config, state, qh);
+    config_heads[active_index].set_scale(target_scale);
+    config.test();
+    let outcome_count = state.outcomes.len();
+    let outcome = wait_outcome_until(
+        queue,
+        state,
+        outcome_count,
+        std::time::Duration::from_secs(10),
+    )?;
+    if outcome != expected {
+        return Err(format!(
+            "scale change test returned {outcome} (expected {expected})"
+        ));
+    }
+    config.destroy();
+
+    // 2. apply。
+    let config = manager.create_configuration(serial, qh, ());
+    let config_heads = enable_active_all(&config, state, qh);
+    config_heads[active_index].set_scale(target_scale);
+    config.apply();
+    let outcome_count = state.outcomes.len();
+    let outcome = wait_outcome_until(
+        queue,
+        state,
+        outcome_count,
+        std::time::Duration::from_secs(10),
+    )?;
+    if outcome != expected {
+        return Err(format!(
+            "scale change apply returned {outcome} (expected {expected})"
+        ));
+    }
+    config.destroy();
+
+    // 3. headのscale反映を確認する。
+    let applied_scale;
+    if expected == "succeeded" {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            roundtrip(queue, state)?;
+            let updated = state
+                .heads
+                .iter()
+                .find(|head| head.head.id() == head_id)
+                .and_then(|head| head.scale);
+            if updated.map(|value| (value - target_scale).abs() < 0.001) == Some(true) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let updated = state
+            .heads
+            .iter()
+            .find(|head| head.head.id() == head_id)
+            .and_then(|head| head.scale);
+        if updated.map(|value| (value - target_scale).abs() < 0.001) != Some(true) {
+            return Err(format!(
+                "scale change did not publish the new scale (head={updated:?}, target={target_scale})"
+            ));
+        }
+        applied_scale = updated;
+        if state.done_count <= done_before {
+            return Err("scale change did not publish a new manager.done".to_string());
+        }
+    } else {
+        let updated = state
+            .heads
+            .iter()
+            .find(|head| head.head.id() == head_id)
+            .and_then(|head| head.scale);
+        if updated.map(|value| (value - current_scale).abs() < 0.001) != Some(true) {
+            return Err("failed scale change changed the head scale".to_string());
+        }
+        applied_scale = updated;
+    }
+
+    // 4. 実機計測用: 元のscaleへ戻す (恒久的な状態変更を残さない)。
+    let mut restored = false;
+    if expected == "succeeded" && restore {
+        if hold_secs > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(hold_secs));
+        }
+        let serial = state
+            .serial
+            .ok_or("manager serial disappeared after the scale change")?;
+        let config = manager.create_configuration(serial, qh, ());
+        let config_heads = enable_active_all(&config, state, qh);
+        config_heads[active_index].set_scale(current_scale);
+        config.apply();
+        let outcome_count = state.outcomes.len();
+        let outcome = wait_outcome_until(
+            queue,
+            state,
+            outcome_count,
+            std::time::Duration::from_secs(10),
+        )?;
+        if outcome != "succeeded" {
+            return Err(format!("scale restore returned {outcome}"));
+        }
+        config.destroy();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            roundtrip(queue, state)?;
+            let updated = state
+                .heads
+                .iter()
+                .find(|head| head.head.id() == head_id)
+                .and_then(|head| head.scale);
+            if updated.map(|value| (value - current_scale).abs() < 0.001) == Some(true) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let updated = state
+            .heads
+            .iter()
+            .find(|head| head.head.id() == head_id)
+            .and_then(|head| head.scale);
+        if updated.map(|value| (value - current_scale).abs() < 0.001) != Some(true) {
+            return Err("scale restore did not publish the previous scale".to_string());
+        }
+        restored = true;
+    }
+
+    println!(
+        "fake-output-mgmt: status=ok scenario=scale expected={expected} outcomes={}",
+        state.outcomes.join(",")
+    );
+    let applied = applied_scale.unwrap_or(current_scale);
+    let changed = (applied - current_scale).abs() >= 0.001;
+    state_marker(&format!(
+        "status=ok\nscenario=scale\nexpected={expected}\noutcomes={}\nhead={head_name}\ncurrent_scale={current_scale}\napplied_scale={applied}\nscale_changed={changed}\nrestored={restored}\n",
+        state.outcomes.join(","),
+    ));
+    Ok(())
+}
+
 fn wait_for_manager_invalidation(
     queue: &mut EventQueue<State>,
     state: &mut State,
@@ -2003,6 +2203,7 @@ fn run() -> Result<(), String> {
         "resize" => resize_scenario(&mut queue, &mut state)?,
         "mode-change" => mode_change_scenario(&mut queue, &mut state, &qh)?,
         "transform" => transform_scenario(&mut queue, &mut state, &qh)?,
+        "scale-change" => scale_change_scenario(&mut queue, &mut state, &qh)?,
         "manager-stop" => manager_stop_scenario(&mut queue, &mut state)?,
         "manager-capacity" => manager_capacity_scenario(&mut queue, &mut state)?,
         "bind-once" => {
