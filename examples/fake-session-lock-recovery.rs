@@ -40,9 +40,14 @@ use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_v1::{self, ExtSessionLockV1},
 };
 use xkbcommon::xkb::{
-    keysym_to_utf32, keysyms::KEY_BackSpace, keysyms::KEY_Escape, keysyms::KEY_KP_Enter,
-    keysyms::KEY_Return, Context, KeyDirection, Keycode, Keymap, State as XkbState,
-    CONTEXT_NO_FLAGS, KEYMAP_COMPILE_NO_FLAGS, KEYMAP_FORMAT_TEXT_V1,
+    keysym_to_utf32,
+    keysyms::{
+        KEY_Alt_L, KEY_Alt_R, KEY_BackSpace, KEY_Caps_Lock, KEY_Control_L, KEY_Control_R,
+        KEY_Escape, KEY_Hyper_L, KEY_Hyper_R, KEY_KP_Enter, KEY_Meta_L, KEY_Meta_R, KEY_Return,
+        KEY_Shift_L, KEY_Shift_Lock, KEY_Shift_R, KEY_Super_L, KEY_Super_R,
+    },
+    Context, KeyDirection, Keycode, Keymap, State as XkbState, CONTEXT_NO_FLAGS,
+    KEYMAP_COMPILE_NO_FLAGS, KEYMAP_FORMAT_TEXT_V1,
 };
 
 /// tokenファイルの既定path (HOME相対)。
@@ -728,6 +733,37 @@ impl KeyAction {
     }
 }
 
+/// 修飾キー (Shift / Ctrl / Alt / Super / CapsLock) の keysym 一覧。
+///
+/// xkbcommon の keysym 定数は `KEY_Shift_L` のように **キャメルケース** な
+/// 名前なので、pattern として使うと clippy の `non_upper_case_globals` に
+/// 引っかかる。値の一覧として持つ。
+const MODIFIER_KEYSYMS: [u32; 14] = [
+    KEY_Shift_L,
+    KEY_Shift_R,
+    KEY_Shift_Lock,
+    KEY_Control_L,
+    KEY_Control_R,
+    KEY_Caps_Lock,
+    KEY_Alt_L,
+    KEY_Alt_R,
+    KEY_Super_L,
+    KEY_Super_R,
+    KEY_Hyper_L,
+    KEY_Hyper_R,
+    KEY_Meta_L,
+    KEY_Meta_R,
+];
+
+/// 修飾キー (Shift / Ctrl / Alt / Super / CapsLock) の keysym かどうか。
+///
+/// 修飾キーは **文字ではなく修飾状態** なので文字にはしない。
+/// また、**押されている間** 次のキーへ影響するため、key event ごとに
+/// 押して離してはいけない (離すと Shift+letter が小文字になる)。
+fn is_modifier_keysym(sym: u32) -> bool {
+    MODIFIER_KEYSYMS.contains(&sym)
+}
+
 /// keymapからkeypressを文字/操作へ変換する。
 ///
 /// **`wl_keyboard.key` は evdev keycode** (xkb keycode ではない)。
@@ -745,6 +781,11 @@ impl KeyAction {
 /// つまり「Enter と Backspace が文字としてカウントされる」だけでなく
 /// **入力したtokenの中身も全部化成している** (入力欄は ● でマスクされる
 /// ため気付きにくい)。
+///
+/// **修飾キーは押したまま保持する。** Shift を押して離してから文字を
+/// 押すと `xkb_state` の修飾状態も解除済みのため、Shift+letter が
+/// 小文字のままになる (大文字を入力できない)。修飾キーは release event
+/// で離す (`release_key`)。
 fn resolve_key(state: &mut State, key: u32) -> Option<KeyAction> {
     let keymap = state.keymap.as_ref()?;
     let key_state = state.key_state.as_mut()?;
@@ -752,6 +793,11 @@ fn resolve_key(state: &mut State, key: u32) -> Option<KeyAction> {
     let keycode = Keycode::new(key.saturating_add(8));
     key_state.update_key(keycode, KeyDirection::Down);
     let sym = key_state.key_get_one_sym(keycode);
+    if is_modifier_keysym(sym.raw()) {
+        // 修飾キーは **保持** する (release event まで押したまま)。
+        // 文字としては数えない。
+        return None;
+    }
     key_state.update_key(keycode, KeyDirection::Up);
     if sym.raw() == KEY_Return || sym.raw() == KEY_KP_Enter {
         return Some(KeyAction::Enter);
@@ -768,6 +814,18 @@ fn resolve_key(state: &mut State, key: u32) -> Option<KeyAction> {
         return None;
     }
     char::from_u32(codepoint).map(KeyAction::Char)
+}
+
+/// key event の **release** を keymap state へ反映する。
+///
+/// 修飾キー (Shift 等) は press 側で保持しているため、release イベントで
+/// 離さないと **以降のキーへ影響し続ける** (CapsLock や Shift の押しっぱなし)。
+fn release_key(state: &mut State, key: u32) {
+    let Some(key_state) = state.key_state.as_mut() else {
+        return;
+    };
+    let keycode = Keycode::new(key.saturating_add(8));
+    key_state.update_key(keycode, KeyDirection::Up);
 }
 
 /// key action を入力バッファへ適用する。
@@ -1232,6 +1290,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 ..
             } => {
                 if key_state != WEnum::Value(wl_keyboard::KeyState::Pressed) {
+                    // release は keymap state (修飾キーの保持) へ反映する。
+                    // 文字数には数えない。
+                    release_key(state, key);
                     return;
                 }
                 // 入力バッファへの反映は handle_key_event が一括で行う。
@@ -1463,6 +1524,22 @@ mod tests {
         state
     }
 
+    /// 実際の US keymap をセットした State を作る。
+    ///
+    /// 最小 keymap には大文字⇔小文字の変換がないため、修飾キー (Shift)
+    /// の検証には US keymap を使う。
+    fn state_with_us_keymap() -> State {
+        let ctx = Context::new(CONTEXT_NO_FLAGS);
+        let keymap =
+            Keymap::new_from_names(&ctx, "", "pc105", "us", "", None, KEYMAP_COMPILE_NO_FLAGS)
+                .expect("the us keymap must compile");
+        let mut state = State::new();
+        state.key_state = Some(XkbState::new(&keymap));
+        state.keymap = Some(keymap);
+        state.keymap_ready = true;
+        state
+    }
+
     /// `wl_keyboard` の keycode から **特殊キーが操作として解釈される** こと。
     ///
     /// `wl_keyboard.key` は **evdev keycode** (xkb keycode ではない)。
@@ -1534,6 +1611,67 @@ mod tests {
         assert_eq!(resolve_key(&mut state, 30), Some(KeyAction::Char('a')));
         // `s` (evdev 31) が文字 `i` ではなく `s` へ解決される。
         assert_eq!(resolve_key(&mut state, 31), Some(KeyAction::Char('s')));
+    }
+
+    /// **修飾キー (Shift 等) は文字として数えず、保持する** こと。
+    ///
+    /// Shift を press して release する度に keymap state を press/release
+    /// すると、Shift+letter は小文字のままになる (大文字を入力できない)。
+    /// token に大文字が含まれると認証できなくなるので、
+    /// **press で保持 → release で離す** が必要。
+    ///
+    /// 実際に使う US keymap を通して検証する。
+    #[test]
+    fn modifier_keys_are_held_and_not_counted_as_characters() {
+        let ctx = Context::new(CONTEXT_NO_FLAGS);
+        let keymap =
+            Keymap::new_from_names(&ctx, "", "pc105", "us", "", None, KEYMAP_COMPILE_NO_FLAGS)
+                .expect("the us keymap must compile");
+        let mut state = State::new();
+        state.key_state = Some(XkbState::new(&keymap));
+        state.keymap = Some(keymap);
+
+        // Shift_L (evdev 42) は文字ではない (None が返る)。
+        assert_eq!(resolve_key(&mut state, 42), None);
+        // Shift を保持したまま `x` (evdev 45) を押す → 大文字 `X`。
+        assert_eq!(resolve_key(&mut state, 45), Some(KeyAction::Char('X')));
+        // Shift を離す (release event 相当)。
+        release_key(&mut state, 42);
+        // 離した後は小文字に戻る (Shift が押しっぱなしにならない)。
+        assert_eq!(resolve_key(&mut state, 45), Some(KeyAction::Char('x')));
+    }
+
+    /// 修飾キーを含む文字列が、**入力されたとおり** バッファへ
+    /// 積まれること。
+    ///
+    /// 実 token には大文字や記号が含まれる。修飾キーの保持が壊れると
+    /// 大文字が小文字になり、token が一致しない。
+    #[test]
+    fn uppercase_characters_are_typed_correctly() {
+        let mut state = state_with_us_keymap();
+
+        // "AbC-1" を入力する。
+        for (key, shift) in [
+            (30u32, true), // A (Shift_L を押してから)
+            (48, false),   // b
+            (46, true),    // C
+            (12, false),   // -
+            (2, false),    // 1
+        ] {
+            if shift {
+                assert_eq!(
+                    resolve_key(&mut state, 42),
+                    None,
+                    "Shift must not be a character"
+                );
+            }
+            let action = resolve_key(&mut state, key).expect("the key must resolve");
+            apply_key_action(&mut state.typed, &action);
+            if shift {
+                release_key(&mut state, 42);
+            }
+        }
+        assert_eq!(state.typed, "AbC-1");
     }
 
     /// `wl_keyboard` の Key event が **文字数に数えない** こと。
