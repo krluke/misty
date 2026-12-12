@@ -1041,6 +1041,14 @@ nix develop --command bash scripts/device-verify/session-lock-recovery-manual.sh
 | [2] | `fake-session-lock-recovery` を **対話モード** で起動し、Compositor に owner を引き継がせる | **両出力** に recovery UI が出る (暗い背景＋中央パネル＋見出し `NEXUS SESSION LOCKED`＋入力欄＋`Enter: unlock / Esc: cancel`)。片出力だけなら **bug** |
 | [3] | token 入力と Enter を待つ | 打った文字が入力欄に **● (masked dot)** で1文字ずつ増える (増えないなら keyboard が届いていない)。Enter 後 **通常画面 (BAR/DOCK/窓) へ戻る** (戻らないなら bug) |
 
+**注意 (token に大文字が含まれる場合)**: `wl_keyboard.key` は **evdev keycode**
+(xkb keycode ではない。protocol は「xkb keycode を得るには key event の keycode に
+8 を足す」と明記) なので、recovery client は **+8** して keymap へ解決します。
+また **修飾キー (Shift 等) は press で保持し release で離す** 必要があります
+(press ごとに押して離すと Shift+letter が小文字のままになり、token が一致しません)。
+大文字を含む token を使う場合は、入力欄の ● の数と(token の文字数が)合っている
+ことを確認してください。
+
 スクリプトは最後に session を unlocked へ戻します (恒久的な状態変更を残さない)。
 locked のまま残す場合は `NEXUS_SESSION_LOCK_MANUAL_KEEP_LOCKED=1` を付けます。
 入力待ちの既定は 120 秒 (`NEXUS_RECOVERY_TIMEOUT_SECONDS=300` で変更可)。

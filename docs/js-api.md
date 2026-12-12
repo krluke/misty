@@ -1766,6 +1766,17 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
   (`Enter` で文字数は増えません)。`Backspace` は直前の1文字を **削除** します
   (削除しないと typo を修正できません)。token が違うと `Authentication failed`
   が出て入力欄はクリアされるので、そのまま打ち直せます。
+- **`wl_keyboard.key` は evdev keycode** (xkb keycode ではない): protocol の
+  `wl_keyboard.keymap` は「xkb keycode を得るには key event の keycode に 8 を
+  足す」と明記しています。compositor もこれに従います (物理キーボード:
+  xkb keycode − 8、virtual-keyboard: evdev keycode のまま)。+8 を忘れると
+  keymap の **別のキー** へ解決され、`Backspace` が `5` キー、`Enter` が `t`
+  キーになります (文字として数えられ、token も全部化ける)。
+- **修飾キーは押している間だけ効く**: `Shift` / `Ctrl` / `Alt` は key event の
+  press で **保持** し、release event で離す必要があります。press ごとに
+  押して離すと `xkb_state` の修飾状態も解除済みのため、Shift+letter が小文字
+  のままになります (token に大文字が含まれると認証できなくなる)。
+  修飾キー自体は文字として数えません。
 - **合成入力は lock 中に drop されます**: `POST /api/input` の疑似入力は
   session lock が active な間は意図的に無視されます (bridge token 保持者が
   lock を迂回できないようにするため)。実キーボードからの入力は lock surface
