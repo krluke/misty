@@ -22,8 +22,8 @@ use smithay::{
         SelectionTarget,
     },
     xwayland::{
-        xwm::{Reorder, ResizeEdge, WmWindowProperty, X11Surface, XwmId},
-        X11Wm, XWayland, XWaylandEvent, XwmHandler,
+        xwm::{settings::Value, Reorder, ResizeEdge, WmWindowProperty, X11Surface, XwmId},
+        X11Wm, XWayland, XWaylandClientData, XWaylandEvent, XwmHandler,
     },
 };
 use tracing::{error, info, warn};
@@ -31,10 +31,91 @@ use tracing::{error, info, warn};
 use super::*;
 use crate::windows::window_toplevel_states;
 
+/// XWayland HiDPI scaling のポリシー。
+///
+/// - [`HidpiMode::Auto`] (既定): 出力scaleが1より大きいときだけHiDPIを有効にする。
+/// - [`HidpiMode::On`]: 常にHiDPIを有効にする (scale 1 なら実効値は1で不変)。
+/// - [`HidpiMode::Off`]: 常に無効 (client scale は1のまま)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HidpiMode {
+    Auto,
+    On,
+    Off,
+}
+
+impl HidpiMode {
+    /// `NEXUS_XWAYLAND_HIDPI` の値を解釈する。未知の値と空文字は `Auto`。
+    pub(crate) fn parse(value: &str) -> HidpiMode {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "on" | "1" | "true" | "yes" | "always" => HidpiMode::On,
+            "off" | "0" | "false" | "no" | "never" => HidpiMode::Off,
+            _ => HidpiMode::Auto,
+        }
+    }
+
+    /// JSON公開用の名前。
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            HidpiMode::Auto => "auto",
+            HidpiMode::On => "on",
+            HidpiMode::Off => "off",
+        }
+    }
+}
+
+/// `NEXUS_XWAYLAND_HIDPI` を読む (未設定・空文字は `Auto`)。
+pub(crate) fn hidpi_mode() -> HidpiMode {
+    std::env::var("NEXUS_XWAYLAND_HIDPI")
+        .map(|v| HidpiMode::parse(&v))
+        .unwrap_or(HidpiMode::Auto)
+}
+
+/// X11 clientの座標空間倍率を求める (mutter と同じ Model B)。
+///
+/// X11 client space = logical × scale となる倍率を返す。出力scaleは
+/// mutter と同じく切り上げ整数へ丸める (mutter MR 3567)。scale 1以下なら1。
+pub(crate) fn xwayland_client_scale(scales: &[f64]) -> f64 {
+    scales
+        .iter()
+        .copied()
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .fold(1.0f64, |acc, s| acc.max(s.ceil()))
+}
+
+/// ポリシーと出力scaleから実効的なclient scaleを決める。
+pub(crate) fn effective_client_scale(mode: HidpiMode, scales: &[f64]) -> f64 {
+    match mode {
+        HidpiMode::Off => 1.0,
+        HidpiMode::Auto | HidpiMode::On => xwayland_client_scale(scales),
+    }
+}
+
+/// X11 screenのDPI (96 × client scale)。
+///
+/// Xwayland は `mmWidth = width_px * 25.4 / dpi` で物理サイズを算出するため、
+/// client space が physical px のとき DPI も 같이倍にしないと
+/// 「画面は2倍px・物理サイズは同じ」という矛盾した値になる。
+pub(crate) fn xwayland_dpi(client_scale: f64) -> u32 {
+    let scale = if client_scale.is_finite() && client_scale > 0.0 {
+        client_scale
+    } else {
+        1.0
+    };
+    ((96.0 * scale).round() as u32).clamp(96, 96 * 16)
+}
+
 /// 実行中XWaylandの情報。子プロセスへ DISPLAY/XAUTHORITY を渡すために保持する。
 pub(crate) struct XWaylandInfo {
     pub(crate) display: u32,
     pub(crate) xauthority: Option<PathBuf>,
+    /// X11 clientの座標空間倍率 (logical × scale)。
+    pub(crate) client_scale: f64,
+    /// X11 screenのDPI (96 × client_scale)。
+    pub(crate) dpi: u32,
+    /// HiDPI scalingポリシー。
+    pub(crate) hidpi_mode: HidpiMode,
+    /// XwaylandのWayland接続。client scaleのlive更新に使う。
+    pub(crate) client: Client,
 }
 
 impl XWaylandInfo {
@@ -148,6 +229,11 @@ fn write_xauth(display: u32, cookie: &str) -> Option<PathBuf> {
     }
 }
 
+/// 現在の出力scale一覧を取得する。
+fn output_scales(state: &NexusState) -> Vec<f64> {
+    state.space.outputs().map(crate::outputs::scale).collect()
+}
+
 /// XWaylandを起動し、calloopへ登録する。失敗しても合成は継続する。
 pub(crate) fn init(state: &mut NexusState) {
     if !enabled() {
@@ -171,12 +257,21 @@ pub(crate) fn init(state: &mut NexusState) {
     if let Some(auth) = xauthority.as_ref() {
         envs.push(("XAUTHORITY".into(), auth.display().to_string()));
     }
+    // HiDPI: X11 client space = logical × scale にする (mutter と同じ Model B)。
+    // client scale は出力の最大scaleを切り上げた整数で、Xwayland には
+    // `-dpi` で 96 × scale を渡して物理サイズと整合させる。
+    let hidpi_mode = hidpi_mode();
+    let client_scale = effective_client_scale(hidpi_mode, &output_scales(state));
+    let dpi = xwayland_dpi(client_scale);
+    let args: Vec<String> = vec!["-dpi".into(), dpi.to_string()];
     let dh = state.display_handle.clone();
     let handle = state.loop_handle.clone();
     let (xwayland, client) = match XWayland::spawn(
         &dh,
         Some(display_num),
         envs,
+        args,
+        client_scale,
         true,
         Stdio::null(),
         Stdio::null(),
@@ -188,10 +283,20 @@ pub(crate) fn init(state: &mut NexusState) {
             return;
         }
     };
-    info!("xwayland: spawned on DISPLAY=:{}", display_num);
+    info!(
+        "xwayland: spawned on DISPLAY=:{} (hidpi={} client_scale={} dpi={})",
+        display_num,
+        hidpi_mode.as_str(),
+        client_scale,
+        dpi
+    );
     state.xwayland = Some(XWaylandInfo {
         display: display_num,
         xauthority,
+        client_scale,
+        dpi,
+        hidpi_mode,
+        client: client.clone(),
     });
     let ret = handle.insert_source(
         xwayland,
@@ -202,6 +307,10 @@ pub(crate) fn init(state: &mut NexusState) {
             } => match X11Wm::start_wm(data.loop_handle.clone(), x11_socket, client.clone()) {
                 Ok(wm) => {
                     data.protocols.xwm = Some(wm);
+                    // XSettings で DPI / UI scaling factor を通知する。
+                    // (Xwaylandの `-dpi` は起動時固定なので、実行中の変更は
+                    //  XSettings でLive更新する)
+                    apply_xsettings(data, dpi);
                     info!("xwayland: X11 window manager ready (display :{display_number})");
                 }
                 Err(e) => error!("xwayland: failed to start X11 WM: {e}"),
@@ -212,6 +321,90 @@ pub(crate) fn init(state: &mut NexusState) {
     if let Err(e) = ret {
         error!("xwayland: failed to register event source: {e}");
     }
+}
+
+/// X11 clientへXSettings (DPI / UI scaling factor) を通知する。
+///
+/// `Xft.dpi` はフォントの物理サイズ、`Gdk/WindowScalingFactor` は
+/// GTK3等のUI倍率を決める。Xwaylandの `-dpi` はspawn時固定なので、
+/// 出力scale変更時はこの쪽でLive更新する。
+fn apply_xsettings(state: &mut NexusState, dpi: u32) {
+    let Some(wm) = state.protocols.xwm.as_mut() else {
+        return;
+    };
+    let factor = (dpi as f64 / 96.0).round() as i32;
+    let settings = vec![
+        ("Xft.dpi".to_string(), Value::Integer(dpi as i32)),
+        (
+            "Gdk/WindowScalingFactor".to_string(),
+            Value::Integer(factor.max(1)),
+        ),
+    ];
+    if let Err(e) = wm.set_xsettings(settings.into_iter()) {
+        warn!("xwayland: failed to update XSettings: {e:?}");
+    }
+}
+
+/// 出力scale変更に追随して、X11 clientの座標空間倍率とDPIを更新する。
+///
+/// - client scale は compositor 側 per-client state にLive反映される。
+/// - 既存のX11窓は論理サイズ不変のまま、X px換算のconfigureを送り直す。
+/// - DPI / UI scaling factor はXSettingsでLive更新する。
+pub(crate) fn sync_client_scale(state: &mut NexusState) {
+    let Some((mode, current)) = state
+        .xwayland
+        .as_ref()
+        .map(|x| (x.hidpi_mode, x.client_scale))
+    else {
+        return;
+    };
+    let target = effective_client_scale(mode, &output_scales(state));
+    let dpi = xwayland_dpi(target);
+    if (target - current).abs() < f64::EPSILON
+        && dpi == state.xwayland.as_ref().map(|x| x.dpi).unwrap_or(0)
+    {
+        return;
+    }
+
+    // per-client scale を更新する。X11Wm / X11Surface は同じ Arc を共有して
+    // いるため、以降は新しい倍率で座標変換される。
+    let client = state.xwayland.as_ref().map(|x| x.client.clone());
+    if let Some(client) = client {
+        if let Some(data) = client.get_data::<XWaylandClientData>() {
+            data.compositor_state.set_client_scale(target);
+        }
+    }
+
+    // 既存のX11窓を論理サイズ不変で再configureする。
+    if let Some(wm) = state.protocols.xwm.as_mut() {
+        let geometries: Vec<(X11Surface, Rectangle<i32, Logical>)> =
+            wm.windows().map(|w| (w.clone(), w.geometry())).collect();
+        for (window, geometry) in geometries {
+            if let Err(e) = window.configure(Some(geometry)) {
+                warn!("xwayland: reconfigure after scale change failed: {e:?}");
+            }
+        }
+    }
+
+    apply_xsettings(state, dpi);
+
+    // client scale が変わったので、出力の logical size / position を
+    // Xwayland client へ送り直す。出力scaleの変更は client scale 更新より
+    // 前に行われているため、ここでは明示的に再publishする。
+    // (Smithayは per-client scale の変化を検知して xdg_output を更新する)
+    for output in state.space.outputs() {
+        output.change_current_state(None, None, None, None);
+    }
+
+    if let Some(info) = state.xwayland.as_mut() {
+        info.client_scale = target;
+        info.dpi = dpi;
+    }
+    state.redraw_dirty = true;
+    info!(
+        "xwayland: client scale updated (scale={} dpi={})",
+        target, dpi
+    );
 }
 
 /// managed X11 window のmapを、Spaceへのmap・X11へのacknowledge・台帳登録の

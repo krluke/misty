@@ -373,6 +373,9 @@ impl NexusState {
 
     /// XWaylandの状態を `/api/xwayland` 用JSONへ。外部ランチャーが
     /// DISPLAY/XAUTHORITY を再利用できるように公開する。
+    ///
+    /// HiDPI scaling の実効値 (client scale / DPI / ポリシー) も公開し、
+    /// 実機検証で客观的に確認できるようにする。
     pub(crate) fn xwayland_status_json(&self) -> String {
         match &self.xwayland {
             Some(x) => serde_json::json!({
@@ -380,6 +383,9 @@ impl NexusState {
                 "display": x.display,
                 "displayString": x.display_string(),
                 "xauthority": x.xauthority.as_ref().map(|p| p.display().to_string()),
+                "hidpi": x.hidpi_mode.as_str(),
+                "clientScale": x.client_scale,
+                "dpi": x.dpi,
             })
             .to_string(),
             None => r#"{"running":false}"#.to_string(),

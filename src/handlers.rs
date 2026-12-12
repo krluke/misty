@@ -358,10 +358,16 @@ impl CompositorHandler for NexusState {
             std::sync::LazyLock::new(CompositorClientState::default);
         match client.get_data::<ClientState>() {
             Some(s) => &s.compositor_state,
-            None => {
-                tracing::warn!("client without ClientState; using fallback compositor state");
-                &FALLBACK
-            }
+            // Xwayland は `XWaylandClientData` を持つ。HiDPI scaling の
+            // per-client scale (X11 client space = logical × scale) は
+            // この state に持つため、Xwayland client も解決してやる。
+            None => match client.get_data::<smithay::xwayland::XWaylandClientData>() {
+                Some(s) => &s.compositor_state,
+                None => {
+                    tracing::warn!("client without ClientState; using fallback compositor state");
+                    &FALLBACK
+                }
+            },
         }
     }
     fn commit(&mut self, surface: &WlSurface) {

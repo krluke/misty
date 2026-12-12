@@ -1315,6 +1315,8 @@ pub(crate) fn apply_logical_configuration(
         // configureを新しい出力geometryへ反映する。
         crate::layer_shell::arrange_output(&output);
     }
+    // 出力scale変更に追随してX11 clientの座標空間倍率 (HiDPI) を更新する。
+    crate::xwayland::sync_client_scale(state);
     state.layout_dirty = true;
     state.redraw_dirty = true;
 }
@@ -1462,6 +1464,8 @@ fn apply_configuration(
     }
     // per-output source policyはdetachで消さない (出力集合変化の処理は
     // `prepare_ui_scenes` の共有chokepointに集約する)。
+    // 出力scale変更に追随してX11 clientの座標空間倍率 (HiDPI) を更新する。
+    crate::xwayland::sync_client_scale(state);
     state.layout_dirty = true;
     state.redraw_dirty = true;
     config.succeeded();
