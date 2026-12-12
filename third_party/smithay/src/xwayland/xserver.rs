@@ -95,6 +95,13 @@ impl XWayland {
     ///   If you wish smithay to choose a display for you, pass `None`.
     /// - `envs` - Allows additionally environment variables to be set when
     ///   launching XWayland.
+    /// - `args` - Allows additionally command line arguments to be passed to
+    ///   XWayland (e.g. `-dpi 192` to change the reported screen resolution).
+    /// - `client_scale` - The scale of the X11 client's coordinate space
+    ///   relative to the compositor's logical coordinate space. A value of `2.0`
+    ///   makes the X11 client believe in a screen that is twice as large as the
+    ///   logical one, while its windows are rendered at half the size (this is
+    ///   how HiDPI scaling of X11 clients is implemented).
     /// - `open_abstract_socket` - Open an abstract socket as well as filesystem
     ///   sockets (only on available on Linux).
     /// - `stdout, stderr` - Allows redirecting stdout and stderr of the
@@ -109,10 +116,12 @@ impl XWayland {
     /// handle can be inserted in your event loop, and If everything goes well,
     /// you'll eventually receive an `XWaylandEvent::Ready`, indicating that
     /// it's time to start the X11 window manager.
-    pub fn spawn<K, V, I, F>(
+    pub fn spawn<K, V, I, A, S, F>(
         dh: &DisplayHandle,
         display: impl Into<Option<u32>>,
         envs: I,
+        args: A,
+        client_scale: f64,
         open_abstract_socket: bool,
         stdout: impl Into<std::process::Stdio>,
         stderr: impl Into<std::process::Stdio>,
@@ -122,6 +131,8 @@ impl XWayland {
         I: IntoIterator<Item = (K, V)>,
         K: AsRef<OsStr>,
         V: AsRef<OsStr>,
+        A: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
         F: FnOnce(&UserDataMap),
     {
         let (x_wm_x11, x_wm_me) = UnixStream::pair()?;
@@ -151,6 +162,9 @@ impl XWayland {
         for socket in &listen_sockets {
             command.arg("-listenfd").arg(socket.as_raw_fd().to_string());
         }
+
+        // Extra arguments requested by the compositor (e.g. `-dpi`).
+        command.args(args);
 
         // Setup the environment; clear everything except PATH and XDG_RUNTIME_DIR.
         command.env_clear();
@@ -203,13 +217,25 @@ impl XWayland {
         // Insert the client into the display handle. The order is important
         // here; XWayland never starts up at all unless it can roundtrip with
         // wayland.
+        //
+        // The client scale has to be applied *before* the client is inserted,
+        // because the output globals are bound as soon as the client starts
+        // dispatching requests and the per-client scale is captured there.
+        #[cfg(feature = "wayland_frontend")]
+        let compositor_state = {
+            let compositor_state = CompositorClientState::default();
+            compositor_state.set_client_scale(client_scale);
+            compositor_state
+        };
+        #[cfg(not(feature = "wayland_frontend"))]
+        let _ = client_scale;
         let inner = Arc::new(Mutex::new(inner));
         let mut dh = dh.clone();
         let client = dh.insert_client(
             wl_me,
             Arc::new(XWaylandClientData {
                 #[cfg(feature = "wayland_frontend")]
-                compositor_state: CompositorClientState::default(),
+                compositor_state,
                 data_map,
                 child: Mutex::new(Some(child)),
             }),

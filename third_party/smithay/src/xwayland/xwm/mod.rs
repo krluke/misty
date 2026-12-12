@@ -65,6 +65,7 @@
 //!     &dh,
 //!     None,
 //!     std::iter::empty::<(String, String)>(),
+//!     std::iter::empty::<String>(),
 //!     true,
 //!     Stdio::null(),
 //!     Stdio::null(),
@@ -924,6 +925,14 @@ impl X11Wm {
     /// Id of this X11 WM
     pub fn id(&self) -> XwmId {
         self.id
+    }
+
+    /// The X11 windows currently known to this window manager.
+    ///
+    /// Used by compositors that need to reconfigure the managed windows
+    /// (e.g. when the coordinate space of the X11 client changes).
+    pub fn windows(&self) -> impl Iterator<Item = &X11Surface> {
+        self.windows.iter()
     }
 
     /// Raises a window in the internal X11 state

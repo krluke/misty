@@ -116,8 +116,10 @@ impl XSettings {
 
     pub fn set(&mut self, name: impl Into<String>, value: impl Into<Value>) -> Result<(), NameError> {
         let name = name.into();
+        // The XSETTINGS spec allows alphanumeric characters, '/', '_' and '.'.
+        // The '.' is required for well-known settings like "Xft.dpi".
         if name
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '/' || c == '_'))
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '/' || c == '_' || c == '.'))
             .is_some()
         {
             return Err(NameError::DisallowedCharacter);
