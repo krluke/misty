@@ -51,6 +51,7 @@ export WAYLAND_DISPLAY=wayland-nexus-0
 | `session-lock-recovery-manual.sh` | session-lock secure recovery / takeover (D-4) を **目視** 確認 (recovery UI描画・token入力・unlock復帰) | 3ステップを自動進行し、ユーザーの操作は「実キーボードで token を打って Enter」だけ。両出力にrecovery UIが出る / ● (masked dot) が増える / Enter で通常画面へ戻る を人が見る |
 | `session-lock-recovery-vk-check.sh` | session-lock secure recovery / takeover (D-4) の **token入力** を人手なしで検証 | virtual-keyboard で実 key event を送信し、token入力 → Backspaceで文字数が減る → Enterで文字数が変わらずunlock まで自動判定 |
 | `xwayland-hidpi-check.sh` | XWayland HiDPI scaling (D-5) を客観検証 | API が hidpi/clientScale/dpi を公開 / X11 screen px が logical×scale / X11 DPI が 96×scale / `Xft/DPI` がスケール済みDPI・`Gdk/UnscaledDPI`=96・`Gdk/WindowScalingFactor` が scale に一致 / runtime scale 変更で DPI が追随し元へ戻せる |
+| `xwayland-hidpi-manual.sh` | XWayland HiDPI scaling (D-5) を **目視** 検証 (1コマンド) | scale=1 と scale=2 で X11 クライアント (xterm) の文字が **2倍** になることを確認し、scale を元へ戻す |
 | `tile-check.sh` / `tile-check.py` | カスタムタイル (E-1c) を実ピクセルで検証 | global は各出力の指定矩形に出る / per-output はその出力だけ / 窓より背面 / DOM変更はタイルだけ / 入力奪取なし / 削除でscene破棄 / overlayより背面 |
 | `sigterm-measure.sh` | SIGTERM → 終了までの時間 | 10秒未満 (graceful 終了) |
 
@@ -701,6 +702,36 @@ client scale は `ceil(max 出力scale)` (最低1)。
 | `NEXUS_HIDPI_HOLD_SECS=N` | 適用後・復元前の保持秒数 (この間だけ変更された scale で X11 を観測する。既定4) |
 
 スクリプトは最後に元のscaleへ戻すため、**恒久的な状態変更は残さない**。
+
+## XWayland HiDPI scaling (D-5) の目視検証
+
+`xwayland-hidpi-manual.sh` は **X11 アプリの文字が HiDPI に追従する** ことを
+目視で確認するためのスクリプトで、**1コマンド**で手順を自動進行する。
+ユーザーが行う操作は **「画面を見て Enter」の2回** だけ。
+
+```bash
+cd ~/Compositor
+nix develop --command bash scripts/device-verify/xwayland-hidpi-manual.sh
+```
+
+| ステップ | スクリプトが行うこと | 画面で見るべきこと |
+|---|---|---|
+| [1] | 出力scale=1 のまま X11クライアント (`xterm`) を起動する | 文字が小さい (96dpi 前提) こと、他の文字と並べたときの基準になる |
+| [2] | 出力scaleを 2 にして `xterm` を **起動し直す** (DPI は起動時に決まるため) | 文字が [1] の **ちょうど2倍** になっていること。**同じ大きさのまま**なら「X11 アプリが HiDPI を無視」、**4倍**なら「二重スケール」 |
+| [3] | `xterm` を終了し、scale を 1 へ戻す | (画面変化なし。恒久的な変更を残さない) |
+
+| 環境変数 | 意味 |
+|---|---|
+| `NEXUS_XTERM_BIN=path` | X11クライアントの binary (既定: PATH → `/nix/store/*-xterm-*/bin/xterm` の順で探す) |
+| `NEXUS_XTERM_FONT=name` | `xterm` のフォント (既定 `monospace`) |
+| `NEXUS_XTERM_FONT_SIZE=N` | `xterm` のフォントサイズ (pt, 既定10) |
+| `NEXUS_HIDPI_HEAD_INDEX=N` | scale を変更する head (active head の並び、0始まり) を指定する (既定0 = eDP) |
+
+**注意**: 既に起動している X11 アプリは、実行中に DPI が変わっても追従しない
+(libXft は起動時に DPI を読む)。そのためスクリプトは scale 変更後に
+`xterm` を起動し直す。GTK3 は `Gdk/UnscaledDPI` / `Gdk/WindowScalingFactor`
+を XSettings で受け取るため、X11 アプリの中でも **runtime 変更に追従する**
+数少ない toolkit である。
 
 ## screencopy の制約
 `grim` 等の screencopy は compositor に「全画面damageで描画せよ」と強制する
