@@ -50,7 +50,7 @@ export WAYLAND_DISPLAY=wayland-nexus-0
 | `session-lock-recovery-check.sh` | session-lock secure recovery / takeover (D-4) を客観検証 | primary owner でlockできる / ownerの死亡後もlockedのまま引き継ぎが募集される / recovery clientがownerを引き継ぐ / recovery clientの切断でもunlockされない / 正しいtokenでunlockできる / 誤tokenは拒否される |
 | `session-lock-recovery-manual.sh` | session-lock secure recovery / takeover (D-4) を **目視** 確認 (recovery UI描画・token入力・unlock復帰) | 3ステップを自動進行し、ユーザーの操作は「実キーボードで token を打って Enter」だけ。両出力にrecovery UIが出る / ● (masked dot) が増える / Enter で通常画面へ戻る を人が見る |
 | `session-lock-recovery-vk-check.sh` | session-lock secure recovery / takeover (D-4) の **token入力** を人手なしで検証 | virtual-keyboard で実 key event を送信し、token入力 → Backspaceで文字数が減る → Enterで文字数が変わらずunlock まで自動判定 |
-| `xwayland-hidpi-check.sh` | XWayland HiDPI scaling (D-5) を客観検証 | API が hidpi/clientScale/dpi を公開 / X11 screen px が logical×scale / X11 DPI が 96×scale / `Xft.dpi`・`Gdk/WindowScalingFactor` が scale に一致 / runtime scale 変更で DPI が追随し元へ戻せる |
+| `xwayland-hidpi-check.sh` | XWayland HiDPI scaling (D-5) を客観検証 | API が hidpi/clientScale/dpi を公開 / X11 screen px が logical×scale / X11 DPI が 96×scale / `Xft/DPI` がスケール済みDPI・`Gdk/UnscaledDPI`=96・`Gdk/WindowScalingFactor` が scale に一致 / runtime scale 変更で DPI が追随し元へ戻せる |
 | `tile-check.sh` / `tile-check.py` | カスタムタイル (E-1c) を実ピクセルで検証 | global は各出力の指定矩形に出る / per-output はその出力だけ / 窓より背面 / DOM変更はタイルだけ / 入力奪取なし / 削除でscene破棄 / overlayより背面 |
 | `sigterm-measure.sh` | SIGTERM → 終了までの時間 | 10秒未満 (graceful 終了) |
 
@@ -684,12 +684,13 @@ client scale は `ceil(max 出力scale)` (最低1)。
 | 2 | API の DPI が `96 × clientScale` | `/api/xwayland` の `dpi` |
 | 3 | X11 screen の pixel サイズが `logical × clientScale` | プローブの `screenPx` と `GET /api/outputs` の `w`/`h` |
 | 4 | X11 screen の DPI (mm から算出) が `96 × clientScale` | プローブの `dpi` |
-| 5 | XSettings の `Xft.dpi` が `96 × clientScale` | プローブの `xftDpi` |
-| 6 | XSettings の `Gdk/WindowScalingFactor` が `clientScale` | プローブの `gdkWindowScalingFactor` |
-| 7 | runtime の scale 変更で DPI / XSettings が追随する | 変更中の連続プローブで `xftDpi` が目標値に到達する |
-| 8 | 元の scale へ戻せる (revert可能) | client の `restored=true` ＋ 復元後に DPI が元へ戻る |
+| 5 | XSettings の `Xft/DPI` が `96 × clientScale` (スケール済みDPI) | プローブの `xftDpi` |
+| 6 | XSettings の `Gdk/UnscaledDPI` が 96 のまま (GTK3 の二重スケール防止) | プローブの `gdkUnscaledDpi` |
+| 7 | XSettings の `Gdk/WindowScalingFactor` が `clientScale` | プローブの `gdkWindowScalingFactor` |
+| 8 | runtime の scale 変更で DPI / XSettings が追随する | 変更中の連続プローブで `xftDpi` が目標値に到達する |
+| 9 | 元の scale へ戻せる (revert可能) | client の `restored=true` ＋ 復元後に DPI が元へ戻る |
 
-判定7・8 は `wlr-output-management-v1` の scale 変更を使う。client binary は
+判定8・9 は `wlr-output-management-v1` の scale 変更を使う。client binary は
 実機で `cargo build --release --features drm --example fake-output-mgmt` して
 使う (`NEXUS_OUTPUT_MGMT_BIN` で上書き可)。
 

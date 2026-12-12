@@ -19,9 +19,10 @@
 #   1. `/api/xwayland` が HiDPI の実効値 (hidpi / clientScale / dpi) を公開する
 #   2. X11 screen の pixel サイズが logical size × clientScale に一致する
 #   3. X11 screen の DPI (mm から算出) が 96 × clientScale に一致する
-#   4. XSettings の `Xft.dpi` が 96 × clientScale に一致する
-#   5. XSettings の `Gdk/WindowScalingFactor` が clientScale に一致する
-#   6. runtime の scale 変更 (wlr-output-management-v1) で DPI / XSettings が
+#   4. XSettings の `Xft/DPI` が 96 × clientScale に一致する (1024分単位)
+#   5. XSettings の `Gdk/UnscaledDPI` が 96 のまま (GTK3 の二重スケール防止)
+#   6. XSettings の `Gdk/WindowScalingFactor` が clientScale に一致する
+#   7. runtime の scale 変更 (wlr-output-management-v1) で DPI / XSettings が
 #      追随し、元の scale へ戻せる (revert可能。恒久的な状態変更を残さない)
 set -uo pipefail
 
@@ -177,7 +178,13 @@ if abs(dpi_x - dpi) > 1.0:
     print("screen dpi mismatch: %s (expected %s)" % (dpi_x, dpi))
     sys.exit(1)
 if d.get("xftDpi") != dpi:
-    print("Xft.dpi mismatch: %s (expected %s)" % (d.get("xftDpi"), dpi))
+    print("Xft/DPI mismatch: %s (expected %s)" % (d.get("xftDpi"), dpi))
+    sys.exit(1)
+# GTK3 は Gdk/UnscaledDPI と Gdk/WindowScalingFactor を掛け合わせるため、
+# 基準DPIは 96 のまま (スケール済みの値を入れると二重スケールになる)。
+if d.get("gdkUnscaledDpi") != 96:
+    print("Gdk/UnscaledDPI mismatch: %s (expected 96)"
+          % (d.get("gdkUnscaledDpi"),))
     sys.exit(1)
 if d.get("gdkWindowScalingFactor") != int(scale):
     print("Gdk/WindowScalingFactor mismatch: %s (expected %s)"
@@ -266,9 +273,9 @@ for line in open(sys.argv[1]):
 sys.exit(0 if seen else 1)
 PY
     then
-        ok "Xft.dpi reached $TARGET_DPI while the new scale was active"
+        ok "Xft/DPI reached $TARGET_DPI while the new scale was active"
     else
-        ng "Xft.dpi reached $TARGET_DPI while the new scale was active (observed: $(sort -u "$OBSERVED" 2>/dev/null | head -n3 | tr '\n' ' '))"
+        ng "Xft/DPI reached $TARGET_DPI while the new scale was active (observed: $(sort -u "$OBSERVED" 2>/dev/null | head -n3 | tr '\n' ' '))"
     fi
 
     if grep -q '^restored=true$' "$STATE" 2>/dev/null; then
@@ -279,7 +286,8 @@ PY
 
     AFTER_JSON="$(probe_x11 "$DISPLAY_NUM" "$XAUTHORITY")"
     AFTER_DPI="$(printf '%s' "$AFTER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("xftDpi") or 0)' 2>/dev/null)"
-    if [ "$AFTER_DPI" = "$API_DPI" ]; then
+    if python3 -c 'import sys; sys.exit(0 if abs(float(sys.argv[1]) - float(sys.argv[2])) < 0.5 else 1)' \
+        "$AFTER_DPI" "$API_DPI" 2>/dev/null; then
         ok "the DPI is back to the original ($AFTER_DPI)"
     else
         ng "the DPI is back to the original ($AFTER_DPI, expected $API_DPI)"

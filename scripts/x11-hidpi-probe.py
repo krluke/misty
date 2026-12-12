@@ -277,8 +277,16 @@ def main():
             prop = conn.intern_atom("_XSETTINGS_SETTINGS")
             settings = parse_xsettings(conn.get_property(owner, prop))
             report["xsettings"] = settings
-            if "Xft.dpi" in settings:
-                report["xftDpi"] = settings["Xft.dpi"]
+            # DPI 系は 1024 分の 1 dpi 単位 (Xft/DPI, Gdk/UnscaledDPI)。
+            # 読みやすいように素の dpi へ換算して出す。
+            if "Xft/DPI" in settings:
+                report["xftDpiRaw"] = settings["Xft/DPI"]
+                report["xftDpi"] = round(settings["Xft/DPI"] / 1024.0, 2)
+            if "Gdk/UnscaledDPI" in settings:
+                report["gdkUnscaledDpiRaw"] = settings["Gdk/UnscaledDPI"]
+                report["gdkUnscaledDpi"] = round(
+                    settings["Gdk/UnscaledDPI"] / 1024.0, 2
+                )
             if "Gdk/WindowScalingFactor" in settings:
                 report["gdkWindowScalingFactor"] = settings["Gdk/WindowScalingFactor"]
         else:

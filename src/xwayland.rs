@@ -90,18 +90,60 @@ pub(crate) fn effective_client_scale(mode: HidpiMode, scales: &[f64]) -> f64 {
     }
 }
 
+/// X11 client へ通知する UI scale factor (gtk の window scale factor)。
+///
+/// mutter と同じ Model B では client space が physical px になるため、
+/// client は「1 device px = 1/scale logical px」として描画する。GTK3 は
+/// `Gdk/WindowScalingFactor` を見て描画 device scale を変える。
+pub(crate) fn xwayland_window_scale_factor(client_scale: f64) -> i32 {
+    let scale = if client_scale.is_finite() && client_scale > 0.0 {
+        client_scale.round()
+    } else {
+        1.0
+    };
+    (scale as i32).clamp(1, 16)
+}
+
 /// X11 screenのDPI (96 × client scale)。
 ///
 /// Xwayland は `mmWidth = width_px * 25.4 / dpi` で物理サイズを算出するため、
 /// client space が physical px のとき DPI も 같이倍にしないと
 /// 「画面は2倍px・物理サイズは同じ」という矛盾した値になる。
 pub(crate) fn xwayland_dpi(client_scale: f64) -> u32 {
-    let scale = if client_scale.is_finite() && client_scale > 0.0 {
-        client_scale
-    } else {
-        1.0
-    };
-    ((96.0 * scale).round() as u32).clamp(96, 96 * 16)
+    96 * xwayland_window_scale_factor(client_scale) as u32
+}
+
+/// 基準 (unscaled) DPI。XSettings の `Gdk/UnscaledDPI` として通知する。
+///
+/// GTK3 は `Gdk/UnscaledDPI` (あれば `Xft/DPI` より優先) と
+/// `Gdk/WindowScalingFactor` を掛け合わせて実効DPIを決める。GNOME の
+/// gsd-xsettings と同じく、ここは 96 のままにして 「描画倍率」だけを
+/// scale 相当にする。scaled DPI も併せて通知すると GTK3 が二重に
+/// スケールしてしまう (DPI 2倍 × device scale 2倍 = 4倍)。
+const XWAYLAND_UNSCALED_DPI: u32 = 96;
+
+/// XSettings で通知する DPI / scaling factor。
+///
+/// GNOME の gsd-xsettings と同じ組み合わせにする:
+///
+/// - `Xft/DPI`: **スケール済み** DPI (1024分の1dpi単位)。`Xft.dpi` (ドット) は
+///   XSettings の名前としては使われない (libXft が読むのは X *resource* 名で
+///   `Xft/DPI` ではない)。DPI を使う非GTK toolkit 向け。libXft は X
+///   resource が無ければ X server の DPI (`-dpi` と同じ値) を使う。
+/// - `Gdk/UnscaledDPI`: **基準** DPI (1024分の1dpi単位)。GTK3 が
+///   `Xft/DPI` の代わりに使う値。96 のままにして二重スケールを防ぐ。
+/// - `Gdk/WindowScalingFactor`: GTK3 の描画 device scale (整数)。
+pub(crate) fn xwayland_xsettings(client_scale: f64) -> Vec<(String, i32)> {
+    let dpi = xwayland_dpi(client_scale);
+    let factor = xwayland_window_scale_factor(client_scale);
+    vec![
+        ("Xft/DPI".to_string(), dpi as i32 * 1024),
+        (
+            "Gdk/UnscaledDPI".to_string(),
+            XWAYLAND_UNSCALED_DPI as i32 * 1024,
+        ),
+        ("Gdk/WindowScalingFactor".to_string(), factor),
+    ]
 }
 
 /// 実行中XWaylandの情報。子プロセスへ DISPLAY/XAUTHORITY を渡すために保持する。
@@ -310,7 +352,7 @@ pub(crate) fn init(state: &mut NexusState) {
                     // XSettings で DPI / UI scaling factor を通知する。
                     // (Xwaylandの `-dpi` は起動時固定なので、実行中の変更は
                     //  XSettings でLive更新する)
-                    apply_xsettings(data, dpi);
+                    apply_xsettings(data, client_scale);
                     info!("xwayland: X11 window manager ready (display :{display_number})");
                 }
                 Err(e) => error!("xwayland: failed to start X11 WM: {e}"),
@@ -325,22 +367,17 @@ pub(crate) fn init(state: &mut NexusState) {
 
 /// X11 clientへXSettings (DPI / UI scaling factor) を通知する。
 ///
-/// `Xft.dpi` はフォントの物理サイズ、`Gdk/WindowScalingFactor` は
-/// GTK3等のUI倍率を決める。Xwaylandの `-dpi` はspawn時固定なので、
-/// 出力scale変更時はこの쪽でLive更新する。
-fn apply_xsettings(state: &mut NexusState, dpi: u32) {
+/// `Xft/DPI` はスケール済みDPI、`Gdk/UnscaledDPI` は基準DPI、
+/// `Gdk/WindowScalingFactor` はGTK3の描画倍率を決める。Xwaylandの `-dpi` は
+/// spawn時固定なので、出力scale変更時はこの쪽でLive更新する。
+fn apply_xsettings(state: &mut NexusState, client_scale: f64) {
     let Some(wm) = state.protocols.xwm.as_mut() else {
         return;
     };
-    let factor = (dpi as f64 / 96.0).round() as i32;
-    let settings = vec![
-        ("Xft.dpi".to_string(), Value::Integer(dpi as i32)),
-        (
-            "Gdk/WindowScalingFactor".to_string(),
-            Value::Integer(factor.max(1)),
-        ),
-    ];
-    if let Err(e) = wm.set_xsettings(settings.into_iter()) {
+    let settings = xwayland_xsettings(client_scale)
+        .into_iter()
+        .map(|(name, value)| (name, Value::Integer(value)));
+    if let Err(e) = wm.set_xsettings(settings) {
         warn!("xwayland: failed to update XSettings: {e:?}");
     }
 }
@@ -386,7 +423,7 @@ pub(crate) fn sync_client_scale(state: &mut NexusState) {
         }
     }
 
-    apply_xsettings(state, dpi);
+    apply_xsettings(state, target);
 
     // client scale が変わったので、出力の logical size / position を
     // Xwayland client へ送り直す。出力scaleの変更は client scale 更新より
@@ -997,5 +1034,84 @@ mod tests {
     fn dpi_is_clamped_to_a_sane_range() {
         // 巨大値は 16x まで (Xwayland の dpi 引数は現実的な範囲に制限する)。
         assert_eq!(xwayland_dpi(1_000_000.0), 96 * 16);
+    }
+
+    #[test]
+    fn window_scale_factor_follows_the_client_scale() {
+        assert_eq!(xwayland_window_scale_factor(1.0), 1);
+        assert_eq!(xwayland_window_scale_factor(2.0), 2);
+        assert_eq!(xwayland_window_scale_factor(3.0), 3);
+        // 0以下・NaN・Inf は 1 へ落とす。
+        assert_eq!(xwayland_window_scale_factor(0.0), 1);
+        assert_eq!(xwayland_window_scale_factor(-2.0), 1);
+        assert_eq!(xwayland_window_scale_factor(f64::NAN), 1);
+        assert_eq!(xwayland_window_scale_factor(f64::INFINITY), 1);
+        // 巨大値は 16 まで。
+        assert_eq!(xwayland_window_scale_factor(1_000_000.0), 16);
+    }
+
+    #[test]
+    fn xsettings_use_the_gnome_dpi_and_scaling_convention() {
+        // GNOME の gsd-xsettings と同じ組み合わせ:
+        //   Xft/DPI              = スケール済みDPI (1024分の1dpi単位)
+        //   Gdk/UnscaledDPI      = 基準DPI (1024分の1dpi単位)
+        //   Gdk/WindowScalingFactor = 描画倍率
+        let settings = xwayland_xsettings(2.0);
+        let get = |name: &str| {
+            settings
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, v)| *v)
+                .unwrap_or_else(|| panic!("missing xsetting: {name}"))
+        };
+        assert_eq!(get("Xft/DPI"), 96 * 2 * 1024);
+        assert_eq!(get("Gdk/UnscaledDPI"), 96 * 1024);
+        assert_eq!(get("Gdk/WindowScalingFactor"), 2);
+    }
+
+    #[test]
+    fn xsettings_keep_the_unscaled_dpi_at_96_to_avoid_gtk3_double_scaling() {
+        // GTK3 は Gdk/UnscaledDPI (あれば Xft/DPI より優先) と
+        // Gdk/WindowScalingFactor を掛け合わせる。UnscaledDPI をスケール済みの
+        // 値にしてしまうと 2x x 2x = 4x に二重スケールする。
+        for scale in [1.0, 2.0, 3.0] {
+            let settings = xwayland_xsettings(scale);
+            let unscaled = settings
+                .iter()
+                .find(|(n, _)| n == "Gdk/UnscaledDPI")
+                .map(|(_, v)| *v)
+                .unwrap();
+            assert_eq!(unscaled, 96 * 1024, "scale={scale}");
+            let scaled = settings
+                .iter()
+                .find(|(n, _)| n == "Xft/DPI")
+                .map(|(_, v)| *v)
+                .unwrap();
+            assert_eq!(scaled, 96 * scale as i32 * 1024, "scale={scale}");
+        }
+    }
+
+    #[test]
+    fn xsettings_scale_1_keeps_the_unscaled_behaviour() {
+        let settings = xwayland_xsettings(1.0);
+        let get = |name: &str| {
+            settings
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, v)| *v)
+                .unwrap_or_else(|| panic!("missing xsetting: {name}"))
+        };
+        assert_eq!(get("Xft/DPI"), 96 * 1024);
+        assert_eq!(get("Gdk/UnscaledDPI"), 96 * 1024);
+        assert_eq!(get("Gdk/WindowScalingFactor"), 1);
+    }
+
+    #[test]
+    fn xsettings_do_not_use_the_nonstandard_xft_dot_dpi_name() {
+        // `Xft.dpi` (ドット) は XSettings の名前としては使われない。
+        // libXft が読むのは X *resource* 名で，那是 Xwayland の `-dpi` と
+        // 同じ値になる。
+        let settings = xwayland_xsettings(2.0);
+        assert!(!settings.iter().any(|(name, _)| name == "Xft.dpi"));
     }
 }

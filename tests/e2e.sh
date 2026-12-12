@@ -2409,7 +2409,7 @@ if command -v Xwayland >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 && 
     # --- 出力scale=1: 従来と同じ (screen 1920x1080 / DPI 96) ---
     if hidpi_boot 1 auto; then
         hidpi_px=$(hidpi_probe)
-        if printf '%s' "$hidpi_px" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("screenPx") or []; ok=(s==[1920,1080] and d.get("xftDpi")==96 and d.get("gdkWindowScalingFactor")==1 and d.get("dpi",[0])[0]>95.0 and d.get("dpi",[0])[0]<97.0); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        if printf '%s' "$hidpi_px" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("screenPx") or []; ok=(s==[1920,1080] and d.get("xftDpi")==96 and d.get("gdkUnscaledDpi")==96 and d.get("gdkWindowScalingFactor")==1 and d.get("dpi",[0])[0]>95.0 and d.get("dpi",[0])[0]<97.0); sys.exit(0 if ok else 1)' 2>/dev/null; then
             pass "xwayland hidpi: scale=1 keeps 1920x1080 / DPI 96"
         else
             fail "xwayland hidpi: scale=1 keeps 1920x1080 / DPI 96 ($hidpi_px)"
@@ -2439,7 +2439,7 @@ if command -v Xwayland >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 && 
                         *'"xftDpi":192'*) break ;;
                     esac
                 done
-                if printf '%s' "$hidpi_after" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("screenPx") or []; ok=(s==[1920,1080] and d.get("xftDpi")==192 and d.get("gdkWindowScalingFactor")==2); sys.exit(0 if ok else 1)' 2>/dev/null; then
+                if printf '%s' "$hidpi_after" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("screenPx") or []; ok=(s==[1920,1080] and d.get("xftDpi")==192 and d.get("gdkUnscaledDpi")==96 and d.get("gdkWindowScalingFactor")==2); sys.exit(0 if ok else 1)' 2>/dev/null; then
                     pass "xwayland hidpi: runtime scale change updates XSettings DPI"
                 else
                     fail "xwayland hidpi: runtime scale change updates XSettings DPI ($hidpi_after)"
@@ -2459,10 +2459,16 @@ if command -v Xwayland >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 && 
     # --- 出力scale=2: client space = logical x 2 (screen px は据え置き) ---
     if hidpi_boot 2 auto; then
         hidpi_px=$(hidpi_probe)
-        if printf '%s' "$hidpi_px" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("screenPx") or []; ok=(s==[1920,1080] and d.get("xftDpi")==192 and d.get("gdkWindowScalingFactor")==2 and d.get("dpi",[0])[0]>191.0 and d.get("dpi",[0])[0]<193.0); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        if printf '%s' "$hidpi_px" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("screenPx") or []; ok=(s==[1920,1080] and d.get("xftDpi")==192 and d.get("gdkUnscaledDpi")==96 and d.get("gdkWindowScalingFactor")==2 and d.get("dpi",[0])[0]>191.0 and d.get("dpi",[0])[0]<193.0); sys.exit(0 if ok else 1)' 2>/dev/null; then
             pass "xwayland hidpi: scale=2 keeps 1920x1080 / DPI 192"
         else
             fail "xwayland hidpi: scale=2 keeps 1920x1080 / DPI 192 ($hidpi_px)"
+        fi
+        # GTK3 の二重スケール防止: UnscaledDPI は 96 のまま、WindowScalingFactor=2。
+        if printf '%s' "$hidpi_px" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("gdkUnscaledDpi")==96 and d.get("gdkWindowScalingFactor")==2 and d.get("xftDpi")==192); sys.exit(0 if ok else 1)' 2>/dev/null; then
+            pass "xwayland hidpi: GTK3 unscaled DPI stays 96 (no double scaling)"
+        else
+            fail "xwayland hidpi: GTK3 unscaled DPI stays 96 (no double scaling) ($hidpi_px)"
         fi
     else
         fail "xwayland hidpi: headless boot (scale=2)"
@@ -2475,7 +2481,7 @@ if command -v Xwayland >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 && 
     # DPI は 96 のまま。
     if hidpi_boot 2 off; then
         hidpi_px=$(hidpi_probe)
-        if printf '%s' "$hidpi_px" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("screenPx") or []; ok=(s==[960,540] and d.get("xftDpi")==96 and d.get("gdkWindowScalingFactor")==1); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        if printf '%s' "$hidpi_px" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("screenPx") or []; ok=(s==[960,540] and d.get("xftDpi")==96 and d.get("gdkUnscaledDpi")==96 and d.get("gdkWindowScalingFactor")==1); sys.exit(0 if ok else 1)' 2>/dev/null; then
             pass "xwayland hidpi: off keeps client scale 1"
         else
             fail "xwayland hidpi: off keeps client scale 1 ($hidpi_px)"

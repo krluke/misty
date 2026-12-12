@@ -1915,8 +1915,11 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
   - `on`: 常に有効 (scale 1 なら実効値は1で不変)。
   - `off`: 常に無効。client scale は1のまま (X11 client space = logical px)。
 
-  起動時に Xwayland へ `-dpi 96×client_scale` を渡し、`Xft.dpi` と
-  `Gdk/WindowScalingFactor` も XSettings で通知する。出力scaleの変更
+  起動時に Xwayland へ `-dpi 96×client_scale` を渡し、XSettings でも
+  `Xft/DPI` (スケール済みDPI) / `Gdk/UnscaledDPI` (基準DPI=96) /
+  `Gdk/WindowScalingFactor` (GTK3の描画倍率) を通知する。GNOME の
+  gsd-xsettings と同じ組み合わせにしており、GTK3 が基準DPIと描画倍率を
+  掛け合わせて実効DPIを決めるため、二重スケールにならない。出力scaleの変更
   (`wlr-output-management-v1`) にも追随し、既存X11窓は論理サイズ不変のまま
   再 configure される。実効値は `/api/xwayland` の `hidpi` / `clientScale` /
   `dpi` で観測できる。
