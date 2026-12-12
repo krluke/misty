@@ -1049,6 +1049,10 @@ nix develop --command bash scripts/device-verify/session-lock-recovery-manual.sh
 大文字を含む token を使う場合は、入力欄の ● の数と(token の文字数が)合っている
 ことを確認してください。
 
+**実施記録 (2026-12-12, 2画面 DRM / eDP=0,0 1920x1080 + HDMI=192,0
+1920x1080)**: 上記スクリプトをユーザー実施し、**A/B/C の3点すべて PASS**
+(両出力に recovery UI が出る / 入力欄に ● が増える / Enter で通常画面へ戻る)。
+
 スクリプトは最後に session を unlocked へ戻します (恒久的な状態変更を残さない)。
 locked のまま残す場合は `NEXUS_SESSION_LOCK_MANUAL_KEEP_LOCKED=1` を付けます。
 入力待ちの既定は 120 秒 (`NEXUS_RECOVERY_TIMEOUT_SECONDS=300` で変更可)。

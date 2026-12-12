@@ -1251,7 +1251,7 @@ Atlas固有の評価は [Atlas README](templates/atlas/README.md#評価-2026-10)
 
 | 優先度 | テーマ | 主な項目 |
 |---|---|---|
-| **P0** | daily driver 化 | DRM hardware mode set (**実装済 / opt-in**) / physical output disable / 実 monitor transform、session-lock の secure recovery (**実装済 / 実機客観計測済・目視は残**)、XWayland HiDPI、入力経路の実機検証 (F1–F4)、複数 monitor 運用モデル |
+| **P0** | daily driver 化 | DRM hardware mode set (**実装済 / opt-in**) / physical output disable / 実 monitor transform、session-lock の secure recovery (**実装済 / 実機客観計測済・目視完了**)、XWayland HiDPI、入力経路の実機検証 (F1–F4)、複数 monitor 運用モデル |
 | **P1** | 表現力の中核 | 統合 scene model (出力別layer / window decoration / custom tile)、画像・SVGアセット、テーマ、アニメ予算、通知/OSD、アクセシビリティ、外部browser content 連携 |
 | **P2** | renderer / platform | overlay dirty 領域再描画、GPU renderer 一括移行、explicit-sync、direct scanout、GPUテキスト、occlusion 短絡 |
 | **P1 (継続)** | 運用・検証 | `main.rs` 分割、DRM 自動 CI (vkms/VM)、fuzz、release/bisect 整備、観測 API 拡張 |
@@ -1261,7 +1261,7 @@ Atlas固有の評価は [Atlas README](templates/atlas/README.md#評価-2026-10)
 
 1. **Wave 0 土台** — 実機入力検証の残手順、`NexusState` 分割、出力別layer scene、画像アセット、アニメ予算
 2. **Wave 1 表現力** — window decoration → custom tile → テーマ → 通知/OSD
-3. **Wave 2 daily driver** — DRM hardware control (mode/disable/transform、完了) → session-lock recovery (完了、実機客観計測済・目視は残) → XWayland HiDPI
+3. **Wave 2 daily driver** — DRM hardware control (mode/disable/transform、完了) → session-lock recovery (完了、実機客観計測済・目視完了) → XWayland HiDPI
 4. **Wave 3 性能と検証** — dirty 領域再描画 → DRM 自動 CI → fuzz → explicit-sync
 5. **Wave 4 GPU / a11y** — GPU renderer 一括移行 (CPU fallback 維持) → アクセシビリティ
 6. **Wave 5 外部表現 (任意)** — 外部 browser content → portal/lease/WPE
@@ -1413,7 +1413,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 - [~] ネット・クリップボード・スクショ (screencopy→grim) は動く。音は対象外、
   画面共有は portal/xdg-desktop-portal 未対応
 - [~] 蓋を閉じてスリープ→復帰は logind＋libseat で追従 (inhibitor は無し)
-- [~] 外部モニタの挿抜は udev＋ポーリングで追従。基本的な2画面同時駆動とsession-lock/pointer-constraints/page-flip timingのuser実施チェックは完了。output-managementのsoftware lifecycleは自動/headless regressionの対象ですが、physical connector hotplugは未検証。実機monitorのmode切替 (D-1)・physical output disable (D-2)・実monitor transform変更 (D-3) は,opt-in付きで実機客観計測と目視確認まで完了。session-lock secure recovery (D-4) も自動検証 (unit＋headless E2E) と実機客観計測 (`scripts/device-verify/session-lock-recovery-check.sh` の判定6項目すべてPASS) まで完了し、実機の目視確認 (recovery UI描画・token入力・unlock復帰) が残。目視確認は `nix develop --command bash scripts/device-verify/session-lock-recovery-manual.sh` の1コマンドで3ステップ (lock→owner死亡→引き継ぎ→token入力) が自動進行し、操作は「実キーボードで token を打って Enter」だけ
+- [~] 外部モニタの挿抜は udev＋ポーリングで追従。基本的な2画面同時駆動とsession-lock/pointer-constraints/page-flip timingのuser実施チェックは完了。output-managementのsoftware lifecycleは自動/headless regressionの対象ですが、physical connector hotplugは未検証。実機monitorのmode切替 (D-1)・physical output disable (D-2)・実monitor transform変更 (D-3) は,opt-in付きで実機客観計測と目視確認まで完了。session-lock secure recovery (D-4) も自動検証 (unit＋headless E2E)、実機客観計測 (`scripts/device-verify/session-lock-recovery-check.sh` の判定6項目すべてPASS)、実機 objective の token 入力自動検証 (`scripts/device-verify/session-lock-recovery-vk-check.sh` の全項目PASS)、および **実機の目視確認 (recovery UI描画・token入力・unlock復帰) まで完了** (2026-12-12)。目視確認は `nix develop --command bash scripts/device-verify/session-lock-recovery-manual.sh` の1コマンドで3ステップ (lock→owner死亡→引き継ぎ→token入力) が自動進行し、操作は「実キーボードで token を打って Enter」だけ (2026-12-12 に実施し A/B/C 3点すべて PASS)
 - [~] 2〜3時間の電池/ファンは部分再描画・DPMS・HWカーソルで改善 (連続計測は未)
 - [x] クラッシュ時は `programs.nexus` の `Restart=always` で自動再起動
 - [x] `programs.nexus.enable = true;` のように入れて更新できる (再現性)

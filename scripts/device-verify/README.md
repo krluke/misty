@@ -592,6 +592,20 @@ nix develop --command bash scripts/device-verify/session-lock-recovery-manual.sh
 残さない**。前回の中断で locked のまま残っていた場合は、自動で解除してから
 本題へ進む。
 
+**実機目視確認 (2026-12-12, 2画面 DRM / eDP=0,0 1920x1080 + HDMI=192,0
+1920x1080)**: 上記スクリプトを **ユーザー実施** し、**A/B/C の3点すべて
+PASS** を確認した。
+
+| # | 見るべきこと | 結果 |
+|---|---|---|
+| A | 手順[2]の後、**両出力** に recovery UI が出る (暗い背景＋中央パネル＋見出し `NEXUS SESSION LOCKED`＋入力欄＋`Enter: unlock / Esc: cancel`) | **PASS** |
+| B | token を打つと入力欄に **● (masked dot)** が1文字ずつ増える | **PASS** |
+| C | Enter の後、**通常画面 (BAR/DOCK/窓) へ戻る** | **PASS** |
+
+この確認で「Enter と Backspace が文字としてカウントされる」バグの修正が
+実キーボードで裏付けられた (keycode の evdev→xkb **+8** 変換と、修飾キー
+の保持)。
+
 **token は実キーボードで打つ必要がある。** lock 中は合成入力
 (`POST /api/input`) が意図的に drop されるため、token 入力の自動検証は
 できない。実キーボードの入力は compositor の seat 経由で lock surface の
