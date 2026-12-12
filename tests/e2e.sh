@@ -7755,8 +7755,12 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_RECOVERY_BIN" ]; then
     done
 
     # recovery clientを対話モードで起動する (引き継ぎを待つ)。
+    #
+    # token は **大文字を含む** ものを使う。修飾キー (Shift) を保持する
+    # 実装が壊れていると大文字が小文字のままになり、token が一致しない
+    # (=この E2E が落ちる) ため。
     WAYLAND_DISPLAY="$P0_SOCK" NEXUS_RECOVERY_STATE="$P0_SESSION_RECOVERY_KBD_STATE" \
-    NEXUS_RECOVERY_TOKEN="correct-recovery-token" NEXUS_RECOVERY_TIMEOUT_SECONDS=30 \
+    NEXUS_RECOVERY_TOKEN="Correct-Recovery-Token" NEXUS_RECOVERY_TIMEOUT_SECONDS=30 \
         "$FAKE_SESSION_LOCK_RECOVERY_BIN" >"$P0_SESSION_RECOVERY_KBD_LOG" 2>&1 &
     p0_vk_recovery_pid=$!
     p0_vk_owner=0
@@ -7782,11 +7786,11 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_RECOVERY_BIN" ]; then
         #
         # 余分な1文字は **大文字 `X`** にする。Shift は「押している間だけ」
         # 効くので、Shift を保持する実装 (press で保持 → release で離す) が
-        # 壊れていると `X` が小文字 `x` になり、token が一致しない。
-        # 大文字を含まない token だとこの回帰を検出できない。
-        p0_vk_token="correct-recovery-token"
+        # 壊れていると `X` が小文字 `x` になる。token 自体にも大文字が
+        # あるので、その場合も token が一致せず unlock されない。
+        p0_vk_token="Correct-Recovery-Token"
         p0_vk_expected=$((${#p0_vk_token} + 1))
-        printf '%s\n' '{"id":1,"command":"virtual-type","text":"correct-recovery-tokenX"}' \
+        printf '%s\n' '{"id":1,"command":"virtual-type","text":"Correct-Recovery-TokenX"}' \
             >"$P0_VK_IME_CONTROL"
         # 文字入力 (token+1文字) が反映されるまで待つ。
         p0_vk_typed=0
