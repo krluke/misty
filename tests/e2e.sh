@@ -6901,6 +6901,9 @@ P0_SESSION_RECOVERY_STATE="/tmp/nexus-p0-session-recovery-$$-$RANDOM.state"
 P0_SESSION_RECOVERY_WRONG_STATE="/tmp/nexus-p0-session-recovery-wrong-$$-$RANDOM.state"
 P0_SESSION_RECOVERY_HOLD_STATE="/tmp/nexus-p0-session-recovery-hold-$$-$RANDOM.state"
 P0_SESSION_RECOVERY_KBD_STATE="/tmp/nexus-p0-session-recovery-kbd-$$-$RANDOM.state"
+P0_VK_IME_CONTROL="/tmp/nexus-p0-vk-ime-$$-$RANDOM.control"
+P0_VK_IME_STATE="/tmp/nexus-p0-vk-ime-$$-$RANDOM.state"
+P0_VK_IME_LOG="/tmp/nexus-p0-vk-ime-$$-$RANDOM.log"
 P0_DEADLINE_STATE="/tmp/nexus-p0-session-deadline-$$-$RANDOM.state"
 P0_OUTPUT_STATE="/tmp/nexus-p0-output-$$-$RANDOM.state"
 P0_POINTER_LOG="/tmp/nexus-p0-pointer-$$-$RANDOM.log"
@@ -6938,6 +6941,7 @@ rm -f "$P0_POINTER_STATE" "$P0_POINTER_CONFINED_STATE" "$P0_POINTER_UNMAP_STATE"
     "$P0_SESSION_CONSTRUCTED_STATE" "$P0_SESSION_RECOVERY_STATE" \
     "$P0_SESSION_RECOVERY_WRONG_STATE" "$P0_SESSION_RECOVERY_HOLD_STATE" \
     "$P0_SESSION_RECOVERY_KBD_STATE" \
+    "$P0_VK_IME_CONTROL" "$P0_VK_IME_STATE" \
     "$P0_DEADLINE_STATE" "$P0_OUTPUT_STATE" \
     "$P0_POINTER_LOG" "$P0_POINTER_CONFINED_LOG" "$P0_POINTER_UNMAP_LOG" \
     "$P0_POINTER_LEAF_LOG" "$P0_SESSION_LOG" "$P0_SESSION_RETRY_LOG" \
@@ -6945,7 +6949,7 @@ rm -f "$P0_POINTER_STATE" "$P0_POINTER_CONFINED_STATE" "$P0_POINTER_UNMAP_STATE"
     "$P0_SESSION_COMMIT_LOG" "$P0_SESSION_VIEWPORT_LOG" \
     "$P0_SESSION_CONSTRUCTED_LOG" "$P0_SESSION_RECOVERY_LOG" \
     "$P0_SESSION_RECOVERY_WRONG_LOG" "$P0_SESSION_RECOVERY_HOLD_LOG" \
-    "$P0_SESSION_RECOVERY_KBD_LOG" \
+    "$P0_SESSION_RECOVERY_KBD_LOG" "$P0_VK_IME_LOG" \
     "$P0_DEADLINE_LOG" \
     "$P0_OUTPUT_LOG" "$P0_OUTPUT_HOTPLUG_CONTROL" "$P0_OUTPUT_RESIZE_CONTROL" \
     "$RUNTIME_DIR/$P0_SOCK" "$RUNTIME_DIR/$P0_SOCK.lock" "$P0_BRIDGE_SOCK" \
@@ -7694,6 +7698,152 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_RECOVERY_BIN" ]; then
     fi
     kill "$p0_kbd_recovery_pid" 2>/dev/null || true
     wait "$p0_kbd_recovery_pid" 2>/dev/null || true
+
+    # ------------------------------------------------------------------
+    # 対話モードの **token入力** を自動化する。
+    #
+    # 実キーボード (uinput) はテスト環境から操作できないため、
+    # `zwp_virtual_keyboard_v1` 経路で **実 key event と同じ evdev keycode**
+    # を送る。compositor は virtual-keyboard の key をそのまま
+    # `wl_keyboard.key` へ流す (evdev keycode のまま) ので、受け取る client は
+    # protocol 規定どおり **+8** して xkb keycode へ変換する必要がある。
+    #
+    # ここで検証する:
+    #   - 入力した文字が **正しい文字** として入ること (化けていない)
+    #   - Backspace が直前の1文字を **消す** こと (文字に数えない)
+    #   - Enter が文字数に **数えられない** こと
+    #   - その結果 token が一致して unlock されること
+    #
+    # 「+8 を忘れる」実装 (Backspace→'5' / Enter→'t' になる) だと
+    # typed が 0 にならず unlock できないため、必ず落ちる。
+    # ------------------------------------------------------------------
+    rm -f "$P0_SESSION_RECOVERY_KBD_STATE" "$P0_VK_IME_CONTROL" "$P0_VK_IME_STATE" \
+        "$P0_VK_IME_LOG"
+    # primary ownerを立てて死亡させ、引き継ぎ可能にする。
+    WAYLAND_DISPLAY="$P0_SOCK" FAKE_SESSION_LOCK_STATE="$P0_SESSION_STATE" \
+        "$FAKE_SESSION_LOCK_BIN" >"$P0_SESSION_LOG" 2>&1 &
+    p0_vk_primary_pid=$!
+    for _ in $(seq 1 100); do
+        p0_stats=$(command curl -sf --max-time 2 "$P0_BASE/api/stats/frame" 2>/dev/null)
+        if echo "$p0_stats" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("session_lock_owner")=="primary", d' 2>/dev/null; then
+            break
+        fi
+        sleep 0.05
+    done
+    kill -9 "$p0_vk_primary_pid" 2>/dev/null || true
+    wait "$p0_vk_primary_pid" 2>/dev/null || true
+    for _ in $(seq 1 100); do
+        p0_stats=$(command curl -sf --max-time 2 "$P0_BASE/api/stats/frame" 2>/dev/null)
+        if echo "$p0_stats" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("session_lock_recovery_available") is True, d' 2>/dev/null; then
+            break
+        fi
+        sleep 0.05
+    done
+
+    # virtual-keyboard クライアント (fake-ime) を起動する。
+    WAYLAND_DISPLAY="$P0_SOCK" FAKE_IME_VIRTUAL_KEYBOARD=1 \
+    FAKE_IME_CONTROL="$P0_VK_IME_CONTROL" FAKE_IME_STATE="$P0_VK_IME_STATE" \
+        "$FAKE_IME_BIN" >"$P0_VK_IME_LOG" 2>&1 &
+    p0_vk_ime_pid=$!
+    p0_vk_ready=0
+    for _ in $(seq 1 100); do
+        if grep -aq 'virtual-keyboard-created' "$P0_VK_IME_STATE" 2>/dev/null; then
+            p0_vk_ready=1
+            break
+        fi
+        sleep 0.05
+    done
+
+    # recovery clientを対話モードで起動する (引き継ぎを待つ)。
+    WAYLAND_DISPLAY="$P0_SOCK" NEXUS_RECOVERY_STATE="$P0_SESSION_RECOVERY_KBD_STATE" \
+    NEXUS_RECOVERY_TOKEN="correct-recovery-token" NEXUS_RECOVERY_TIMEOUT_SECONDS=30 \
+        "$FAKE_SESSION_LOCK_RECOVERY_BIN" >"$P0_SESSION_RECOVERY_KBD_LOG" 2>&1 &
+    p0_vk_recovery_pid=$!
+    p0_vk_owner=0
+    for _ in $(seq 1 200); do
+        p0_stats=$(command curl -sf --max-time 2 "$P0_BASE/api/stats/frame" 2>/dev/null)
+        if grep -q '^keymap=true$' "$P0_SESSION_RECOVERY_KBD_STATE" 2>/dev/null && \
+            echo "$p0_stats" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("session_lock_owner")=="recovery", d' 2>/dev/null; then
+            p0_vk_owner=1
+            break
+        fi
+        sleep 0.05
+    done
+
+    if [ "$p0_vk_ready" -ne 1 ] || [ "$p0_vk_owner" -ne 1 ]; then
+        fail "P0 session-lock recovery: virtual keyboard input setup (ime=$p0_vk_ready owner=$p0_vk_owner)"
+        cat "$P0_VK_IME_LOG" 2>/dev/null || true
+        cat "$P0_SESSION_RECOVERY_KBD_LOG" 2>/dev/null || true
+    else
+        # token + 余分な1文字を入力してから、Backspace で余分な1文字を消し、
+        # Enter で確定する。
+        #   - 余分な1文字 → Backspace で消せること (文字数が増えないこと)
+        #   - Enter → 文字数が増えず、token が一致して unlock されること
+        #
+        # 余分な1文字は **大文字 `X`** にする。Shift は「押している間だけ」
+        # 効くので、Shift を保持する実装 (press で保持 → release で離す) が
+        # 壊れていると `X` が小文字 `x` になり、token が一致しない。
+        # 大文字を含まない token だとこの回帰を検出できない。
+        p0_vk_token="correct-recovery-token"
+        p0_vk_expected=$((${#p0_vk_token} + 1))
+        printf '%s\n' '{"id":1,"command":"virtual-type","text":"correct-recovery-tokenX"}' \
+            >"$P0_VK_IME_CONTROL"
+        # 文字入力 (token+1文字) が反映されるまで待つ。
+        p0_vk_typed=0
+        for _ in $(seq 1 200); do
+            p0_vk_typed=$(sed -n 's/^typed=//p' "$P0_SESSION_RECOVERY_KBD_STATE" 2>/dev/null | tail -1)
+            if [ "${p0_vk_typed:-0}" -ge "$p0_vk_expected" ] 2>/dev/null; then
+                break
+            fi
+            sleep 0.05
+        done
+        # Backspace (evdev 14) → 余分な1文字を消す。文字数は token の長さのまま。
+        printf '%s\n' '{"id":2,"command":"virtual-keys","keys":[14]}' \
+            >"$P0_VK_IME_CONTROL"
+        p0_vk_after_backspace=""
+        for _ in $(seq 1 200); do
+            p0_vk_after_backspace=$(sed -n 's/^typed=//p' "$P0_SESSION_RECOVERY_KBD_STATE" 2>/dev/null | tail -1)
+            if [ "${p0_vk_after_backspace:-0}" -eq "${#p0_vk_token}" ] 2>/dev/null; then
+                break
+            fi
+            sleep 0.05
+        done
+        # Enter (evdev 28) → 文字数は変わらず、token が一致して unlock される。
+        printf '%s\n' '{"id":3,"command":"virtual-keys","keys":[28]}' \
+            >"$P0_VK_IME_CONTROL"
+        p0_vk_rc=1
+        for _ in $(seq 1 200); do
+            if ! kill -0 "$p0_vk_recovery_pid" 2>/dev/null; then
+                wait "$p0_vk_recovery_pid" 2>/dev/null
+                p0_vk_rc=$?
+                break
+            fi
+            sleep 0.05
+        done
+        p0_vk_unlocked=0
+        for _ in $(seq 1 100); do
+            p0_stats=$(command curl -sf --max-time 2 "$P0_BASE/api/stats/frame" 2>/dev/null)
+            if echo "$p0_stats" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("session_locked") is False, d; assert d.get("session_lock_owner")=="none", d' 2>/dev/null; then
+                p0_vk_unlocked=1
+                break
+            fi
+            sleep 0.05
+        done
+        if [ "$p0_vk_rc" -eq 0 ] && [ "$p0_vk_unlocked" -eq 1 ] && \
+            grep -q '^status=unlocked$' "$P0_SESSION_RECOVERY_KBD_STATE" 2>/dev/null && \
+            grep -q '^input_model=action$' "$P0_SESSION_RECOVERY_KBD_STATE" 2>/dev/null; then
+            pass "P0 session-lock recovery: virtual keyboard types the token and unlocks"
+        else
+            fail "P0 session-lock recovery: virtual keyboard input (rc=$p0_vk_rc typed=$p0_vk_typed after_backspace=$p0_vk_after_backspace unlocked=$p0_vk_unlocked, $p0_stats)"
+            cat "$P0_SESSION_RECOVERY_KBD_STATE" 2>/dev/null || true
+            cat "$P0_SESSION_RECOVERY_KBD_LOG" 2>/dev/null || true
+            cat "$P0_VK_IME_LOG" 2>/dev/null || true
+        fi
+    fi
+    kill "$p0_vk_recovery_pid" 2>/dev/null || true
+    wait "$p0_vk_recovery_pid" 2>/dev/null || true
+    kill "$p0_vk_ime_pid" 2>/dev/null || true
+    wait "$p0_vk_ime_pid" 2>/dev/null || true
 fi
 
 if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_OUTPUT_MGMT_BIN" ]; then
