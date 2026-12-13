@@ -393,6 +393,146 @@ PY
     rm -f "$STATE" "$CLIENT_LOG" "$OBSERVED" "$STOP_FILE"
 fi
 
+echo "--- 10) X11 窓の描画内容が論理窓いっぱいに広がる (clientScale 倍) ---"
+# client_scale>1 のときのみ現れる描画縮小をピクセルで検出する。
+# scale=2 で白で塗った X11 窓を作り、窓の右下/中心がクリアカラーではなく白であることを確認する。
+# 二重スケールが発生すると窓内容は左上のみに縮小され、右下はクリアカラー (13,15,31) になる。
+if ! CLIENT_PIXEL="$(find_client)"; then
+    skip "fake-output-mgmt client binary is missing (pixel fill check skipped)"
+elif ! command -v grim >/dev/null 2>&1; then
+    skip "grim is missing (pixel fill check skipped)"
+else
+    prepare_client_env
+    apply_wait_scale() {
+        # 引数: <target scale>。RESTORE=0 でそのまま適用し、反映を待つ。
+        local target="$1"
+        local log
+        log="$(mktemp /tmp/nexus-device-hidpi-apply-XXXXXX.log)"
+        if ! FAKE_OUTPUT_MGMT_SCENARIO=scale-change \
+            FAKE_OUTPUT_MGMT_SCALE_EXPECT=succeeded \
+            FAKE_OUTPUT_MGMT_SCALE_TARGET="$target" \
+            FAKE_OUTPUT_MGMT_SCALE_RESTORE=0 \
+            FAKE_OUTPUT_MGMT_SCALE_HEAD_INDEX="$HEAD_INDEX" \
+            FAKE_OUTPUT_MGMT_SCALE_HOLD_SECS=0 \
+            run_client "$CLIENT_PIXEL" >"$log" 2>&1; then
+            ng "pixel fill: scale=$target への変更に失敗 (log: $(tail -n 3 "$log" 2>/dev/null | tr '\n' ' '))"
+            rm -f "$log"
+            return 1
+        fi
+        rm -f "$log"
+        for _ in $(seq 1 50); do
+            local cs
+            cs="$(xwayland_api | python3 -c 'import json,sys; print(json.load(sys.stdin).get("clientScale") or 1.0)' 2>/dev/null || echo 1.0)"
+            if [ "$(python3 -c 'import sys; print("yes" if abs(float(sys.argv[1])-float(sys.argv[2]))<0.01 else "no")' "$cs" "$target" 2>/dev/null || echo no)" = "yes" ]; then
+                return 0
+            fi
+            sleep 0.2
+        done
+        ng "pixel fill: scale=$target が反映されない"
+        return 1
+    }
+
+    CURRENT_API="$(xwayland_api)"
+    CURRENT_SCALE="$(printf '%s' "$CURRENT_API" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("clientScale") or 1.0)' 2>/dev/null || echo 1.0)"
+    CHANGED=0
+    if [ "$(python3 -c 'import sys; print("yes" if abs(float(sys.argv[1])-2.0)>=0.01 else "no")' "$CURRENT_SCALE" 2>/dev/null || echo yes)" = "yes" ]; then
+        if apply_wait_scale 2; then
+            CHANGED=1
+        fi
+    fi
+
+    if [ "$CHANGED" = "1" ] || [ "$(python3 -c 'import sys; print("yes" if abs(float(sys.argv[1])-2.0)<0.01 else "no")' "$CURRENT_SCALE" 2>/dev/null || echo no)" = "yes" ]; then
+        SOLID_LOG="$(mktemp /tmp/nexus-device-hidpi-solid-XXXXXX.log)"
+        python3 "$ROOT/scripts/x11-solid-window.py" "$DISPLAY_NUM" "$XAUTHORITY" 300 300 300 200 "nexus-solid-window" >"$SOLID_LOG" 2>&1 &
+        SOLID_PID=$!
+        WIN_JSON=""
+        for _ in $(seq 1 50); do
+            WIN_JSON="$(curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/windows" 2>/dev/null || true)"
+            case "$WIN_JSON" in
+                *'nexus-solid-window'*) break ;;
+            esac
+            sleep 0.2
+        done
+        if printf '%s' "$WIN_JSON" | grep -q 'nexus-solid-window'; then
+            read -r WIN_X WIN_Y WIN_W WIN_H WIN_OUT <<EOF
+$(printf '%s' "$WIN_JSON" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+for w in d:
+    if "nexus-solid-window" in (w.get("title") or ""):
+        print("%d %d %d %d %s" % (w.get("x",0),w.get("y",0),w.get("w",0),w.get("h",0),w.get("output","")))
+        break
+' 2>/dev/null)
+EOF
+            if [ -n "$WIN_OUT" ]; then
+                read -r OUT_X OUT_Y OUT_W OUT_H OUT_SCALE <<EOF
+$(curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/outputs" 2>/dev/null | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+name=sys.argv[1]
+for o in d:
+    if o.get("name")==name:
+        print("%d %d %d %d %s" % (o.get("x",0),o.get("y",0),o.get("w",0),o.get("h",0),o.get("scale",1.0)))
+        break
+' "$WIN_OUT" 2>/dev/null)
+EOF
+                echo "solid window: x=$WIN_X y=$WIN_Y w=$WIN_W h=$WIN_H output=$WIN_OUT out_scale=$OUT_SCALE"
+                PPM="$(mktemp /tmp/nexus-device-hidpi-pixel-XXXXXX.ppm)"
+                if grim -t ppm -o "$WIN_OUT" "$PPM" 2>/dev/null && [ -s "$PPM" ]; then
+                    if python3 - "$PPM" "$WIN_X" "$WIN_Y" "$WIN_W" "$WIN_H" "$OUT_X" "$OUT_Y" "$OUT_SCALE" <<'PY'
+import sys
+path, wx, wy, ww, wh, ox, oy, osc = sys.argv[1:9]
+wx=float(wx); wy=float(wy); ww=float(ww); wh=float(wh)
+ox=float(ox); oy=float(oy); osc=float(osc)
+with open(path,"rb") as fh:
+    data=fh.read()
+if not data.startswith(b"P6"):
+    print("not ppm"); sys.exit(1)
+fields=[]; idx=2
+while len(fields)<3:
+    while data[idx:idx+1].isspace(): idx+=1
+    if data[idx:idx+1]==b"#":
+        while data[idx:idx+1]!=b"\n": idx+=1
+        continue
+    s=idx
+    while not data[idx:idx+1].isspace(): idx+=1
+    fields.append(int(data[s:idx]))
+idx+=1
+W,H,_=fields; px=data[idx:]
+def at(x,y):
+    x=min(max(int(round(x)),0),W-1); y=min(max(int(round(y)),0),H-1)
+    off=(y*W+x)*3
+    return tuple(px[off:off+3])
+# grim は物理px = logical * out_scale、output origin 基準。
+cx=(wx-ox)*osc + ww*osc/2
+cy=(wy-oy)*osc + wh*osc/2
+rx=(wx-ox)*osc + ww*osc-1
+ry=(wy-oy)*osc + wh*osc-1
+center=at(cx,cy); bottomright=at(rx,ry)
+def whiteish(p): return all(c>200 for c in p)
+print("center", center, "bottomright", bottomright)
+sys.exit(0 if (whiteish(center) and whiteish(bottomright)) else 1)
+PY
+                    then
+                        ok "X11 窓の描画内容が論理窓いっぱいに広がる (clientScale=2)"
+                    else
+                        ng "X11 窓の描画内容が論理窓いっぱいに広がる (中心/右下が非白: 2重スケールの可能性)"
+                    fi
+                else
+                    ng "grim capture for pixel fill check"
+                fi
+                rm -f "$PPM"
+            fi
+        fi
+        kill "$SOLID_PID" 2>/dev/null || true
+        rm -f "$SOLID_LOG"
+    fi
+
+    if [ "$CHANGED" = "1" ]; then
+        apply_wait_scale "$CURRENT_SCALE" >/dev/null 2>&1 || true
+    fi
+fi
+
 if [ "$FAILED" = 0 ]; then
     echo "ALL PASS"
 else

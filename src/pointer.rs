@@ -455,11 +455,22 @@ fn leaf_geometry_for_window(
 
 /// underlying wl_surfaceのcommitted logical sizeを返す。
 ///
+/// これはSmithayの`RendererSurfaceState::surface_size()` (= `SurfaceView.dst`) を
+/// 基準とする。`surface_size` は `buffer / buffer_scale / client_scale` なので、
+/// XWayland HiDPI (client_scale > 1) でも client space と compositor logical
+/// space の不整合が生じず、レンダラーがすでに client_scale を適用済みの
+/// SurfaceView.dst をそのまま表示サイズとして扱う。
+///
+/// 従来の実装は `buffer / buffer_scale` (client_scale 未適用) を返していたため、
+/// client_scale=2 のとき `render_scale = display / surface_size = 1/2` となり、
+/// `ScaledSurface` 経由で窓内容が左上へ半分×半分に縮小描画されていた。
+///
 /// pointer constraintのinput/constraint regionはsurface-local座標であり、
 /// XDG window geometryではなく、buffer/viewportが定めるunderlying surfaceの
 /// boundsで区切られなければならない。
 pub(crate) fn committed_surface_size(surface: &WlSurface) -> Option<(i32, i32)> {
     with_states(surface, |states| {
+        // viewporter の指定があれば、その論理サイズを優先する。
         let viewport_size = states
             .cached_state
             .get::<ViewportCachedState>()
@@ -469,6 +480,19 @@ pub(crate) fn committed_surface_size(surface: &WlSurface) -> Option<(i32, i32)> 
             return Some((size.w, size.h));
         }
 
+        // renderer が commit 後に構築した SurfaceView.dst (client_scale 適用済み)。
+        // commit() は on_commit_buffer_handler の後に refresh_window_geometry を
+        // 呼ぶため、通常はここで renderer state が得られる。
+        if let Some(data) = states.data_map.get::<RendererSurfaceStateUserData>() {
+            if let Ok(data) = data.lock() {
+                if let Some(size) = data.surface_size() {
+                    return Some((size.w, size.h));
+                }
+            }
+        }
+
+        // フォールバック: バッファ生サイズ / buffer_scale (client_scale 未適用)。
+        // renderer state がまだ構築されていない surface などで使う。
         let mut attributes = states
             .cached_state
             .get::<smithay::wayland::compositor::SurfaceAttributes>();
@@ -1363,5 +1387,28 @@ mod pointer_tests {
         let pointer_local = geometry.global_to_local(global);
         assert_eq!(renderer_local, p(112.0, 108.0));
         assert_eq!(pointer_local, Point::from((112, 108)));
+    }
+
+    #[test]
+    fn constraint_geometry_identity_when_surface_matches_display() {
+        // surface size == display size: 通常窓では ScaledSurface を使わず等倍描画。
+        // XWayland HiDPI (client_scale>1) の修正後も、committed_surface_size は
+        // client_scale を適用済みの SurfaceView.dst を返すため、ここで scale=1 になる。
+        let geometry = ConstraintGeometry {
+            origin: p(100.0, 200.0),
+            display_origin: p(100.0, 200.0),
+            size: (800.0, 600.0),
+            display_size: (800.0, 600.0),
+            scale: (1.0, 1.0),
+        };
+        assert_eq!(geometry.render_scale(), (1.0, 1.0));
+        assert_eq!(geometry.render_origin(), p(100.0, 200.0));
+        // global_to_local は surface-local 座標 (display origin 基準)。
+        assert_eq!(
+            geometry.global_to_local(p(150.0, 250.0)),
+            Point::from((50, 50))
+        );
+        // smithay_location は scale=1 なら global と等しい。
+        assert_eq!(geometry.smithay_location(p(150.0, 250.0)), p(150.0, 250.0));
     }
 }
