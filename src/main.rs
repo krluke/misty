@@ -2022,7 +2022,7 @@ fn state_status_json(
             "x": state.pointer_pos.x,
             "y": state.pointer_pos.y,
         },
-        "idleInhibited": state.inhibitors.len() > 0,
+        "idleInhibited": !state.inhibitors.is_empty(),
         "overlaySources": {
             "global": state.overlay.custom.is_some(),
             "perOutput": state.overlay.per_output_names(),
