@@ -2961,10 +2961,17 @@ fn dom_target_outputs(
     layer: Option<&str>,
     tile: Option<&str>,
 ) -> Vec<Output> {
+    // 出力名を明示的に指定された場合、まずシーンから解決し、
+    // シーン未作成時はスペースの出力一覧から直接解決する。
     let explicit = request
         .get("output")
         .and_then(|value| value.as_str())
-        .and_then(|name| state.ui_scenes.output_by_name(name));
+        .and_then(|name| {
+            state
+                .ui_scenes
+                .output_by_name(name)
+                .or_else(|| state.space.outputs().find(|o| o.name() == name).cloned())
+        });
     if let Some(window_id) = decoration {
         return decoration_output(state, window_id).into_iter().collect();
     }
