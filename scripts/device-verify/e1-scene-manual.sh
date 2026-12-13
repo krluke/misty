@@ -42,7 +42,8 @@ echo ""
 echo "【操作の基本】"
 echo "  - このスクリプト中で「Enter を押す」と表示されたら、キーボードの Enter キーを押す。"
 echo "  - 「ウィンドウを開く」と表示されたら、ターミナルを2つ開く。"
-echo "  - 画面上の「〇」などのマークは、操作後に視覚的に変化する場所を指す。"
+echo "  - TTY (コンソール画面) に戻ってしまった場合は、"
+echo "    Ctrl+Alt+F7 または Ctrl+Alt+F2 などでグラフィカル画面に戻る。"
 echo ""
 
 # ------------------------------------------------------------
@@ -115,19 +116,40 @@ echo ""
 read -rp "  2つのターミナルウィンドウを開いたら Enter を押す..."
 
 echo ""
-echo "【手順 E-1b-1】ウィンドウIDを確認"
-echo "  スクリプトが自動で現在のウィンドウ一覧を取得する。"
-echo "  開いた2つのターミナルのウィンドウIDが表示される。"
-WINS=$(curl -sf --max-time 5 -H "X-Nexus-Token: $TOKEN" "$BASE/api/windows" 2>/dev/null || echo "[]")
-WIN_IDS=$(printf '%s' "$WINS" | python3 -c 'import json,sys; wins=json.load(sys.stdin); print(" ".join(str(w["id"]) for w in wins if w.get("appId")=="foot" or w.get("title","").lower().find("foot")>=0))' 2>/dev/null || echo "")
-ALL_IDS=$(printf '%s' "$WINS" | python3 -c 'import json,sys; wins=json.load(sys.stdin); print(" ".join(str(w["id"]) for w in wins))' 2>/dev/null || echo "")
-echo "  全ウィンドウID: $ALL_IDS"
-echo "  foot(ターミナル) のID: $WIN_IDS"
+echo "【手順 E-1b-1】ウィンドウ一覧を取得"
+echo "  スクリプトが自動で現在のウィンドウ一覧を取得します。"
+echo ""
+WINS_JSON="$(curl -sf --max-time 5 -H "X-Nexus-Token: $TOKEN" "$BASE/api/windows" 2>/dev/null || echo "[]")"
+echo "$WINS_JSON" | python3 -c '
+import json, sys
+try:
+    wins = json.load(sys.stdin)
+except Exception:
+    print("  (JSON パースエラー)")
+    sys.exit(0)
+if not wins:
+    print("  ウィンドウが見つかりません。ターミナルを開いてから再実行してください。")
+    sys.exit(0)
+print(f"  ウィンドウ数: {len(wins)}")
+for w in wins:
+    wid = w.get("id", "?")
+    title = w.get("title", "") or ""
+    appid = w.get("appId", "") or ""
+    x, y = w.get("x", 0), w.get("y", 0)
+    w_, h_ = w.get("w", 0), w.get("h", 0)
+    print(f"  ID={wid} title=\"{title}\" appId=\"{appid}\" pos=({x},{y}) size=({w_},{h_})")
+'
+echo ""
+echo "  ↑ この一覧から、装飾を変更したいウィンドウの ID をメモしてください。"
+echo ""
+
+WIN_IDS="$(printf '%s' "$WINS_JSON" | python3 -c 'import json,sys; wins=json.load(sys.stdin); print(" ".join(str(w["id"]) for w in wins))' 2>/dev/null || echo "")"
+echo "  検出ウィンドウID: $WIN_IDS"
 echo ""
 
 echo "【手順 E-1b-2】1つ目のウィンドウの装飾を変更"
-echo "  1. スクリプトが自動で、最初のウィンドウ ($WIN_IDS の最初のID) の装飾(#tag) テキストを 'DECO-WIN1-<ID>' に変更する。"
-echo "  2. そのウィンドウの装飾(リング枠内のタグ部分)を見る → テキストが 'DECO-WIN1-<ID>' に変わっているか？"
+echo "  1. 最初のウィンドウ ($WIN_IDS の最初のID) の装飾(#tag) テキストを 'DECO-WIN1-<ID>' に変更する。"
+echo "  2. そのウィンドウの装飾(リング枠内のタグ部分)を見る → テキストが変わっているか？"
 echo "  3. もう1つのウィンドウを見る → 変更されていない(元のまま)か？"
 echo "  4. 1つ目のウィンドウだけ変わっていれば OK。"
 echo ""
@@ -148,7 +170,10 @@ echo ""
 echo "【手順 E-1b-3】1つ目のウィンドウを閉じる"
 echo "  1. スクリプトが自動で最初のウィンドウを閉じる。"
 echo "  2. 閉じたウィンドウの装飾(リング/タイトル)が消えるか確認する。"
-echo "  3. 残ったもう1つのウィンドウの装飾はそのままか確認する。"
+echo "  3. 残ったもう1つのウィンドウは、元の装飾(タイトルなど)に戻るか確認する。"
+echo "     ※ ウィンドウを閉じると、そのウィンドウの装飾 scene は破棄され、"
+echo "       残ったウィンドウの装飾は __nexus_on_decoration フックから再生成される。"
+echo "       これは正しい動作。"
 echo "  4. 閉じたウィンドウの装飾だけ消えていれば OK。"
 echo ""
 if [ -n "$WIN_IDS" ]; then
@@ -156,8 +181,8 @@ if [ -n "$WIN_IDS" ]; then
     curl -sf -X POST -H "X-Nexus-Token: $TOKEN" "$BASE/api/close" -d "{\"id\":$W1}" >/dev/null 2>&1 || true
     sleep 2
     echo "  -> 実行済み。ウィンドウID $W1 の装飾が消えたか？"
-    echo "     残ったウィンドウの装飾は変わっていないか？"
-    echo "     そうであれば OK。"
+    echo "     残ったウィンドウの装飾は元の表示（タイトルなど）に戻っているか？"
+    echo "     閉じたウィンドウの装飾だけ消えていれば OK。"
 else
     echo "  SKIP: ウィンドウIDが取得できませんでした。手動でウィンドウを閉じて確認してください。"
 fi
@@ -181,7 +206,7 @@ echo "  1. スクリプトが自動で、画面上の (50,50) から (250,150) �
 echo "  2. eDP 画面と HDMI 画面の両方を見る。"
 echo "  3. 両方の画面に、左上から (50,50) の位置に赤い四角が表示されれば OK。"
 echo ""
-ev '(async()=>await Nexus.setTile({id:"tile-global",html:"<div style=\"background:#ff0000;width:200px;height:100px\"></div>",rect:{x:50,y:50,w:200,h:100},input:false,z:0}))()'
+ev '(async()=>await Nexus.setTile({id:"tile-global",html:"<style>html,body{margin:0;width:100%;height:100%;background:transparent}.box{position:absolute;inset:0;background:#ff0000}</style><div class=\"box\"></div>",rect:{x:50,y:50,w:200,h:100},input:false,z:0}))()'
 sleep 2
 echo "  -> 実行済み。両画面に赤い四角が表示されているか？"
 echo "     表示されていれば OK。"
@@ -195,7 +220,7 @@ echo "  2. eDP 画面を見る → 青い四角が表示されているか？"
 echo "  3. HDMI 画面を見る → 青い四角は出ていないか？"
 echo "  4. eDP だけ青い四角が出て、HDMI は出ていなければ OK。"
 echo ""
-ev "(async()=>await Nexus.setTileFor({output:\"$EDP\",id:\"tile-edp\",html:\"<div style=\\\"background:#0000ff;width:150px;height:150px\\\"></div>\",rect:{x:300,y:300,w:150,h:150},input:false,z:1}))()"
+ev "(async()=>await Nexus.setTileFor({output:\"$EDP\",id:\"tile-edp\",html:\"<style>html,body{margin:0;width:100%;height:100%;background:transparent}.box{position:absolute;inset:0;background:#0000ff}</style><div class=\\\"box\\\"></div>\",rect:{x:300,y:300,w:150,h:150},input:false,z:1}))()"
 sleep 2
 echo "  -> 実行済み。eDP に青い四角が、HDMI には出ていないか？"
 echo "     そうであれば OK。"
