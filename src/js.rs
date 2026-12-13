@@ -512,6 +512,16 @@ fn op_nexus_keyboard() -> String {
     }
 }
 
+/// `Nexus.idleInhibited()` — idle inhibit が有効かどうかを返す (D-8)。
+#[op2(fast)]
+fn op_nexus_idle_inhibited() -> bool {
+    let s = snapshot_state_json();
+    serde_json::from_str::<serde_json::Value>(&s)
+        .ok()
+        .and_then(|v| v.get("idleInhibited").and_then(|v| v.as_bool()))
+        .unwrap_or(false)
+}
+
 #[op2]
 #[string]
 fn op_nexus_output() -> String {
