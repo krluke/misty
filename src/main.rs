@@ -533,6 +533,37 @@ enum LayoutPreset {
     Master,
 }
 
+/// 出力別レイアウトポリシーの上書き (partial)。
+/// 指定された項目のみをグローバルポリシーに上書きする。
+#[derive(Debug, Clone, Default)]
+struct LayoutPolicyOverride {
+    gap: Option<i32>,
+    margin: Option<i32>,
+    preset: Option<String>,
+}
+
+impl LayoutPolicyOverride {
+    /// 個別の gap/margin/preset へ適用する (compute_rust_grid 用)。
+    fn apply_to_gap_margin_preset(
+        &self,
+        gap: &mut i32,
+        margin: &mut i32,
+        preset: &mut LayoutPreset,
+    ) {
+        if let Some(g) = self.gap {
+            *gap = g.clamp(0, 128);
+        }
+        if let Some(m) = self.margin {
+            *margin = m.clamp(0, 512);
+        }
+        if let Some(p) = &self.preset {
+            if let Some(pp) = LayoutPreset::parse(p) {
+                *preset = pp;
+            }
+        }
+    }
+}
+
 impl LayoutPreset {
     fn parse(s: &str) -> Option<Self> {
         match s.to_ascii_lowercase().as_str() {
@@ -555,11 +586,14 @@ impl LayoutPreset {
 }
 
 /// 配置ポリシー (内蔵グリッド用。JS主導レイアウトは自前で解釈する)。
-#[derive(Debug, Clone, Copy)]
+/// `per_output` は出力名 -> その出力専用のポリシー上書き。
+#[derive(Debug, Clone)]
 struct LayoutPolicy {
     gap: i32,
     margin: i32,
     preset: LayoutPreset,
+    /// 出力名 -> その出力専用のレイアウト上書き (D-7: 複数モニター運用モデル)。
+    per_output: std::collections::BTreeMap<String, LayoutPolicyOverride>,
 }
 
 impl Default for LayoutPolicy {
@@ -568,12 +602,15 @@ impl Default for LayoutPolicy {
             gap: 8,
             margin: 0,
             preset: LayoutPreset::Grid,
+            per_output: std::collections::BTreeMap::new(),
         }
     }
 }
 
 json_schema! {
-    #[derive(Debug, Default, serde::Deserialize)]
+    #[derive(serde::Deserialize)]
+    #[derive(serde::Serialize)]
+    #[derive(Debug, Default)]
     struct LayoutPolicyJson {
         gap: Option<i32> => "gap",
         margin: Option<i32> => "margin",

@@ -10,6 +10,7 @@ pub(crate) fn apply_render_config(state: &mut NexusState, json: &str) {
     // 全体設定が変わると per-window スタイルの既定も変わるため再解決する
     state.style_dirty = true;
     state.decoration_dirty = true;
+    let mut errors: Vec<String> = Vec::new();
     match serde_json::from_str::<RenderConfigJson>(json) {
         Ok(cfg) => {
             if let Some(draw_cursor) = cfg.cursor {
@@ -35,6 +36,20 @@ pub(crate) fn apply_render_config(state: &mut NexusState, json: &str) {
                 state.effects_config.apply_json(&fx);
             }
             if let Some(layout) = cfg.layout {
+                // 未知キー検証: "per_output" は D-7 で追加された出力別ポリシーなので、
+                // LayoutPolicyJson::KEYS に含まれない。ここでは一旦許可し、
+                // 後段で手動パースする。
+                let layout_value = serde_json::to_value(&layout).unwrap_or_default();
+                let mut layout_for_check = layout_value.clone();
+                if let Some(obj) = layout_for_check.as_object_mut() {
+                    obj.remove("per_output");
+                }
+                check_unknown_keys(
+                    &layout_for_check,
+                    LayoutPolicyJson::KEYS,
+                    "configure.layout",
+                    &mut errors,
+                );
                 if let Some(gap) = layout.gap {
                     state.layout_policy.gap = gap.clamp(0, 128);
                 }
@@ -45,6 +60,31 @@ pub(crate) fn apply_render_config(state: &mut NexusState, json: &str) {
                     match LayoutPreset::parse(preset) {
                         Some(p) => state.layout_policy.preset = p,
                         None => tracing::warn!("layout: unknown preset '{preset}'"),
+                    }
+                }
+                // D-7: 出力別レイアウトポリシー上書きを手動パースして適用する。
+                if let Some(per_output_val) = layout_value.get("per_output") {
+                    if let Some(per_output_map) = per_output_val.as_object() {
+                        for (name, override_val) in per_output_map {
+                            let mut override_policy = LayoutPolicyOverride::default();
+                            if let Some(gap) = override_val.get("gap").and_then(|v| v.as_i64()) {
+                                override_policy.gap = Some(gap.clamp(0, 128) as i32);
+                            }
+                            if let Some(margin) =
+                                override_val.get("margin").and_then(|v| v.as_i64())
+                            {
+                                override_policy.margin = Some(margin.clamp(0, 512) as i32);
+                            }
+                            if let Some(preset) =
+                                override_val.get("preset").and_then(|v| v.as_str())
+                            {
+                                override_policy.preset = Some(preset.to_string());
+                            }
+                            state
+                                .layout_policy
+                                .per_output
+                                .insert(name.clone(), override_policy);
+                        }
                     }
                 }
                 state.layout_dirty = true;

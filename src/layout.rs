@@ -240,8 +240,6 @@ fn placement(id: u32, output: &str, x: i32, y: i32, w: i32, h: i32) -> js::Place
 /// 内蔵グリッド配置を計算する (JS未定義時のフォールバック)。
 /// 出力ごとに独立して配置する (マルチモニタ対応)。
 fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
-    let gap = state.layout_policy.gap.max(0);
-    let margin = state.layout_policy.margin.max(0);
     let outputs: Vec<Output> = state.space.outputs().cloned().collect();
     if outputs.is_empty() {
         return vec![];
@@ -267,6 +265,18 @@ fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
     }
     let mut out = Vec::new();
     for output in &outputs {
+        // D-7: 出力別レイアウトポリシー上書きを適用する (未指定はグローバル値)。
+        let name = output.name();
+        let mut effective_gap = state.layout_policy.gap.max(0);
+        let mut effective_margin = state.layout_policy.margin.max(0);
+        let mut effective_preset = state.layout_policy.preset;
+        if let Some(ov) = state.layout_policy.per_output.get(&name) {
+            ov.apply_to_gap_margin_preset(
+                &mut effective_gap,
+                &mut effective_margin,
+                &mut effective_preset,
+            );
+        }
         let (ow, oh) = crate::outputs::logical_size(output);
         if ow <= 0 || oh <= 0 {
             continue;
@@ -301,10 +311,10 @@ fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
                 out.push(placement(
                     id,
                     &name,
-                    ux + margin,
-                    uy + margin,
-                    (uw - margin * 2).max(100),
-                    (uh - margin * 2).max(100),
+                    ux + effective_margin,
+                    uy + effective_margin,
+                    (uw - effective_margin * 2).max(100),
+                    (uh - effective_margin * 2).max(100),
                 ));
             } else {
                 grid_ids.push(id);
@@ -312,11 +322,11 @@ fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
         }
         let rects = preset_rects(
             grid_ids.len(),
-            state.layout_policy.preset,
+            effective_preset,
             (ux, uy),
             (uw, uh),
-            gap,
-            margin,
+            effective_gap,
+            effective_margin,
         );
         out.extend(
             grid_ids
