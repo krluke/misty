@@ -9,6 +9,7 @@
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
+    process::Command,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -3916,5 +3917,75 @@ mod keybind_tests {
             &KeyMods::default(),
             &held(false, false, false, false)
         ));
+    }
+}
+
+/// systemd-logind に idle inhibit / lock を要求する (D-8)。
+/// `loginctl lock-session <session-id>` でスクリーンロックを要求する。
+fn logind_lock_session(session_id: &str) -> Result<(), String> {
+    let output = Command::new("loginctl")
+        .args(["lock-session", session_id])
+        .output()
+        .map_err(|e| format!("loginctl lock-session failed: {e}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+    }
+}
+
+/// systemd-logind に idle inhibit / unlock を要求する (D-8)。
+/// `loginctl unlock-session <session-id>` でスクリーンロックを解除する。
+fn logind_unlock_session(session_id: &str) -> Result<(), String> {
+    let output = Command::new("loginctl")
+        .args(["unlock-session", session_id])
+        .output()
+        .map_err(|e| format!("loginctl unlock-session failed: {e}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+    }
+}
+
+/// 現在のlogindセッションIDを取得する (D-8)。
+/// `loginctl show-session <id> -p Id` から取得。
+fn logind_current_session_id() -> Option<String> {
+    let output = Command::new("loginctl")
+        .args(["list-sessions", "--no-pager"])
+        .output()
+        .ok()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // 最初のセッションID (カラム1) を返す
+    for line in stdout.lines().skip(1) {
+        let mut cols = line.split_whitespace();
+        if let Some(id) = cols.next() {
+            return Some(id.to_string());
+        }
+    }
+    None
+}
+
+/// idle inhibit 状態を systemd-logind に反映する (D-8)。
+#[allow(unused_variables)]
+pub(crate) fn logind_set_idle_inhibited(state: &mut NexusState, inhibited: bool) {
+    let session_id = match logind_current_session_id() {
+        Some(id) => id,
+        None => {
+            tracing::warn!("idle inhibit: logind セッションIDを取得できません");
+            return;
+        }
+    };
+    let result = if inhibited {
+        logind_lock_session(&session_id)
+    } else {
+        logind_unlock_session(&session_id)
+    };
+    if let Err(e) = result {
+        let action = if inhibited { "lock" } else { "unlock" };
+        tracing::warn!("idle inhibit: logind セッション {session_id} の {action} に失敗: {e}");
+    } else {
+        let action = if inhibited { "lock" } else { "unlock" };
+        tracing::info!("idle inhibit: logind セッション {session_id} を {action} にした");
     }
 }

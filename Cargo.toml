@@ -78,6 +78,8 @@ xcursor = "0.3"
 # Phase 3: 内蔵Web UIレンダラ (Blitz: HTML→Stylo(CSS)→Taffy(layout)→anyrender/vello_cpu)。
 # stylo_taffy が taffy の float_layout フィールドを参照するため有効化する。
 tiny-skia = "0.12"
+# Phase D-8: systemd-logind 連携は loginctl / busctl コマンドをラップする形で実装。
+# 追加の Rust クレートは不要。
 blitz-dom = { version = "0.3.0-beta.4", features = ["floats"] }
 blitz-html = "0.3.0-beta.4"
 blitz-paint = "0.3.0-beta.4"

@@ -60,6 +60,7 @@ impl IdleInhibitHandler for NexusState {
         self.protocols
             .idle_notifier_state
             .set_is_inhibited(inhibited);
+        super::logind_set_idle_inhibited(self, inhibited);
     }
     fn uninhibit(&mut self, surface: WlSurface) {
         self.inhibitors.remove(&surface);
@@ -67,6 +68,7 @@ impl IdleInhibitHandler for NexusState {
         self.protocols
             .idle_notifier_state
             .set_is_inhibited(inhibited);
+        super::logind_set_idle_inhibited(self, inhibited);
     }
 }
 impl IdleNotifierHandler for NexusState {
