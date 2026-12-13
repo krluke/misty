@@ -206,7 +206,7 @@ echo "  1. スクリプトが自動で、画面上の (50,50) から (250,150) �
 echo "  2. eDP 画面と HDMI 画面の両方を見る。"
 echo "  3. 両方の画面に、左上から (50,50) の位置に赤い四角が表示されれば OK。"
 echo ""
-ev '(async()=>await Nexus.setTile({id:"tile-global",html:"<style>html,body{margin:0;width:100%;height:100%;background:transparent}.box{position:absolute;inset:0;background:#ff0000}</style><div class=\"box\"></div>",rect:{x:50,y:50,w:200,h:100},input:false,z:0}))()'
+ev '(async()=>await Nexus.setTile("tile-global", JSON.stringify({html:"<style>html,body{margin:0;width:100%;height:100%;background:transparent}.box{position:absolute;inset:0;background:#ff0000}</style><div class=\\\"box\\\"></div>",rect:{x:50,y:50,w:200,h:100},input:false,z:0})))()'
 sleep 2
 echo "  -> 実行済み。両画面に赤い四角が表示されているか？"
 echo "     表示されていれば OK。"
@@ -220,7 +220,7 @@ echo "  2. eDP 画面を見る → 青い四角が表示されているか？"
 echo "  3. HDMI 画面を見る → 青い四角は出ていないか？"
 echo "  4. eDP だけ青い四角が出て、HDMI は出ていなければ OK。"
 echo ""
-ev "(async()=>await Nexus.setTileFor({output:\"$EDP\",id:\"tile-edp\",html:\"<style>html,body{margin:0;width:100%;height:100%;background:transparent}.box{position:absolute;inset:0;background:#0000ff}</style><div class=\\\"box\\\"></div>\",rect:{x:300,y:300,w:150,h:150},input:false,z:1}))()"
+ev "(async()=>await Nexus.setTileFor(\"$EDP\",\"tile-edp\",JSON.stringify({html:\"<style>html,body{margin:0;width:100%;height:100%;background:transparent}.box{position:absolute;inset:0;background:#0000ff}</style><div class=\\\"box\\\"></div>\",rect:{x:300,y:300,w:150,h:150},input:false,z:1})))()"
 sleep 2
 echo "  -> 実行済み。eDP に青い四角が、HDMI には出ていないか？"
 echo "     そうであれば OK。"
