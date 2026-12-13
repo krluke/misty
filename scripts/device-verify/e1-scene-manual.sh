@@ -126,16 +126,16 @@ echo "  foot(ターミナル) のID: $WIN_IDS"
 echo ""
 
 echo "【手順 E-1b-2】1つ目のウィンドウの装飾を変更"
-echo "  1. スクリプトが自動で、最初のウィンドウ ($WIN_IDS の最初のID) の装飾テキストを 'DECO-WIN1-<ID>' に変更する。"
-echo "  2. そのウィンドウの装飾(リング枠やタイトル部分)を見る → テキストが表示されているか？"
+echo "  1. スクリプトが自動で、最初のウィンドウ ($WIN_IDS の最初のID) の装飾(#tag) テキストを 'DECO-WIN1-<ID>' に変更する。"
+echo "  2. そのウィンドウの装飾(リング枠内のタグ部分)を見る → テキストが 'DECO-WIN1-<ID>' に変わっているか？"
 echo "  3. もう1つのウィンドウを見る → 変更されていない(元のまま)か？"
 echo "  4. 1つ目のウィンドウだけ変わっていれば OK。"
 echo ""
 if [ -n "$WIN_IDS" ]; then
     W1=$(printf '%s' "$WIN_IDS" | awk '{print $1}')
-    ev "(async()=>await Nexus.dom.request({op:\"setText\",selector:\"#deco-state\",text:\"DECO-WIN1-$W1\",decoration:$W1}))()" 2>/dev/null || true
+    ev "(async()=>await Nexus.dom.request({op:\"setText\",selector:\"#tag\",text:\"DECO-WIN1-$W1\",decoration:$W1}))()" 2>/dev/null || true
     sleep 2
-    echo "  -> 実行済み。ウィンドウID $W1 の装飾に 'DECO-WIN1-$W1' が表示されているか？"
+    echo "  -> 実行済み。ウィンドウID $W1 の装飾タグに 'DECO-WIN1-$W1' が表示されているか？"
     echo "     もう1つのウィンドウは変わっていないか？"
     echo "     そうであれば OK。"
 else
