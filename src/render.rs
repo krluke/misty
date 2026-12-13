@@ -635,21 +635,16 @@ fn render_tile_textures(
         let rect = scene.rect;
         let size = Size::<i32, Physical>::from((rect.size.w.max(1), rect.size.h.max(1)));
         let periodic = ov.frame.is_multiple_of(60);
-        let mut new_pixmap = None;
-        if state.render_flags.draw_overlay {
-            new_pixmap = update_output_overlay(
-                &mut ov,
-                &mut scene.engine,
-                &spec.html,
-                size,
-                scale.x,
-                periodic,
-                false,
-            );
-        } else {
-            // overlay無効化中は描画しない (layer scene と同じ扱い)。
-            ov.tex = None;
-        }
+        // タイルはオーバーレイとは独立して常に描画する。
+        let mut new_pixmap = update_output_overlay(
+            &mut ov,
+            &mut scene.engine,
+            &spec.html,
+            size,
+            scale.x,
+            periodic,
+            false,
+        );
         let mut imported = false;
         if let Some(pixmap) = new_pixmap {
             let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
