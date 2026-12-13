@@ -404,39 +404,46 @@ elif ! command -v grim >/dev/null 2>&1; then
 else
     prepare_client_env
     apply_wait_scale() {
-        # 引数: <target scale>。RESTORE=0 でそのまま適用し、反映を待つ。
+        # background で実行: run_client は HOLD_SECS 間 scale を保持し、
+        # 終了後に自動復元する。ピクセル検証はその保持中に行う。
         local target="$1"
         local log
         log="$(mktemp /tmp/nexus-device-hidpi-apply-XXXXXX.log)"
-        if ! FAKE_OUTPUT_MGMT_SCENARIO=scale-change \
+        FAKE_OUTPUT_MGMT_SCENARIO=scale-change \
             FAKE_OUTPUT_MGMT_SCALE_EXPECT=succeeded \
             FAKE_OUTPUT_MGMT_SCALE_TARGET="$target" \
-            FAKE_OUTPUT_MGMT_SCALE_RESTORE=0 \
+            FAKE_OUTPUT_MGMT_SCALE_RESTORE=1 \
             FAKE_OUTPUT_MGMT_SCALE_HEAD_INDEX="$HEAD_INDEX" \
-            FAKE_OUTPUT_MGMT_SCALE_HOLD_SECS=0 \
-            run_client "$CLIENT_PIXEL" >"$log" 2>&1; then
-            ng "pixel fill: scale=$target への変更に失敗 (log: $(tail -n 3 "$log" 2>/dev/null | tr '\n' ' '))"
-            rm -f "$log"
-            return 1
-        fi
-        rm -f "$log"
+            FAKE_OUTPUT_MGMT_SCALE_HOLD_SECS=30 \
+            run_client "$CLIENT_PIXEL" >"$log" 2>&1 &
+        local APPLY_PID=$!
+        # clientScale が target になるまで待つ（保持開始後）。
+        local ok=0
         for _ in $(seq 1 50); do
             local cs
             cs="$(xwayland_api | python3 -c 'import json,sys; print(json.load(sys.stdin).get("clientScale") or 1.0)' 2>/dev/null || echo 1.0)"
             if [ "$(python3 -c 'import sys; print("yes" if abs(float(sys.argv[1])-float(sys.argv[2]))<0.01 else "no")' "$cs" "$target" 2>/dev/null || echo no)" = "yes" ]; then
-                return 0
+                ok=1
+                break
             fi
             sleep 0.2
         done
-        ng "pixel fill: scale=$target が反映されない"
-        return 1
+        if [ "$ok" != "1" ]; then
+            kill "$APPLY_PID" 2>/dev/null || true
+            wait "$APPLY_PID" 2>/dev/null || true
+            ng "pixel fill: scale=$target が反映されない (log: $(tail -n 3 "$log" 2>/dev/null | tr '\n' ' '))"
+            rm -f "$log"
+            return 1
+        fi
+        rm -f "$log"
+        echo "$APPLY_PID"
     }
 
     CURRENT_API="$(xwayland_api)"
     CURRENT_SCALE="$(printf '%s' "$CURRENT_API" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("clientScale") or 1.0)' 2>/dev/null || echo 1.0)"
     CHANGED=0
     if [ "$(python3 -c 'import sys; print("yes" if abs(float(sys.argv[1])-2.0)>=0.01 else "no")' "$CURRENT_SCALE" 2>/dev/null || echo yes)" = "yes" ]; then
-        if apply_wait_scale 2; then
+        if APPLY_PID="$(apply_wait_scale 2)"; then
             CHANGED=1
         fi
     fi
@@ -528,8 +535,8 @@ PY
         rm -f "$SOLID_LOG"
     fi
 
-    if [ "$CHANGED" = "1" ]; then
-        apply_wait_scale "$CURRENT_SCALE" >/dev/null 2>&1 || true
+    if [ -n "${APPLY_PID:-}" ]; then
+        wait "$APPLY_PID" 2>/dev/null || true
     fi
 fi
 
