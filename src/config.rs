@@ -97,6 +97,34 @@ pub(crate) fn apply_render_config(state: &mut NexusState, json: &str) {
                 if let Some(t) = win.titlebar {
                     state.window_config.titlebar = t;
                 }
+                // D-7: 出力別窓装飾ポリシー上書きを raw JSON から手動パースして適用。
+                if let Ok(raw) = serde_json::from_str::<serde_json::Value>(json) {
+                    if let Some(per_output_val) = raw
+                        .get("configure")
+                        .and_then(|c| c.get("window"))
+                        .and_then(|w| w.get("per_output"))
+                    {
+                        if let Some(per_output_map) = per_output_val.as_object() {
+                            for (name, override_val) in per_output_map {
+                                let mut override_cfg = WindowConfigOverride::default();
+                                if let Some(m) = override_val.get("margin").and_then(|v| v.as_i64())
+                                {
+                                    override_cfg.margin = Some(m.clamp(0, 128) as i32);
+                                }
+                                if let Some(t) =
+                                    override_val.get("titlebar").and_then(|v| v.as_bool())
+                                {
+                                    override_cfg.titlebar = Some(t);
+                                }
+                                state
+                                    .window_config
+                                    .per_output
+                                    .insert(name.clone(), override_cfg);
+                            }
+                        }
+                    }
+                    state.layout_dirty = true;
+                }
             }
             if let Some(kb) = cfg.keyboard {
                 apply_keyboard_config(state, kb);

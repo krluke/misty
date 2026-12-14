@@ -629,8 +629,12 @@ fn apply_placements(
         let mut y = p.y + oy;
         let mut dw = p.w;
         let mut dh = p.h;
-        // 窓余白: タイル内に収め、下のタイル基盤を見せる
-        let m = state.window_config.margin;
+        // 窓余白: タイル内に収め、下のタイル基盤を見せる (D-7 出力別上書き対応)
+        let output_name_for_cfg = target_output
+            .as_ref()
+            .map(|o| o.name().to_string())
+            .unwrap_or_default();
+        let m = state.window_config_for(&output_name_for_cfg).0;
         if m > 0 {
             x += m;
             y += m;
@@ -971,9 +975,17 @@ pub(crate) fn style_step(state: &mut NexusState, js: &mut js::NexusJs) {
                 continue;
             }
         };
+        // D-7: 窓が載っている出力の装飾ポリシーを使う (per-output 上書き対応)。
+        let style_output_name = state
+            .space
+            .outputs_for_element(&window)
+            .into_iter()
+            .next()
+            .map(|o| o.name().to_string())
+            .unwrap_or_default();
         let mut style = WindowStyle {
             effects: state.effects_config,
-            titlebar: state.window_config.titlebar,
+            titlebar: state.window_config_for(&style_output_name).1,
         };
         if let Some(fx) = &spec.effects {
             style.effects.apply_json(fx);

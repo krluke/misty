@@ -1256,7 +1256,7 @@ fn prepare_scene(
                 .and_then(|id| state.windows.window_styles.get(&id).copied())
                 .unwrap_or(WindowStyle {
                     effects: state.effects_config,
-                    titlebar: state.window_config.titlebar,
+                    titlebar: state.window_config_for(output.name().as_str()).1,
                 });
             // 表示サイズ (装飾用) とcanvasサイズ (configure済み)。不一致時は
             // 光学スケール描画する (ズームアウトで内容ごと縮小)。

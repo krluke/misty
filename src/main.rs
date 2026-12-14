@@ -622,13 +622,51 @@ json_schema! {
 /// タイトルバーの高さpx (表示時のみ窓上部に描く。領域確保はしない)。
 pub(crate) const TITLEBAR_H: i32 = 28;
 
+impl NexusState {
+    /// 指定出力向けの窓装飾設定 (D-7)。
+    ///
+    /// `output` に対応する per-output 上書きがあれば適用した値を返す。
+    /// 未指定の出力はグローバル値。
+    pub(crate) fn window_config_for(&self, output: &str) -> (i32, bool) {
+        let mut margin = self.window_config.margin;
+        let mut titlebar = self.window_config.titlebar;
+        if let Some(ov) = self.window_config.per_output.get(output) {
+            ov.apply_to_margin_titlebar(&mut margin, &mut titlebar);
+        }
+        (margin, titlebar)
+    }
+}
+
 /// 窓装飾設定 (`Nexus.configure({window})`)。
-#[derive(Debug, Clone, Copy, Default)]
+///
+/// `per_output` は出力名 → その出力専用の上書き (D-7)。
+#[derive(Debug, Clone, Default)]
 struct WindowConfig {
     /// 窓周囲の余白px (タイル内に収める。既定0)
     margin: i32,
     /// 窓上部に名前欄 (タイトルバー) を描くか (既定false=描かない)
     titlebar: bool,
+    /// 出力名 → その出力専用の上書き (D-7: 複数モニター運用モデル)
+    per_output: std::collections::BTreeMap<String, WindowConfigOverride>,
+}
+
+/// 出力別窓装飾ポリシーの上書き (partial)。指定項目のみ適用する (D-7)。
+#[derive(Debug, Clone, Default)]
+struct WindowConfigOverride {
+    margin: Option<i32>,
+    titlebar: Option<bool>,
+}
+
+impl WindowConfigOverride {
+    /// 個別の margin/titlebar へ適用する (描画経路用)。
+    fn apply_to_margin_titlebar(&self, margin: &mut i32, titlebar: &mut bool) {
+        if let Some(m) = self.margin {
+            *margin = m.clamp(0, 128);
+        }
+        if let Some(t) = self.titlebar {
+            *titlebar = t;
+        }
+    }
 }
 
 json_schema! {
