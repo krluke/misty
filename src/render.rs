@@ -636,7 +636,7 @@ fn render_tile_textures(
         let size = Size::<i32, Physical>::from((rect.size.w.max(1), rect.size.h.max(1)));
         let periodic = ov.frame.is_multiple_of(60);
         // タイルはオーバーレイとは独立して常に描画する。
-        let mut new_pixmap = update_output_overlay(
+        let new_pixmap = update_output_overlay(
             &mut ov,
             &mut scene.engine,
             &spec.html,

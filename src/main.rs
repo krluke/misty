@@ -1148,6 +1148,8 @@ struct NexusState {
     pub(crate) session_lock_recovery_clients: Arc<Vec<privileged::ExecutableIdentity>>,
     /// idle-inhibit中のsurface
     inhibitors: std::collections::HashSet<WlSurface>,
+    /// logind idle inhibit の抑制プロセスPID (systemd-inhibit)。D-8。
+    idle_inhibit_pid: Option<u32>,
     seat: Seat<NexusState>,
     pointer: PointerHandle<NexusState>,
     /// surfaceごとのpointer constraint状態 (pending/active/deactivated)。
@@ -3927,72 +3929,67 @@ mod keybind_tests {
     }
 }
 
-/// systemd-logind に idle inhibit / lock を要求する (D-8)。
-/// `loginctl lock-session <session-id>` でスクリーンロックを要求する。
-fn logind_lock_session(session_id: &str) -> Result<(), String> {
-    let output = Command::new("loginctl")
-        .args(["lock-session", session_id])
-        .output()
-        .map_err(|e| format!("loginctl lock-session failed: {e}"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-    }
-}
-
-/// systemd-logind に idle inhibit / unlock を要求する (D-8)。
-/// `loginctl unlock-session <session-id>` でスクリーンロックを解除する。
-fn logind_unlock_session(session_id: &str) -> Result<(), String> {
-    let output = Command::new("loginctl")
-        .args(["unlock-session", session_id])
-        .output()
-        .map_err(|e| format!("loginctl unlock-session failed: {e}"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-    }
-}
-
-/// 現在のlogindセッションIDを取得する (D-8)。
-/// `loginctl show-session <id> -p Id` から取得。
-fn logind_current_session_id() -> Option<String> {
-    let output = Command::new("loginctl")
-        .args(["list-sessions", "--no-pager"])
-        .output()
-        .ok()?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    // 最初のセッションID (カラム1) を返す
-    for line in stdout.lines().skip(1) {
-        let mut cols = line.split_whitespace();
-        if let Some(id) = cols.next() {
-            return Some(id.to_string());
+/// systemd-logind に idle inhibit (suspend/idle 抑制) を要求する (D-8)。
+///
+/// `systemd-inhibit --what=idle:sleep --mode=block` をバックグラウンドで
+/// 起動し、そのプロセスが生きている間はシステムの idle/suspend を抑制する。
+/// 解除はプロセスの kill で行う (プロセス終了で inhibit も解除される)。
+///
+/// 戻り値は抑制プロセスの PID (解除時に kill する)。
+fn logind_start_idle_inhibit() -> Option<u32> {
+    let child = Command::new("systemd-inhibit")
+        .args([
+            "--what=idle:sleep",
+            "--who=nexus-compositor",
+            "--why=idle inhibit (wayland client)",
+            "--mode=block",
+            "sleep",
+            "infinity",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    match child {
+        Ok(child) => {
+            let pid = child.id();
+            tracing::info!("idle inhibit: systemd-inhibit を起動しました (pid={pid})");
+            Some(pid)
+        }
+        Err(e) => {
+            tracing::warn!("idle inhibit: systemd-inhibit の起動に失敗: {e}");
+            None
         }
     }
-    None
+}
+
+/// logind idle inhibit (suspend/idle 抑制) を解除する (D-8)。
+fn logind_stop_idle_inhibit(pid: u32) {
+    match Command::new("kill").args([pid.to_string()]).status() {
+        Ok(status) if status.success() => {
+            tracing::info!("idle inhibit: systemd-inhibit (pid={pid}) を解除しました");
+        }
+        Ok(status) => {
+            tracing::warn!("idle inhibit: systemd-inhibit (pid={pid}) の解除に失敗: {status}");
+        }
+        Err(e) => {
+            tracing::warn!("idle inhibit: systemd-inhibit (pid={pid}) の kill に失敗: {e}");
+        }
+    }
 }
 
 /// idle inhibit 状態を systemd-logind に反映する (D-8)。
-#[allow(unused_variables)]
+///
+/// `inhibited=true` で systemd-inhibit (idle:sleep) を起動し、
+/// `false` で解除する。PID は `state.idle_inhibit_pid` に保持する。
 pub(crate) fn logind_set_idle_inhibited(state: &mut NexusState, inhibited: bool) {
-    let session_id = match logind_current_session_id() {
-        Some(id) => id,
-        None => {
-            tracing::warn!("idle inhibit: logind セッションIDを取得できません");
+    if inhibited {
+        if state.idle_inhibit_pid.is_some() {
+            // すでに抑制中。重複して起動しない。
             return;
         }
-    };
-    let result = if inhibited {
-        logind_lock_session(&session_id)
-    } else {
-        logind_unlock_session(&session_id)
-    };
-    if let Err(e) = result {
-        let action = if inhibited { "lock" } else { "unlock" };
-        tracing::warn!("idle inhibit: logind セッション {session_id} の {action} に失敗: {e}");
-    } else {
-        let action = if inhibited { "lock" } else { "unlock" };
-        tracing::info!("idle inhibit: logind セッション {session_id} を {action} にした");
+        state.idle_inhibit_pid = logind_start_idle_inhibit();
+    } else if let Some(pid) = state.idle_inhibit_pid.take() {
+        logind_stop_idle_inhibit(pid);
     }
 }

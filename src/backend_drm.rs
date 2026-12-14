@@ -1645,8 +1645,10 @@ impl crate::backend::Backend for DrmBackend {
             }
         }
         // 無入力が一定時間続けばDPMSで画面を消す。
+        // idle inhibit (zwrp_idle_inhibit_v1) 要求中はDPMS offしない (D-8)。
         if !self.dpms_off
             && !state.session_lock.active()
+            && state.inhibitors.is_empty()
             && self.dpms_timeout > Duration::ZERO
             && self.last_input.elapsed() >= self.dpms_timeout
             && self.drm_device.is_active()
