@@ -635,6 +635,16 @@ fn apply_placements(
             .map(|o| o.name().to_string())
             .unwrap_or_default();
         let m = state.window_config_for(&output_name_for_cfg).0;
+        tracing::debug!(
+            "apply_placements: id={} output='{}' window margin={} (placement x={} y={} w={} h={})",
+            p.id,
+            output_name_for_cfg,
+            m,
+            p.x,
+            p.y,
+            p.w,
+            p.h
+        );
         if m > 0 {
             x += m;
             y += m;
