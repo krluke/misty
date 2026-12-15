@@ -631,11 +631,6 @@ impl NexusState {
         let mut margin = self.window_config.margin;
         let mut titlebar = self.window_config.titlebar;
         if let Some(ov) = self.window_config.per_output.get(output) {
-            tracing::debug!(
-                "window_config_for: per_output hit for '{output}' (margin={:?} titlebar={:?})",
-                ov.margin,
-                ov.titlebar
-            );
             ov.apply_to_margin_titlebar(&mut margin, &mut titlebar);
         }
         (margin, titlebar)
