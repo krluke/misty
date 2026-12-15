@@ -114,8 +114,8 @@ ID 体系: `D` = daily driver、`E` = expression (表現力)、`R` = renderer/pl
 | **D-4** | **session-lock secure recovery UI** | **実装済**。`ext-session-lock-v1` に `authenticate` request は無い (wayland-protocols 0.32) なので認証は client 責務・成功の合図は `unlock_and_destroy` のみ。Compositor は「死亡したownerを別 allowlist の recovery client へ引き継ぐ (takeover)」policy を実装し、lock 中の認証UIを client 側 (lock surface へ SHM 描画) で提供する | lock → recovery → unlock が protocol 的に成立する | session-lock state machine E2E | — |
 | **D-5** | **XWayland HiDPI scaling** | **実装済**。mutter と同じ Model B (X11 client space = logical × scale) で、client scale = `ceil(max 出力scale)`。`NEXUS_XWAYLAND_HIDPI` (`auto`/`on`/`off`、既定 auto) で制御。`-dpi` と XSettings (`Xft/DPI` / `Gdk/UnscaledDPI` / `Gdk/WindowScalingFactor`) も scale に追随し、runtime の scale 変更にも Live 更新する。実機客観計測は 10判定 ALL PASS (2026-12-13)。実機目視：scale=2 で X11 window は logical×2 の client space に描画され、以前の「左上1/4に縮小・文字小さく」は発生せず window 内容は正しい倍率で画面全体に拡大表示されることを確認 | X11 window が出力 scale に追従する | unit ＋ headless E2E ＋ 実機 (X11 クライアント) | — |
 | **D-6** | 実機 **入力経路の検証** (F1–F4) | absolute input / multi-device / click grab + DnD / XDG popup 親子 menu / layer-shell / IME popup が未検証 | 各項目に再現手順と期待結果、可能ならスクリプト化 | 疑似入力 E2E ＋ 実機手順書 ([input-verification.md](input-verification.md)) | — |
-| **D-7** | **複数 monitor 運用モデル** | 出力別 overlay はあるが、layout/decor/theme の出力別 policy が未整備 | 設定だけで「eDP = 内蔵 UI / HDMI = ダッシュボード」構成を script 化 | headless E2E (source policy) | E-1 |
-| **D-8** | idle inhibit / 電源 profile | suspend/蓋は logind 追従、inhibitor は無し | idle-inhibit 相当の要求で DPMS/suspend を抑制できる | unit ＋ 実機 | — |
+| **D-7** | **複数 monitor 運用モデル** | **実装済** (実機自動確認済 2026-12-15)。per-output overlay/layer/tile/theme に加え、layout (`{layout:{per_output:...}}`) と窓装飾 (`{window:{per_output:...}}`) の出力別 policy を実装。margin/titlebar/preset/gap を出力ごとに上書き可能 | 設定だけで「eDP = 内蔵 UI / HDMI = ダッシュボード」構成を script 化 | headless E2E (source policy) ＋ 実機自動確認 (`scripts/device-verify/d7-d8-check.sh`) | E-1 |
+| **D-8** | idle inhibit / 電源 profile | **実装済** (実機自動確認済 2026-12-15)。idle inhibit 要求中に `systemd-inhibit --what=idle:sleep` で suspend 抑制、DRM DPMS off も抑制。クライアント切断時も確実に解除 | idle-inhibit 相当の要求で DPMS/suspend を抑制できる | unit ＋ 実機自動確認 (`scripts/device-verify/d7-d8-check.sh`) | — |
 
 > D-1〜D-3 は DRM kernel/driver 差の影響が大きい。**software fallback を必ず残し**、
 > 失敗時は `failed` を返す（誤った success を返さない）ことを完了条件に含める。
@@ -201,12 +201,12 @@ scene model を 1 つに統一することで以後の追加が「scene 追加�
 
 **Wave 1 exit**: 設定 JS だけで「出力別 bar + 窓装飾 + タイル + 通知」が出る。
 
-### Wave 2 — daily driver の穴を埋める (P0)
+### Wave 2 — daily driver の穴を埋める (P0) — **完了 (2026-12-15)**
 
 D-1 (**実装済**) → D-2 (**実装済**) → D-3 (**実装済**)、
-D-4 (**実装済**)、D-5 (XWayland HiDPI)、D-7 (複数 monitor 運用モデル)、D-8。
+D-4 (**実装済**)、D-5 (XWayland HiDPI、**実装済**)、D-7 (複数 monitor 運用モデル、**実装済**)、D-8 (idle inhibit、**実装済**)。
 
-**Wave 2 exit**: 2 画面運用で mode/rotation/disable が実機で成立し、lock からの復帰経路がある。
+**Wave 2 exit**: 2 画面運用で mode/rotation/disable が実機で成立し、lock からの復帰経路がある。D-5/D-7/D-8 は実機自動確認 (`scripts/device-verify/d7-d8-check.sh` 等) で ALL PASS。
 
 ### Wave 3 — 性能と検証 (P2 + Q)
 
