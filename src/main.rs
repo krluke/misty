@@ -1191,8 +1191,9 @@ struct NexusState {
     pub(crate) session_lock_recovery_clients: Arc<Vec<privileged::ExecutableIdentity>>,
     /// idle-inhibit中のsurface
     inhibitors: std::collections::HashSet<WlSurface>,
-    /// logind idle inhibit の抑制プロセスPID (systemd-inhibit)。D-8。
-    idle_inhibit_pid: Option<u32>,
+    /// logind idle inhibit の抑制プロセス (systemd-inhibit)。D-8。
+    /// Child を保持してゾンビ化を防ぎ、kill+wait で確実に回収する。
+    idle_inhibit_child: Option<std::process::Child>,
     seat: Seat<NexusState>,
     pointer: PointerHandle<NexusState>,
     /// surfaceごとのpointer constraint状態 (pending/active/deactivated)。
@@ -3976,10 +3977,10 @@ mod keybind_tests {
 ///
 /// `systemd-inhibit --what=idle:sleep --mode=block` をバックグラウンドで
 /// 起動し、そのプロセスが生きている間はシステムの idle/suspend を抑制する。
-/// 解除はプロセスの kill で行う (プロセス終了で inhibit も解除される)。
+/// 解除は kill + wait で行う (プロセス終了で inhibit も解除される)。
 ///
-/// 戻り値は抑制プロセスの PID (解除時に kill する)。
-fn logind_start_idle_inhibit() -> Option<u32> {
+/// 戻り値は抑制プロセスの Child (解除時に kill+wait してゾンビ化を防ぐ)。
+fn logind_start_idle_inhibit() -> Option<std::process::Child> {
     let child = Command::new("systemd-inhibit")
         .args([
             "--what=idle:sleep",
@@ -3997,7 +3998,7 @@ fn logind_start_idle_inhibit() -> Option<u32> {
         Ok(child) => {
             let pid = child.id();
             tracing::info!("idle inhibit: systemd-inhibit を起動しました (pid={pid})");
-            Some(pid)
+            Some(child)
         }
         Err(e) => {
             tracing::warn!("idle inhibit: systemd-inhibit の起動に失敗: {e}");
@@ -4006,33 +4007,53 @@ fn logind_start_idle_inhibit() -> Option<u32> {
     }
 }
 
-/// logind idle inhibit (suspend/idle 抑制) を解除する (D-8)。
-fn logind_stop_idle_inhibit(pid: u32) {
-    match Command::new("kill").args([pid.to_string()]).status() {
-        Ok(status) if status.success() => {
-            tracing::info!("idle inhibit: systemd-inhibit (pid={pid}) を解除しました");
-        }
-        Ok(status) => {
-            tracing::warn!("idle inhibit: systemd-inhibit (pid={pid}) の解除に失敗: {status}");
-        }
-        Err(e) => {
-            tracing::warn!("idle inhibit: systemd-inhibit (pid={pid}) の kill に失敗: {e}");
-        }
-    }
-}
-
 /// idle inhibit 状態を systemd-logind に反映する (D-8)。
 ///
 /// `inhibited=true` で systemd-inhibit (idle:sleep) を起動し、
-/// `false` で解除する。PID は `state.idle_inhibit_pid` に保持する。
+/// `false` で kill+wait して解除する。Child は `state.idle_inhibit_child`
+/// に保持し、ゾンビ化を防ぐ。起動直後に即座に終了した場合 (polkit 拒否等)
+/// も try_wait で回収して状態をリセットする。
 pub(crate) fn logind_set_idle_inhibited(state: &mut NexusState, inhibited: bool) {
     if inhibited {
-        if state.idle_inhibit_pid.is_some() {
-            // すでに抑制中。重複して起動しない。
-            return;
+        if let Some(mut child) = state.idle_inhibit_child.take() {
+            // すでに抑制プロセスを持っている。生存していれば再利用、
+            // 終了済みなら回収して再起動する。
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    tracing::warn!(
+                        "idle inhibit: 前回の systemd-inhibit (pid={}) は終了済み: {status}",
+                        child.id()
+                    );
+                    // 回収済み。下で再起動する。
+                }
+                Ok(None) => {
+                    // 生存している。再利用する。
+                    state.idle_inhibit_child = Some(child);
+                    return;
+                }
+                Err(e) => {
+                    tracing::warn!("idle inhibit: systemd-inhibit の状態確認に失敗: {e}");
+                    // 回収できないが捨てて再起動する。
+                }
+            }
         }
-        state.idle_inhibit_pid = logind_start_idle_inhibit();
-    } else if let Some(pid) = state.idle_inhibit_pid.take() {
-        logind_stop_idle_inhibit(pid);
+        state.idle_inhibit_child = logind_start_idle_inhibit();
+    } else if let Some(mut child) = state.idle_inhibit_child.take() {
+        let pid = child.id();
+        match child.kill() {
+            Ok(()) => match child.wait() {
+                Ok(status) => {
+                    tracing::info!(
+                        "idle inhibit: systemd-inhibit (pid={pid}) を解除しました: {status}"
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!("idle inhibit: systemd-inhibit (pid={pid}) の wait に失敗: {e}");
+                }
+            },
+            Err(e) => {
+                tracing::warn!("idle inhibit: systemd-inhibit (pid={pid}) の kill に失敗: {e}");
+            }
+        }
     }
 }

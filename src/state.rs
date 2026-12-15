@@ -586,7 +586,7 @@ impl NexusState {
             session_lock: session_lock::LockState::default(),
             session_lock_recovery_clients: client_allowlist("NEXUS_SESSION_LOCK_RECOVERY_CLIENTS"),
             inhibitors: std::collections::HashSet::new(),
-            idle_inhibit_pid: None,
+            idle_inhibit_child: None,
             seat,
             pointer,
             pointer_constraints: ConstraintTracker::default(),

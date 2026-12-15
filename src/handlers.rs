@@ -402,6 +402,22 @@ impl CompositorHandler for NexusState {
     fn destroyed(&mut self, surface: &WlSurface) {
         session_lock::on_surface_destroyed(self, surface);
         pointer::on_surface_destroyed(self, surface);
+        // idle inhibit 中の surface が (クライアント切断等で) 破棄されたら
+        // inhibitors から除去する。クライアントが destroy リクエストを
+        // 送らずに切断した場合、zwp_idle_inhibitor_v1 の Request::Destroy は
+        // 呼ばれないため、ここで掃除しないと idleInhibited が true のまま
+        // 残る (D-8)。
+        if self.inhibitors.remove(surface) {
+            let inhibited = !self.inhibitors.is_empty();
+            self.protocols
+                .idle_notifier_state
+                .set_is_inhibited(inhibited);
+            super::logind_set_idle_inhibited(self, inhibited);
+            tracing::info!(
+                "idle inhibit: surface 破棄により解除 (残り {})",
+                self.inhibitors.len()
+            );
+        }
     }
 }
 
