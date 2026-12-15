@@ -60,17 +60,31 @@ restart_compositor() {  # $1 = env string (KEY=VALUE のリスト、空可)
 
 ext_state() {  # $1 = 取得フィールド (省略時は JSON 全体)
     local field="${1:-}"
-    curl -sf --max-time 2 -H "X-Nexus-Token: $TOKEN" "$BASE/api/state" 2>/dev/null \
-      | python3 -c "
+    # 起動直後は /api/state スナップショットがまだ空のことがあるため、
+    # externalClient キーが現れるまでリトライする (最大 5 秒)。
+    local out="" i
+    for i in $(seq 1 10); do
+        out=$(curl -sf --max-time 2 -H "X-Nexus-Token: $TOKEN" "$BASE/api/state" 2>/dev/null \
+          | python3 -c "
 import json,sys
 d = json.load(sys.stdin)
-ext = d.get('externalClient') or {}
+ext = d.get('externalClient')
+if ext is None:
+    sys.exit(1)
 f = '''$field'''
 if f:
-    print(ext.get(f))
+    v = ext.get(f)
+    print('null' if v is None else json.dumps(v))
 else:
     print(json.dumps(ext))
-" 2>/dev/null || echo "?"
+" 2>/dev/null) && [ -n "$out" ] && break
+        sleep 0.5
+    done
+    if [ -z "$out" ]; then
+        echo "?"
+    else
+        echo "$out"
+    fi
 }
 
 count_foot_windows() {
@@ -219,7 +233,7 @@ fi
 echo ""
 echo "--- 4) managed client プロセス確認 (自動) ---"
 PID=$(ext_state "process" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("pid") or "")' 2>/dev/null || echo "")
-if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+if [ -n "$PID" ] && [ "$PID" != "null" ] && kill -0 "$PID" 2>/dev/null; then
     ok "managed client プロセスが生存しています (pid=$PID)"
 else
     ng "managed client プロセスが確認できません (pid=$PID)"
