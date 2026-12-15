@@ -374,10 +374,16 @@ fi
 
 echo ""
 echo "--- D-8-5: systemd-inhibit プロセス確認 (自動判定) ---"
-if pgrep -f "systemd-inhibit.*idle:sleep" >/dev/null 2>&1; then
-    ok "systemd-inhibit (idle:sleep) プロセスが起動しています"
+# この環境で systemd-inhibit が許可されるか事前テストする (polkit は
+# 非対話セッションからは拒否することがある。その場合プロセス確認は SKIP)。
+if systemd-inhibit --what=idle:sleep --mode=block true 2>/dev/null; then
+    if pgrep -f "systemd-inhibit.*idle:sleep" >/dev/null 2>&1; then
+        ok "systemd-inhibit (idle:sleep) プロセスが起動しています"
+    else
+        ng "systemd-inhibit (idle:sleep) プロセスが見つかりません"
+    fi
 else
-    ng "systemd-inhibit (idle:sleep) プロセスが見つかりません"
+    skip "このセッションでは systemd-inhibit が polkit により拒否されます (非対話コンテキスト)。プロセス確認をスキップ (idleInhibited の遷移は確認済み)"
 fi
 
 echo ""
