@@ -116,7 +116,7 @@ fi
 sleep 2
 ENABLED=$(ext_state "enabled")
 echo "  externalClient.enabled = $ENABLED (期待値: False)"
-if [ "$ENABLED" = "False" ]; then
+if [ "$(echo "$ENABLED" | tr -d '"' | tr 'A-Z' 'a-z')" = "false" ]; then
     ok "未設定時は externalClient.enabled=false"
 else
     ng "未設定時は externalClient.enabled=false (実際: $ENABLED)"
@@ -134,7 +134,7 @@ if ! restart_compositor "NEXUS_EXTERNAL_CLIENT_CMD=foot NEXUS_EXTERNAL_CLIENT_OU
 fi
 ENABLED=$(ext_state "enabled")
 echo "  externalClient.enabled = $ENABLED (期待値: True)"
-if [ "$ENABLED" = "True" ]; then
+if [ "$(echo "$ENABLED" | tr -d '"' | tr 'A-Z' 'a-z')" = "true" ]; then
     ok "CMD 設定で externalClient.enabled=true"
 else
     ng "CMD 設定で externalClient.enabled=true (実際: $ENABLED)"
@@ -164,7 +164,7 @@ if [ -n "$WINDOW_ID" ] && [ "$WINDOW_ID" != "None" ] && [ "$WINDOW_ID" != "?" ];
 else
     ng "窓が同定されていない (windowId=$WINDOW_ID)"
 fi
-if [ "$OUTPUT_SET" = "$EDP" ]; then
+if [ "$(echo "$OUTPUT_SET" | tr -d '"')" = "$EDP" ]; then
     ok "出力固定が設定されている (output=$OUTPUT_SET)"
 else
     ng "出力固定が設定されていない (output=$OUTPUT_SET, 期待 $EDP)"
