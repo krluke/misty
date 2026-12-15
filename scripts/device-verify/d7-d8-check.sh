@@ -25,7 +25,7 @@ TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
 BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
 EDP="${NEXUS_EDP_OUTPUT:-nexus-drm-EmbeddedDisplayPort-1}"
 HDMI="${NEXUS_HDMI_OUTPUT:-nexus-drm-HDMIA-1}"
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="$(mktemp -d /tmp/nexus-d7d8-XXXXXX)"
 
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}"
@@ -163,9 +163,13 @@ fi
 echo ""
 echo "--- D-7: 出力別窓装飾ポリシー ---"
 
-# 前準備: 既存 foot を閉じ、装飾を一時無効化 (titlebar が server-side で描かれるように)
+# 前準備: 既存 foot を閉じ、per_output をリセット (前回テストの残留を排除)、
+# 装飾を一時無効化 (titlebar が server-side で描かれるように)
 close_all_foot
 sleep 1
+echo "  per_output をリセット (前回テストの残留を排除)..."
+ev '(async()=>await Nexus.configure({window:{per_output:null}}))()' >/dev/null 2>&1
+sleep 2
 echo "  装飾を一時無効化 (titlebar が server-side で描かれるように)..."
 ev '(async()=>{globalThis.__nexus_d7_orig_deco=globalThis.__nexus_on_decoration;globalThis.__nexus_on_decoration=()=>null;Nexus.relayout();})()' >/dev/null 2>&1
 sleep 1
