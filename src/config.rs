@@ -98,11 +98,11 @@ pub(crate) fn apply_render_config(state: &mut NexusState, json: &str) {
                     state.window_config.titlebar = t;
                 }
                 // D-7: 出力別窓装飾ポリシー上書きを raw JSON から手動パースして適用。
+                // `Nexus.configure({window:{per_output:...}})` のペイロードは
+                // `{"window":{...}}` (configure 包みではない) のため直接 window を見る。
                 if let Ok(raw) = serde_json::from_str::<serde_json::Value>(json) {
-                    if let Some(per_output_val) = raw
-                        .get("configure")
-                        .and_then(|c| c.get("window"))
-                        .and_then(|w| w.get("per_output"))
+                    if let Some(per_output_val) =
+                        raw.get("window").and_then(|w| w.get("per_output"))
                     {
                         if let Some(per_output_map) = per_output_val.as_object() {
                             for (name, override_val) in per_output_map {
