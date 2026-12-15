@@ -100,11 +100,14 @@ pub(crate) fn apply_render_config(state: &mut NexusState, json: &str) {
                 // D-7: 出力別窓装飾ポリシー上書きを raw JSON から手動パースして適用。
                 // `Nexus.configure({window:{per_output:...}})` のペイロードは
                 // `{"window":{...}}` (configure 包みではない) のため直接 window を見る。
+                // `per_output:null` は出力別上書きを全てクリアする。
                 if let Ok(raw) = serde_json::from_str::<serde_json::Value>(json) {
                     if let Some(per_output_val) =
                         raw.get("window").and_then(|w| w.get("per_output"))
                     {
-                        if let Some(per_output_map) = per_output_val.as_object() {
+                        if per_output_val.is_null() {
+                            state.window_config.per_output.clear();
+                        } else if let Some(per_output_map) = per_output_val.as_object() {
                             for (name, override_val) in per_output_map {
                                 let mut override_cfg = WindowConfigOverride::default();
                                 if let Some(m) = override_val.get("margin").and_then(|v| v.as_i64())

@@ -31,6 +31,30 @@ OUT="$(mktemp -d /tmp/nexus-d7d8-XXXXXX)"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}"
 export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-nexus-0}"
 
+# fake-idle-inhibit は wayland-client を dlopen するため libwayland-client が
+# 探索可能である必要がある (nix develop の LD_LIBRARY_PATH を取得して設定)。
+prepare_wayland_client_env() {
+    for dir in $(printf '%s' "${LD_LIBRARY_PATH:-}" | tr ':' ' '); do
+        if [ -e "$dir/libwayland-client.so.0" ] || [ -e "$dir/libwayland-client.so" ]; then
+            return 0
+        fi
+    done
+    if command -v nix >/dev/null 2>&1; then
+        local nix_ld
+        nix_ld="$(cd "$ROOT" && nix develop --command printenv 2>/dev/null \
+            | grep -E '^LD_LIBRARY_PATH=' | tail -n1 | sed 's/^LD_LIBRARY_PATH=//; s/^://; s/:$//')"
+        nix_ld="${nix_ld#:}"
+        nix_ld="${nix_ld%:}"
+        if [ -n "$nix_ld" ]; then
+            export LD_LIBRARY_PATH="$nix_ld${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            return 0
+        fi
+    fi
+    echo "WARNING: libwayland-client.so.0 が見つかりません。fake-idle-inhibit が起動に失敗する可能性があります。" >&2
+    return 0
+}
+prepare_wayland_client_env
+
 PASS=0
 FAIL=0
 ok()  { PASS=$((PASS + 1)); echo "PASS: $1"; }
