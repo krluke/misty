@@ -156,6 +156,7 @@ mod config;
 mod cursor;
 mod decoration;
 mod effects;
+mod external_client;
 mod handlers;
 mod ime;
 mod ime_overlay;
@@ -1304,6 +1305,8 @@ struct NexusState {
     layout_policy: LayoutPolicy,
     /// 窓装飾設定 (`Nexus.configure({window})`)
     window_config: WindowConfig,
+    /// 外部 managed client (browser 等) の状態 (E-9)
+    external: external_client::ExternalClientState,
     /// 入力ポリシー (`Nexus.setInputPolicy`)
     input_policy: InputPolicy,
     /// ネイティブ窓管理 (フロート/最小化/常に前面/WS)
@@ -2078,6 +2081,7 @@ fn state_status_json(
             "server": overlay_ime_server,
         },
         "inputDevices": input_devices,
+        "externalClient": external_client::status_json(state),
         "assetCache": {
             "entries": asset_cache.entries,
             "bytes": asset_cache.bytes,
@@ -2813,6 +2817,9 @@ impl CoreLoop {
     where
         F: FnMut(&mut NexusState),
     {
+        // 外部 managed client (browser 等) の監視・再起動・出力固定 (E-9)。
+        crate::external_client::tick(state);
+
         // closing fadeの期限切れは描画バックエンドから独立して回収する。
         // headlessでも必ず実行し、複数出力で片方だけ先に消さない。
         if state.windows.expire_closing(std::time::Instant::now()) {

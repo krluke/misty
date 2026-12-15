@@ -648,6 +648,7 @@ impl NexusState {
             effects_config: effects::EffectsConfig::default(),
             layout_policy: LayoutPolicy::default(),
             window_config: WindowConfig::default(),
+            external: external_client::ExternalClientState::default(),
             input_policy: InputPolicy::default(),
             wm: wm::WmState::default(),
             window_rules: Vec::new(),

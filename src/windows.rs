@@ -365,6 +365,8 @@ pub(crate) struct WindowRegistry {
     /// ネイティブ指定 (最小化/別WS) で隠したID (JS由来のhiddenと区別する)
     pub(crate) hidden_by_wm: std::collections::HashSet<u32>,
     pub(crate) window_styles: HashMap<u32, WindowStyle>,
+    /// 出力固定 (窓ID → 出力名)。外部 managed client (E-9) が設定する。
+    pub(crate) pinned_outputs: HashMap<u32, String>,
     /// 窓ごとの装飾 scene 定義 (`__nexus_on_decoration` の解決結果)。
     pub(crate) window_decorations: HashMap<u32, DecorationSpec>,
     pub(crate) closing: Vec<ClosingWindow>,

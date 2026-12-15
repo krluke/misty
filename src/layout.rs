@@ -258,7 +258,15 @@ fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
         let Some((win, _)) = window_by_id(state, id) else {
             continue;
         };
-        let Some(output) = window_output(state, &win, &outputs) else {
+        // E-9: 外部 managed client が固定した出力を優先する。
+        let output = state
+            .windows
+            .pinned_outputs
+            .get(&id)
+            .and_then(|name| outputs.iter().find(|o| o.name() == *name))
+            .cloned()
+            .or_else(|| window_output(state, &win, &outputs).cloned());
+        let Some(output) = output else {
             continue;
         };
         per_output.entry(output.name()).or_default().push(id);
@@ -607,6 +615,8 @@ fn apply_placements(
         }
         // 出力指定: 名前解決し、その原点相対で配置する (不明/未指定はactive出力)。
         // placement座標はoutput-localなのでglobal位置へ変換する。
+        // E-9: placementにoutput指定が無くても、外部 managed client が固定した
+        // 出力があればそれを優先する。
         let target_output = match &p.output {
             Some(name) => state
                 .space
@@ -617,7 +627,12 @@ fn apply_placements(
                     tracing::warn!("layout: unknown output '{}', using active", name);
                     active_output(state)
                 }),
-            None => active_output(state),
+            None => state
+                .windows
+                .pinned_outputs
+                .get(&p.id)
+                .and_then(|name| state.space.outputs().find(|o| o.name() == *name).cloned())
+                .or_else(|| active_output(state)),
         };
         let (ox, oy) = target_output
             .as_ref()
