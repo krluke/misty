@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Nexus Compositor Dashboard (E-9 demo)</title>
+<!--
+  E-9 外部 managed client デモ: p5.js 風のアニメーション dashboard。
+
+  compositor が Wayland クライアントとして起動した browser に表示することを
+  想定。bridge HTTP API (http://127.0.0.1:3940) 経由で compositor の状態を
+  読み、画面に反映する。双方向連携の例として通知を出すボタンも置く。
+
+  起動例:
+    # 1. ダッシュボードをローカル配信 (どの静的サーバでもよい)
+    #    cd examples/dashboard && python3 -m http.server 8080
+    # 2. compositor 側で browser を外部 managed client として起動
+    #    NEXUS_EXTERNAL_CLIENT_CMD="chromium --kiosk --app=http://127.0.0.1:8080 \
+    #      --user-data-dir=/tmp/nexus-dashboard-profile" \
+    #    NEXUS_EXTERNAL_CLIENT_OUTPUT=<出力名> \
+    #      nexus-compositor
+
+  依存なし (vanilla JS + canvas)。Three.js を使う場合は CDN 読み込みに
+  差し替えるだけでよい (browser 側の責務なので compositor は関与しない)。
+-->
+<style>
+  html, body {
+    margin: 0; width: 100%; height: 100%;
+    background: #0d1117; color: #eaf2fb;
+    font-family: sans-serif; overflow: hidden;
+    --accent: #5b6cff;
+  }
+  #bg { position: fixed; inset: 0; display: block; }
+  #panel {
+    position: fixed; left: 24px; top: 24px; z-index: 2;
+    background: rgba(22,32,46,.9); border: 1px solid #2b3a4a;
+    border-radius: 12px; padding: 14px 18px; max-width: 420px;
+    font-size: 13px; line-height: 1.7;
+  }
+  #panel h1 { font-size: 15px; margin: 0 0 8px; color: #9fe8c0; }
+  #panel .row b { color: #9fb8d8; font-weight: normal; }
+  button {
+    margin: 6px 8px 0 0; padding: 6px 14px; cursor: pointer;
+    background: var(--accent, #5b6cff); color: #fff; border: 0;
+    border-radius: 6px; font-size: 12px;
+  }
+  button:hover { filter: brightness(1.2); }
+  #status { color: #8fa3b8; font-size: 11px; }
+</style>
+</head>
+<body>
+<canvas id="bg"></canvas>
+<div id="panel">
+  <h1>Nexus Compositor Dashboard (E-9)</h1>
+  <div class="row">compositor state を bridge API から取得して表示しています。</div>
+  <div id="info" class="row">読み込み中...</div>
+  <div>
+    <button id="notify">通知を出す (eDP 側へ)</button>
+    <button id="accent">テーマのアクセント色を変える</button>
+  </div>
+  <div id="status"></div>
+</div>
+<script>
+// ===== 設定 =====
+// bridge の base URL と token。token は起動時に URL query か
+// localStorage から渡す設計にする (ここでは demo 用に固定)。
+const BRIDGE = "http://127.0.0.1:3940";
+const TOKEN = new URLSearchParams(location.search).get("token") || "";
+
+const api = (path, opts) => fetch(BRIDGE + path, {
+  ...opts,
+  headers: { "X-Nexus-Token": TOKEN, ...(opts && opts.headers) },
+}).then((r) => { if (!r.ok) throw new Error(r.status + " " + r.statusText); return r.json(); });
+
+// ===== p5.js 風のアニメーション (依存なし vanilla canvas) =====
+const canvas = document.getElementById("bg");
+const ctx = canvas.getContext("2d");
+let particles = [];
+let mouse = { x: -9999, y: -9999 };
+
+function resize() {
+  canvas.width = innerWidth; canvas.height = innerHeight;
+}
+addEventListener("resize", resize); resize();
+
+function spawnParticles(n) {
+  for (let i = 0; i < n; i++) particles.push({
+    x: Math.random() * canvas.width,
+    y: Math.random() * canvas.height,
+    vx: (Math.random() - .5) * .8,
+    vy: (Math.random() - .5) * .8,
+    r: 1 + Math.random() * 2.5,
+    hue: 200 + Math.random() * 80,
+  });
+}
+spawnParticles(140);
+addEventListener("pointermove", (e) => { mouse.x = e.clientX; mouse.y = e.clientY; });
+
+// 窓状態を粒子に反映する (compositor と描画をつなぐ例)
+let windowCount = 0;
+function draw() {
+  ctx.fillStyle = "#0d1117";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  // 接続線
+  ctx.strokeStyle = "rgba(91,108,255,.25)";
+  for (let i = 0; i < particles.length; i++) {
+    const a = particles[i];
+    for (let j = i + 1; j < particles.length; j++) {
+      const b = particles[j];
+      const dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy;
+      if (d2 < 120 * 120) {
+        ctx.globalAlpha = 1 - Math.sqrt(d2) / 120;
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+      }
+    }
+  }
+  ctx.globalAlpha = 1;
+  // 粒子
+  for (const p of particles) {
+    p.x += p.vx; p.y += p.vy;
+    if (p.x < 0 || p.x > canvas.width) p.vx *= -1;
+    if (p.y < 0 || p.y > canvas.height) p.vy *= -1;
+    // マウス斥力 (interactive)
+    const dx = p.x - mouse.x, dy = p.y - mouse.y, d2 = dx * dx + dy * dy;
+    if (d2 < 90 * 90 && d2 > 0) {
+      const d = Math.sqrt(d2);
+      p.x += dx / d * 1.5; p.y += dy / d * 1.5;
+    }
+    ctx.fillStyle = `hsl(${p.hue},80%,65%)`;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
+  }
+  // 窓数を視覚化: 上部の帯
+  ctx.fillStyle = "rgba(91,108,255,.7)";
+  for (let i = 0; i < windowCount; i++) {
+    ctx.fillRect(24 + i * 28, canvas.height - 40, 20, 8);
+  }
+  requestAnimationFrame(draw);
+}
+draw();
+
+// ===== bridge API で compositor 状態を読む (双方向連携の「読む」) =====
+async function refreshInfo() {
+  try {
+    const wins = await api("/api/windows");
+    windowCount = wins.length;
+    const lines = wins.slice(0, 5).map((w) =>
+      `#${w.id} ${w.appId || "?"}${w.active ? " [active]" : ""} (${w.output || "?"})`
+    ).join("<br>");
+    document.getElementById("info").innerHTML =
+      `窓: ${wins.length} 件<br>${lines || "(なし)"}`;
+    document.getElementById("status").textContent =
+      "bridge 接続 OK (" + new Date().toLocaleTimeString() + ")";
+  } catch (e) {
+    document.getElementById("status").textContent =
+      "bridge 未接続: " + e.message + " (token/URL を確認してください)";
+  }
+}
+refreshInfo();
+setInterval(refreshInfo, 2000);
+
+// ===== bridge API で compositor を操作する (双方向連携の「書く」) =====
+document.getElementById("notify").onclick = async () => {
+  try {
+    await api("/api/notify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "Dashboard (E-9)",
+        body: "browser から通知を出しました",
+        ttlMs: 5000,
+      }),
+    });
+    document.getElementById("status").textContent = "通知を送信しました";
+  } catch (e) {
+    document.getElementById("status").textContent = "通知の送信に失敗: " + e.message;
+  }
+};
+
+const accents = ["#5b6cff", "#ff8a3d", "#4ad07a", "#e85bd0"];
+let accentIdx = 0;
+document.getElementById("accent").onclick = async () => {
+  accentIdx = (accentIdx + 1) % accents.length;
+  const accent = accents[accentIdx];
+  document.documentElement.style.setProperty("--accent", accent);
+  try {
+    await api("/api/theme", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accent }),
+    });
+    document.getElementById("status").textContent = "テーマ accent を " + accent + " に変更";
+  } catch (e) {
+    document.getElementById("status").textContent = "テーマ変更に失敗: " + e.message;
+  }
+};
+</script>
+</body>
+</html>
