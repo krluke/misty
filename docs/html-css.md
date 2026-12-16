@@ -212,6 +212,11 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
 `on("window-opened"…)` はSSE）を提供します。ブラウザUIは通常のウィンドウ/
 全画面クライアントとして表示されます。`templates/_shared/{taskbar,launcher}` が実例。
 
+外部ブラウザの起動監督・出力固定・自動再起動・dashboard 例は、コアから分離した
+`../Nexus-Ecosystem/nexus-web`（`host/nexus_web_host.py`）を参照。クライアント側は
+`POST /api/rules` の汎用 window rule（`output`/`fullscreen`/`consumeCloseKeys`）を
+使う。
+
 ### プレビュー
 
 ```

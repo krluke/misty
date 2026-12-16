@@ -1472,8 +1472,14 @@ await Nexus.setWindowFlags(win.id, {
 | `workspace` | 数値 / null | 表示WS。nullで全WS |
 | `alwaysOnTop` | bool | 常に前面 |
 | `minimized` | bool | 最小化 |
+| `output` | 出力名 / null | 窓を指定出力へ固定。nullで解除 (ルールが唯一の情報源) |
+| `fullscreen` | bool | 一致した窓を全画面化 / 解除 |
+| `consumeCloseKeys` | bool | focused 時に Ctrl+W / Ctrl+Q / Alt+F4 / Ctrl+Shift+W を消費し、クライアントへ渡さない |
 
 未知キー・型不正は拒否 (`/api/window/rules` は400)。
+`output` / `fullscreen` / `consumeCloseKeys` は汎用ルールで、外部ホスト
+(`nexus-web-host` 等) が `POST /api/rules` で追記する用途にも使う
+(`POST /api/rules` は設定ルールを上書きせず、`DELETE /api/rules` で追記分だけ解除)。
 モーダルダイアログ (`xdg-dialog`) は自動的にフロートする。
 
 ```js
@@ -2008,6 +2014,8 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 | POST | `/api/tile-for` `{"output","id","spec"}` | `Nexus.setTileFor` 相当 (`spec` null で出力専用定義を解除) |
 | POST | `/api/window/flags` `{"id",...}` | `Nexus.setWindowFlags` 相当 |
 | POST | `/api/window/rules` `[...]` | `Nexus.setWindowRules` 相当 (不正は400) |
+| POST | `/api/rules` `{...}` / `[...]` | 外部ホスト由来の window rule を追記 (設定ルールは上書きしない。不正は400) |
+| DELETE | `/api/rules` `{}` | 外部ホスト由来の window rule を解除 |
 | POST | `/api/workspace` `{"index"}` | `Nexus.setWorkspace` 相当 |
 | POST | `/api/errors/clear` `{}` | 例外リング (履歴と現在の設定エラー) を空にする |
 | POST | `/api/eval` `{"code"}` | JS式を評価して `{ok,result}` を返す (デバッグ用。下記参照) |

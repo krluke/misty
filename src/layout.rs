@@ -258,7 +258,7 @@ fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
         let Some((win, _)) = window_by_id(state, id) else {
             continue;
         };
-        // E-9: 外部 managed client が固定した出力を優先する。
+        // window rule の `output` が固定した出力を優先する。
         let output = state
             .windows
             .pinned_outputs
@@ -615,7 +615,7 @@ fn apply_placements(
         }
         // 出力指定: 名前解決し、その原点相対で配置する (不明/未指定はactive出力)。
         // placement座標はoutput-localなのでglobal位置へ変換する。
-        // E-9: placementにoutput指定が無くても、外部 managed client が固定した
+        // placementにoutput指定が無くても、window rule が固定した
         // 出力があればそれを優先する。
         let target_output = match &p.output {
             Some(name) => state

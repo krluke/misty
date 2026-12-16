@@ -441,7 +441,7 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
                 num: mods.num_lock,
                 altgr: mods.iso_level3_shift,
             };
-            // E-9: 外部 managed client 窓の close ショートカット (Ctrl+W 等) は
+            // consumeCloseKeys rule の窓では close ショートカット (Ctrl+W 等) を
             // hotkey_mod ゲートより先に消費する。単独 Ctrl は hotkey_mod を満たさず、
             // ここで止めないとキーが client へ素通りし窓が閉じてしまう。
             if is_press && keybinds::consumes_close_shortcut(state, code, &held) {
@@ -1913,7 +1913,7 @@ fn synthetic_key(state: &mut NexusState, ev: &serde_json::Value) {
     if synthetic_hotkey(state, code, pressed) {
         return;
     }
-    // E-9: 外部 managed client 窓の close ショートカットは転送せず消費する。
+    // consumeCloseKeys rule の窓では close ショートカットを転送せず消費する。
     // 実入力と同じ挙動にする (テスト・自動化でも実挙動を反映する)。
     if pressed {
         let mods = state

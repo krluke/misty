@@ -140,6 +140,8 @@ ID 体系: `D` = daily driver、`E` = expression (表現力)、`R` = renderer/pl
 
 > E-9 は「ブラウザ機能をCompositorに移植する」ではない。**ブラウザを起動して Wayland
 > socket に繋ぐ**だけで、Canvas/WebGL/Three.js の表現力は browser 側の責任のまま維持する。
+> 2026-12-16 にコアから分離し、汎用 window rule (`output`/`fullscreen`/`consumeCloseKeys`)
+> と外部プロジェクト `../Nexus-Ecosystem/nexus-web`（host + dashboard）で実現している。
 
 ### WS-3 Renderer / Platform (P2)
 
@@ -298,7 +300,7 @@ E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
 | E-6 | 入力表現 | 一部 | 疑似ジェスチャ API は存在。実 absolute/gesture 未検証 |
 | E-7 | クリップボード/選択 | 一部 | data-control は対応済 (allowlist 必須) |
 | E-8 | アクセシビリティ | 未着手 | reducedMotion のみ |
-| E-9 | 外部 browser content | **実装済** (実機自動確認済 2026-12-15) | `NEXUS_EXTERNAL_CLIENT_CMD` で browser 等を Wayland クライアントとして自動起動。`NEXUS_EXTERNAL_CLIENT_OUTPUT` で窓を出力へ固定、`NEXUS_EXTERNAL_CLIENT_FULLSCREEN=1` で全画面化、`NEXUS_EXTERNAL_CLIENT_RESPAWN=1` (既定) でプロセス終了・窓クローズ時に自動再起動 (3秒クールダウン)。`/api/state` の `externalClient` で観測。bridge HTTP API 経由で Web ページと compositor の双方向連携が可能。実機自動確認 (`scripts/device-verify/e9-external-check.sh`) は 8判定 ALL PASS |
+| E-9 | 外部 browser content | **分離済** (2026-12-16) | コアの `external_client.rs` / `/api/state` の `externalClient` を削除し、汎用 window rule の `output` / `fullscreen` / `consumeCloseKeys` と `POST /api/rules`（追記）/ `DELETE /api/rules`（解除）へ置換。browser の起動・監督・自動再起動・dashboard は `../Nexus-Ecosystem/nexus-web`（`host/nexus_web_host.py`, `dashboard/`, `bridge/nexus-bridge.js`, 実機確認 `scripts/device-verify/nexus-web-host-check.sh`）へ移行。設定 JS のルールは `POST /api/rules` で上書きされない |
 | E-10 | 観測 HUD 拡張 | 一部 | inspect HUD / `/api/state` / `/api/errors` は存在 |
 | E-11 | カーソルの画面外防止 | 実装済 (実機客観計測済 / 目視は残) | ポインタを出力layoutの **union** (全出力矩形の和集合) の内側に収める (`src/outputs.rs` の `layout_rects()` / `confine_to_layout()` / `confine_pointer()`)。いずれかの出力矩形内ならそのまま (隣接出力の **境界は横断できる**)、外側なら最も近い出力の縁で止まる (**上下と外周はブロック**)、出力が1つも無ければ位置不変。実入力 (absolute/relative)、session-lock 中の motion、合成入力 (`/api/input`) の全経路へ適用。protocol拘束 (`zwp_pointer_constraints_v1` の locked/confined) が有効なときは protocol 側の拘束を優先して丸めない。`GET /api/state` の `pointer` (`{x,y}`) で観測。回帰テストは `src/outputs.rs` の unit 6件 (矩形内/境界横断/上下ブロック/外周ブロック/隙間/出力0件) と `tests/e2e.sh` の `multi-output` 7項目 (2出力 800x600 で上下・外周ブロックと境界横断)。実機客観計測は `scripts/device-verify/cursor-check.sh`: 2026-12-03 の実機 (2画面 DRM / eDP=0,0 1920x1080 + HDMI=1920,0 1920x1080) で全判定 PASS (上下は y=0 / y=1079 で停止、外周は x=0 / x=3839 で停止、境界 x=1920 は横断可) |
 | R-1 | dirty 領域再描画 (overlay) | 未着手 | 部分再描画は DRM client commit 単位で実装済 |

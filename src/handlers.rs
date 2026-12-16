@@ -683,6 +683,8 @@ impl XdgShellHandler for NexusState {
                 self.windows.hidden_windows.remove(&wid);
                 self.windows.hidden_by_wm.remove(&wid);
                 self.windows.window_styles.remove(&wid);
+                self.windows.pinned_outputs.remove(&wid);
+                self.windows.consume_close_keys.remove(&wid);
                 // 閉じた窓の装飾 scene (DOM / texture / focus / hover) は破棄する。
                 self.windows.window_decorations.remove(&wid);
                 self.ui_scenes.detach_window_decorations(wid);

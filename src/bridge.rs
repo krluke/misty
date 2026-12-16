@@ -708,7 +708,7 @@ fn respond_with_cors<W: Write>(
     cors_origin: Option<&str>,
 ) {
     let mut header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-Nexus-Token\r\nVary: Origin\r\nConnection: close\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-Nexus-Token\r\nVary: Origin\r\nConnection: close\r\n",
         body.len()
     );
     if let Some(o) = cors_origin {
@@ -1360,6 +1360,37 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
                     &serde_json::json!({"ok": false, "errors": [e]}),
                 ),
             }
+        }
+        ("POST", "/api/rules") => {
+            // 外部ホスト由来の window rule を追記する (設定ルールは上書きしない)。
+            let raw = String::from_utf8_lossy(&req.body).into_owned();
+            let array_json = match serde_json::from_str::<serde_json::Value>(&raw) {
+                Ok(serde_json::Value::Array(_)) => raw,
+                Ok(serde_json::Value::Object(_)) => format!("[{raw}]"),
+                _ => {
+                    bad_request_json(
+                        stream,
+                        cors,
+                        &serde_json::json!({"ok": false, "errors": ["body must be a rule object or array"]}),
+                    );
+                    return;
+                }
+            };
+            match crate::rules::parse_rules(&array_json) {
+                Ok(_) => {
+                    js::push_request(JsRequest::AppendWindowRules(array_json));
+                    ok_json(stream, cors);
+                }
+                Err(e) => bad_request_json(
+                    stream,
+                    cors,
+                    &serde_json::json!({"ok": false, "errors": [e]}),
+                ),
+            }
+        }
+        ("DELETE", "/api/rules") => {
+            js::push_request(JsRequest::ClearBridgeRules);
+            ok_json(stream, cors);
         }
         ("POST", "/api/window/flags") => {
             match serde_json::from_slice::<serde_json::Value>(&req.body) {

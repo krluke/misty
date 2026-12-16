@@ -47,6 +47,11 @@ struct Actions {
     workspace: Option<Option<u32>>,
     always_on_top: Option<bool>,
     minimized: Option<bool>,
+    /// 出力固定 (`Some(Some(name))` で固定、`Some(None)` で解除)。
+    output: Option<Option<String>>,
+    fullscreen: Option<bool>,
+    /// close ショートカット (Ctrl+W等) をこの窓では消費する。
+    consume_close_keys: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -70,6 +75,7 @@ impl WindowRule {
                 workspace: Some(flags.workspace),
                 always_on_top: Some(flags.always_on_top),
                 minimized: Some(flags.minimized),
+                ..Actions::default()
             },
         }
     }
@@ -97,6 +103,21 @@ impl WindowRule {
         if let Some(v) = self.actions.minimized {
             flags.minimized = v;
         }
+    }
+
+    /// 出力固定の指定。`Some(Some(name))` で固定、`Some(None)` で解除。
+    pub(crate) fn output(&self) -> Option<Option<&str>> {
+        self.actions.output.as_ref().map(|o| o.as_deref())
+    }
+
+    /// fullscreen 化の指定。
+    pub(crate) fn fullscreen(&self) -> Option<bool> {
+        self.actions.fullscreen
+    }
+
+    /// close ショートカット消費の指定。
+    pub(crate) fn consume_close_keys(&self) -> Option<bool> {
+        self.actions.consume_close_keys
     }
 }
 
@@ -127,6 +148,9 @@ fn parse_rule(value: &Value, index: usize) -> Result<WindowRule, String> {
         "alwaysOnTop",
         "always_on_top",
         "minimized",
+        "output",
+        "fullscreen",
+        "consumeCloseKeys",
     ];
     for key in obj.keys() {
         if !allowed.contains(&key.as_str()) {
@@ -166,6 +190,31 @@ fn parse_rule(value: &Value, index: usize) -> Result<WindowRule, String> {
         rule.actions.minimized = Some(
             v.as_bool()
                 .ok_or_else(|| format!("{ctx}.minimized: must be bool"))?,
+        );
+    }
+    if let Some(v) = obj.get("output") {
+        rule.actions.output = Some(if v.is_null() {
+            None
+        } else {
+            let s = v
+                .as_str()
+                .ok_or_else(|| format!("{ctx}.output: must be a non-empty string or null"))?;
+            if s.trim().is_empty() {
+                return Err(format!("{ctx}.output: must not be empty"));
+            }
+            Some(s.to_string())
+        });
+    }
+    if let Some(v) = obj.get("fullscreen") {
+        rule.actions.fullscreen = Some(
+            v.as_bool()
+                .ok_or_else(|| format!("{ctx}.fullscreen: must be bool"))?,
+        );
+    }
+    if let Some(v) = obj.get("consumeCloseKeys") {
+        rule.actions.consume_close_keys = Some(
+            v.as_bool()
+                .ok_or_else(|| format!("{ctx}.consumeCloseKeys: must be bool"))?,
         );
     }
     Ok(rule)
@@ -281,5 +330,58 @@ mod tests {
         assert!(parse_rules(r#"[{"typo":1}]"#).is_err());
         assert!(parse_rules(r#"[{"floating":{"x":0,"y":0,"w":0,"h":1}}]"#).is_err());
         assert!(parse_rules(r#"[{"workspace":4294967296}]"#).is_err());
+        assert!(parse_rules(r#"[{"output":""}]"#).is_err());
+        assert!(parse_rules(r#"[{"output":1}]"#).is_err());
+        assert!(parse_rules(r#"[{"fullscreen":"yes"}]"#).is_err());
+        assert!(parse_rules(r#"[{"consumeCloseKeys":1}]"#).is_err());
+    }
+
+    #[test]
+    fn parse_generic_window_placement_actions() {
+        let rules = parse_rules(
+            r#"[
+                {"appId":"firefox","output":"eDP-1","fullscreen":true,"consumeCloseKeys":true},
+                {"appId":"foot","output":null,"fullscreen":false,"consumeCloseKeys":false}
+            ]"#,
+        )
+        .expect("parse");
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].output(), Some(Some("eDP-1")));
+        assert_eq!(rules[0].fullscreen(), Some(true));
+        assert_eq!(rules[0].consume_close_keys(), Some(true));
+        assert_eq!(rules[1].output(), Some(None));
+        assert_eq!(rules[1].fullscreen(), Some(false));
+        assert_eq!(rules[1].consume_close_keys(), Some(false));
+        let defaults = parse_rules(r#"[{"appId":"foot"}]"#).expect("parse");
+        assert_eq!(defaults[0].output(), None);
+        assert_eq!(defaults[0].fullscreen(), None);
+        assert_eq!(defaults[0].consume_close_keys(), None);
+
+        // 後勝ち: 後続ルールの output/fullscreen/consumeCloseKeys が上書きする。
+        let mut resolved_output = None;
+        let mut resolved_fullscreen = None;
+        let mut resolved_consume = None;
+        let chain = parse_rules(
+            r#"[{"appId":"firefox","output":"HDMI-A-1","fullscreen":true,"consumeCloseKeys":true},
+                {"appId":"firefox","output":"eDP-1","fullscreen":false}]"#,
+        )
+        .expect("parse");
+        for rule in &chain {
+            if rule.matches("firefox", "", "") {
+                if let Some(o) = rule.output() {
+                    resolved_output = Some(o.map(str::to_string));
+                }
+                if let Some(f) = rule.fullscreen() {
+                    resolved_fullscreen = Some(f);
+                }
+                if let Some(c) = rule.consume_close_keys() {
+                    resolved_consume = Some(c);
+                }
+            }
+        }
+        assert_eq!(resolved_output, Some(Some("eDP-1".to_string())));
+        assert_eq!(resolved_fullscreen, Some(false));
+        // 後続ルールが consumeCloseKeys を指定しなければ先行値を維持する。
+        assert_eq!(resolved_consume, Some(true));
     }
 }

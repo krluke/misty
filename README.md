@@ -164,8 +164,8 @@ bridge API にはバージョンを付ける。
 | M3 tile / decoration | E-1a/b/c 実装済（実機確認済み） |
 | バー | **既にテンプレート/config 側**（コアは `setLayer` 能力のみ） |
 | 通知 | **まだコア内**（`notification.rs`）→ フェーズ2で縮小予定 |
-| 外部ブラウザ | **まだコア内**（E-9 `external_client.rs`）→ フェーズ1で外出し予定 |
-| 未コミット/未着手 | 本 README の方針に沿った移行作業全般 |
+| 外部ブラウザ | **外出し済み（2026-12-16）**: `external_client.rs` を削除し、汎用 window rule（`output`/`fullscreen`/`consumeCloseKeys`）+ `POST /api/rules` に置換。監督は `../Nexus-Ecosystem/nexus-web`（dashboard / Python host / bridge クライアント）へ移行済み |
+| 未コミット/未着手 | 通知の縮小（フェーズ2）・テンプレート外出し（フェーズ3）・契約文書化 |
 
 ### 未決事項
 

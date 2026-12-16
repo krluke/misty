@@ -83,6 +83,10 @@ pub enum JsRequest {
     InputCapture(String),
     /// `Nexus.setWindowRules([...])` のJSON (宣言的ウィンドウルール)
     WindowRules(String),
+    /// `POST /api/rules` — 外部ホストが登録するウィンドウルールを追記する。
+    AppendWindowRules(String),
+    /// `DELETE /api/rules` — 外部ホスト由来のウィンドウルールを解除する。
+    ClearBridgeRules,
     /// `/api/input` からの疑似入力イベント (テスト・自動化用)
     SyntheticInput(String),
     /// `Nexus.setWindowFlags({...})` / `/api/window/flags` のJSON

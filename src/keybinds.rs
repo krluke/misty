@@ -26,6 +26,9 @@ pub(crate) fn reset_applied_state(state: &mut NexusState) {
     state.input_policy = InputPolicy::default();
     state.input_capture = InputCapture::default();
     state.window_rules.clear();
+    // 旧設定の rule が付けた出力固定・close キー消費も破棄する。
+    state.windows.pinned_outputs.clear();
+    state.windows.consume_close_keys.clear();
     // 旧設定がJSから設定したフロート/最小化/常前面/WSも破棄する
     state.wm.reset();
     restore_wm_visible(state);
@@ -50,7 +53,7 @@ pub(crate) fn shortcuts_inhibited(state: &NexusState) -> bool {
 }
 
 /// close ショートカットか (Ctrl+W / Ctrl+Q / Alt+F4 / Ctrl+Shift+W)。
-/// 外部 managed client の窓では compositor がこれを消費して無効化する (E-9)。
+/// `consumeCloseKeys` ルールの窓では compositor がこれを消費して無効化する。
 fn is_close_shortcut(code: u32, held: &KeyMods) -> bool {
     const KEY_W: u32 = 25;
     const KEY_Q: u32 = 24;
@@ -64,23 +67,30 @@ fn is_close_shortcut(code: u32, held: &KeyMods) -> bool {
     )
 }
 
-/// E-9: focused 窓が外部 managed client で、押されたキーが close
-/// ショートカット (Ctrl+W 等) なら true。compositor がこれを消費し、
-/// browser へ転送しない (窓が消えて respawn されるまでの待ち時間をなくす)。
+/// window rule の `consumeCloseKeys` が付いた focused 窓で、押されたキーが
+/// close ショートカット (Ctrl+W 等) なら true。compositor がこれを消費し、
+/// クライアントへ転送しない。
 ///
 /// 呼び出し側は hotkey_mod ゲート (`logo || (ctrl&&alt)`) より**前に**
 /// 判定すること。Ctrl+W は単独では hotkey_mod を満たさず、ゲートより
 /// 後だと `resolve_hotkey` に到達せず client へ素通りしてしまう。
 pub(crate) fn consumes_close_shortcut(state: &NexusState, code: u32, held: &KeyMods) -> bool {
-    let Some(window_id) = state.external.window_id else {
-        return false;
-    };
     let Some(active) = state.active_window.as_ref() else {
         return false;
     };
     let active_id = crate::windows::window_wl_surface(active)
         .and_then(|surface| state.windows.window_ids.get(&surface).copied());
-    active_id == Some(window_id) && is_close_shortcut(code, held)
+    consumes_close_shortcut_for(active_id, &state.windows.consume_close_keys, code, held)
+}
+
+/// `consumes_close_shortcut` の判定本体 (テスト可能な純粋関数)。
+fn consumes_close_shortcut_for(
+    active_id: Option<u32>,
+    consume: &std::collections::HashSet<u32>,
+    code: u32,
+    held: &KeyMods,
+) -> bool {
+    active_id.is_some_and(|id| consume.contains(&id)) && is_close_shortcut(code, held)
 }
 
 pub(crate) fn resolve_hotkey(
@@ -424,6 +434,44 @@ mod tests {
     }
 
     #[test]
+    fn close_shortcut_consumption_is_rule_gated_to_active_window() {
+        let held_ctrl = KeyMods {
+            ctrl: true,
+            ..KeyMods::default()
+        };
+        let held_none = KeyMods::default();
+        let mut consume = std::collections::HashSet::new();
+        consume.insert(7u32);
+        // rule 対象の active 窓では close ショートカットを消費する。
+        assert!(consumes_close_shortcut_for(
+            Some(7),
+            &consume,
+            25,
+            &held_ctrl
+        ));
+        // rule 対象外の窓・active 無し・close 以外のキーは消費しない。
+        assert!(!consumes_close_shortcut_for(
+            Some(8),
+            &consume,
+            25,
+            &held_ctrl
+        ));
+        assert!(!consumes_close_shortcut_for(None, &consume, 25, &held_ctrl));
+        assert!(!consumes_close_shortcut_for(
+            Some(7),
+            &consume,
+            28,
+            &held_ctrl
+        ));
+        assert!(!consumes_close_shortcut_for(
+            Some(7),
+            &consume,
+            25,
+            &held_none
+        ));
+    }
+
+    #[test]
     fn parse_when_conditions() {
         let v = parse_keybinds(
             r#"[{"mods":["logo"],"code":28,"action":"emit:t",
@@ -474,8 +522,7 @@ pub(crate) enum KeyAction {
     /// JSへ `key` イベント配送 (`Nexus.on("key", ...)` で受けるAtlas用)
     Emit(String),
     /// 何もしない (キーは消費され client へ転送されない)。
-    /// 外部 managed client の窓で close ショートカット (Ctrl+W 等) を
-    /// 無効化するために使う (E-9)。
+    /// close ショートカット (Ctrl+W 等) を無効化するために使う。
     Noop,
 }
 

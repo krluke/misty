@@ -5,6 +5,49 @@
 
 use super::*;
 
+/// window rule の `fullscreen` を適用する。既に同じ状態なら何もしない。
+fn apply_rule_fullscreen(state: &mut NexusState, id: u32, fullscreen: bool) {
+    let Some((window, _surface)) = crate::layout::window_by_id(state, id) else {
+        return;
+    };
+    let (_, current) = crate::windows::window_toplevel_states(&window);
+    if current == fullscreen {
+        return;
+    }
+    if let Some(tl) = window.toplevel() {
+        let (w, h) = state
+            .windows
+            .pinned_outputs
+            .get(&id)
+            .and_then(|name| {
+                state
+                    .space
+                    .outputs()
+                    .find(|o| o.name() == name.as_str())
+                    .map(crate::outputs::logical_size)
+            })
+            .or_else(|| {
+                crate::layout::active_output(state).map(|o| crate::outputs::logical_size(&o))
+            })
+            .unwrap_or((1920, 1080));
+        use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
+        tl.with_pending_state(|s| {
+            if fullscreen {
+                s.states.set(xdg_toplevel::State::Fullscreen);
+                s.size = Some((w.max(1), h.max(1)).into());
+            } else {
+                s.states.unset(xdg_toplevel::State::Fullscreen);
+            }
+        });
+        tl.send_configure();
+        state.layout_dirty = true;
+        tracing::info!("window rule: resize fullscreen={fullscreen} ({w}x{h})");
+    } else if let Some(x11) = window.x11_surface() {
+        let _ = x11.set_fullscreen(fullscreen);
+        state.layout_dirty = true;
+    }
+}
+
 impl NexusState {
     /// アニメーションtimelineを1フレーム進める。
     ///
@@ -214,6 +257,8 @@ impl NexusState {
             self.windows.hidden_windows.remove(&id);
             self.windows.hidden_by_wm.remove(&id);
             self.windows.window_styles.remove(&id);
+            self.windows.pinned_outputs.remove(&id);
+            self.windows.consume_close_keys.remove(&id);
             // 閉じた窓の装飾 scene (DOM / texture / focus / hover) は破棄する。
             self.windows.window_decorations.remove(&id);
             self.ui_scenes.detach_window_decorations(id);
@@ -299,11 +344,52 @@ impl NexusState {
         let default = default_float_rect(self, size);
         let mut flags = self.wm.get(id);
         let mut matched = false;
-        for rule in self.session_rules.iter().chain(self.window_rules.iter()) {
+        let mut output: Option<Option<String>> = None;
+        let mut fullscreen: Option<bool> = None;
+        let mut consume_close: Option<bool> = None;
+        for rule in self
+            .session_rules
+            .iter()
+            .chain(self.window_rules.iter())
+            .chain(self.bridge_rules.iter())
+        {
             if rule.matches(&app_id, &title, &cmd) {
                 rule.apply(&mut flags, default);
+                if let Some(o) = rule.output() {
+                    output = Some(o.map(str::to_string));
+                }
+                if let Some(f) = rule.fullscreen() {
+                    fullscreen = Some(f);
+                }
+                if let Some(c) = rule.consume_close_keys() {
+                    consume_close = Some(c);
+                }
                 matched = true;
             }
+        }
+        // 出力固定と close ショートカット消費は window rule を唯一の情報源として
+        // 毎回同期する (ルール削除・変更時も解除される)。
+        let pin_changed = match output.flatten() {
+            Some(name) => {
+                if self.windows.pinned_outputs.get(&id).map(String::as_str) != Some(&name) {
+                    self.windows.pinned_outputs.insert(id, name);
+                    true
+                } else {
+                    false
+                }
+            }
+            None => self.windows.pinned_outputs.remove(&id).is_some(),
+        };
+        let consume_changed = if consume_close.unwrap_or(false) {
+            self.windows.consume_close_keys.insert(id)
+        } else {
+            self.windows.consume_close_keys.remove(&id)
+        };
+        if pin_changed || consume_changed {
+            matched = true;
+        }
+        if let Some(fullscreen) = fullscreen {
+            apply_rule_fullscreen(self, id, fullscreen);
         }
         if matched {
             self.wm.set_rule_flags(id, flags);
@@ -648,10 +734,10 @@ impl NexusState {
             effects_config: effects::EffectsConfig::default(),
             layout_policy: LayoutPolicy::default(),
             window_config: WindowConfig::default(),
-            external: external_client::ExternalClientState::default(),
             input_policy: InputPolicy::default(),
             wm: wm::WmState::default(),
             window_rules: Vec::new(),
+            bridge_rules: Vec::new(),
             session_rules: Vec::new(),
             session_dirty: false,
             input_capture: InputCapture::default(),

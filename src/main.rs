@@ -156,7 +156,6 @@ mod config;
 mod cursor;
 mod decoration;
 mod effects;
-mod external_client;
 mod handlers;
 mod ime;
 mod ime_overlay;
@@ -1305,14 +1304,15 @@ struct NexusState {
     layout_policy: LayoutPolicy,
     /// 窓装飾設定 (`Nexus.configure({window})`)
     window_config: WindowConfig,
-    /// 外部 managed client (browser 等) の状態 (E-9)
-    external: external_client::ExternalClientState,
     /// 入力ポリシー (`Nexus.setInputPolicy`)
     input_policy: InputPolicy,
     /// ネイティブ窓管理 (フロート/最小化/常に前面/WS)
     wm: wm::WmState,
     /// 宣言的ウィンドウルール (`Nexus.setWindowRules`)
     window_rules: Vec<rules::WindowRule>,
+    /// 外部ホスト (`POST /api/rules`) が登録したウィンドウルール。
+    /// 設定リロードでは破棄しない。
+    bridge_rules: Vec<rules::WindowRule>,
     /// セッション復元ルール (ユーザー設定ルールより先に適用)
     session_rules: Vec<rules::WindowRule>,
     /// セッション保存が必要か (窓の増減・メタデータ変化で立てる)
@@ -2081,7 +2081,6 @@ fn state_status_json(
             "server": overlay_ime_server,
         },
         "inputDevices": input_devices,
-        "externalClient": external_client::status_json(state),
         "assetCache": {
             "entries": asset_cache.entries,
             "bytes": asset_cache.bytes,
@@ -2817,9 +2816,6 @@ impl CoreLoop {
     where
         F: FnMut(&mut NexusState),
     {
-        // 外部 managed client (browser 等) の監視・再起動・出力固定 (E-9)。
-        crate::external_client::tick(state);
-
         // closing fadeの期限切れは描画バックエンドから独立して回収する。
         // headlessでも必ず実行し、複数出力で片方だけ先に消さない。
         if state.windows.expire_closing(std::time::Instant::now()) {
@@ -3372,6 +3368,23 @@ fn pump_js(state: &mut NexusState, js: &mut js::NexusJs) -> bool {
                     }
                     Err(e) => tracing::warn!("window rules rejected: {e}"),
                 },
+                js::JsRequest::AppendWindowRules(json) => match rules::parse_rules(&json) {
+                    Ok(rules) => {
+                        tracing::info!("bridge window rules appended: {}", rules.len());
+                        state.bridge_rules.extend(rules);
+                        state.apply_window_rules_to_all();
+                        state.layout_dirty = true;
+                        state.redraw_dirty = true;
+                    }
+                    Err(e) => tracing::warn!("bridge window rules rejected: {e}"),
+                },
+                js::JsRequest::ClearBridgeRules => {
+                    tracing::info!("bridge window rules cleared");
+                    state.bridge_rules.clear();
+                    state.apply_window_rules_to_all();
+                    state.layout_dirty = true;
+                    state.redraw_dirty = true;
+                }
                 js::JsRequest::WindowFlags(json) => match state.wm.patch(&json) {
                     Ok(id) => {
                         tracing::info!("wm: flags updated id={id}");
