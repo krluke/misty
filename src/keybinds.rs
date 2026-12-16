@@ -64,23 +64,30 @@ fn is_close_shortcut(code: u32, held: &KeyMods) -> bool {
     )
 }
 
+/// E-9: focused 窓が外部 managed client で、押されたキーが close
+/// ショートカット (Ctrl+W 等) なら true。compositor がこれを消費し、
+/// browser へ転送しない (窓が消えて respawn されるまでの待ち時間をなくす)。
+///
+/// 呼び出し側は hotkey_mod ゲート (`logo || (ctrl&&alt)`) より**前に**
+/// 判定すること。Ctrl+W は単独では hotkey_mod を満たさず、ゲートより
+/// 後だと `resolve_hotkey` に到達せず client へ素通りしてしまう。
+pub(crate) fn consumes_close_shortcut(state: &NexusState, code: u32, held: &KeyMods) -> bool {
+    let Some(window_id) = state.external.window_id else {
+        return false;
+    };
+    let Some(active) = state.active_window.as_ref() else {
+        return false;
+    };
+    let active_id = crate::windows::window_wl_surface(active)
+        .and_then(|surface| state.windows.window_ids.get(&surface).copied());
+    active_id == Some(window_id) && is_close_shortcut(code, held)
+}
+
 pub(crate) fn resolve_hotkey(
     state: &NexusState,
     code: u32,
     held: &KeyMods,
 ) -> Option<(KeyAction, bool)> {
-    // E-9: 外部 managed client の窓では close ショートカットを無効化する。
-    // Ctrl+W 等を compositor が消費し、browser に届かせない
-    // (窓が消えて respawn されるまでの待ち時間をなくす)。
-    if let Some(window_id) = state.external.window_id {
-        if let Some(active) = state.active_window.as_ref() {
-            let active_id = crate::windows::window_wl_surface(active)
-                .and_then(|surface| state.windows.window_ids.get(&surface).copied());
-            if active_id == Some(window_id) && is_close_shortcut(code, held) {
-                return Some((KeyAction::Noop, false));
-            }
-        }
-    }
     if !state.keybinds.is_empty() {
         // 複数マッチ時は「要求修飾キーが多い (より限定的な)」ものを優先する。
         // 例: MOD1+Enter(tile-add) と MOD2+Enter(tile-add-empty) は

@@ -441,6 +441,13 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
                 num: mods.num_lock,
                 altgr: mods.iso_level3_shift,
             };
+            // E-9: 外部 managed client 窓の close ショートカット (Ctrl+W 等) は
+            // hotkey_mod ゲートより先に消費する。単独 Ctrl は hotkey_mod を満たさず、
+            // ここで止めないとキーが client へ素通りし窓が閉じてしまう。
+            if is_press && keybinds::consumes_close_shortcut(state, code, &held) {
+                tracing::debug!("close shortcut consumed for external client: code={code}");
+                return;
+            }
             // DRM: Ctrl+Alt+F1..F12 でVT切替。libseatセッションに委譲する。
             // クライアントのキーボードグラブ中でも効くよう capture/grab より先に処理する。
             #[cfg(feature = "drm")]
@@ -1905,6 +1912,28 @@ fn synthetic_key(state: &mut NexusState, ev: &serde_json::Value) {
     // まず compositor のキーバインドを試す (実入力と同じ経路)。
     if synthetic_hotkey(state, code, pressed) {
         return;
+    }
+    // E-9: 外部 managed client 窓の close ショートカットは転送せず消費する。
+    // 実入力と同じ挙動にする (テスト・自動化でも実挙動を反映する)。
+    if pressed {
+        let mods = state
+            .seat
+            .get_keyboard()
+            .map(|kb| kb.modifier_state())
+            .unwrap_or_default();
+        let held = KeyMods {
+            logo: mods.logo,
+            ctrl: mods.ctrl,
+            alt: mods.alt,
+            shift: mods.shift,
+            caps: mods.caps_lock,
+            num: mods.num_lock,
+            altgr: mods.iso_level3_shift,
+        };
+        if keybinds::consumes_close_shortcut(state, code, &held) {
+            tracing::debug!("close shortcut consumed (synthetic): code={code}");
+            return;
+        }
     }
     let key_state = if pressed {
         KeyState::Pressed
