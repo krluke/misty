@@ -160,16 +160,21 @@ setInterval(refreshInfo, 2000);
 // ===== bridge API で compositor を操作する (双方向連携の「書く」) =====
 document.getElementById("notify").onclick = async () => {
   try {
+    // 通知は eDP (内蔵 UI) 側へ出す。output を省略すると「通知を出した時点の
+    // アクティブ出力」(= dashboard のある HDMI) へ行くため、明示的に指定する。
+    const outs = await api("/api/outputs");
+    const target = (outs[0] && outs[0].name) || "nexus-drm-EmbeddedDisplayPort-1";
     await api("/api/notify", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         title: "Dashboard (E-9)",
         body: "browser から通知を出しました",
+        output: target,
         ttlMs: 5000,
       }),
     });
-    document.getElementById("status").textContent = "通知を送信しました";
+    document.getElementById("status").textContent = "通知を送信しました (" + target + ")";
   } catch (e) {
     document.getElementById("status").textContent = "通知の送信に失敗: " + e.message;
   }
