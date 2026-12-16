@@ -49,11 +49,38 @@ pub(crate) fn shortcuts_inhibited(state: &NexusState) -> bool {
     state.seat.keyboard_shortcuts_inhibited()
 }
 
+/// close ショートカットか (Ctrl+W / Ctrl+Q / Alt+F4 / Ctrl+Shift+W)。
+/// 外部 managed client の窓では compositor がこれを消費して無効化する (E-9)。
+fn is_close_shortcut(code: u32, held: &KeyMods) -> bool {
+    const KEY_W: u32 = 25;
+    const KEY_Q: u32 = 24;
+    const KEY_F4: u32 = 70;
+    matches!(
+        (held.ctrl, held.alt, held.shift, code),
+        (true, false, false, KEY_W)
+            | (true, false, false, KEY_Q)
+            | (false, true, false, KEY_F4)
+            | (true, false, true, KEY_W)
+    )
+}
+
 pub(crate) fn resolve_hotkey(
     state: &NexusState,
     code: u32,
     held: &KeyMods,
 ) -> Option<(KeyAction, bool)> {
+    // E-9: 外部 managed client の窓では close ショートカットを無効化する。
+    // Ctrl+W 等を compositor が消費し、browser に届かせない
+    // (窓が消えて respawn されるまでの待ち時間をなくす)。
+    if let Some(window_id) = state.external.window_id {
+        if let Some(active) = state.active_window.as_ref() {
+            let active_id = crate::windows::window_wl_surface(active)
+                .and_then(|surface| state.windows.window_ids.get(&surface).copied());
+            if active_id == Some(window_id) && is_close_shortcut(code, held) {
+                return Some((KeyAction::Noop, false));
+            }
+        }
+    }
     if !state.keybinds.is_empty() {
         // 複数マッチ時は「要求修飾キーが多い (より限定的な)」ものを優先する。
         // 例: MOD1+Enter(tile-add) と MOD2+Enter(tile-add-empty) は
@@ -257,6 +284,7 @@ pub(crate) fn parse_keybinds(json: &str) -> Vec<Keybind> {
                 "reload" => KeyAction::Reload,
                 "inspect" => KeyAction::ToggleInspect,
                 "quit" => KeyAction::Quit,
+                "noop" => KeyAction::Noop,
                 other => {
                     tracing::warn!("keybinds: unknown action '{other}', entry skipped");
                     continue;
@@ -305,6 +333,9 @@ pub(crate) fn run_key_action(state: &mut NexusState, action: &KeyAction) {
         KeyAction::Quit => {
             tracing::info!("quit requested via keybind");
             state.running.store(false, Ordering::SeqCst);
+        }
+        KeyAction::Noop => {
+            // 何もしない (キーは消費され client へ転送されない)。
         }
     }
 }
@@ -360,6 +391,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn noop_action_is_parsed() {
+        let v = parse_keybinds(r#"[{"mods":["ctrl"],"code":25,"action":"noop"}]"#);
+        assert_eq!(v.len(), 1);
+        assert!(matches!(v[0].action, KeyAction::Noop));
+    }
+
+    #[test]
+    fn close_shortcut_detection_covers_all_close_keys() {
+        let held = |ctrl, alt, shift| KeyMods {
+            logo: false,
+            ctrl,
+            alt,
+            shift,
+            caps: false,
+            num: false,
+            altgr: false,
+        };
+        assert!(is_close_shortcut(25, &held(true, false, false)));
+        assert!(is_close_shortcut(24, &held(true, false, false)));
+        assert!(is_close_shortcut(70, &held(false, true, false)));
+        assert!(is_close_shortcut(25, &held(true, false, true)));
+        assert!(!is_close_shortcut(28, &held(true, false, false)));
+        assert!(!is_close_shortcut(25, &held(false, false, false)));
+    }
+
+    #[test]
     fn parse_when_conditions() {
         let v = parse_keybinds(
             r#"[{"mods":["logo"],"code":28,"action":"emit:t",
@@ -409,6 +466,10 @@ pub(crate) enum KeyAction {
     ToggleInspect,
     /// JSへ `key` イベント配送 (`Nexus.on("key", ...)` で受けるAtlas用)
     Emit(String),
+    /// 何もしない (キーは消費され client へ転送されない)。
+    /// 外部 managed client の窓で close ショートカット (Ctrl+W 等) を
+    /// 無効化するために使う (E-9)。
+    Noop,
 }
 
 #[derive(Debug, Clone)]
