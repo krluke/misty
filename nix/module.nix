@@ -74,7 +74,7 @@ in
 
     template = mkOption {
       type = types.str;
-      default = "atlas";
+      default = "standard";
       description = "Template used by the auto-start service (`--template`).";
     };
 

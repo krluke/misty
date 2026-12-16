@@ -1,7 +1,9 @@
-# Atlas (既定設定)
+# Atlas (例: ワークスペース + メニュー)
 
-`Atlas` は `templates/atlas/config.js` に実装された既定設定。バイナリに
-`include_str!` で内蔵され、設定が見つからない場合のフォールバックにもなる。
+`Atlas` は `templates/atlas/config.js` に実装された例テンプレートです。既定
+テンプレートは `standard` で、Atlas はバイナリに内蔵されず実行時に読み込まれます。
+`NEXUS_TEMPLATE=atlas` か `--template atlas` で選びます (設定ファイルが無い場合は
+Rust のグリッド配置と内蔵キーバインドへフォールバックします)。
 
 ゲームメニュー風の「ワークスペース＝タイル群」をJSだけで構築し、本コンポジタの
 API（レイアウト委託・Marks・カメラ・HTMLオーバーレイ・キーバインド）を示す
@@ -15,15 +17,16 @@ API（レイアウト委託・Marks・カメラ・HTMLオーバーレイ・キ�
 - タイルは端末そのもの。分割・合成・ズーム・カメラ移動をキーで操作。
 - フロート窓（ダイアログ等）はタイルに載せない。全画面/最大化は出力全体を専有。
 - 空きタイルは暗いグレーで塗り、フォーカス中は白枠。窓ありタイルは `passthrough`。
-- 失敗時はRust内蔵グリッド＋既定キーへ静かにフォールバックする。
+- 失敗時は既定 overlay の設定エラーバナーを表示し、Rust のグリッド配置と内蔵
+  キーバインドで動作を継続する。
 
 詳細設計は [`docs/atlas-tile-window.md`](../../docs/atlas-tile-window.md) を参照。
 
 ## 起動
 
 ```bash
-cargo run                                        # 既定 (Atlas)
-NEXUS_TEMPLATE=atlas cargo run  # 明示
+NEXUS_TEMPLATE=atlas cargo run                     # 明示
+cargo run                                          # 既定は standard
 NEXUS_SUPER=1 NEXUS_BACKEND=drm ./target/release/nexus-compositor
 ```
 
@@ -86,7 +89,8 @@ NEXUS_SUPER=1 NEXUS_BACKEND=drm ./target/release/nexus-compositor
 
 **強み**: 設定1ファイルで menu→workspace→tile のモデル、カメラズーム/
 オーバービュー、Marksによる枠とアフィン補間アニメ、HTMLオーバーレイを実装。
-失敗時はRustの内蔵グリッド＋既定キーへ静かにフォールバックする。
+失敗時は既定 overlay の設定エラーバナーを表示し、Rust のグリッド配置と内蔵
+キーバインドで動作を継続する。
 
 **課題 (優先度順)**
 

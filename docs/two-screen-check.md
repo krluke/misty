@@ -83,7 +83,8 @@ NEXUS_CONFIG=examples/multi-output-example.js \
 > `cargo build --locked --features drm` でビルドしたdebugバイナリを使います。
 
 > `examples/multi-output-example.js` は「出力ごとに `DISPLAY n` を出す」サンプル。
-> Atlas (既定) はメニュー1画面前提なので、まず出力分離の確認にはこちらを使う。
+> Atlas テンプレートはメニュー1画面前提なので、まず出力分離の確認には
+> `examples/multi-output-example.js` を使う。
 
 起動ログに **2つ**の出力が出ること:
 
@@ -559,90 +560,18 @@ bash scripts/device-verify/theme-check.sh
 残るのは **目視** 項目 (7のイベント通知が実際に届くこと、シーン側の見た目が
 壊れないこと、テーマ変更で focus/IME が外れることの体感) だけ。
 
-### 5i. 通知 / OSD の実操作確認
+### 5i. 通知 / OSD (削除済み)
 
-通知 (E-5) は Rust 側の `NotificationState` が正本です。`Nexus.notify(spec)` /
-`POST /api/notify` で追加し、`Nexus.dismissNotification(id)` /
-`POST /api/notify/dismiss` で消します。通知1件は出力ごとに1つの scene になり、
-出力の **右下** に段積みして **overlay より前面** に描画されます。
-`output` を省略した通知は **追加した時点** のアクティブ出力へ固定されます
-(ポインタを別画面へ動かしても通知は移動しません)。
-
-```bash
-TOKEN=<NEXUS_BRIDGE_TOKEN>
-BASE=http://127.0.0.1:3940
-
-# 通知を1件出す (出力省略時はアクティブ出力)
-curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" \
-  -d '{"title":"Nexus","body":"通知テスト"}' "$BASE/api/notify"
-
-# 現在の通知一覧 (件数と要約)
-curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/notifications"
-
-# 通知 scene の状態 (通知は overlay scene と別物として並ぶ)
-curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/state" \
-  | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["notifications"]["count"]); print([s.get("notification") for s in d["uiScenes"]])'
-
-# 消す (消した通知の scene も破棄される)
-curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" \
-  -d '{"id":"n1"}' "$BASE/api/notify/dismiss"
-```
-
-実機で確認する項目:
-
-1. 通知が **出力の右下** に現れ、**BAR やオーバーレイより手前** に描画される。
-2. `output` を指定すると **その出力だけ** に出る (省略時はアクティブ出力)。
-3. 出力あたり **3件** まで表示され、それ以上は **queue** で待つ
-   (4件目を出しても画面には3件しか出ない)。
-4. 前面の通知を消すと、queue に積まれていた通知が **昇格** して表示される。
-5. `ttlMs` を付けた通知は時間後に **自動で消える** (scene も破棄される)。
-6. 通知は **クリックできない** (背景の窓 click を奪わない)。
-7. テーマ (E-3) を切り替えると通知の見た目 (アクセント色・パネル色) も追従する。
-
-objective 計測 (物理ポインタ・目視不要) は
-`scripts/device-verify/notification-check.sh` が 1〜5 と 7 を自動判定する
-(2026-12-02 の実機で8判定すべて PASS)。残るのは 6 (入力を奪わないこと) の
-体感だけ。
-
-#### 通知ゾーン表示 (通知が出る場所)
-
-通知 toast と同じ場所 (出力の右下 360x64, margin 16) には、通知が無くても
-**控えめな角丸枠 (1px, 低アルファ, テーマの accent 色)** が常設します。
-「通知はいつどこに出るのか」を目で追えるようにするための表示で、
-通知が出ているときは toast が枠の上に重なります。
-
-```bash
-TOKEN=<NEXUS_BRIDGE_TOKEN>
-BASE=http://127.0.0.1:3940
-
-# 通知ゾーンの矩形 (出力ごと) と表示の有無
-curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/notification-zone"
-# {"outputs":[{"output":"...","x":1544,"y":1000,"w":360,"h":64}], "width":360, "height":64, "margin":16, "hint":true}
-
-# 枠を非表示にする (既定は表示)
-curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" \
-  -d '{"notifications":{"zoneHint":false}}' "$BASE/api/configure"
-```
-
-> `POST /api/configure` は `Nexus.configure(obj)` と同じ形を受け取る。
-> 検証で受け付けられるキーは `cursor` / `overlay` / `animations` / `effects` /
-> `layout` / `grid` / `window` / `keyboard` / `input` / `notifications` /
-> `theme` で、未知のキーは `400` になる。
-
-実機で確認する項目:
-
-1. 通知が無い出力でも **右下に控えめな枠** が見え、通知がその枠の位置に
-   出る (枠と toast が重なる)。
-2. `Nexus.configure({notifications:{zoneHint:false}})` で枠が消え、
-   `true` で戻る。
-3. テーマの accent 色を替えると枠の色も追従する。
-
-objective 計測 (目視不要) は `scripts/device-verify/notification-zone-check.sh`
-が 1〜3 を自動判定する (枠の ON/OFF フレーム差分から、1pxの輪郭であることと
-アクセント色への追従を実ピクセルで検証する)。
-2026-12-03 の実機 (2画面 DRM) で全判定 PASS: 差分 868px (= 輪郭の長さ
-2*(360+64)=848 程度。塗りつぶしなら矩形面積 23040px になる)、差分 bbox は
-`(1544,1000) 360x64` で公開矩形と完全一致、復元色 `#5766f3`。
+> **削除済み (2026-12-16)**: コアの通知モジュール (`notification.rs`)、
+> `Nexus.notify` / `Nexus.dismissNotification` / `Nexus.notifications` /
+> `Nexus.notificationZone`、通知 HTTP API (`/api/notify` / `/api/notify/dismiss` /
+> `/api/notifications` / `/api/notification-zone`)、通知 scene、通知ゾーン表示は
+> 削除されました。現時点では `/api/notify` 経路は存在しません。
+>
+> 通知の eDP 表示は将来、外部 notifier (D-Bus `org.freedesktop.Notifications` 等) と
+> 汎用の overlay / layer 能力で再構成します。通知 UI・キューをコアへ戻さず、
+> 旧 `scripts/device-verify/notification-check.sh` / `notification-zone-check.sh` は
+> obsolete として SKIP 終了します (`scripts/device-verify/README.md`)。
 
 ### 5j. カスタムタイル (E-1c) の実操作確認
 
@@ -688,7 +617,7 @@ curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" 
 4. 既定 `input:false` のタイルは **クリックを奪わない** (窓のクリックが通る)。
 5. 出力の unplug/replug で **source policy は保持**され、同じ出力名へ戻ると
    タイルが再適用される。
-6. Atlas テンプレート (既定) の WS モードで、タイル左上に **番号バッジ** が出る
+6. Atlas テンプレートの WS モードで、タイル左上に **番号バッジ** が出る
    (`NEXUS_TILES_ONLY=1` の空タイルモードで clearest)。
 
 objective 計測 (物理ポインタ・目視不要) は
@@ -821,8 +750,9 @@ curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/stats/frame | pytho
   `frames_skipped`の増加やloop回数の増加が正常な場合があるため、描画進行の
   判定は`overlay_renders`安定と併せて確認する
 
-> Atlas (既定) だとメニューに時計があるため **1秒に1回** `overlay_renders` が増える
-> のが正常。相手が数倍に増えていたら異常。
+> 既定 overlay は設定エラーバナーのみで時計バーを持たないため、静止していれば
+> `overlay_renders` は増えない。テンプレートが時計等を描く場合は1秒に1回程度
+> 増えるのが正常。相手が数倍に増えていたら異常。
 
 ## 7. CPU / ログ
 
@@ -1593,7 +1523,7 @@ IME caret が一致する」を満たした。
 | 23 | transform contract | 広告transformとpointer/DOM/IME routingが一致、90/270で寸法交換、Winitのrenderer-only flipは広告へ混在しない。physical hardware transformはD-3で実機客観計測・目視確認とも完了 (opt-in) |
 | 24 | external IME virtual-key routing | focused sceneのEnglish/Shift/Japaneseは各1回だけ入力、releaseで文字が増えない。logical inputの境界はpress/releaseの対なので、同一timestampのrelease/press対も別入力として1文字ずつ挿入する (Fcitx 5.1.23のauto-repeat相当)。press無しの孤立release (IME消費経路) はapplication listenerへ漏らさない。timestampが異なるrepeat pressは複数文字を維持する。左右sceneへfocus移動しても値とfocus inputを保持し、focus解除後のvirtual keyはapplication focusへlogical inputごとにpress/release各1回だけfallbackする。scene UI (interactive要素) のclickはbackground clickとしてwindowをblurせず、application keyboard focusを保持する |
 | 25 | テーマ (E-3) | global変更が即時反映、出力別patchは対象出力だけ、global変更後もper-outputは相対追従、空patchで解除、不正色は拒否、`/api/theme` と `/api/state` の `theme.effective` が整合、`theme-changed` イベントが届く |
-| 26 | 通知 / OSD (E-5) | 通知は出力の**右下**に段積みされて**overlay より前面**に描画される、`output`指定は対象出力だけ・省略時は**追加した時点の**アクティブ出力へ固定 (ポインタ移動で画面間を移らない)、出力あたり3件まで表示し余りはqueue (前面を消すと昇格)、`ttlMs`切れでstateとsceneの両方が消える、不正specは拒否、通知は入力を奪わない、テーマ切替にアクセント色が追従する |
+| 26 | 通知 API 削除 (E-5) | `/api/notify` / `/api/notify/dismiss` / `/api/notifications` / `/api/notification-zone` は404、`/api/state` に通知フィールドと通知sceneが無い、JS の通知APIと `Nexus.ui` は undefined、`configure.notifications` は HTTP 400 |
 
 #1〜#26がclearなら、このchecklistのP0 protocol/DOM/UiScene項目は完了です。
 ただしphysical connector hotplug は別項目で未検証であり、ここをclearしただけで

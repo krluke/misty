@@ -64,6 +64,17 @@ bridge HTTP API が公開契約であり、失敗時は Rust の内蔵フォー�
 > `setLayer` / `setTile` / `setOverlay` / layer-shell はコアの能力として残す。
 > 能力まで削ると Niri と同じ「何も見せない土台」になり、差別化が消える。
 
+> **通知の現状 (2026-12-16)**: コアの通知モジュール (`notification.rs`) と通知 API
+> (`/api/notify*` / `/api/notifications` / `/api/notification-zone`、`Nexus.notify` 等) は
+> 削除済み。したがって現時点では `/api/notify` 経路は存在しない。通知の eDP 表示は
+> 外部 notifier (例: `nexus-notifyd` / mako / dunst) と汎用の overlay / layer 能力で
+> 将来再構成する。通知 UI・キューをコアへ戻さない。
+
+> **既定テンプレート**: `standard` を実行時に `templates/standard/config.js` から読み込む。
+> バイナリへの `include_str!` 同梱は行わない。設定が無い場合は Rust のグリッド配置と
+> 内蔵キーバインドで起動し、既定 overlay は設定エラーバナーのみを表示する。
+> `Nexus.ui` はテンプレート配布物側のアセットで、コアには同梱しない。
+
 ---
 
 ## 3. アーキテクチャ
@@ -90,7 +101,7 @@ bridge HTTP API が公開契約であり、失敗時は Rust の内蔵フォー�
 
 ### 3.1 表示スタック（奥 → 手前）
 
-`background → tile → decoration → window → layer → overlay → notification → cursor`
+`background → tile → decoration → window → layer → overlay → cursor`
 
 - **tile** と **decoration** はコアの能力（M3）。バーは layer の一利用者に過ぎない。
 - **window** は通常の Wayland/X11 クライアント（foot, Firefox, X11 アプリ等）。
@@ -137,18 +148,27 @@ crates/
 まず Cargo workspace で論理分割し、API が安定してからリポジトリ分割する。
 bridge API にはバージョンを付ける。
 
+現在のリポジトリは単一の Cargo クレートのまま。既定テンプレート (`standard`) は
+実行時に読み込み、`Nexus.ui` はコア非同梱。設定が無ければ Rust フォールバック
+(グリッド配置 + 内蔵キーバインド、既定 overlay は設定エラーバナーのみ) で起動する。
+
 ---
 
 ## 6. 移行計画
 
-1. **分離の地ならし**: `external_client.rs` を `nexus-web-host` 相当へ移し、
-   コアには汎用の window rule（`appId → 出力` / fullscreen）だけ残す。
-2. **通知の縮小**: `notification.rs` から UI・キュー・ゾーンを削除し、
-   D-Bus イベントを JS へ流す薄い hook（`Nexus.on("notification")`）に置換。
-   `/api/notify` は互換期間を設けて deprecate。描画は config / mako に委譲。
-3. **テンプレートの外出し**: atlas / bar / dashboard を `nexus-templates` へ。
-   コアは Rust のみのフォールバック（グリッド＋最小 overlay）。
-4. **契約の文書化**: layout contract / tile content contract / bridge API を固定。
+1. **分離の地ならし (済 2026-12-16)**: `external_client.rs` を `nexus-web-host`
+   相当へ移し、コアには汎用の window rule（`output` / `fullscreen` /
+   `consumeCloseKeys`）と `POST /api/rules` / `DELETE /api/rules` を残した。
+2. **通知の分離 (済 2026-12-16)**: コアから `notification.rs` と通知 API・
+   通知ゾーン・通知 scene slot を削除した。現時点で `/api/notify` 経路はない。
+   将来の通知表示は外部 notifier (D-Bus `org.freedesktop.Notifications` 等) と
+   汎用 overlay / layer 能力で行う。描画・キューはクライアント側の責務へ移す。
+3. **テンプレートの外出し (一部 2026-12-16)**: 既定テンプレートを `standard` に
+   変更し、コア同梱 (`include_str!`) を廃止して実行時読込にした。`Nexus.ui` も
+   コア非同梱にした。atlas / bar / dashboard の外部リポジトリ移行は残。
+   コアは設定なしでも Rust フォールバック (グリッド + 最小 overlay) で起動する。
+4. **契約の文書化**: layout contract / tile content contract / bridge API を固定し、
+   bridge API にバージョンを付ける。
 5. **リポジトリ分割**: 安定後に分割。
 
 各フェーズで自動回帰テストを移設し、カバレッジを落とさない。
@@ -163,15 +183,16 @@ bridge API にはバージョンを付ける。
 | M2 programmable layout | `__nexus_on_layout` + `Nexus.layout.*` 実装済。契約の文書化は未 |
 | M3 tile / decoration | E-1a/b/c 実装済（実機確認済み） |
 | バー | **既にテンプレート/config 側**（コアは `setLayer` 能力のみ） |
-| 通知 | **まだコア内**（`notification.rs`）→ フェーズ2で縮小予定 |
+| 通知 | **削除済み（2026-12-16）**: `notification.rs`・通知 API・通知ゾーン・通知 scene slot をコアから削除。`/api/notify` 経路は現時点で無し。通知の表示は将来、外部 notifier + 汎用 overlay/layer で再構成 |
+| テンプレート | 既定 `standard`。実行時読込で `include_str!` 同梱なし。`Nexus.ui` はコア非同梱。設定なしは Rust グリッド＋内蔵キーバインド、既定 overlay はエラーバナーのみ |
 | 外部ブラウザ | **外出し済み（2026-12-16）**: `external_client.rs` を削除し、汎用 window rule（`output`/`fullscreen`/`consumeCloseKeys`）+ `POST /api/rules` に置換。監督は `../Nexus-Ecosystem/nexus-web`（dashboard / Python host / bridge クライアント）へ移行済み |
-| 未コミット/未着手 | 通知の縮小（フェーズ2）・テンプレート外出し（フェーズ3）・契約文書化 |
+| 未コミット/未着手 | atlas / bar / dashboard の外部リポジトリ移行・bridge API バージョニング・契約文書化 |
 
 ### 未決事項
 
-- 通知アダプタ: 薄い hook を残す案（推奨）か、mako 全面委譲か
-- close ショートカット抑止: compositor の「外部 client 用キー消費 rule」として残すか
-- リポジトリ分割の時期と bridge API のバージョニング方法
+- 通知の eDP 表示をどの外部 notifier に担わせるか（`nexus-notifyd` / mako / dunst 等）。
+  コアには通知 UI・キュー・API を戻さない方針。
+- bridge API のバージョニング方法とリポジトリ分割の時期
 
 ---
 

@@ -1,5 +1,5 @@
 // Atlas: タイル・ワークスペース (メニュー制)。
-// NEXUS_TEMPLATE=atlas cargo run   (または既定テンプレート)
+// NEXUS_TEMPLATE=atlas cargo run   (既定テンプレートは standard)
 //
 // 考え方 (ゲームのメニュー画面方式):
 // - 起動直後はセンタータイル=メニュー画面。アプリ起動はできない。

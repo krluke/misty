@@ -383,10 +383,6 @@ fn draw_main_scene(
     // 古い順 (背面) → 新しい順 (前面)。
     layer_draws: &[(GlesTexture, i32, i32)],
     overlay: Option<&GlesTexture>,
-    // 通知 (E-5)。overlay より前面、Marks の背面。
-    notification_draws: &[(GlesTexture, i32, i32)],
-    // 通知ゾーン枠 (通知ゾーン表示)。通知の背面、overlay より前面。
-    zone_hint: Option<&(GlesTexture, i32, i32)>,
     mark_draws: &[(GlesTexture, i32, i32)],
     cursor_elements: &[NexusRenderElement],
     cursor: &[NexusRenderElement],
@@ -439,42 +435,6 @@ fn draw_main_scene(
     // 回転出力では `overlay_transform` でdisplay spaceへ移して描く (D-3)。
     if let Some(tex) = overlay {
         draw_physical_texture(frame, tex, damage, 1.0, overlay_transform)?;
-    }
-
-    // 通知 (E-5): overlay より前面 (OSD として常に手前に出す)。
-    // 通知テクスチャは通知矩形の物理pxサイズで生成済みなので等倍描画する。
-    // 通知ゾーン枠 (通知ゾーン表示) は通知の背面・overlay より前面に描く。
-    if let Some((tex, x, y)) = zone_hint {
-        let dest = texture_at_dest(tex.size(), (*x, *y), Scale::from(1.0), Transform::Normal);
-        let rel = dest_relative_damage(damage, dest);
-        frame
-            .render_texture_at(
-                tex,
-                (*x, *y).into(),
-                1,
-                Scale::from(1.0),
-                Transform::Normal,
-                &rel,
-                &[],
-                1.0,
-            )
-            .map_err(|e| RenderError::Other(anyhow::anyhow!("notification zone draw: {e:?}")))?;
-    }
-    for (tex, x, y) in notification_draws {
-        let dest = texture_at_dest(tex.size(), (*x, *y), Scale::from(1.0), Transform::Normal);
-        let rel = dest_relative_damage(damage, dest);
-        frame
-            .render_texture_at(
-                tex,
-                (*x, *y).into(),
-                1,
-                Scale::from(1.0),
-                Transform::Normal,
-                &rel,
-                &[],
-                1.0,
-            )
-            .map_err(|e| RenderError::Other(anyhow::anyhow!("notification draw: {e:?}")))?;
     }
 
     // Marks縁 (注釈。オーバーレイの上・カーソルの下)
@@ -685,14 +645,6 @@ struct Prepared {
     /// 出力別layer (バー/パネル) のテクスチャと出力local物理座標。
     /// 古い順 (背面) → 新しい順 (前面)。
     layer_draws: Vec<(GlesTexture, i32, i32)>,
-    /// 通知 (E-5) のテクスチャと出力local物理座標。
-    ///
-    /// 段積みの下段 (index 0) から順に並べる。**overlay より前面**に描く。
-    notification_draws: Vec<(GlesTexture, i32, i32)>,
-    /// 通知ゾーン枠 (通知ゾーン表示) のテクスチャと出力local物理座標。
-    ///
-    /// 通知 toast の背面・overlay より前面に描く。
-    zone_hint_draw: Option<(GlesTexture, i32, i32)>,
     mark_draws: Vec<(GlesTexture, i32, i32)>,
     /// 窓装飾テクスチャの再importで書き換わる矩形 (出力local物理px)。
     ///
@@ -711,82 +663,6 @@ struct Prepared {
     overlay_changed: bool,
     cursor_visible: bool,
     frame_windows: Vec<Window>,
-}
-
-/// 通知ゾーン枠 (通知ゾーン表示) のテクスチャを準備する。
-///
-/// 通知 toast と同じ位置 (出力右下 360x64, margin 16) に、テーマの
-/// accent 色で低アルファの角丸枠を描く。通知が無い出力でも常設する。
-///
-/// 戻り値は (テクスチャと位置, 前フレームから見た目が変わったか)。
-fn prepare_notification_zone_hint(
-    state: &mut NexusState,
-    renderer: &mut GlesRenderer,
-    output: &Output,
-    out_name: &str,
-) -> (Option<(GlesTexture, i32, i32)>, bool) {
-    let mut key: Option<ZoneHintTexKey> = None;
-    let mut draw = None;
-    if state.render_flags.notification_zone_hint {
-        let physical = crate::outputs::overlay_physical_size(output);
-        let scale = crate::outputs::scale(output);
-        let rect = crate::notification::notification_zone_physical(physical, scale);
-        if rect.size.w >= 2 && rect.size.h >= 2 {
-            let accent = state.theme.effective(out_name).accent;
-            let color = effects::parse_hex_color(&accent).unwrap_or((91, 108, 255));
-            let border = ((crate::notification::ZONE_BORDER as f64) * scale)
-                .round()
-                .max(1.0) as i32;
-            let radius = ((crate::notification::ZONE_RADIUS as f64) * scale)
-                .round()
-                .max(0.0) as i32;
-            let k: ZoneHintTexKey = (
-                rect.size.w,
-                rect.size.h,
-                radius,
-                border,
-                color.0,
-                color.1,
-                color.2,
-                crate::notification::ZONE_ALPHA,
-            );
-            if !state.tex.zone_hint_tex.contains_key(&k) {
-                if state.tex.zone_hint_tex.len() > 16 {
-                    state.tex.zone_hint_tex.clear();
-                }
-                let pixmap = effects::zone_frame_pixmap(
-                    rect.size.w,
-                    rect.size.h,
-                    radius as f32,
-                    border as f32,
-                    color,
-                    crate::notification::ZONE_ALPHA,
-                );
-                if let Some(pixmap) = pixmap {
-                    match renderer.import_memory(
-                        pixmap.data(),
-                        Fourcc::Abgr8888,
-                        (rect.size.w, rect.size.h).into(),
-                        false,
-                    ) {
-                        Ok(tex) => {
-                            state.tex.zone_hint_tex.insert(k, tex);
-                        }
-                        Err(e) => tracing::warn!("notification zone hint import failed: {e:?}"),
-                    }
-                }
-            }
-            if let Some(tex) = state.tex.zone_hint_tex.get(&k) {
-                draw = Some((tex.clone(), rect.loc.x, rect.loc.y));
-                key = Some(k);
-            }
-        }
-    }
-    // 前フレームの見た目と違えば再描画が必要 (枠の生成/消滅/色変更)。
-    let previous = state.tex.zone_hint_key.get(out_name).copied().flatten();
-    let changed = previous != key;
-    state.tex.zone_hint_key.insert(out_name.to_string(), key);
-    (draw, changed)
 }
 
 /// シーン (窓・Marks・レイヤー・オーバーレイ・カーソル) を構築する。
@@ -1622,76 +1498,6 @@ fn prepare_scene(
         state.ui_scenes.put_layer_scene(layer_scene);
     }
 
-    // 通知 (E-5) のテクスチャ化。
-    // 出力ごとに queue から可視分 (最大 MAX_VISIBLE_PER_OUTPUT 件) を取り出し、
-    // 右下へ段積みした順に描画する。overlay より前面。
-    let mut notification_draws: Vec<(GlesTexture, i32, i32)> = Vec::new();
-    let active_output = crate::layout::active_output(state).map(|o| o.name().to_string());
-    let visible_notifications: Vec<(String, String)> = if state.notifications.is_empty() {
-        Vec::new()
-    } else {
-        state
-            .notifications
-            .visible_for(out_name.as_str(), active_output.as_deref())
-            .into_iter()
-            .map(|n| (n.id.clone(), n.html.clone()))
-            .collect()
-    };
-    for (notification_id, notification_html) in visible_notifications {
-        let Some(mut notification_scene) = state
-            .ui_scenes
-            .take_notification_scene(output, &notification_id)
-        else {
-            // scene はまだ用意されていない (prepare_ui_scenes の前)。
-            // 次フレームで registry が用意する。
-            continue;
-        };
-        let mut notification_ov = std::mem::take(&mut notification_scene.render);
-        notification_ov.frame += 1;
-        let rect = notification_scene.rect;
-        let mut new_pixmap = None;
-        if state.render_flags.draw_overlay {
-            let periodic = notification_ov.frame.is_multiple_of(60);
-            new_pixmap = update_output_overlay(
-                &mut notification_ov,
-                &mut notification_scene.engine,
-                &notification_html,
-                smithay::utils::Size::<i32, Physical>::from((rect.size.w, rect.size.h)),
-                ov_scale,
-                periodic,
-                false,
-            );
-        } else {
-            notification_ov.tex = None;
-        }
-        if let Some(pixmap) = new_pixmap {
-            let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
-            match renderer.import_memory(pixmap.data(), Fourcc::Abgr8888, (pw, ph).into(), false) {
-                Ok(tex) => {
-                    notification_ov.tex = Some(tex);
-                    // 通知の描画結果が変わるので全画面を再描画する。
-                    overlay_changed = true;
-                    state.stats.overlay_ms += notification_scene.engine.last_render_ms();
-                    state.stats.overlay_renders += 1;
-                }
-                Err(e) => tracing::warn!("notification texture import failed: {e:?}"),
-            }
-        }
-        if let Some(tex) = notification_ov.tex.clone() {
-            notification_draws.push((tex, rect.loc.x, rect.loc.y));
-        }
-        notification_scene.render = notification_ov;
-        state.ui_scenes.put_notification_scene(notification_scene);
-    }
-
-    // 通知ゾーン表示 (常時・控えめな枠)。通知が出る場所を明示する。
-    let (zone_hint_draw, zone_hint_changed) =
-        prepare_notification_zone_hint(state, renderer, output, &out_name);
-    if zone_hint_changed {
-        // 枠の色/位置が変わったので全画面を再描画する (古い枠を消す)。
-        overlay_changed = true;
-    }
-
     // Marks縁・方眼テクスチャの準備 (frame生成前にimportを済ませる)
     let mut mark_draws: Vec<(GlesTexture, i32, i32)> = Vec::new();
     for (i, m) in state.marks.iter().enumerate() {
@@ -1876,8 +1682,6 @@ fn prepare_scene(
         grid_draw,
         overlay: overlay_tex,
         layer_draws,
-        notification_draws,
-        zone_hint_draw,
         mark_draws,
         decoration_damage,
         cursor_elements,
@@ -2436,8 +2240,6 @@ pub(crate) fn render_drm_frame(
         let grid = prepared.grid_draw.as_ref();
         let layer_draws = &prepared.layer_draws;
         let overlay = prepared.overlay.as_ref();
-        let notification_draws = &prepared.notification_draws;
-        let zone_hint = prepared.zone_hint_draw.as_ref();
         let marks = &prepared.mark_draws;
         let cursor_layer = &prepared.cursor_elements;
         let cursor = &prepared.cursor;
@@ -2455,8 +2257,6 @@ pub(crate) fn render_drm_frame(
                     scene_elements,
                     layer_draws,
                     overlay,
-                    notification_draws,
-                    zone_hint,
                     marks,
                     cursor_layer,
                     cursor,
@@ -2553,8 +2353,6 @@ pub(crate) fn render(
                         scene_elements,
                         &prepared.layer_draws,
                         prepared.overlay.as_ref(),
-                        &prepared.notification_draws,
-                        prepared.zone_hint_draw.as_ref(),
                         &prepared.mark_draws,
                         &prepared.cursor_elements,
                         &prepared.cursor,
@@ -2602,8 +2400,6 @@ pub(crate) fn render(
                 scene_elements,
                 &prepared.layer_draws,
                 prepared.overlay.as_ref(),
-                &prepared.notification_draws,
-                prepared.zone_hint_draw.as_ref(),
                 &prepared.mark_draws,
                 &prepared.cursor_elements,
                 &prepared.cursor,

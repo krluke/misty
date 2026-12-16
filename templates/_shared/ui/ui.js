@@ -1,7 +1,8 @@
 // Nexus.ui — テンプレート共通のUI部品 (HTML文字列を生成する)。
 //
-// 単一の実装を compositor 側 (boot.js に同梱) とブラウザプレビュー (mock-nexus.js
-// の後で読み込む) の両方で使う。返すHTMLは内蔵レンダラのサブセット
+// テンプレート配布物側のアセット。compositor コアには同梱されないため、
+// 使うテンプレートの設定JSや HTML が明示的に読み込む (ブラウザプレビューでは
+// mock-nexus.js の後で読み込む)。返すHTMLは内蔵レンダラのサブセット
 // (div/span/p/button, flex/block, 限定的CSS) に収まる範囲で組み立てる。
 //
 // 使い方:

@@ -64,10 +64,6 @@ pub enum JsRequest {
     Theme(String),
     /// `Nexus.setThemeFor(output, patch)` の出力別テーマ patch (JSON)。
     ThemeFor(String, String),
-    /// `Nexus.notify(spec)` の通知定義 (JSON)。
-    Notify(String),
-    /// `Nexus.dismissNotification(id)` の通知 id。
-    NotifyDismiss(String),
     /// `Nexus.dom.*` のDOM変更要求 (JSON: {op,selector,...})。
     /// 適用結果 (セレクタ一致/変化あり) を reply へ返す。
     Dom(String, tokio::sync::oneshot::Sender<bool>),
@@ -259,14 +255,6 @@ struct JsBridge {
     ///
     /// `{global:{...}, perOutput:{...}}` の形。
     theme_json: String,
-    /// 現在の通知一覧の公開JSON (compositorが更新)。
-    ///
-    /// `{items:[...], count:N, maxVisiblePerOutput:M}` の形。
-    notifications_json: String,
-    /// 現在の通知ゾーン (通知が出る場所) の公開JSON (compositorが更新)。
-    ///
-    /// `{outputs:[{output,x,y,w,h}], width, height, margin, hint}` の形。
-    notification_zone_json: String,
     /// 現在のタイル定義一覧の公開JSON (compositorが更新)。
     ///
     /// `{items:[...], count:N, maxTilesPerOutput:M}` の形。
@@ -312,6 +300,9 @@ static BRIDGE: LazyLock<Mutex<JsBridge>> = LazyLock::new(|| Mutex::new(JsBridge:
 /// 干渉しないよう同じlockを使う。
 #[cfg(test)]
 pub(crate) static ERROR_STATE_LOCK: Mutex<()> = Mutex::new(());
+/// `NEXUS_CONFIG` を差し替えるテスト同士 (設定なしフォールバック検証) を直列化する。
+#[cfg(test)]
+static CONFIG_ENV_LOCK: Mutex<()> = Mutex::new(());
 
 fn bridge() -> std::sync::MutexGuard<'static, JsBridge> {
     // パニック時のpoisonでも致命化させない (状態は次回更新で上書きされる)
@@ -598,7 +589,6 @@ pub(crate) fn capabilities_json() -> String {
         "sleep",
         "apps",
         "theme",
-        "notification",
         "stats",
         "battery",
         "network",
@@ -962,75 +952,6 @@ fn op_nexus_theme_set(#[string] json: String) -> bool {
 fn op_nexus_theme_set_for(#[string] output: String, #[string] json: String) -> bool {
     bridge().requests.push(JsRequest::ThemeFor(output, json));
     true
-}
-
-// ---------------------------------------------------------------------------
-// notification (E-5: 通知 / OSD)
-// ---------------------------------------------------------------------------
-
-/// 現在の通知一覧の公開JSON。
-///
-/// compositor が通知状態を変えたたびに更新される (初期値は空)。
-pub(crate) fn notifications_json() -> String {
-    let snapshot = bridge().notifications_json.clone();
-    if snapshot.is_empty() {
-        r#"{"items":[],"count":0}"#.to_string()
-    } else {
-        snapshot
-    }
-}
-
-/// compositor 側からの通知スナップショット更新。
-pub fn set_notifications_snapshot(json: String) {
-    bridge().notifications_json = json;
-}
-
-/// `Nexus.notify(spec)` — 通知を1件表示する。
-///
-/// spec は `{title, body, html, output, priority, ttlMs, width, height}`。
-/// 適用はメインループで行う (他 API と同じ non-blocking 契約)。
-#[op2(fast)]
-fn op_nexus_notify(#[string] json: String) -> bool {
-    bridge().requests.push(JsRequest::Notify(json));
-    true
-}
-
-/// `Nexus.dismissNotification(id)` — 通知を消す。
-#[op2(fast)]
-fn op_nexus_notify_dismiss(#[string] id: String) -> bool {
-    bridge().requests.push(JsRequest::NotifyDismiss(id));
-    true
-}
-
-/// `Nexus.notifications()` — 現在の通知一覧。
-#[op2]
-#[string]
-fn op_nexus_notifications() -> String {
-    notifications_json()
-}
-
-/// 現在の通知ゾーンの公開JSON。
-///
-/// compositor が通知ゾーン状態を更新するたびに更新される (初期値は空)。
-pub(crate) fn notification_zone_json() -> String {
-    let snapshot = bridge().notification_zone_json.clone();
-    if snapshot.is_empty() {
-        r#"{"outputs":[],"width":0,"height":0,"margin":0,"hint":false}"#.to_string()
-    } else {
-        snapshot
-    }
-}
-
-/// compositor 側からの通知ゾーンスナップショット更新。
-pub fn set_notification_zone_snapshot(json: String) {
-    bridge().notification_zone_json = json;
-}
-
-/// `Nexus.notificationZone()` — 通知が出る場所 (出力ごとの矩形)。
-#[op2]
-#[string]
-fn op_nexus_notification_zone() -> String {
-    notification_zone_json()
 }
 
 // ---------------------------------------------------------------------------
@@ -1604,10 +1525,6 @@ extension!(
         op_nexus_theme,
         op_nexus_theme_set,
         op_nexus_theme_set_for,
-        op_nexus_notify,
-        op_nexus_notify_dismiss,
-        op_nexus_notifications,
-        op_nexus_notification_zone,
         op_nexus_stats_cpu,
         op_nexus_stats_memory,
         op_nexus_stats_battery,
@@ -1876,27 +1793,6 @@ pub fn emit_window_closed(id: u32) {
     emit(json!({ "type": "window-closed", "id": id }));
 }
 
-/// 通知の追加を通知する (`Nexus.on("notification-added", cb)`)。
-pub fn emit_notification_added(id: &str, output: Option<&str>, priority: i32) {
-    emit(json!({
-        "type": "notification-added",
-        "id": id,
-        "output": output,
-        "priority": priority,
-    }));
-}
-
-/// 通知の消滅を通知する (`Nexus.on("notification-dismissed", cb)`)。
-///
-/// `reason` は "dismissed" (API) / "expired" (TTL) / "dropped" (上限超過)。
-pub fn emit_notification_dismissed(id: &str, reason: &str) {
-    emit(json!({
-        "type": "notification-dismissed",
-        "id": id,
-        "reason": reason,
-    }));
-}
-
 /// キーバインド `emit:<name>` の配送 (`Nexus.on("key", e => ...)` で受ける)。
 pub fn emit_key(name: &str) {
     emit(json!({ "type": "key", "name": name }));
@@ -1937,11 +1833,6 @@ pub fn emit_window_drag_drop(id: u32, x: f64, y: f64) {
 // ---------------------------------------------------------------------------
 // 設定ファイル
 // ---------------------------------------------------------------------------
-
-/// 組み込みデフォルト設定 (設定ファイルが無い場合に実行)。
-/// 既定の環境 (`templates/atlas/config.js` の標準モード)。設定が見つからない
-/// 場合の最終フォールバックとしてバイナリに内蔵する。
-const DEFAULT_CONFIG: &str = include_str!("../templates/atlas/config.js");
 
 /// 現在アクティブなテンプレート (名前, ディレクトリ, 探索ルート)。
 #[derive(Clone, Debug)]
@@ -2047,7 +1938,7 @@ pub fn resolve_active_template() {
     let name = std::env::var("NEXUS_TEMPLATE")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "atlas".to_string());
+        .unwrap_or_else(|| "standard".to_string());
     let name = name.trim().to_string();
     if resolve_template(&name).is_none() && std::env::var("NEXUS_TEMPLATE").is_ok() {
         tracing::warn!("template {name:?} not found; falling back");
@@ -2224,9 +2115,10 @@ fn copy_template_dir(
 
 /// 設定ファイルの解決順:
 ///   `$NEXUS_CONFIG` (ファイル) >
-///   `$NEXUS_TEMPLATE` / 既定テンプレート (`atlas`) >
+///   `$NEXUS_TEMPLATE` / 既定テンプレート (`standard`) >
 ///   `./nexus.js` > `~/.config/nexus/compositor.js` >
-///   `./templates/atlas/config.js` > 内蔵 Atlas
+///   `./templates/standard/config.js`
+/// 見つからない場合は None を返し、Rust の内蔵フォールバックで起動する。
 /// `NEXUS_CONFIG` が明示されていて存在しない場合はフォールバックせず None を返す
 /// (別設定を勝手に読む/一時的な消失で既定へ戻るのを防ぐ)。
 pub fn config_path() -> Option<PathBuf> {
@@ -2242,11 +2134,11 @@ pub fn config_path() -> Option<PathBuf> {
         return None;
     }
 
-    // テンプレート選択 ($NEXUS_TEMPLATE、未指定なら atlas)。
+    // テンプレート選択 ($NEXUS_TEMPLATE、未指定なら standard)。
     let template = std::env::var("NEXUS_TEMPLATE")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "atlas".to_string());
+        .unwrap_or_else(|| "standard".to_string());
     let template = template.trim().to_string();
     match resolve_template(&template) {
         Some(cfg) => {
@@ -2288,8 +2180,8 @@ pub fn config_path() -> Option<PathBuf> {
         }
     }
     // リポジトリ直下での開発時フォールバック。
-    // 無ければ内蔵デフォルト (同じ Atlas) にフォールバックする。
-    if let Some(p) = cwd_config(std::path::Path::new("./templates/atlas/config.js")) {
+    // 無ければ設定なし (None) として Rust フォールバックで起動する。
+    if let Some(p) = cwd_config(std::path::Path::new("./templates/standard/config.js")) {
         return Some(p);
     }
     None
@@ -2886,7 +2778,7 @@ fn deduplicate_lexical_declarations(code: &str) -> String {
     current
 }
 
-/// 既知の `Nexus.*` メンバ (boot.js / ui.js)。静的検証で未知APIを弾く。
+/// 既知の `Nexus.*` メンバ (boot.js)。静的検証で未知APIを弾く。
 const KNOWN_NEXUS_MEMBERS: &[&str] = &[
     "version",
     "capabilities",
@@ -2928,10 +2820,6 @@ const KNOWN_NEXUS_MEMBERS: &[&str] = &[
     "setTileFor",
     "setTheme",
     "setThemeFor",
-    "notify",
-    "dismissNotification",
-    "notifications",
-    "notificationZone",
     "setMarks",
     "setInspect",
     "saveState",
@@ -2941,7 +2829,6 @@ const KNOWN_NEXUS_MEMBERS: &[&str] = &[
     "theme",
     "stats",
     "on",
-    "ui",
 ];
 
 /// `Nexus.<ident>` の識別子を列挙する (最初の `Nexus.` 出現のみ)。
@@ -3144,14 +3031,7 @@ impl NexusJs {
             tokio_rt: Some(tokio_rt),
         };
 
-        // boot.js に共通UI部品 (テンプレート配布物と同じ ui.js) を同梱する。
-        // 単一実装を browser preview と共有するため include_str で連結する。
-        let boot = format!(
-            "{}\n{}",
-            include_str!("boot.js"),
-            include_str!("../templates/_shared/ui/ui.js")
-        );
-        let js = match this.exec("nexus:boot", boot) {
+        let js = match this.exec("nexus:boot", include_str!("boot.js").to_string()) {
             Ok(()) => {
                 tracing::info!("JS runtime booted (deno_core, async enabled)");
                 this.load_config_file();
@@ -3252,8 +3132,7 @@ impl NexusJs {
                 }
             },
             None => {
-                tracing::info!("no JS config file, using built-in default");
-                run_config_code(self, "nexus:default-config", DEFAULT_CONFIG.to_string());
+                tracing::info!("no JS config file, using Rust fallback");
             }
         }
     }
@@ -3916,9 +3795,12 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
     }
 
     #[test]
-    fn js_layout_and_ui_helpers() {
-        // テンプレート向け純関数 (Nexus.layout / Nexus.ui) を deno ランタイムで検証する。
+    fn js_layout_helpers() {
+        // テンプレート向け純関数 (`Nexus.layout.*`) を deno ランタイムで検証する。
         // 起動せずに済む JS 単体テストの土台 (deno CLI 不要)。
+        let _env_guard = super::CONFIG_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut js = super::NexusJs::new();
         if !js.is_enabled() {
             return; // JS ランタイムが無い環境ではスキップ
@@ -3934,15 +3816,63 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
             cols.contains("\"id\":1") && cols.contains("\"id\":2"),
             "{cols}"
         );
-        let style = js
-            .eval_expr("Nexus.ui.style({fontSize:12,borderRadius:4})")
-            .expect("style");
-        assert_eq!(style, "\"font-size:12px;border-radius:4px\"", "{style}");
-        let store = js
+        // `Nexus.ui` はテンプレート側の関心事で、コアには同梱しない。
+        let ui = js.eval_expr("typeof Nexus.ui").expect("typeof Nexus.ui");
+        assert_eq!(ui, "\"undefined\"", "Nexus.ui must not be bundled in core");
+        // 通知 API もコアから削除済み。
+        let notify = js
             .eval_expr(
-                "(()=>{const s=Nexus.ui.store({n:1});let k=0;s.subscribe(()=>k++);s.set({n:2});return [s.get().n,k];})()",
+                "[typeof Nexus.notify, typeof Nexus.notifications, typeof Nexus.notificationZone]",
             )
-            .expect("store");
-        assert_eq!(store, "[2,1]", "{store}");
+            .expect("notification API types");
+        assert_eq!(
+            notify, "[\"undefined\",\"undefined\",\"undefined\"]",
+            "notification API must be removed from core"
+        );
+    }
+
+    /// 設定がない場合はテンプレートへフォールバックせず Rust フォールバックで起動し、
+    /// JS ランタイムは生きているがコア同梱 UX (Nexus.ui / 通知 API) は露出しない。
+    #[test]
+    fn missing_explicit_config_boots_rust_fallback_without_bundled_ux() {
+        let _env_guard = super::CONFIG_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _err_guard = ERROR_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let saved_config = std::env::var_os("NEXUS_CONFIG");
+        let missing =
+            std::env::temp_dir().join(format!("nexus-missing-config-{}", std::process::id()));
+        let _ = std::fs::remove_file(&missing);
+        std::env::set_var("NEXUS_CONFIG", &missing);
+        super::clear_errors();
+
+        assert!(
+            super::config_path().is_none(),
+            "missing NEXUS_CONFIG must not fall back to a template"
+        );
+        let mut js = super::NexusJs::new();
+        assert!(
+            js.is_enabled(),
+            "JS runtime must stay up so Rust fallback and bridge remain available"
+        );
+        let api = js
+            .eval_expr(
+                "[typeof Nexus.ui, typeof Nexus.notify, typeof Nexus.notifications, typeof Nexus.notificationZone]",
+            )
+            .expect("eval bundled UX types");
+        assert_eq!(
+            api, "[\"undefined\",\"undefined\",\"undefined\",\"undefined\"]",
+            "core must not bundle Nexus.ui or notification APIs"
+        );
+        assert!(
+            super::current_error_messages().is_empty(),
+            "no config is not a config error: {:?}",
+            super::current_error_messages()
+        );
+
+        match saved_config {
+            Some(v) => std::env::set_var("NEXUS_CONFIG", v),
+            None => std::env::remove_var("NEXUS_CONFIG"),
+        }
     }
 }

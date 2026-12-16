@@ -295,9 +295,16 @@ cleanup() {
     fi
     for f in "${SCENE_CONFIG:-}" "${SCENE_PROBE:-}" "${SCENE_CONTROL:-}" \
         "${SCENE_BRIDGE_SOCK:-}" "${ASSET_CONFIG:-}" "${ASSET_PROBE:-}" \
-        "${ASSET_LOG:-}" "${ASSET_BRIDGE_SOCK:-}"; do
+        "${ASSET_LOG:-}" "${ASSET_BRIDGE_SOCK:-}" \
+        "${RUSTFB_BRIDGE_SOCK:-}" "${RUSTFB_CONFIG:-}" "${RUSTFB_LOG:-}"; do
         [ -n "$f" ] && rm -f "$f"
     done
+    if [ -n "${RUSTFB_PID:-}" ]; then
+        stop_pid "$RUSTFB_PID"
+    fi
+    if [ -n "${RUSTFB_SOCK:-}" ]; then
+        rm -f "$RUNTIME_DIR/$RUSTFB_SOCK" "$RUNTIME_DIR/$RUSTFB_SOCK.lock"
+    fi
     if [ -n "${ASSET_ROOT:-}" ]; then
         rm -rf "$ASSET_ROOT"
     fi
@@ -490,7 +497,7 @@ export NEXUS_SESSION_LOCK_CLIENTS="$FAKE_SESSION_LOCK_BIN,$WAYLAND_INFO_BIN"
 
 echo "== boot =="
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
-# 第一段は内蔵グリッド検証のためgrid設定で起動 (素のcargo runはAtlas既定)
+# 第一段は内蔵グリッド検証のためgrid設定で起動 (既定テンプレートはstandard)
 NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >"$LOG" 2>&1 &
 NEXUS_PID=$!
 booted=0
@@ -811,15 +818,13 @@ fi
 # ease/tween API (同期で確認できる範囲)
 ea=$(post -d '{"code":"[typeof Nexus.tween, Nexus.ease(\"linear\")(0.25), Nexus.ease(\"cubicOut\")(1)]"}' "$BASE/api/eval" 2>/dev/null)
 if echo "$ea" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result"); sys.exit(0 if d.get("ok") and r and r[0]=="function" and abs(r[1]-0.25)<1e-6 and abs(r[2]-1)<1e-6 else 1)' 2>/dev/null; then pass "Nexus.ease/tween API"; else fail "Nexus.ease/tween API ($ea)"; fi
-# Nexus.ui: 共通UI部品
-ui=$(post -d '{"code":"[typeof Nexus.ui.button, Nexus.ui.style({fontSize:12,borderRadius:4})]"}' "$BASE/api/eval" 2>/dev/null)
-if echo "$ui" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result"); sys.exit(0 if d.get("ok") and r and r[0]=="function" and r[1]=="font-size:12px;border-radius:4px" else 1)' 2>/dev/null; then pass "Nexus.ui components"; else fail "Nexus.ui components ($ui)"; fi
+# コアはテンプレート配布物側の UX (`Nexus.ui`) と通知 API を同梱しない。
+ux=$(post -d '{"code":"[typeof Nexus.ui, typeof Nexus.notify, typeof Nexus.dismissNotification, typeof Nexus.notifications, typeof Nexus.notificationZone]"}' "$BASE/api/eval" 2>/dev/null)
+if echo "$ux" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result"); sys.exit(0 if d.get("ok") and r==["undefined","undefined","undefined","undefined","undefined"] else 1)' 2>/dev/null; then pass "Nexus.ui and notification APIs are not bundled"; else fail "Nexus.ui and notification APIs are not bundled ($ux)"; fi
 post -d '{"code":"Nexus.saveState({probe:42})"}' "$BASE/api/eval" >/dev/null 2>&1
 sleep 0.2
 st=$(post -d '{"code":"Nexus.loadState()"}' "$BASE/api/eval" 2>/dev/null)
 if echo "$st" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("result",{}).get("probe")==42 else 1)' 2>/dev/null; then pass "state persistence (save/load)"; else fail "state persistence ($st)"; fi
-rvt=$(post -d '{"code":"(()=>{const s=Nexus.ui.store({n:1}); let seen=0; const off=s.subscribe(()=>seen++); s.set({n:2}); off(); s.set({n:3}); return [s.get().n, seen];})()"}' "$BASE/api/eval" 2>/dev/null)
-if echo "$rvt" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result"); sys.exit(0 if r==[3,1] else 1)' 2>/dev/null; then pass "ui.store reactive"; else fail "ui.store reactive ($rvt)"; fi
 errs=$(curl -sf --max-time 2 "$BASE/api/errors" 2>/dev/null)
 if echo "$errs" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("count",0) >= 1 and "boom" in str(d.get("errors")) else 1)' 2>/dev/null; then pass "api/errors captured"; else fail "api/errors captured ($errs)"; fi
 post -d '{}' "$BASE/api/errors/clear" >/dev/null 2>&1
@@ -2935,7 +2940,7 @@ rm -f "$VK_IME_STATE" "$VK_APP_STATE"
 cat >"$VK_CONFIG" <<'JS'
 (async () => {
   await Nexus.configure({ overlay: true });
-  // Atlas既定configは新規窓を隠すため、fallback検証窓だけを専用configへ配置する。
+  // この節の検証窓は専用configで配置する (既定テンプレートの有無に依存しない)。
   globalThis.__nexus_on_layout = (windows) => windows.map((w) => ({ id: w.id, x: 700, y: 500, w: 64, h: 64 }));
   Nexus.on("window-opened", () => Nexus.relayout());
   Nexus.setOverlay('<style>html,body{margin:0;width:100%;height:100%}#q{position:absolute;left:10px;top:10px;width:300px;height:50px}</style><input id="q" data-nexus="q">');
@@ -5295,293 +5300,76 @@ else
     fail "theme: an empty per-output patch clears the override ($scene_theme)"
 fi
 
-# 通知 / OSD (E-5): 通知の追加・出力指定・queue昇格・dismiss・TTL を、
-# headless 2出力で「件数 (state)」と「通知sceneの数」の両面から検証する。
-echo "== notification (E-5) =="
-notif_count() {
-    scene_get "$SCENE_BASE/api/notifications" | python3 -c 'import json,sys; print(int(json.load(sys.stdin).get("count") or 0))' 2>/dev/null || echo 0
-}
-# 指定出力の通知scene数 (通知は出力ごとに独立したsceneになる)。
-notif_scenes() {
-    scene_get "$SCENE_BASE/api/state" | OUT="$1" python3 -c 'import json,os,sys; out=os.environ.get("OUT",""); s=(json.load(sys.stdin).get("uiScenes") or []); print(sum(1 for x in s if x.get("notification") and x.get("output")==out))' 2>/dev/null || echo 0
-}
-# 全出力の通知scene数。
-notif_scenes_all() {
-    scene_get "$SCENE_BASE/api/state" | python3 -c 'import json,sys; s=(json.load(sys.stdin).get("uiScenes") or []); print(sum(1 for x in s if x.get("notification")))' 2>/dev/null || echo 0
-}
-# 通知追加を待つ (count / 指定出力のscene数 / 全scene数が条件を満たすまで)。
-wait_notif() {
-    local want_count="$1" want_main="$2" want_other="$3" want_all="$4"
-    local c=0 m=0 o=0 a=0
-    for _ in $(seq 1 60); do
-        c=$(notif_count)
-        m=$(notif_scenes "$scene_out_main")
-        o=$(notif_scenes "$scene_out_other")
-        a=$(notif_scenes_all)
-        if [ "$c" = "$want_count" ] && [ "$m" = "$want_main" ] && \
-           [ "$o" = "$want_other" ] && [ "$a" = "$want_all" ]; then
-            return 0
-        fi
-        sleep 0.1
-    done
-    return 1
-}
-# 通知を追加する (specはそのままJSのオブジェクトリテラルになる)。
-# JSへ渡すため、spec内のクォートはJSONとして正しくエスケープする。
-notif_add() {
-    notif_payload=$(printf '%s' "$1" | python3 -c 'import json,sys; print(json.dumps({"code": "Nexus.notify(" + sys.stdin.read() + ")"}))' 2>/dev/null)
-    scene_post -d "$notif_payload" "$SCENE_BASE/api/eval" >/dev/null
-}
-
-# 1) 通知を追加すると件数とsceneが増える (出力指定は その出力だけ)。
-notif_add "{id: \"e5-a\", title: \"hello\", body: \"world\", output: \"$scene_out_main\"}"
-if wait_notif 1 1 0 1; then
-    pass "notification: adding a notification creates one scene on the target output"
-else
-    fail "notification: adding a notification creates one scene on the target output (count=$(notif_count) main=$(notif_scenes "$scene_out_main") other=$(notif_scenes "$scene_out_other"))"
-fi
-
-# 2) 別の出力へ出すと出力ごとに独立する。
-notif_add "{id: \"e5-b\", title: \"other\", output: \"$scene_out_other\"}"
-if wait_notif 2 1 1 2; then
-    pass "notification: notifications are isolated per output"
-else
-    fail "notification: notifications are isolated per output (count=$(notif_count) main=$(notif_scenes "$scene_out_main") other=$(notif_scenes "$scene_out_other"))"
-fi
-
-# 3) dismiss すると state と scene の両方が破棄される。
-scene_post -d '{"code":"Nexus.dismissNotification(\"e5-a\")"}' "$SCENE_BASE/api/eval" >/dev/null
-if wait_notif 1 0 1 1; then
-    pass "notification: dismiss removes the notification and its scene"
-else
-    fail "notification: dismiss removes the notification and its scene (count=$(notif_count) main=$(notif_scenes "$scene_out_main") other=$(notif_scenes "$scene_out_other"))"
-fi
-
-# 4) 出力あたりの上限 (3件) を超えた分は queue で待つ。
-notif_add "{id: \"e5-q1\", title: \"q1\", output: \"$scene_out_main\"}"
-notif_add "{id: \"e5-q2\", title: \"q2\", output: \"$scene_out_main\"}"
-notif_add "{id: \"e5-q3\", title: \"q3\", output: \"$scene_out_main\"}"
-notif_add "{id: \"e5-q4\", title: \"q4\", output: \"$scene_out_main\"}"
-if wait_notif 5 3 1 4; then
-    pass "notification: more than three notifications queue instead of overflowing"
-else
-    fail "notification: more than three notifications queue instead of overflowing (count=$(notif_count) main=$(notif_scenes "$scene_out_main") other=$(notif_scenes "$scene_out_other") all=$(notif_scenes_all))"
-fi
-
-# 5) 前面の通知を消すと queue の通知が昇格する。
-scene_post -d '{"code":"Nexus.dismissNotification(\"e5-q1\")"}' "$SCENE_BASE/api/eval" >/dev/null
-if wait_notif 4 3 1 4; then
-    pass "notification: dismissing a visible notification promotes the queued one"
-else
-    fail "notification: dismissing a visible notification promotes the queued one (count=$(notif_count) main=$(notif_scenes "$scene_out_main") all=$(notif_scenes_all))"
-fi
-
-# 6) TTL切れで通知とsceneが消える。
-notif_add "{id: \"e5-ttl\", title: \"ttl\", output: \"$scene_out_main\", ttlMs: 300}"
-if wait_notif 5 3 1 4; then
-    pass "notification: a notification with a ttl is added"
-else
-    fail "notification: a notification with a ttl is added (count=$(notif_count) main=$(notif_scenes "$scene_out_main"))"
-fi
-sleep 1.2
-if wait_notif 4 3 1 4; then
-    pass "notification: an expired notification is removed from the state"
-else
-    fail "notification: an expired notification is removed from the state (count=$(notif_count) main=$(notif_scenes "$scene_out_main") all=$(notif_scenes_all))"
-fi
-
-# 7) 不正なspecは拒否され、件数もscene数も変わらない。
-notif_add "{}"
-sleep 0.5
-if [ "$(notif_count)" = "4" ] && [ "$(notif_scenes_all)" = "4" ]; then
-    pass "notification: an invalid spec is rejected without changing the state"
-else
-    fail "notification: an invalid spec is rejected without changing the state (count=$(notif_count) all=$(notif_scenes_all))"
-fi
-
-# 8) HTTP APIでも同じ操作ができる。
-scene_post -d '{"title":"http","output":"'"$scene_out_main"'"}' "$SCENE_BASE/api/notify" >/dev/null
-if wait_notif 5 3 1 4; then
-    pass "notification: POST /api/notify adds a notification"
-else
-    fail "notification: POST /api/notify adds a notification (count=$(notif_count) main=$(notif_scenes "$scene_out_main"))"
-fi
-scene_post -d '{"id":"e5-b"}' "$SCENE_BASE/api/notify/dismiss" >/dev/null
-if wait_notif 4 3 0 3; then
-    pass "notification: POST /api/notify/dismiss removes a notification"
-else
-    fail "notification: POST /api/notify/dismiss removes a notification (count=$(notif_count) main=$(notif_scenes "$scene_out_main") other=$(notif_scenes "$scene_out_other"))"
-fi
-
-# 9) 出力未指定の通知はアクティブ出力へ固定される。
-# アクティブ出力は pointer/フォーカスの位置で変わるので、/api/outputs の
-# active フラグから実測して判定する (固定でmainと決め打ちしない)。
-# 出力は **追加した時点** で固定される (ポインタ移動で画面間を移らない)。
-#
-# 先に既存の通知を全部消して、两出力とも空にする。空きが無いと queue に
-# 入ってsceneが作られず、表示先の判定ができないため。
-for _id in $(scene_get "$SCENE_BASE/api/notifications" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(" ".join(str(i.get("id")) for i in (d.get("items") or [])))' 2>/dev/null); do
-    scene_post -d "{\"id\":\"$_id\"}" "$SCENE_BASE/api/notify/dismiss" >/dev/null
-done
-for _ in $(seq 1 60); do
-    [ "$(notif_count)" = "0" ] && [ "$(notif_scenes_all)" = "0" ] && break
-    sleep 0.1
-done
-notif_active=$(scene_get "$SCENE_BASE/api/outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); print(next((x.get("name") for x in o if x.get("active")), ""))' 2>/dev/null)
-notif_add "{id: \"e5-auto\", title: \"auto\"}"
-notif_auto_ok=0
-notif_auto_out=""
-for _ in $(seq 1 60); do
-    notif_auto_out=$(scene_get "$SCENE_BASE/api/notifications" | python3 -c 'import json,sys; d=json.load(sys.stdin); x=next((i for i in (d.get("items") or []) if i.get("id")=="e5-auto"), None); print((x or {}).get("output") or "")' 2>/dev/null)
-    if [ -n "$notif_active" ] && [ "$notif_auto_out" = "$notif_active" ] && \
-       [ "$(notif_count)" = "1" ] && [ "$(notif_scenes "$notif_active")" = "1" ] && \
-       [ "$(notif_scenes_all)" = "1" ]; then
-        notif_auto_ok=1
-        break
+# 通知 API 削除の回帰 (E-5)。コアは通知 UI / キュー / API を同梱しない。
+echo "== notification API removed (E-5) =="
+notif_code() {  # notif_code <method> <path> [body]
+    local method="$1" path="$2" body="${3:-}"
+    if [ -n "$body" ]; then
+        command curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X "$method" \
+            -H 'Content-Type: text/plain' -H "X-Nexus-Token: $TOKEN" \
+            -d "$body" "$SCENE_BASE$path" 2>/dev/null
+    else
+        command curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X "$method" \
+            -H "X-Nexus-Token: $TOKEN" "$SCENE_BASE$path" 2>/dev/null
     fi
-    sleep 0.1
-done
-if [ "$notif_auto_ok" = 1 ]; then
-    pass "notification: a notification without an output is pinned to the active output ($notif_active)"
+}
+if [ "$(notif_code POST /api/notify '{"title":"x"}')" = "404" ]; then
+    pass "notification: POST /api/notify is removed (404)"
 else
-    fail "notification: a notification without an output is pinned to the active output (active=$notif_active pinned=$notif_auto_out count=$(notif_count) main=$(notif_scenes "$scene_out_main") other=$(notif_scenes "$scene_out_other") all=$(notif_scenes_all))"
+    fail "notification: POST /api/notify is removed (got $(notif_code POST /api/notify '{"title":"x"}'))"
+fi
+if [ "$(notif_code POST /api/notify/dismiss '{"id":"x"}')" = "404" ]; then
+    pass "notification: POST /api/notify/dismiss is removed (404)"
+else
+    fail "notification: POST /api/notify/dismiss is removed (got $(notif_code POST /api/notify/dismiss '{"id":"x"}'))"
+fi
+if [ "$(notif_code GET /api/notifications)" = "404" ]; then
+    pass "notification: GET /api/notifications is removed (404)"
+else
+    fail "notification: GET /api/notifications is removed (got $(notif_code GET /api/notifications))"
+fi
+if [ "$(notif_code GET /api/notification-zone)" = "404" ]; then
+    pass "notification: GET /api/notification-zone is removed (404)"
+else
+    fail "notification: GET /api/notification-zone is removed (got $(notif_code GET /api/notification-zone))"
 fi
 
-# 10) 通知ゾーン (通知が出る場所) が公開され、表示の ON/OFF を切り替えられる。
-# zone 矩形は各出力の「右下 (margin 16) に 360x64」なので、出力サイズから
-# 期待値を計算して突き合わせる (出力サイズは途中でresizeされる)。
-notif_zone_json() {
-    scene_get "$SCENE_BASE/api/notification-zone" 2>/dev/null
-}
-notif_zone_ok() {
-    local outputs_file zone_file
-    outputs_file=$(mktemp /tmp/nexus-notif-zone-out-XXXXXX.json)
-    zone_file=$(mktemp /tmp/nexus-notif-zone-json-XXXXXX.json)
-    scene_get "$SCENE_BASE/api/outputs" >"$outputs_file" 2>/dev/null
-    scene_get "$SCENE_BASE/api/notification-zone" >"$zone_file" 2>/dev/null
-    python3 - "$outputs_file" "$zone_file" <<'PY' 2>/dev/null
+scene_notif_state=$(scene_get "$SCENE_BASE/api/state")
+if echo "$scene_notif_state" | python3 -c '
 import json,sys
-try:
-    outs = json.load(open(sys.argv[1]))
-    zone = json.load(open(sys.argv[2]))
-except Exception:
-    sys.exit(1)
-if zone.get("width") != 360 or zone.get("height") != 64 or zone.get("margin") != 16:
-    sys.exit(1)
-zones = {z.get("output"): z for z in (zone.get("outputs") or [])}
-if len(zones) != len(outs) or not outs:
-    sys.exit(1)
-for o in outs:
-    z = zones.get(o.get("name"))
-    if z is None:
-        sys.exit(1)
-    w = int(o.get("w") or 0)
-    h = int(o.get("h") or 0)
-    want = (max(w - 16 - 360, 0), max(h - 16 - 64, 0), min(360, w), min(64, h))
-    if (z.get("x"), z.get("y"), z.get("w"), z.get("h")) != want:
-        sys.exit(1)
-sys.exit(0)
-PY
-    local rc=$?
-    rm -f "$outputs_file" "$zone_file"
-    return $rc
-}
-if notif_zone_ok; then
-    pass "notification: the notification zone is published per output"
-else
-    fail "notification: the notification zone is published per output ($(notif_zone_json))"
-fi
-# /api/state にも同じ矩形が出る。
-if scene_get "$SCENE_BASE/api/state" | python3 -c '
-import json,sys
-z = (json.load(sys.stdin).get("notificationZone") or {})
-outs = z.get("outputs") or []
-sys.exit(0 if len(outs) == 2 and all(o.get("w") == 360 and o.get("h") == 64 for o in outs) else 1)
+d = json.load(sys.stdin)
+scenes = d.get("uiScenes") or []
+ok = ("notifications" not in d and "notificationZone" not in d
+      and all("notification" not in x for x in scenes))
+sys.exit(0 if ok else 1)
 ' 2>/dev/null; then
-    pass "notification: /api/state exposes the notification zone"
+    pass "notification: /api/state has no notification fields or scenes"
 else
-    fail "notification: /api/state exposes the notification zone"
+    fail "notification: /api/state has no notification fields or scenes ($scene_notif_state)"
 fi
-# JS API (Nexus.notificationZone) も同じ矩形を返す。
-# 戻り値はPromiseなので、いったんglobalへ逃がしてから読み戻す。
-scene_post -d '{"code":"globalThis.__zone=null; Nexus.notificationZone().then(function(z){ globalThis.__zone=z; });"}' "$SCENE_BASE/api/eval" >/dev/null
-sleep 0.3
-if scene_post -d '{"code":"globalThis.__zone"}' "$SCENE_BASE/api/eval" | python3 -c '
+
+notif_api=$(scene_post -d '{"code":"[typeof Nexus.notify, typeof Nexus.dismissNotification, typeof Nexus.notifications, typeof Nexus.notificationZone]"}' "$SCENE_BASE/api/eval" 2>/dev/null)
+if echo "$notif_api" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result"); sys.exit(0 if d.get("ok") and r==["undefined","undefined","undefined","undefined"] else 1)' 2>/dev/null; then
+    pass "notification: JS notification APIs are undefined"
+else
+    fail "notification: JS notification APIs are undefined ($notif_api)"
+fi
+
+notif_cfg_out=$(mktemp /tmp/nexus-notif-cfg-XXXXXX.json)
+notif_cfg_code=$(command curl -s -o "$notif_cfg_out" -w '%{http_code}' --max-time 5 -X POST \
+    -H 'Content-Type: text/plain' -H "X-Nexus-Token: $TOKEN" \
+    -d '{"notifications":{"zoneHint":false}}' "$SCENE_BASE/api/configure" 2>/dev/null)
+if [ "$notif_cfg_code" = "400" ] && python3 -c '
 import json,sys
-try:
-    d = json.load(sys.stdin)
-except Exception:
-    sys.exit(1)
-z = d.get("result") if isinstance(d.get("result"), dict) else d
-outs = z.get("outputs") if isinstance(z, dict) else None
-sys.exit(0 if isinstance(outs, list) and len(outs) == 2 and outs[0].get("w") == 360 else 1)
-' 2>/dev/null; then
-    pass "notification: Nexus.notificationZone() returns the zone rectangles"
+d = json.load(open(sys.argv[1]))
+sys.exit(0 if d.get("ok") is False and "notifications" in str(d.get("errors") or d) else 1)
+' "$notif_cfg_out" 2>/dev/null; then
+    pass "notification: POST /api/configure rejects notifications (400)"
 else
-    fail "notification: Nexus.notificationZone() returns the zone rectangles"
+    fail "notification: POST /api/configure rejects notifications (code=$notif_cfg_code body=$(cat "$notif_cfg_out" 2>/dev/null))"
 fi
-# 通知ゾーン表示 (控えめな枠) は設定で OFF にできる。
-scene_post -d '{"code":"Nexus.configure({notifications:{zoneHint:false}})"}' "$SCENE_BASE/api/eval" >/dev/null
-notif_zone_hint=0
-for _ in $(seq 1 40); do
-    notif_zone_hint=$(notif_zone_json | python3 -c 'import json,sys; print(1 if json.load(sys.stdin).get("hint") is False else 0)' 2>/dev/null || echo 0)
-    [ "$notif_zone_hint" = "1" ] && break
-    sleep 0.1
-done
-if [ "$notif_zone_hint" = "1" ]; then
-    pass "notification: the notification zone hint can be turned off"
-else
-    fail "notification: the notification zone hint can be turned off"
-fi
-scene_post -d '{"code":"Nexus.configure({notifications:{zoneHint:true}})"}' "$SCENE_BASE/api/eval" >/dev/null
-notif_zone_hint=0
-for _ in $(seq 1 40); do
-    notif_zone_hint=$(notif_zone_json | python3 -c 'import json,sys; print(1 if json.load(sys.stdin).get("hint") is True else 0)' 2>/dev/null || echo 0)
-    [ "$notif_zone_hint" = "1" ] && break
-    sleep 0.1
-done
-if [ "$notif_zone_hint" = "1" ]; then
-    pass "notification: the notification zone hint can be turned on"
-else
-    fail "notification: the notification zone hint can be turned on"
-fi
-# HTTP 経路 (POST /api/configure) でも同じ設定が効くこと。
-# JS API と HTTP の片方だけが通るのは「API ごとに挙動が違う」状態なので、
-# 両方を通す。
-scene_post -d '{"notifications":{"zoneHint":false}}' "$SCENE_BASE/api/configure" >/dev/null
-notif_zone_hint=0
-for _ in $(seq 1 40); do
-    notif_zone_hint=$(notif_zone_json | python3 -c 'import json,sys; print(1 if json.load(sys.stdin).get("hint") is False else 0)' 2>/dev/null || echo 0)
-    [ "$notif_zone_hint" = "1" ] && break
-    sleep 0.1
-done
-if [ "$notif_zone_hint" = "1" ]; then
-    pass "notification: POST /api/configure can turn the notification zone hint off"
-else
-    fail "notification: POST /api/configure can turn the notification zone hint off"
-fi
-scene_post -d '{"notifications":{"zoneHint":true}}' "$SCENE_BASE/api/configure" >/dev/null
-notif_zone_hint=0
-for _ in $(seq 1 40); do
-    notif_zone_hint=$(notif_zone_json | python3 -c 'import json,sys; print(1 if json.load(sys.stdin).get("hint") is True else 0)' 2>/dev/null || echo 0)
-    [ "$notif_zone_hint" = "1" ] && break
-    sleep 0.1
-done
-if [ "$notif_zone_hint" = "1" ]; then
-    pass "notification: POST /api/configure can turn the notification zone hint on"
-else
-    fail "notification: POST /api/configure can turn the notification zone hint on"
-fi
-# 不正なキーは HTTP の検証で弾かれる (タイポ検出)。
-# 400 を返すので `-f` を使わず body を読む。
-if command curl -s --max-time 5 -X POST -H 'Content-Type: text/plain' \
-    -H "X-Nexus-Token: $TOKEN" \
-    -d '{"notifications":{"zoneHintt":false}}' "$SCENE_BASE/api/configure" \
-    | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("ok") is False else 1)' 2>/dev/null; then
-    pass "notification: POST /api/configure rejects a misspelled zone hint key"
-else
-    fail "notification: POST /api/configure rejects a misspelled zone hint key"
-fi
+rm -f "$notif_cfg_out"
+
 
 stop_pid "$SCENE_IME_PID"
 SCENE_IME_PID=""
@@ -5593,136 +5381,89 @@ fi
 rm -f "$RUNTIME_DIR/$SCENE_SOCK" "$RUNTIME_DIR/$SCENE_SOCK.lock" "$SCENE_BRIDGE_SOCK"
 rm -f "$SCENE_CONTROL" "$SCENE_RESIZE_CONTROL" "$SCENE_CONFIG" "$SCENE_PROBE" "$SCENE_LOG" "$SCENE_IME_LOG"
 
-# 通知が overlay より前面で描画されることは、実ピクセルで確認する。
-# overlayを全面赤にして、通知のアクセントバー (緑) が赤を覆う = 通知が前面。
-echo "== notification pixel order (E-5) =="
-if ! command -v grim >/dev/null 2>&1; then
-    echo "SKIP: grim not installed"
-else
-    NOTIF_CONFIG=$(mktemp /tmp/nexus-notif-config-XXXXXX.js)
-    NOTIF_PPM="/tmp/nexus-notif-$$-$RANDOM.ppm"
-    cat >"$NOTIF_CONFIG" <<'NOTIF_JS'
-Nexus.configure({overlay:true,cursor:false,effects:{enabled:false}});
-Nexus.setOverlay('<style>html,body{margin:0;background:#ff0000}</style><div style="position:absolute;left:0;top:0;width:100%;height:100%;background:#ff0000"></div>');
-Nexus.theme.set({accent:"#00ff00"});
-NOTIF_JS
-    rm -f "$NOTIF_PPM"
-    rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
-    NEXUS_CONFIG="$NOTIF_CONFIG" "$BIN" >>"$LOG" 2>&1 &
-    NEXUS_PID=$!
-    notif_booted=0
-    for _ in $(seq 1 125); do
-        if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then
-            notif_booted=1
-            break
-        fi
-        if ! kill -0 "$NEXUS_PID" 2>/dev/null; then break; fi
-        sleep 0.2
-    done
-    if [ "$notif_booted" = 1 ]; then
-        # 出力が確定してから通知を出す (通知位置は出力サイズに追従する)。
-        wait_output_stable || true
-        post -d '{"code":"Nexus.notify({id:\"px\", title:\"PIXEL\", width:360, height:64})"}' \
-            "$BASE/api/eval" >/dev/null 2>&1
-        sleep 0.8
-        notif_out=$(curl -sf --max-time 2 "$BASE/api/outputs" 2>/dev/null)
-        notif_capture=0
-        if [ -n "$notif_out" ]; then
-            if timeout 10s env WAYLAND_DISPLAY="$SOCK" grim -o nexus-winit-0 -t ppm \
-                "$NOTIF_PPM" >/dev/null 2>&1 && [ -s "$NOTIF_PPM" ]; then
-                notif_capture=1
-            fi
-        fi
-        if [ "$notif_capture" = 1 ]; then
-            notif_result=$(NOTIF_PPM="$NOTIF_PPM" NOTIF_OUT="$notif_out" python3 - <<'PYEOF' 2>/dev/null
-import json
-import os
-import sys
-
-def read_ppm(path):
-    data = open(path, 'rb').read()
-    if not data.startswith(b'P6'):
-        raise ValueError('not p6')
-    pos = 2
-    values = []
-    while len(values) < 3:
-        while pos < len(data) and data[pos:pos+1].isspace():
-            pos += 1
-        if data[pos:pos+1] == b'#':
-            while data[pos:pos+1] != b'\n':
-                pos += 1
-            continue
-        start = pos
-        while pos < len(data) and not data[pos:pos+1].isspace():
-            pos += 1
-        values.append(int(data[start:pos]))
-    pos += 1
-    width, height, max_value = values
-    if max_value != 255:
-        raise ValueError('max value')
-    pixels = data[pos:pos + width * height * 3]
-    if len(pixels) != width * height * 3:
-        raise ValueError('short pixels')
-    return width, height, pixels
-
-try:
-    outputs = json.loads(os.environ['NOTIF_OUT'])
-    if not outputs:
-        raise ValueError('no outputs')
-    output = outputs[0]
-    scale = float(output.get('scale') or 1.0)
-    out_w = int(round(float(output['w']) * scale))
-    out_h = int(round(float(output['h']) * scale))
-    width, height, pixels = read_ppm(os.environ['NOTIF_PPM'])
-    if (width, height) != (out_w, out_h):
-        raise ValueError(f'size {width}x{height} != {out_w}x{out_h}')
-    # 通知は出力の右下 (margin 16) に 360x64 で出る。
-    margin = 16 * scale
-    notif_w = 360 * scale
-    notif_h = 64 * scale
-    notif_x = int(round(out_w - margin - notif_w))
-    notif_y = int(round(out_h - margin - notif_h))
-    # アクセントバー = border 1px + padding 14px の位置、縦は中央。
-    accent = (int(round(notif_x + 15 * scale)), int(round(notif_y + 32 * scale)))
-    # 通知のパネル部分 (テキストの無い右側)。
-    panel = (int(round(notif_x + 300 * scale)), int(round(notif_y + 8 * scale)))
-    # 通知の外側 (overlay の赤が見えるはず)。
-    outside = (int(round(out_w / 2)), int(round(out_h / 2)))
-
-    def sample(point):
-        offset = (point[1] * width + point[0]) * 3
-        return tuple(pixels[offset:offset + 3])
-
-    got_accent = sample(accent)
-    got_panel = sample(panel)
-    got_outside = sample(outside)
-    if got_accent != (0, 255, 0):
-        raise ValueError(f'accent {got_accent} != (0,255,0)')
-    if got_panel != (22, 32, 46):
-        raise ValueError(f'panel {got_panel} != (22,32,46)')
-    if got_outside != (255, 0, 0):
-        raise ValueError(f'outside {got_outside} != (255,0,0)')
-except Exception as error:
-    print(f'error:{error}')
-    sys.exit(0)
-print('ok:notification-in-front-of-overlay')
-PYEOF
-)
-            case "$notif_result" in
-                ok:*) pass "notification pixel order ($notif_result)" ;;
-                *) fail "notification pixel order (${notif_result:-no-result})" ;;
-            esac
-        else
-            fail "notification pixel order (grim capture failed)"
-        fi
-    else
-        fail "notification pixel order (compositor did not boot)"
+# 設定が無い場合の Rust フォールバック起動 (2026-12-16 分離の回帰)。
+# 既定テンプレートはバイナリ同梱ではなく実行時読込。明示パスが無い場合は
+# 別テンプレートへフォールバックせず、Rustグリッド+内蔵キーバインドで起動する。
+echo "== missing JS config uses Rust fallback (headless) =="
+RUSTFB_SOCK="wayland-nexus-rustfb-$$-$RANDOM"
+RUSTFB_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+RUSTFB_BASE="http://127.0.0.1:$RUSTFB_PORT"
+RUSTFB_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-rustfb-$$-$RANDOM.sock"
+RUSTFB_CONFIG="/tmp/nexus-missing-config-$$-$RANDOM.js"
+RUSTFB_LOG=$(mktemp /tmp/nexus-rustfb-XXXXXX.log)
+rm -f "$RUSTFB_CONFIG" "$RUNTIME_DIR/$RUSTFB_SOCK" "$RUNTIME_DIR/$RUSTFB_SOCK.lock" \
+    "$RUSTFB_BRIDGE_SOCK"
+NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
+    NEXUS_CONFIG="$RUSTFB_CONFIG" \
+    NEXUS_SOCKET="$RUSTFB_SOCK" NEXUS_BRIDGE_PORT="$RUSTFB_PORT" \
+    NEXUS_BRIDGE_SOCK="$RUSTFB_BRIDGE_SOCK" \
+    "$BIN" >"$RUSTFB_LOG" 2>&1 &
+RUSTFB_PID=$!
+rustfb_booted=0
+for _ in $(seq 1 100); do
+    if curl -sf --max-time 1 "$RUSTFB_BASE/api/output" >/dev/null 2>&1; then
+        rustfb_booted=1
+        break
     fi
-    stop_pid "$NEXUS_PID"
-    NEXUS_PID=""
-    rm -f "$NOTIF_CONFIG" "$NOTIF_PPM"
-    sleep 1
+    if ! kill -0 "$RUSTFB_PID" 2>/dev/null; then break; fi
+    sleep 0.1
+done
+if [ "$rustfb_booted" = 1 ]; then
+    pass "rust fallback: boots with missing JS config"
+else
+    fail "rust fallback: boots with missing JS config"
 fi
+if grep -aq 'no JS config file, using Rust fallback' "$RUSTFB_LOG"; then
+    pass "rust fallback: logs the Rust fallback path"
+else
+    fail "rust fallback: logs the Rust fallback path"
+fi
+rustfb_state=$(curl -sf --max-time 2 "$RUSTFB_BASE/api/state" 2>/dev/null)
+if echo "$rustfb_state" | python3 -c '
+import json,sys
+d = json.load(sys.stdin)
+scenes = d.get("uiScenes") or []
+ok = ("notifications" not in d and "notificationZone" not in d
+      and all("notification" not in x for x in scenes))
+sys.exit(0 if ok else 1)
+' 2>/dev/null; then
+    pass "rust fallback: bridge state has no notification fields"
+else
+    fail "rust fallback: bridge state has no notification fields ($rustfb_state)"
+fi
+rustfb_api=$(post -d '{"code":"({ui:typeof Nexus.ui,notify:typeof Nexus.notify,dismiss:typeof Nexus.dismissNotification,notifications:typeof Nexus.notifications,zone:typeof Nexus.notificationZone})"}' "$RUSTFB_BASE/api/eval" 2>/dev/null)
+if echo "$rustfb_api" | python3 -c '
+import json,sys
+d = json.load(sys.stdin)
+r = d.get("result") or {}
+want = {"ui":"undefined","notify":"undefined","dismiss":"undefined","notifications":"undefined","zone":"undefined"}
+sys.exit(0 if d.get("ok") and all(r.get(k) == v for k, v in want.items()) else 1)
+' 2>/dev/null; then
+    pass "rust fallback: Nexus.ui and notification APIs are not bundled"
+else
+    fail "rust fallback: Nexus.ui and notification APIs are not bundled ($rustfb_api)"
+fi
+rustfb_cfg_out=$(mktemp /tmp/nexus-rustfb-cfg-XXXXXX.json)
+rustfb_cfg_code=$(command curl -s -o "$rustfb_cfg_out" -w '%{http_code}' --max-time 5 -X POST \
+    -H 'Content-Type: text/plain' -H "X-Nexus-Token: $TOKEN" \
+    -d '{"notifications":{"zoneHint":false}}' "$RUSTFB_BASE/api/configure" 2>/dev/null)
+if [ "$rustfb_cfg_code" = "400" ] && python3 -c '
+import json,sys
+d = json.load(open(sys.argv[1]))
+sys.exit(0 if d.get("ok") is False and "notifications" in str(d.get("errors") or d) else 1)
+' "$rustfb_cfg_out" 2>/dev/null; then
+    pass "rust fallback: POST /api/configure rejects notifications (400)"
+else
+    fail "rust fallback: POST /api/configure rejects notifications (code=$rustfb_cfg_code body=$(cat "$rustfb_cfg_out" 2>/dev/null))"
+fi
+rm -f "$rustfb_cfg_out"
+
+stop_pid "$RUSTFB_PID"
+RUSTFB_PID=""
+cat "$RUSTFB_LOG" >>"$LOG" 2>/dev/null || true
+rm -f "$RUNTIME_DIR/$RUSTFB_SOCK" "$RUNTIME_DIR/$RUSTFB_SOCK.lock" \
+    "$RUSTFB_BRIDGE_SOCK" "$RUSTFB_CONFIG" "$RUSTFB_LOG"
+sleep 1
 
 echo "== output layer scenes (headless) =="
 # 出力別layer (バー/パネル) の source policy・scene生成・入力 routing・
@@ -7110,7 +6851,7 @@ P0_OUTPUT_HOTPLUG_CONTROL="/tmp/nexus-p0-output-hotplug-$$-$RANDOM.control"
 P0_OUTPUT_RESIZE_CONTROL="/tmp/nexus-p0-output-resize-$$-$RANDOM.control"
 P0_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-$$-p0.sock"
 P0_DEADLINE_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-$$-p0-deadline.sock"
-# Protocol regressionは既定AtlasのJS layoutへ依存しない。空configで通常窓を
+# Protocol regressionは既定テンプレートのJS layoutへ依存しない。空configで通常窓を
 # compositor-nativeな配置のまま focus/constraint検証へ進める。
 P0_CONFIG="$RUNTIME_DIR/nexus-p0-empty-$$.js"
 printf '%s\n' '// P0 protocol regression: intentionally empty JS config' >"$P0_CONFIG"

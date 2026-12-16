@@ -43,7 +43,7 @@
     capabilities: () =>
       Promise.resolve([
         "windows", "spawn", "layout", "overlay", "configure", "keybinds",
-        "sleep", "apps", "theme", "notification", "stats", "battery", "network", "bridge", "animations", "effects",
+        "sleep", "apps", "theme", "stats", "battery", "network", "bridge", "animations", "effects",
       ]),
     ready: () => Promise.resolve(),
     log(msg) {
@@ -112,15 +112,6 @@
         JSON.stringify(spec ?? null),
       );
       return Promise.resolve(true);
-    },
-    notificationZone() {
-      return Promise.resolve({
-        outputs: [],
-        width: 360,
-        height: 64,
-        margin: 16,
-        hint: true,
-      });
     },
     relayout() {
       return Promise.resolve(true);
@@ -192,18 +183,6 @@
         return Promise.resolve(true);
       },
       on,
-    },
-    // 通知 / OSD (E-5)。
-    notify(spec) {
-      console.log("[mock-nexus] notify:", JSON.stringify(spec ?? {}));
-      return Promise.resolve(true);
-    },
-    dismissNotification(id) {
-      console.log("[mock-nexus] dismissNotification:", String(id ?? ""));
-      return Promise.resolve(true);
-    },
-    notifications() {
-      return Promise.resolve({ items: [], count: 0, maxVisiblePerOutput: 3 });
     },
     stats: {
       cpu: () => Promise.resolve({ usage: 12.5, total: 1000, idle: 875 }),

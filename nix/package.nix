@@ -88,13 +88,13 @@ pkgs.rustPlatform.buildRustPackage {
     mkdir -p $out/share/nexus/templates
     cp -r ${src}/templates/. $out/share/nexus/templates/
 
-    # 既定 (atlas) のセッション。テンプレート別セッションは NixOS module が生成する。
+    # 既定 (standard) のセッション。テンプレート別セッションは NixOS module が生成する。
     mkdir -p $out/share/wayland-sessions
     cat > $out/share/wayland-sessions/nexus.desktop <<EOF
     [Desktop Entry]
     Name=Nexus
     Comment=Web-Driven Wayland Compositor
-    Exec=$out/bin/nexus-compositor --template atlas
+    Exec=$out/bin/nexus-compositor --template standard
     Type=Application
     DesktopNames=nexus
     EOF

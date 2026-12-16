@@ -165,7 +165,6 @@ mod keybinds;
 mod layer;
 mod layer_shell;
 mod layout;
-mod notification;
 mod output_management;
 mod outputs;
 mod overlay;
@@ -356,8 +355,6 @@ struct RenderFlags {
     draw_cursor: bool,
     /// 内蔵HTMLオーバーレイを描画する。
     draw_overlay: bool,
-    /// 通知ゾーン (通知が出る場所) の控えめな枠を常時表示する。
-    notification_zone_hint: bool,
 }
 
 impl RenderFlags {
@@ -365,7 +362,6 @@ impl RenderFlags {
         Self {
             draw_cursor: true,
             draw_overlay: true,
-            notification_zone_hint: true,
         }
     }
 }
@@ -385,19 +381,8 @@ json_schema! {
         window: Option<WindowConfigJson> => "window",
         keyboard: Option<KeyboardJson> => "keyboard",
         input: Option<InputDeviceJson> => "input",
-        /// `Nexus.configure({notifications:{...}})` の通知設定。
-        notifications: Option<NotificationConfigJson> => "notifications",
         /// `Nexus.configure({theme:{...}})` のテーマ patch。
         theme: Option<serde_json::Value> => "theme",
-    }
-}
-
-json_schema! {
-    /// `Nexus.configure({notifications})` が受け付けるJSON。省略キーは現状維持。
-    #[derive(Debug, Default, serde::Deserialize)]
-    struct NotificationConfigJson {
-        /// 通知ゾーン (通知が出る場所) の控えめな枠を常時表示するか。
-        zone_hint: Option<bool> => "zoneHint",
     }
 }
 
@@ -1150,9 +1135,6 @@ json_schema! {
 type GridTexKey = (i32, i32, i32, i32, u8, u8, u8, u8, u8, u8, u8);
 /// Marks縁テクスチャのキー: (w,h,radius,r,g,b,bw)
 type MarkTexKey = (i32, i32, i32, u8, u8, u8, i32);
-/// 通知ゾーン枠テクスチャのキー: (w,h,radius,border,r,g,b,alpha)
-type ZoneHintTexKey = (i32, i32, i32, i32, u8, u8, u8, u8);
-
 /// 絶対座標のraw sample履歴を分けるキー。
 ///
 /// 物理deviceはlibinputのsysnameで分離し、合成入力は専用namespaceへ置く。
@@ -1282,8 +1264,6 @@ struct NexusState {
     ///
     /// config リロードでは破棄しない (テーマ切替は reload 後にも維持する)。
     theme: theme::ThemeState,
-    /// 通知 / OSD (E-5)。queue と期限を管理する。
-    notifications: notification::NotificationState,
     /// 何らかの視覚変化があり次フレームの描画が必要 (P2: 無変化時は描画スキップ)
     redraw_dirty: bool,
     /// 開発用インスペクタ HUD を表示中か (`NEXUS_INSPECT=1` / `Nexus.setInspect`)
@@ -1515,12 +1495,12 @@ delegate_input_method_manager!(NexusState);
 // --- input ---
 
 /// ポインタのフォーカス先。通常窓または wlr-layer-shell のレイヤー面。
-/// 内蔵HTMLオーバーレイのHTMLを組み立てる (v1: タスクバー風バー)。
+/// 内蔵HTMLオーバーレイのHTMLを組み立てる (フォールバックの最小表示)。
 /// `viewport_w` / `viewport_h` はBlitz CSS viewportと同じlogical CSS px。
 /// ルートは出力サイズのpx指定が必須 (%は親不定のため潰れる)。
 ///
-/// 窓数と時計は動的なstatusとしてdocument内でin-place更新する。ここでは
-/// source HTMLを固定し、毎分の時刻変化でinteractive documentを再生成しない。
+/// 通常はテンプレート/設定JSが overlay を所有する。コアは設定エラーを
+/// 可視化するバナーだけを表示する (設定が無い/正常なら空の透明 overlay)。
 fn overlay_html(viewport_w: f64, viewport_h: f64) -> String {
     // 設定JSが失敗した場合、無言フォールバックにならないようエラーを可視化する。
     // 表示するのは「現在の設定エラー」だけ。設定再読込で解消した過去のエラー
@@ -1540,7 +1520,7 @@ fn overlay_html(viewport_w: f64, viewport_h: f64) -> String {
         s
     };
     format!(
-        r#"<div style="display:flex;flex-direction:column;justify-content:flex-end;width:{}px;height:{}px">{err_html}<div style="display:flex;flex-direction:row;align-items:center;gap:10px;margin:12px;padding:8px 14px;background:#0d1122dd;border-radius:14px;color:#e8ecf8;font-size:14px"><span>⬢ Nexus</span><span id="nexus-window-count">0 window(s)</span><span id="nexus-clock">--:--</span></div></div>"#,
+        r#"<div style="display:flex;flex-direction:column;justify-content:flex-end;width:{}px;height:{}px">{err_html}</div>"#,
         format_css_px(viewport_w),
         format_css_px(viewport_h),
     )
@@ -1630,6 +1610,27 @@ mod default_overlay_tests {
         assert!(!default_overlay_html(800, 600, 1.0).contains("config error"));
         crate::js::clear_errors();
     }
+
+    /// 既定 overlay は設定エラーバナーのみで、既定時計バーや window-count を描かない。
+    #[test]
+    fn default_overlay_has_no_clock_bar_or_window_count() {
+        let _guard = crate::js::ERROR_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::js::clear_errors();
+        crate::js::clear_current_errors();
+        let html = default_overlay_html(800, 600, 1.0);
+        assert!(!html.contains("nexus-clock"), "{html}");
+        assert!(!html.contains("nexus-window-count"), "{html}");
+        assert!(!html.contains("config error"), "{html}");
+        crate::js::record_config_error("nexus:config: boom");
+        let html = default_overlay_html(800, 600, 1.0);
+        assert!(!html.contains("nexus-clock"), "{html}");
+        assert!(!html.contains("nexus-window-count"), "{html}");
+        assert!(html.contains("config error"), "{html}");
+        crate::js::clear_current_errors();
+        crate::js::clear_errors();
+    }
 }
 
 /// 開発用インスペクタ HUD のHTML (`NEXUS_INSPECT=1` / `Nexus.setInspect`)。
@@ -1710,16 +1711,6 @@ fn html_escape(s: &str) -> String {
         }
     }
     out
-}
-
-/// 時刻表示用 (JST固定。日本にDSTなし)。
-fn current_jst_hhmm() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let jst = (secs + 9 * 3600) % 86400;
-    format!("{:02}:{:02}", jst / 3600, (jst % 3600) / 60)
 }
 
 /// WAYLAND_DISPLAYを差してクライアントを起動する (Super+T / Super+Enter用)。
@@ -1837,7 +1828,6 @@ fn state_status_json(
                 output: scene.output.clone(),
                 layer: scene.layer.clone(),
                 decoration: scene.decoration,
-                notification: scene.notification.clone(),
                 tile: scene.tile.clone(),
             };
             let images = scene_images.get(&scene_ref).cloned().unwrap_or_default();
@@ -1846,7 +1836,6 @@ fn state_status_json(
                 "sceneId": scene.scene_id,
                 "layer": scene.layer,
                 "decoration": scene.decoration,
-                "notification": scene.notification,
                 "tile": scene.tile,
                 "focused": scene.focused,
                 "hovered": scene.hovered,
@@ -2005,8 +1994,6 @@ fn state_status_json(
         })
         .collect();
     decorations.sort_by_key(|value| value["window"].as_u64().unwrap_or_default());
-    // 通知 (E-5)。件数と各通知の要約を公開する。
-    let notifications_state = state.notifications.to_json();
     // タイル (E-1c)。source policy と各出力の有効定義を公開する。
     let tile_outputs: Vec<serde_json::Value> = state
         .space
@@ -2096,38 +2083,8 @@ fn state_status_json(
         },
         "animation": animation,
         "theme": theme_state,
-        "notifications": notifications_state,
-        "notificationZone": notification_zone_json(state),
     })
     .to_string()
-}
-
-/// 通知ゾーン (通知が出る場所) の公開JSONを作る。
-///
-/// 出力ごとの矩形 (出力local logical px) と、通知ゾーン表示の有無を返す。
-fn notification_zone_json(state: &NexusState) -> serde_json::Value {
-    let outputs: Vec<serde_json::Value> = state
-        .space
-        .outputs()
-        .map(|o| {
-            let (w, h) = crate::outputs::logical_size(o);
-            let rect = crate::notification::notification_zone_rect(w, h);
-            serde_json::json!({
-                "output": o.name(),
-                "x": rect.loc.x,
-                "y": rect.loc.y,
-                "w": rect.size.w,
-                "h": rect.size.h,
-            })
-        })
-        .collect();
-    serde_json::json!({
-        "outputs": outputs,
-        "width": crate::notification::ZONE_WIDTH,
-        "height": crate::notification::ZONE_HEIGHT,
-        "margin": crate::notification::MARGIN,
-        "hint": state.render_flags.notification_zone_hint,
-    })
 }
 
 /// libinput device capability を表示用ラベルへ変換する。
@@ -2648,11 +2605,7 @@ fn main() -> anyhow::Result<()> {
         let rendered = eng
             .ensure_html(&html, size.w as u32, size.h as u32, 1.0)
             .ok()
-            .and_then(|_| {
-                eng.dom_set_text("#nexus-window-count", "2 window(s)");
-                eng.dom_set_text("#nexus-clock", &current_jst_hhmm());
-                eng.render_html(&html, size.w as u32, size.h as u32, 1.0)
-            });
+            .and_then(|_| eng.render_html(&html, size.w as u32, size.h as u32, 1.0));
         match rendered {
             Some(pixmap) => match pixmap.encode_png() {
                 Ok(png) => match std::fs::write("/tmp/nexus-ui-test.png", &png) {
@@ -2822,17 +2775,6 @@ impl CoreLoop {
             state.redraw_dirty = true;
         }
 
-        // 通知のTTL切れも描画バックエンドから独立して回収する (headlessでも動く)。
-        let expired_notifications = state.notifications.expire(std::time::Instant::now());
-        if !expired_notifications.is_empty() {
-            for id in &expired_notifications {
-                tracing::info!("notification expired: id={id}");
-                js::emit_notification_dismissed(id, "expired");
-            }
-            js::set_notifications_snapshot(state.notifications.to_json().to_string());
-            state.redraw_dirty = true;
-        }
-
         // ホットキーの自前repeat: 長押し中なら間隔ごとに再実行する。
         let repeat_due = state.held_hotkey.as_ref().and_then(|h| {
             if h.repeat && std::time::Instant::now() >= h.next {
@@ -2929,7 +2871,6 @@ impl CoreLoop {
             js::set_ime_status(ime::status_json(state).to_string());
             js::set_layers_status(layer_shell::status_json(state));
             js::set_tiles_snapshot(js::tile_specs_json(state));
-            js::set_notification_zone_snapshot(notification_zone_json(state).to_string());
         }
 
         let windows_now = state.space.elements().count();
@@ -3291,49 +3232,6 @@ fn apply_dom_op(
     }
 }
 
-/// `Nexus.notify(spec)` / `POST /api/notify` の要求を適用する (E-5)。
-///
-/// 不正な spec は **拒否して前の状態を保つ** (テーマの atomic patch と同じ契約)。
-fn apply_notification_request(state: &mut NexusState, json: &str) {
-    let value = match serde_json::from_str::<serde_json::Value>(json) {
-        Ok(value) => value,
-        Err(e) => {
-            tracing::warn!("notification rejected: invalid JSON ({e})");
-            return;
-        }
-    };
-    let mut spec = match notification::NotificationSpec::from_json(&value) {
-        Ok(spec) => spec,
-        Err(e) => {
-            tracing::warn!("notification rejected: {e}");
-            return;
-        }
-    };
-    // 出力未指定の通知は、**追加した時点** のアクティブ出力へ固定する。
-    // (毎フレーム解決すると、ポインタ移動で通知が画面間を移動してしまう)
-    let active = crate::layout::active_output(state).map(|o| o.name().to_string());
-    notification::resolve_target_output(&mut spec, active.as_deref());
-    match state.notifications.push(&spec) {
-        Ok(outcome) => {
-            tracing::info!(
-                "notification added: id={} output={:?} priority={}",
-                outcome.id,
-                spec.output,
-                spec.priority
-            );
-            js::set_notifications_snapshot(state.notifications.to_json().to_string());
-            js::emit_notification_added(&outcome.id, spec.output.as_deref(), spec.priority);
-            if let Some(dropped) = outcome.dropped.as_deref() {
-                // 上限超過で捨てられた通知は消えたのと同じ扱いにする。
-                tracing::warn!("notification dropped (limit reached): id={dropped}");
-                js::emit_notification_dismissed(dropped, "dropped");
-            }
-            state.redraw_dirty = true;
-        }
-        Err(e) => tracing::warn!("notification rejected: {e}"),
-    }
-}
-
 /// JS→Rustの要求 (spawn/config/keybinds等) を1回分適用する。
 /// 戻り値は設定が適用されたか (appliedSeqを進める判定に使う)。
 fn pump_js(state: &mut NexusState, js: &mut js::NexusJs) -> bool {
@@ -3581,19 +3479,6 @@ fn pump_js(state: &mut NexusState, js: &mut js::NexusJs) -> bool {
                         }
                     }
                     state.redraw_dirty = true;
-                }
-                js::JsRequest::Notify(json) => {
-                    apply_notification_request(state, &json);
-                }
-                js::JsRequest::NotifyDismiss(id) => {
-                    if state.notifications.dismiss(&id) {
-                        tracing::info!("notification dismissed: id={id}");
-                        js::set_notifications_snapshot(state.notifications.to_json().to_string());
-                        js::emit_notification_dismissed(&id, "dismissed");
-                        state.redraw_dirty = true;
-                    } else {
-                        tracing::warn!("notification dismiss: unknown id={id}");
-                    }
                 }
                 js::JsRequest::ReloadConfig => {}
                 js::JsRequest::Inspect(on) => {

@@ -42,7 +42,7 @@
 | 優先度 | 意味 | 例 |
 |---|---|---|
 | **P0** | daily driver の blocker / correctness。壊れたまま出すべきでない | DRM hardware mode、physical output disable、入力検証の穴 |
-| **P1** | 表現力・操作性の中核。利用価値を作る | layer/window scene、通知/OSD、アセット、アクセシビリティ |
+| **P1** | 表現力・操作性の中核。利用価値を作る | layer/window scene、アセット、アクセシビリティ |
 | **P2** | 性能・将来拡張。P1 の土台の上に乗る | GPU renderer、explicit-sync、dirty 領域再描画 |
 | **P3** | 任意連携・環境依存。欠けても成立する | WPE、portal、DRM lease |
 
@@ -61,18 +61,18 @@
 
 ---
 
-## 3. 現在の基準値 (2026-12-05)
+## 3. 現在の基準値 (2026-12-16)
 
 | 指標 | 値 |
 |---|---|
-| 構造的 unit テスト | 487 (default) / 505 (`--features drm`) |
-| E2E (実 compositor / 実ピクセル) | 452 項目 (0 failed / CI は Alacritty 不在で1項目 SKIP → 451 passed) |
-| UiScene E2E | 27 項目 (＋ テーマ 7 項目 ＋ 通知 12 項目 ＋ 通知ゾーン 8 項目 ＋ タイル 9 項目 ＋ Atlas タイル 2 項目 ＋ カーソル拘束 7 項目 ＋ API parity 7 項目) |
+| 構造的 unit テスト | 508 (default) / 527 (`--features drm`) |
+| E2E (実 compositor / 実ピクセル) | 465 項目 (0 failed / ローカル 465 passed。CI は Alacritty 不在で1項目 SKIP) |
+| UiScene E2E | 27 項目 (＋ テーマ 7 項目 ＋ 通知 API 削除 7 項目 ＋ 設定なし Rust フォールバック 5 項目 ＋ タイル 9 項目 ＋ Atlas タイル 2 項目 ＋ カーソル拘束 7 項目 ＋ API parity 7 項目) |
 | headless smoke | 5 項目 (0 failed) |
 | fmt / clippy (default + drm) | clean |
 | release build (default + drm) | 成功 |
 | CI | fmt / clippy / test / E2E (drm feature 含む) green |
-| 実機 objective 計測 | `scripts/device-verify/` (点滅・ring 幾何・layer/装飾 DOM・SIGTERM・**クリック/hover 6判定**・**テーマ 7判定**・**通知 8判定**・**通知ゾーン 6判定**・**タイル 7判定**・**カーソル拘束 7判定**) |
+| 実機 objective 計測 | `scripts/device-verify/` (点滅・ring 幾何・layer/装飾 DOM・SIGTERM・**クリック/hover 6判定**・**テーマ 7判定**・**タイル 7判定**・**カーソル拘束 7判定**)。通知系 2 スクリプトは削除済み API のため obsolete (SKIP) |
 
 **達成済み (WS-1〜5 の土台)**
 
@@ -131,7 +131,7 @@ ID 体系: `D` = daily driver、`E` = expression (表現力)、`R` = renderer/pl
 | **E-2** | **画像・SVG アセット** (旧 Phase B) | `<img src>` / `background-image` / `/ui/` アセットローダ / LRU cache / サイズ上限 | 画像 decode が scene-local cache に入り、壊れた画像で scene が落ちない | unit (decode/cache) ＋ pixel golden | — |
 | **E-3** | **テーマ / CSS 変数** | 共有テーマ、per-output theme、CSS custom property | テーマ切替が scene 単位で即時反映、reload 後維持 | headless E2E ＋ pixel golden | E-1 |
 | **E-4** | **アニメーション拡張** | timeline / easing 一括管理、`reduceMotion` 連動、frame budget、動的品質 (アニメ中は shadow 簡略化) | `Nexus.tween` 相当が scene 群を横断し、予算超過時に品質を落とす | unit (budget) ＋ stats API 観測 | — |
-| **E-5** | **通知 / OSD** | `Nexus.notify()` → notification surface/scene。出力指定、優先度、dismiss、queue | 通知が overlay より前面、dismiss 後 state 破棄、headless で件数確認 | headless E2E ＋ pixel golden | E-1 |
+| **E-5** | **通知 / OSD (削除済み)** | コアの通知モジュール・通知 API・通知 scene・通知ゾーンを削除 (2026-12-16)。通知 UI とキューは外部 notifier と汎用の overlay / layer 能力へ移行 | `/api/notify*` / `/api/notifications` / `/api/notification-zone` が無く、通知 API と `Nexus.ui` は undefined。設定なし Rust fallback で起動 | headless E2E 回帰 (削除済み通知 golden は撤去) | — |
 | **E-6** | **入力表現** | absolute input、multi-device、gesture 実配線、tablet (protocol/event 未実装・未広告のまま) | 実 device で absolute/gesture が apps へ届く。tablet は広告しない前提を維持 | 疑似入力 E2E ＋ 実機 (D-6) | D-6 |
 | **E-7** | **クリップボード/選択の拡張** | data-control ベース clipboard manager の組み込み例、primary selection UI | allowlist 必須のまま UI 提供 (fail-closed 維持) | unit ＋ E2E | — |
 | **E-8** | **アクセシビリティ** | UI semantics (role/label)、focus order、Tab 巡回、高コントラスト、reduced motion 既定尊重、スクリーンリーダー bridge | キーボードのみでの UI 操作、reduced-motion でアニメ停止 | unit ＋ headless E2E | E-1 |
@@ -171,7 +171,7 @@ ID 体系: `D` = daily driver、`E` = expression (表現力)、`R` = renderer/pl
 
 | ID | 項目 | 概要 | 備考 |
 |---|---|---|---|
-| **X-1** | 外部 notification daemon 連携 | Wayland 通知プロトコル対応 daemon を接続 | コアに protocol を増やさず client として扱う |
+| **X-1** | 外部 notification daemon 連携 | Wayland 通知プロトコル対応 daemon を接続 (現状: コア通知は削除済みで `/api/notify` 経路なし。外部 notifier と汎用 overlay / layer で eDP 表示を移行する) | コアに protocol を増やさず client として扱う |
 | **X-2** | screen sharing portal | xdg-desktop-portal 相当 | 依存が大きい。P3 |
 | **X-3** | DRM lease / security-context | VR 用途・隔離クライアント | 既存 `wp-security-context-v1` あり |
 | **X-4** | WPE / WebKitGTK (旧 Phase E/F) | 任意 feature / 外部 process | コア必須依存にしない |
@@ -198,10 +198,11 @@ ID 体系: `D` = daily driver、`E` = expression (表現力)、`R` = renderer/pl
 
 ### Wave 1 — 表現力の中核 (P1)
 
-E-1b (window decoration、**実装済**) → E-3 (theme、**実装済**) → E-5 (通知/OSD、**実装済**) → E-1c (custom tile、**実装済**)。
+E-1b (window decoration、**実装済**) → E-3 (theme、**実装済**) → E-5 (通知/OSD、**コアから削除済み** 2026-12-16) → E-1c (custom tile、**実装済**)。
 scene model を 1 つに統一することで以後の追加が「scene 追加」だけになる。
 
-**Wave 1 exit**: 設定 JS だけで「出力別 bar + 窓装飾 + タイル + 通知」が出る。
+**Wave 1 exit**: 設定 JS だけで「出力別 bar + 窓装飾 + タイル」が出る
+(通知は外部 notifier と汎用 overlay / layer 能力で扱う)。
 
 ### Wave 2 — daily driver の穴を埋める (P0) — **完了 (2026-12-15)**
 
@@ -235,7 +236,7 @@ E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
 |---|---|---|---|
 | L0 unit | `cargo test` / `cargo test --features drm` | scene lifecycle、座標、DOM/IME、config、JS bridge | CI 必須 |
 | L1 headless E2E | `tests/e2e.sh` (headless backend) | 出力追加/削除、scene registry、source policy、focus/IME routing、API 契約 | CI 必須 |
-| L2 pixel golden | `NEXUS_UI_TEST` / `tests/golden` | CSS 表現、layer/装飾/タイル、通知、テーマ | CI 必須 |
+| L2 pixel golden | `NEXUS_UI_TEST` / `tests/golden` | CSS 表現、layer/装飾/タイル、テーマ | CI 必須 |
 | L3 実機 script | `scripts/drm-smoke.sh`, `scripts/ime-verify.sh`, `scripts/report-spec.sh` | DRM mode/hotplug、IME、2 画面運用 | 実機 / ユーザー実施 |
 | L4 手動チェック | `docs/two-screen-check.md` | 実 monitor transform、DnD、popup menu | ユーザー実施 |
 
@@ -296,7 +297,7 @@ E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
 | E-2 | 画像・SVG アセット | 実装済 | `<img src>` / `background-image` / `/ui/` アセットローダを実装。読み込みバイトはプロセス共有LRUキャッシュ (1ファイル8MiB・全体32MiB・128エントリ)、decode済み画像はscene-local cache。ヘッダ寸法で16Mpxを超える画像は拒否。壊れた画像ではsceneが落ちない (`/api/state` の `uiScenes[].images` と `assetCache` で観測) |
 | E-3 | テーマ / CSS 変数 | 実装済 (実機客観計測済 / 目視は残) | Rust側 `src/theme.rs` に `Theme` / `ThemeState` を実装。共有テーマ (global) と出力別 patch (`perOutput`) を保持し、**出力別 patch は global への相対差分** として保存するため global を変えても追従する。patch は差分適用で、色は `#rgb`/`#rgba`/`#rrggbb`/`#rrggbbaa` と許可キーワードのみ (CSS injection attempt を含む **1項目でも不正なら patch 全体を拒否** してテーマは前の状態のまま = atomic)、フォント宣言も安全文字のみ許可。`Theme::css_variables()` が `<style>html{--nexus-*}</style>` を返し、各出力のscene document 先頭に注入する (scene は出力ごとに独立documentなので per-output がそのまま効く)。JS API は `Nexus.setTheme(patch)` / `Nexus.setThemeFor(output, patch)` と `Nexus.theme.set` / `Nexus.theme.setFor` (空patchで解除)、`Nexus.theme.get()` は `{global,perOutput}`、`Nexus.theme.on("changed", cb)` は `theme-changed` イベントを購読。HTTP は `POST /api/theme` (patch本体) / `POST /api/theme-for` (`{output,theme}`)、`GET /api/theme`、`GET /api/state` の `theme` (`{global,perOutput,effective}`)。`Nexus.configure({theme:{...}})` も対応。回帰テストは `src/theme.rs` の unit 11件、`src/pixel_tests.rs` の `theme_custom_properties_resolve_in_a_scene` / `theme_change_rebuilds_the_document_and_updates_the_pixels` (var() 解決と document 再構築)、`src/ui/scene.rs` の `per_output_theme_css_survives_a_global_theme_change` / `theme_css_for_output_name_touches_only_that_output` (global 変更で per-output の scene CSS を上書きしない)、`tests/e2e.sh` の `theme (E-3)` 7項目 (API公開/global set/per-output限定/相対追従/不正色拒否/changeイベント/空patch解除)。実機客観計測は `scripts/device-verify/theme-check.sh` / `theme-chip.py` (BAR 左端の `#theme-chip` が `var(--nexus-accent)` を使う): 2026-12-02 の実機 (2画面 DRM) で7判定すべて PASS (global=#ff8a3d → 両出力 `255,138,61`、eDP だけ `#00ff88` → eDP `0,255,136` / HDMI `255,138,61`、global を `#0000ff` に変えても eDP は `0,255,136` のまま、`accent:"red;} body{display:none}"` は `theme rejected` で拒否され両出力とも不変、空 patch で eDP が `0,0,255` へ復帰) |
 | E-4 | アニメーション拡張 | 実装済 (実機確認待ち) | Rust側 `src/timeline.rs` に timeline / frame budget / 動的品質を実装。`Nexus.timeline({tracks})` は overlay scene・layer scene・別出力のscene群を横断でき、完了は `timeline-done` イベント＋Promise解決で通知。`Nexus.cancelTimeline(id)` で中断。easingはRust側 `Easing` enumへ一括管理 (12種、既定 `cubic-out`、未知は `cubic-out`)。`animations.frameBudget` (1〜100ms、既定8ms) 超過分は次回フレームへ回し `overruns` として観測。アニメーション中はshadow簡略化 (`quality: reduced`)。`animations.reduceMotion` と `NEXUS_REDUCE_MOTION=1` (設定より優先) 有効時は最終値を即時適用して完了扱い。統計は `Nexus.animationState()` / `/api/state` の `animation` / `/api/stats/frame` の `animation` で観測 |
-| E-5 | 通知 / OSD | 実装済 (実機確認待ち) | Rust側 `src/notification.rs` に `NotificationSpec` / `Notification` / `NotificationState` を実装。正本は Rust 側の state で、JS/HTTP は追加・消去を要求してメインループが適用する (他 API と同じ non-blocking 契約)。通知1件 = 出力ごとに **1つの scene** (`SceneSlot::Notification(id)`) で、scene は出力ごとに独立した document を持つため per-output テーマもそのまま解決される。出力指定 (`output`、省略時は **追加した時点の** アクティブ出力へ固定。ポインタ移動で通知が画面間を移動しない)、優先度 (`priority`、大きいほど前面、同優先度なら作成順=古いほど前面)、`ttlMs` (既定0=自動消滅しない・上限10分)、`dismiss`、**queue** (出力ごとに `MAX_VISIBLE_PER_OUTPUT=3` 件まで表示、残りは待ち。前面が dismiss/期限切れで昇格) をサポート。表示位置は出力の**右下**の段積み (既定 360x64 logical px、margin 16、gap 8)。既定 toast は `title`/`body` から組み、**プレーンテキスト** として数値文字参照へエスケープ (`&#60;` 等) するので通知内容経由の markup injection は起きない。テーマ (E-3) の `var(--nexus-*)` を使うのでテーマ切替に追従する。通知は **overlay より前面** に描画 (`background → decoration → window → layer → overlay → notification`)、入力は受け付けない (`accepts_input=false`、OSD として背景を奪わない)。通知 scene の document は registry が **出力ごとのテーマ CSS を引き継いで** 生成するため、生成直後フレームだけ既定テーマで描画されない (layer scene の同種バグも解消)。全体上限 `MAX_NOTIFICATIONS=32` (超過時は優先度が最も低く最も古いものを drop)。JS API は `Nexus.notify(spec)` / `Nexus.dismissNotification(id)` / `Nexus.notifications()`、イベントは `notification-added` / `notification-dismissed` (reason: dismissed/expired/dropped)。HTTP は `POST /api/notify` (spec本体) / `POST /api/notify/dismiss` (`{id}`) / `GET /api/notifications`。`GET /api/state` の `notifications` と `uiScenes[].notification` で観測。回帰テストは `src/notification.rs` の unit 17件、`src/ui/scene.rs` の `notification_scenes_are_independent_per_output_and_notification` / `sync_outputs_removes_notification_scenes_with_the_output`、`src/pixel_tests.rs` の `notification_rect_stacks_up_from_the_bottom_right` / `notification_toast_uses_the_theme_variables` (golden) / `notification_scene_renders_as_its_own_document`、`tests/e2e.sh` の `notification (E-5)` 11項目と `notification pixel order (E-5)` (実ピクセルで overlay 前面を確認)。実機客観計測は `scripts/device-verify/notification-check.sh` / `notification-chip.py`: 2026-12-02 の実機 (2画面 DRM) で8判定すべて PASS (eDP 1920x1080 の通知アクセントバー bbox = `(1559,1019,4,26)`、下端から16px、panel=`#16202e`、overlay 全面赤でも通知位置はアクセント色のまま、テーマ `#ff8a3d` で `255,138,61` へ追従、3件上限+queue昇格、TTL切れ、active 出力への固定も確認)。**通知ゾーン表示** (通知が出る場所を常設の控えめな枠で示す) も追加: 通知 toast と同じ矩形 (右下 360x64, margin 16) にテーマの accent 色で低アルファ (72/255) の角丸枠をRust側で tiny-skia 生成して描く (通知の背面・overlay より前面)。`Nexus.configure({notifications:{zoneHint:false}})` で OFF、`Nexus.notificationZone()` / `GET /api/notification-zone` / `GET /api/state` の `notificationZone` で出力ごとの矩形を公開。回帰は `src/notification.rs` の unit 3件 (zone 矩形 / 小出力clip / toast 矩形との一致)、`src/pixel_tests.rs` の `golden_notification_zone_frame`、`tests/e2e.sh` の `notification (E-5)` 8項目 (zone公開・`/api/state`・JS API・hint OFF/ON・HTTP の OFF/ON・HTTP のタイポ拒否)。実機客観計測は `scripts/device-verify/notification-zone-check.sh` / `zone-frame.py`: 2026-12-03 の実機 (2画面 DRM / eDP 1920x1080) で全判定 PASS (差分 868px = 輪郭の長さ 2*(360+64)=848 程度、塗りつぶしなら矩形面積 23040px になる / 差分 bbox は `(1544,1000) 360x64` で公開矩形と完全一致 / 内側 3px inset の差分は角の anti-aliasing 4px だけ / 復元色 `#5766f3` = アクセント `#5b6cff` を alpha 72/255 で clear 色に合成した値) |
+| E-5 | 通知 / OSD | 削除済み (2026-12-16) | コアから `src/notification.rs`、通知 API (`Nexus.notify` 等・`/api/notify*`・`/api/notifications`・`/api/notification-zone`)、通知 scene slot、通知ゾーン表示、通知 golden を削除。通知 UI・キューは外部 notifier と汎用の overlay / layer 能力へ移行する。回帰テストは `default_overlay_has_no_clock_bar_or_window_count`、`missing_explicit_config_boots_rust_fallback_without_bundled_ux`、`tests/e2e.sh` の通知 API 廃止・`configure.notifications` 400 検証 |
 | E-6 | 入力表現 | 一部 | 疑似ジェスチャ API は存在。実 absolute/gesture 未検証 |
 | E-7 | クリップボード/選択 | 一部 | data-control は対応済 (allowlist 必須) |
 | E-8 | アクセシビリティ | 未着手 | reducedMotion のみ |
@@ -317,7 +318,7 @@ watchdog 発火を検証) と `tests/e2e.sh` の `sigterm: exits within 20s` |
 | Q-3 | fuzz | 未着手 | |
 | Q-4 | release channel / bisect | 未着手 | |
 | Q-5 | 観測 API 拡張 | 一部 | `/api/state` `/api/stats` `/api/errors` は存在 |
-| Q-6 | JS/HTTP API の parity 自動化 | 実装済 (回帰テスト付) | 受理キーの正本を Rust 側の型定義 (`src/schema.rs` の `json_schema!`) に集約し、検証 (`src/config.rs`) はその表 (`KEYS`) だけを参照する。`configure` / `notifications` / `animations(+zoom)` / `effects` / `layout` / `grid` / `window` / `keyboard` / `input` / `inputPolicy` / `inputCapture` / `windowFlags(+floating)` / `keybinds(+when)` を対象にした。**実際に見つかった drift**: `layout.preset` と `keybinds[].when` は JS では動いていたが HTTP の検証が 400 にしていた (固定済み)。JS 経路 (`Nexus.configure` / `setKeybinds` / `setWindowFlags`) は前方互換のため未知キーは無視するが、HTTP と同じ検証を通して **警告ログ** に出す。回帰テストは `src/config.rs` の `every_declared_key_is_accepted_and_unknown_keys_are_rejected` (表駆動: 全キー サンプルの受理・キー単独の受理・未知キーの拒否・サンプルと `KEYS` の一致) / `validate_accepts_keys_the_implementation_already_supported` / `js_section_validation_matches_the_http_section`、`tests/e2e.sh` の `api/configure accepts layout.preset` / `layout.preset applied (columns)` / `JS configure applies layout.preset too` / `api/keybinds accepts when` / `api/configure rejects an unknown key (400)` / `JS configure warns about an unknown key` / `api/config/validate accepts layout.preset` の7項目 |
+| Q-6 | JS/HTTP API の parity 自動化 | 実装済 (回帰テスト付) | 受理キーの正本を Rust 側の型定義 (`src/schema.rs` の `json_schema!`) に集約し、検証 (`src/config.rs`) はその表 (`KEYS`) だけを参照する。通知 API 削除に伴い `notifications` は受理キーから外れ、HTTP では未知キーとして 400 になる。`configure` / `animations(+zoom)` / `effects` / `layout` / `grid` / `window` / `keyboard` / `input` / `inputPolicy` / `inputCapture` / `windowFlags(+floating)` / `keybinds(+when)` を対象にした。**実際に見つかった drift**: `layout.preset` と `keybinds[].when` は JS では動いていたが HTTP の検証が 400 にしていた (固定済み)。JS 経路 (`Nexus.configure` / `setKeybinds` / `setWindowFlags`) は前方互換のため未知キーは無視するが、HTTP と同じ検証を通して **警告ログ** に出す。回帰テストは `src/config.rs` の `every_declared_key_is_accepted_and_unknown_keys_are_rejected` (表駆動: 全キー サンプルの受理・キー単独の受理・未知キーの拒否・サンプルと `KEYS` の一致) / `validate_accepts_keys_the_implementation_already_supported` / `js_section_validation_matches_the_http_section`、`tests/e2e.sh` の `api/configure accepts layout.preset` / `layout.preset applied (columns)` / `JS configure applies layout.preset too` / `api/keybinds accepts when` / `api/configure rejects an unknown key (400)` / `JS configure warns about an unknown key` / `api/config/validate accepts layout.preset` の7項目 |
 | X-1〜X-6 | 外部連携 | 未着手 | optional |
 
 ---

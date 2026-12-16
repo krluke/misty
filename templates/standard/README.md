@@ -27,5 +27,7 @@ nexus-compositor --template standard
 
 ## 関連
 
-- 既定テンプレートは [`templates/atlas`](../atlas/README.md)。
+- 既定テンプレートは標準でもある `standard` 自身です。`NEXUS_TEMPLATE` 未指定時は
+  `standard` が選ばれます。
+- 別テンプレートの例: [`templates/atlas`](../atlas/README.md)。
 - 書き方と探索順は [`docs/templates.md`](../../docs/templates.md)。

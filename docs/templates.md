@@ -8,13 +8,13 @@ Nexus Compositor は「Compositor は最小限」に保ち、見た目・操作�
 
 ```
 templates/
-  atlas/            # 既定テンプレート (白黒ダッシュボード + ワークスペース)
+  standard/         # 既定テンプレート (最小タイリング + 外部ランチャー)
+    config.js
+    README.md
+  atlas/            # 例: 白黒ダッシュボード + ワークスペース
     config.js
     README.md
     ui/             # 任意: `/ui/` で配信される資産 (ブラウザUI用)
-  standard/         # 最小タイリング + 外部ランチャー
-    config.js
-    README.md
   _shared/          # 全テンプレート共有 (taskbar/launcher, nexus-bridge.js 等)
 examples/           # 機能単位のサンプル (テンプレートではない)
 ```
@@ -31,8 +31,8 @@ examples/           # 機能単位のサンプル (テンプレートではな�
 ## 選ぶ
 
 ```sh
-nexus-compositor --template atlas         # CLI
-NEXUS_TEMPLATE=standard nexus-compositor  # 環境変数
+nexus-compositor --template standard        # CLI
+NEXUS_TEMPLATE=atlas nexus-compositor       # 環境変数
 NEXUS_CONFIG=examples/grid.js nexus-compositor  # 任意ファイル (最優先)
 ```
 
@@ -45,11 +45,15 @@ NixOS (`programs.nexus`) では `templates = [ "atlas" "standard" ]` を設定�
 ## 解決順
 
 1. `$NEXUS_CONFIG` (ファイル。存在しなければフォールバックしない)
-2. `$NEXUS_TEMPLATE` (既定 `atlas`)
+2. `$NEXUS_TEMPLATE` (既定 `standard`)
 3. `./nexus.js` (自分所有・group/other 書込不可のときのみ)
 4. `~/.config/nexus/compositor.js`
-5. `./templates/atlas/config.js` (開発時)
-6. バイナリ内蔵の Atlas
+5. `./templates/standard/config.js` (開発時)
+
+既定テンプレートはバイナリへ `include_str!` せず、実行時に上記パスから読み込みます。
+設定が見つからない場合は Rust フォールバック (グリッド配置と内蔵キーバインド) で起動し、
+既定 overlay は設定エラーバナーだけを表示します。`NEXUS_CONFIG` を明示して存在しない
+場合も別テンプレートへはフォールバックしません。
 
 テンプレート名は次の探索ルートから解決します (先勝ち):
 
@@ -98,7 +102,7 @@ nexus-compositor --new-template my-theme
   設定全体が `SyntaxError` になります。この実装は重複した識別子だけ 자동으로
   `var` 相当へ変換し、後続の初期化で上書きされるようにします。重複しない宣言は
   原来的 `const` / `let` / `class` のままです。
-- 展開は**ファイル設定でのみ**有効です (バイナリ内蔵の既定 Atlas には効きません)。
+- 展開は**ファイル設定でのみ**有効です (コアに同梱された既定設定はありません)。
 - **ホットリロードは import 先も監視**します。メインの `config.js` を触らなくても
   `lib/*.js` を保存すれば再読み込みされます (変更検出は全依存ファイルの内容ハッシュ)。
 
@@ -107,7 +111,7 @@ nexus-compositor --new-template my-theme
 Compositor を起動せずに、テンプレート/設定 JS を検証できます。
 
 ```sh
-nexus-compositor --check-template atlas          # テンプレート名
+nexus-compositor --check-template standard       # テンプレート名
 nexus-compositor --check-template ./my/config.js # ファイルパス
 ```
 
@@ -116,14 +120,14 @@ nexus-compositor --check-template ./my/config.js # ファイルパス
 - `template.json` の不備 (テンプレート名指定時)
 
 問題があれば内容を出力し **終了コード 2** で終了します。CI やエディタの保存時
-フックに使えます。設定が起動時に失敗した場合は、内蔵フォールバック overlay に
-直近のエラーが赤字で表示されます (無言で消えない)。
+フックに使えます。設定が起動時に失敗した場合は、既定 overlay の `config error`
+バナーに直近のエラーが表示されます (無言で消えない)。
 
 さらに `cargo test` では次を常時検証します:
 
-- **同梱テンプレート全件**の構文/未知API (`shipped_templates_pass_check`)。
-- **共通JSヘルパ** (`Nexus.layout.*`, `Nexus.ui.*`) の動作
-  (`js_layout_and_ui_helpers`)。deno CLI 不要で CI に乗ります。
+- **配布テンプレート**の構文/未知API (`shipped_templates_pass_check`)。
+- **共通JSヘルパ** (`Nexus.layout.*`) の動作 (`js_layout_helpers`)。deno CLI 不要で
+  CI に乗ります。`Nexus.ui` はコア非同梱で、テンプレート配布物側の API です。
 
 ## HTML/CSS をどこまで使えるか
 
@@ -139,8 +143,9 @@ nexus-compositor --check-template ./my/config.js # ファイルパス
   `Nexus.setOverlay` による差替え自体は即時反映 (画面全体のクロスフェードはしない)。
 - 見た目: 内蔵は **本物のCSS** (Blitz/Stylo)。`ui/index.html` に `<style>` や
   class で自由にデザインできます。
-- 部品: `Nexus.ui` (col/row/text/button/panel/bar/menu/spacer/progress, theme)。
-  ブラウザプレビューは [`templates/_shared/ui/demo.html`](../templates/_shared/ui/demo.html)。
+- 部品: `Nexus.ui` (col/row/text/button/panel/bar/menu/spacer/progress, theme) は
+  テンプレート配布物側のアセットで、コアには同梱しません。ブラウザプレビューは
+  [`templates/_shared/ui/demo.html`](../templates/_shared/ui/demo.html)。
 
 ## 作る (手動)
 
@@ -156,7 +161,10 @@ nexus-compositor --check-template ./my/config.js # ファイルパス
 - 内蔵レンダラは **Blitz** (`src/ui/blitz.rs`)。本物のCSSが使えます。
   ただし `<script>` は実行せず、資産は `/ui/` 配下のみ (外部URLは拒否)。
 - `/ui/` の資産はブラウザUI (`templates/_shared/taskbar` 等) 用です。
-- 設定が例外で失敗しても Compositor はフォールバックし、動作を継続します。
+- 設定が例外で失敗しても Compositor は Rust フォールバックで動作を継続し、
+  既定 overlay にエラーバナーを表示します。
+- 通知 API・通知 UI・通知キューはコアから削除済みです。通知表示は将来、外部
+  notifier と汎用の overlay / layer 能力で再構成します。
 
 ## コミュニティへの配布
 

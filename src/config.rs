@@ -146,11 +146,6 @@ pub(crate) fn apply_render_config(state: &mut NexusState, json: &str) {
             if let Some(input) = cfg.input {
                 apply_input_device_config(state, input);
             }
-            if let Some(notifications) = cfg.notifications {
-                if let Some(v) = notifications.zone_hint {
-                    state.render_flags.notification_zone_hint = v;
-                }
-            }
             if let Some(grid) = cfg.grid {
                 if let Some(v) = grid.show {
                     state.grid_config.show = v;
@@ -564,14 +559,6 @@ pub(crate) fn validate_config_json(raw: &str) -> serde_json::Value {
             "configure",
             &mut errors,
         );
-        if let Some(v) = cfg.get("notifications") {
-            check_unknown_keys(
-                v,
-                NotificationConfigJson::KEYS,
-                "configure.notifications",
-                &mut errors,
-            );
-        }
         if let Some(v) = cfg.get("theme") {
             // テーマ patch はオブジェクトのみ (中身はテーマ側の検証に任せる)。
             if !v.is_object() {
@@ -745,29 +732,19 @@ mod tests {
         );
     }
 
-    /// `POST /api/configure` は検証を通過해야実際に適用される。
-    ///
-    /// 通知ゾーン表示 (`notifications.zoneHint`) とテーマ (`theme`) は
-    /// JS API (`Nexus.configure`) では動くが、HTTP の検証で弾かれると
-    /// 「API ごとに挙動が違う」状態になる。
+    /// `POST /api/configure` は検証を通過してテーマ (`theme`) を適用できる。
     #[test]
-    fn validate_accepts_notification_zone_and_theme() {
-        let v = validate_config_json(
-            r##"{"configure":{"notifications":{"zoneHint":false},"theme":{"accent":"#ff8a3d"}}}"##,
-        );
+    fn validate_accepts_theme_and_rejects_removed_notification_config() {
+        let v = validate_config_json(r##"{"configure":{"theme":{"accent":"#ff8a3d"}}}"##);
         assert_eq!(v["ok"], true, "{v}");
-    }
 
-    #[test]
-    fn validate_rejects_notification_zone_typos() {
-        let v = validate_config_json(r#"{"configure":{"notifications":{"zoneHintt":false}}}"#);
+        // 通知設定はコアから削除済み: 未知のキーとして弾く。
+        let v = validate_config_json(r#"{"configure":{"notifications":{"zoneHint":false}}}"#);
         assert_eq!(v["ok"], false, "{v}");
         let errs = v["errors"].as_array().unwrap();
         assert!(
-            errs.iter().any(|e| e
-                .as_str()
-                .unwrap()
-                .contains("configure.notifications.zoneHintt")),
+            errs.iter()
+                .any(|e| e.as_str().unwrap().contains("configure.notifications")),
             "{v}"
         );
     }
@@ -858,16 +835,9 @@ mod tests {
                         "leftHanded": true,
                         "middleEmulation": true
                     },
-                    "notifications": {"zoneHint": true},
                     "theme": {"accent": "#ff8a3d"}
                 }),
                 RenderConfigJson::KEYS.to_vec(),
-                vec![],
-            ),
-            (
-                r#"{"configure":{"notifications":%s}}"#,
-                json!({"zoneHint": true}),
-                NotificationConfigJson::KEYS.to_vec(),
                 vec![],
             ),
             (
@@ -1119,13 +1089,13 @@ mod tests {
 
         // 正しいキーは警告なし
         let errors =
-            super::validate_section_errors("configure", r#"{"notifications":{"zoneHint":false}}"#);
+            super::validate_section_errors("configure", r##"{"theme":{"accent":"#ff8a3d"}}"##);
         assert!(errors.is_empty(), "{errors:?}");
 
         // 1セクションだけを検証できる (HTTP と同じ関数を使う)
         let v = super::validate_section(
             "configure",
-            &serde_json::json!({"notifications": {"zoneHint": false}}),
+            &serde_json::json!({"theme": {"accent": "#ff8a3d"}}),
         );
         assert_eq!(v["ok"], true, "{v}");
     }

@@ -716,7 +716,6 @@ impl NexusState {
             layers: LayerState::default(),
             tiles: crate::tile::TileState::default(),
             theme: crate::theme::ThemeState::default(),
-            notifications: crate::notification::NotificationState::default(),
             redraw_dirty: true,
             // 開発用インスペクタ HUD (env で既定ON)。
             inspect: crate::env_flag("NEXUS_INSPECT"),
@@ -830,7 +829,6 @@ impl NexusState {
             .overlay
             .source_for_output(&output.name())
             .map(str::to_owned);
-        let is_default = source.is_none();
         let scale = crate::outputs::scale(output);
         let html = source.unwrap_or_else(|| default_overlay_html(physical.w, physical.h, scale));
         let changed = self.ui_scenes.ensure_document(
@@ -840,15 +838,7 @@ impl NexusState {
             physical.h.max(1) as u32,
             scale,
         );
-        // 既定UIの窓数と時計はsource HTMLではなくdocument内のtextをin-place更新する。
-        // 時刻変化でdocumentを破棄しないため、focus/text input/IME targetは保持される。
-        let status_changed = is_default
-            && self.ui_scenes.update_default_status(
-                output,
-                self.windows.window_ids.len(),
-                &current_jst_hhmm(),
-            );
-        if changed || status_changed {
+        if changed {
             if let Some(scene) = self.ui_scenes.scene_mut(output) {
                 scene.render.dirty = true;
             }
@@ -899,62 +889,6 @@ impl NexusState {
                 .ui_scenes
                 .ensure_layer_document(output, &spec.id, &spec.html, rect, scale, spec.input);
             changed |= changed_doc;
-        }
-        if changed {
-            self.redraw_dirty = true;
-        }
-        changed
-    }
-
-    /// 通知 scene (E-5) を現在のqueueから準備する。
-    ///
-    /// - 出力ごとに `MAX_VISIBLE_PER_OUTPUT` 件まで表示し、残りは queue で待つ。
-    /// - 表示対象でなくなった通知 scene は破棄する (dismiss / TTL切れの反映)。
-    /// - 通知は出力の右下に段積みする。
-    pub(crate) fn ensure_notification_scenes(&mut self, output: &Output) -> bool {
-        let mut changed = false;
-
-        // テーマの custom property を先に適用する (document 生成より前)。
-        self.apply_theme_to_output(output);
-
-        // アクティブ出力 (出力未指定の通知の行き先)。
-        let active = crate::layout::active_output(self).map(|o| o.name().to_string());
-        let visible: Vec<(String, String, u32, u32)> = self
-            .notifications
-            .visible_for(output.name().as_str(), active.as_deref())
-            .into_iter()
-            .map(|n| (n.id.clone(), n.html.clone(), n.width, n.height))
-            .collect();
-
-        // 表示対象でない通知 scene を破棄する。
-        let existing: Vec<String> = self
-            .ui_scenes
-            .notification_scenes(output)
-            .into_iter()
-            .map(|(id, _)| id.to_string())
-            .collect();
-        for id in existing {
-            if !visible.iter().any(|(vid, _, _, _)| vid == &id) {
-                if let Some(scene_id) = self.ui_scenes.detach_notification(output, &id) {
-                    tracing::info!(
-                        "ui notification scene detached: output={} notification={} scene={}",
-                        output.name(),
-                        id,
-                        scene_id.value()
-                    );
-                }
-                changed = true;
-            }
-        }
-
-        let physical = crate::outputs::overlay_physical_size(output);
-        let scale = crate::outputs::scale(output);
-        for (index, (id, html, width, height)) in visible.iter().enumerate() {
-            let rect =
-                crate::notification::notification_rect(*width, *height, index, physical, scale);
-            changed |= self
-                .ui_scenes
-                .ensure_notification_document(output, id, html, rect, scale);
         }
         if changed {
             self.redraw_dirty = true;
@@ -1046,12 +980,11 @@ impl NexusState {
         }
         for result in detached {
             tracing::info!(
-                "ui scene detached: output={} scene={} layer={:?} decoration={:?} notification={:?} tile={:?} focused={} hovered={}",
+                "ui scene detached: output={} scene={} layer={:?} decoration={:?} tile={:?} focused={} hovered={}",
                 result.output_name,
                 result.scene_id.value(),
                 result.layer,
                 result.decoration,
-                result.notification,
                 result.tile,
                 result.was_focused,
                 result.was_hovered
@@ -1062,7 +995,6 @@ impl NexusState {
             self.ensure_ui_scene_document(output);
             self.ensure_layer_scenes(output);
             self.ensure_tile_scenes(output);
-            self.ensure_notification_scenes(output);
         }
 
         self.ui_scenes.reconcile_focus();

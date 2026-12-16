@@ -25,7 +25,7 @@ Nexus Compositor
 
 Options:
   -b, --backend <winit|drm|headless|auto>  バックエンド (既定: 自動判定)
-  -t, --template <name>                    テンプレート名 (NEXUS_TEMPLATE、既定 atlas)
+  -t, --template <name>                    テンプレート名 (NEXUS_TEMPLATE、既定 standard)
       --new-template <name>                 templates/<name>/ を雛形から生成して終了
       --check-template <name|path>          テンプレート/設定JSを検証して終了 (終了コード)
   -c, --config <path>                      JS設定ファイル (NEXUS_CONFIG)

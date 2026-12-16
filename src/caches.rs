@@ -12,12 +12,6 @@ pub(crate) struct TexCaches {
     pub(crate) grid_tex: HashMap<String, (GridTexKey, GlesTexture)>,
     /// Marks縁テクスチャキャッシュ
     pub(crate) mark_tex: HashMap<MarkTexKey, GlesTexture>,
-    /// 通知ゾーン枠テクスチャキャッシュ (通知ゾーン表示)。
-    pub(crate) zone_hint_tex: HashMap<ZoneHintTexKey, GlesTexture>,
-    /// 出力ごとの通知ゾーン枠のキー (前回描画した見た目)。
-    ///
-    /// 値が変わったときだけ再描画する (色変更・生成/消滅の検出)。
-    pub(crate) zone_hint_key: HashMap<String, Option<ZoneHintTexKey>>,
     /// screencopy 用オフスクリーンテクスチャ (サイズ一致時に再利用)
     pub(crate) screencopy_tex: Option<GlesTexture>,
 }

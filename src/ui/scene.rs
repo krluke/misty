@@ -94,8 +94,6 @@ pub(crate) struct SceneRef {
     pub(crate) layer: Option<String>,
     /// 窓装飾 scene の対象 window id。
     pub(crate) decoration: Option<u32>,
-    /// 通知 scene の対象通知 id。
-    pub(crate) notification: Option<String>,
     /// タイル scene の対象タイル id。
     pub(crate) tile: Option<String>,
 }
@@ -109,8 +107,6 @@ pub(crate) struct DetachResult {
     pub(crate) layer: Option<String>,
     /// 破棄された窓装飾 scene の window id。其它なら None。
     pub(crate) decoration: Option<u32>,
-    /// 破棄された通知 scene の通知 id。其它なら None。
-    pub(crate) notification: Option<String>,
     /// 破棄されたタイル scene のタイル id。其它なら None。
     pub(crate) tile: Option<String>,
     pub(crate) was_focused: bool,
@@ -164,8 +160,6 @@ pub(crate) struct UiSceneDebug {
     pub(crate) layer: Option<String>,
     /// 窓装飾 scene の対象 window id。其它なら None。
     pub(crate) decoration: Option<u32>,
-    /// 通知 scene の対象通知 id。其它なら None。
-    pub(crate) notification: Option<String>,
     /// タイル scene の対象タイル id。其它なら None。
     pub(crate) tile: Option<String>,
     pub(crate) html_hash: u64,
@@ -185,13 +179,12 @@ pub(crate) struct UiSceneDebug {
 }
 
 /// scene の種別。出力ごとに overlay は1つ、layer は複数、窓装飾は窓ごと、
-/// 通知は通知ごと、タイル (E-1c) はタイルごと。
+/// タイル (E-1c) はタイルごと。
 ///
 /// overlay は出力全体を覆う。layer は出力の端に固定した帯/パネル。
 /// 窓装飾は窓の周囲に敷く frame。
-/// 通知 (E-5) は出力の右下に段積みする OSD で、**overlay より前面**。
 /// タイル (E-1c) は JS が指定した矩形に置く HTML scene で、**窓より背面**。
-/// (z-order: `background → tile → decoration → window → layer → overlay → notification`)
+/// (z-order: `background → tile → decoration → window → layer → overlay → cursor`)
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(crate) enum SceneSlot {
     /// 出力全体のオーバーレイ。
@@ -200,25 +193,15 @@ pub(crate) enum SceneSlot {
     Layer(String),
     /// 窓ごとの装飾 scene (window id で識別)。
     Decoration(u32),
-    /// 通知 scene (通知 id で識別)。
-    Notification(String),
     /// タイル scene (タイル id で識別)。
     Tile(String),
 }
 
 impl SceneSlot {
-    /// layer の id。overlay / 窓装飾 / 通知 / タイルなら None。
+    /// layer の id。overlay / 窓装飾 / タイルなら None。
     pub(crate) fn layer_id(&self) -> Option<&str> {
         match self {
             SceneSlot::Layer(id) => Some(id),
-            _ => None,
-        }
-    }
-
-    /// 通知の id。其它なら None。
-    pub(crate) fn notification_id(&self) -> Option<&str> {
-        match self {
-            SceneSlot::Notification(id) => Some(id.as_str()),
             _ => None,
         }
     }
@@ -245,7 +228,6 @@ impl SceneSlot {
             output: output.to_string(),
             layer: self.layer_id().map(str::to_string),
             decoration: self.decoration_window(),
-            notification: self.notification_id().map(str::to_string),
             tile: self.tile_id().map(str::to_string),
         }
     }
@@ -356,15 +338,6 @@ impl UiSceneRegistry {
         self.attach_slot(output, SceneSlot::Decoration(window_id))
     }
 
-    /// 出力へ通知 scene を追加する。同じ (出力, 通知 id) は idempotent。
-    pub(crate) fn attach_notification(
-        &mut self,
-        output: &Output,
-        notification_id: &str,
-    ) -> SceneId {
-        self.attach_slot(output, SceneSlot::Notification(notification_id.to_string()))
-    }
-
     /// 出力へタイル scene を追加する。同じ (出力, タイル id) は idempotent。
     pub(crate) fn attach_tile(&mut self, output: &Output, tile_id: &str) -> SceneId {
         self.attach_slot(output, SceneSlot::Tile(tile_id.to_string()))
@@ -436,30 +409,6 @@ impl UiSceneRegistry {
         let key = SceneKey {
             output: output.downgrade(),
             slot: SceneSlot::Decoration(window_id),
-        };
-        let scene = self.scenes.remove(&key)?;
-        if self.focused.as_ref() == Some(&key) {
-            self.focused = None;
-            self.bump_focus_generation();
-        }
-        if self.hovered.as_ref() == Some(&key) {
-            self.hovered = None;
-        }
-        Some(scene.id)
-    }
-
-    /// 通知 scene を破棄する (指定出力分)。
-    ///
-    /// dismiss / TTL 切れで通知を消した时被る。DOM state / texture /
-    /// focus / hover も同時に破棄される。
-    pub(crate) fn detach_notification(
-        &mut self,
-        output: &Output,
-        notification_id: &str,
-    ) -> Option<SceneId> {
-        let key = SceneKey {
-            output: output.downgrade(),
-            slot: SceneSlot::Notification(notification_id.to_string()),
         };
         let scene = self.scenes.remove(&key)?;
         if self.focused.as_ref() == Some(&key) {
@@ -548,7 +497,6 @@ impl UiSceneRegistry {
                     output_name: scene.output_name.clone(),
                     layer: scene.slot.layer_id().map(str::to_string),
                     decoration: scene.slot.decoration_window(),
-                    notification: scene.slot.notification_id().map(str::to_string),
                     tile: scene.slot.tile_id().map(str::to_string),
                     was_focused,
                     was_hovered,
@@ -583,7 +531,6 @@ impl UiSceneRegistry {
             output_name: scene.output_name,
             layer: None,
             decoration: None,
-            notification: None,
             tile: None,
             was_focused,
             was_hovered,
@@ -656,32 +603,6 @@ impl UiSceneRegistry {
             .collect();
         scenes.sort_by_key(|(id, _)| *id);
         scenes
-    }
-
-    /// 指定出力の通知 scene 一覧 (作成順)。
-    pub(crate) fn notification_scenes(&self, output: &Output) -> Vec<(&str, &UiScene)> {
-        let weak = output.downgrade();
-        let mut scenes: Vec<(&str, &UiScene)> = self
-            .scenes
-            .iter()
-            .filter(|(key, _)| key.output == weak)
-            .filter_map(|(_, scene)| scene.slot.notification_id().map(|id| (id, scene)))
-            .collect();
-        scenes.sort_by_key(|(_, scene)| scene.seq);
-        scenes
-    }
-
-    /// 指定出力の通知 scene を読み取り参照する。
-    #[cfg(test)]
-    pub(crate) fn notification_scene(
-        &self,
-        output: &Output,
-        notification_id: &str,
-    ) -> Option<&UiScene> {
-        self.scenes.get(&SceneKey {
-            output: output.downgrade(),
-            slot: SceneSlot::Notification(notification_id.to_string()),
-        })
     }
 
     /// 指定出力のタイル scene 一覧 (作成順)。
@@ -1435,6 +1356,7 @@ impl UiSceneRegistry {
     /// disabled属性追加ではfocusを保持するため、engine側で明示的に解除する。
     /// どちらの場合もregistryが実際のfocus前後を比較し、古いIME targetを無効化
     /// できるようにする。
+    #[cfg(test)]
     pub(crate) fn apply_dom_mutation(
         &mut self,
         output: &Output,
@@ -1447,6 +1369,7 @@ impl UiSceneRegistry {
     ///
     /// `layer` が `None` のときは overlay scene、`Some(id)` のときは指定した
     /// layer scene を対象にする (timeline は scene 群を横断する)。
+    #[cfg(test)]
     pub(crate) fn apply_dom_mutation_at(
         &mut self,
         output: &Output,
@@ -1609,30 +1532,6 @@ impl UiSceneRegistry {
         changed
     }
 
-    /// 通知 scene の document を必要時だけ生成・更新する (E-5)。
-    ///
-    /// viewport は通知の描画領域 (source physical px)。document が差し替え
-    /// られると scene-local DOM state は破棄される。
-    ///
-    /// 通知は pointer 入力を受け付けない (OSD は背景を奪わない)。
-    pub(crate) fn ensure_notification_document(
-        &mut self,
-        output: &Output,
-        notification_id: &str,
-        html: &str,
-        rect: Rectangle<i32, Physical>,
-        scale: f64,
-    ) -> bool {
-        let key = SceneKey {
-            output: output.downgrade(),
-            slot: SceneSlot::Notification(notification_id.to_string()),
-        };
-        if !self.scenes.contains_key(&key) {
-            self.attach_notification(output, notification_id);
-        }
-        self.ensure_scene_document(&key, html, rect, None, scale, false)
-    }
-
     /// タイル scene の document を必要時だけ生成・更新する (E-1c)。
     ///
     /// viewport はタイルの描画領域 (source physical px)。document が差し替え
@@ -1737,25 +1636,6 @@ impl UiSceneRegistry {
             }
         }
         changed
-    }
-
-    /// 既定オーバーレイの窓数と時計をdocument内で更新する。
-    ///
-    /// source HTMLは固定のままtext nodeだけを差し替えるため、focused element、
-    /// text input、IME targetを維持する。
-    pub(crate) fn update_default_status(
-        &mut self,
-        output: &Output,
-        window_count: usize,
-        clock: &str,
-    ) -> bool {
-        let window_count = format!("{window_count} window(s)");
-        self.apply_dom_mutation(output, |engine| {
-            let mut changed = false;
-            changed |= engine.dom_set_text("#nexus-window-count", &window_count);
-            changed |= engine.dom_set_text("#nexus-clock", clock);
-            changed
-        })
     }
 
     /// output scene が document を持つか。
@@ -1977,18 +1857,6 @@ impl UiSceneRegistry {
         );
     }
 
-    /// render 中に registry から通知 scene を取り出す (E-5)。
-    pub(crate) fn take_notification_scene(
-        &mut self,
-        output: &Output,
-        notification_id: &str,
-    ) -> Option<UiScene> {
-        self.scenes.remove(&SceneKey {
-            output: output.downgrade(),
-            slot: SceneSlot::Notification(notification_id.to_string()),
-        })
-    }
-
     /// render 中に registry からタイル scene を取り出す (E-1c)。
     pub(crate) fn take_tile_scene(&mut self, output: &Output, tile_id: &str) -> Option<UiScene> {
         self.scenes.remove(&SceneKey {
@@ -1999,17 +1867,6 @@ impl UiSceneRegistry {
 
     /// render 後にタイル scene を registry へ戻す (E-1c)。
     pub(crate) fn put_tile_scene(&mut self, scene: UiScene) {
-        self.scenes.insert(
-            SceneKey {
-                output: scene.output.clone(),
-                slot: scene.slot.clone(),
-            },
-            scene,
-        );
-    }
-
-    /// render 後に通知 scene を registry へ戻す (E-5)。
-    pub(crate) fn put_notification_scene(&mut self, scene: UiScene) {
         self.scenes.insert(
             SceneKey {
                 output: scene.output.clone(),
@@ -2031,7 +1888,6 @@ impl UiSceneRegistry {
                         scene_id: scene.id.value(),
                         layer: scene.slot.layer_id().map(str::to_string),
                         decoration: scene.slot.decoration_window(),
-                        notification: scene.slot.notification_id().map(str::to_string),
                         tile: scene.slot.tile_id().map(str::to_string),
                         html_hash: scene.render.html_hash,
                         has_texture: scene.render.tex.is_some(),
@@ -2057,7 +1913,6 @@ impl UiSceneRegistry {
                 .cmp(&b.output)
                 .then_with(|| a.layer.cmp(&b.layer))
                 .then_with(|| a.decoration.cmp(&b.decoration))
-                .then_with(|| a.notification.cmp(&b.notification))
                 .then_with(|| a.tile.cmp(&b.tile))
         });
         scenes
@@ -2369,24 +2224,20 @@ mod tests {
         assert_eq!(scenes.scene_for_test(&a).engine.focused_text(), None);
     }
 
+    // 同一sourceの再確認もdocumentを破棄せずfocus/IME targetを維持する。
     #[test]
-    fn default_status_update_preserves_focus_and_ime_target() {
+    fn same_document_confirmation_preserves_focus_and_ime_target() {
         let a = output("A");
         let mut scenes = UiSceneRegistry::default();
         scenes.attach(&a);
-        let html = r#"<style>body{margin:0}input{font-size:16px;width:80px;height:24px}</style>
-            <input id="a" data-nexus="field-a">
-            <span id="nexus-window-count">0 window(s)</span>
-            <span id="nexus-clock">--:--</span>"#;
-        scenes.ensure_document(&a, html, 100, 40, 1.0);
+        let html = input_html("a");
+        assert!(scenes.ensure_document(&a, &html, 100, 40, 1.0));
         scenes.focus_at(&a, 8.0, 8.0);
         assert!(scenes.handle_focused_key(&key("x")));
         let id = scenes.scene_id(&a).unwrap();
         let target = scenes.focused_ime_target().unwrap();
 
-        // 時計など既定statusはdocumentを破棄せずin-place更新する。
-        assert!(scenes.update_default_status(&a, 2, "12:34"));
-        assert!(!scenes.update_default_status(&a, 2, "12:34"));
+        assert!(!scenes.ensure_document(&a, &html, 100, 40, 1.0));
         assert_eq!(scenes.focused_id(), Some(id));
         assert!(scenes.focused_wants_keyboard());
         assert_eq!(scenes.focused_ime_target(), Some(target));
@@ -2399,11 +2250,6 @@ mod tests {
             scenes.scene_for_test(&a).engine.focused_text().as_deref(),
             Some("xあ")
         );
-
-        // 同一sourceの再確認もdocumentを破棄しない。
-        assert!(!scenes.ensure_document(&a, html, 100, 40, 1.0));
-        assert_eq!(scenes.focused_id(), Some(id));
-        assert!(scenes.focused_wants_keyboard());
     }
 
     #[test]
@@ -3251,53 +3097,6 @@ mod tests {
         );
         assert_eq!(scenes.detach_window_decorations(7).len(), 0);
         assert_eq!(scenes.decoration_scenes(&out).len(), 1);
-    }
-
-    #[test]
-    fn notification_scenes_are_independent_per_output_and_notification() {
-        // 通知1件 = 出力ごとに1つの scene。通知 id が違えば別 scene。
-        let out = output("A");
-        let other = output("B");
-        let mut scenes = UiSceneRegistry::default();
-        scenes.attach(&out);
-        scenes.attach(&other);
-        let rect = Rectangle::new((424, 520).into(), (360, 64).into());
-        let html = "<style>body{margin:0}</style><div class=\"toast\"></div>";
-
-        assert!(scenes.ensure_notification_document(&out, "n1", html, rect, 1.0));
-        assert!(scenes.ensure_notification_document(&out, "n2", html, rect, 1.0));
-        assert!(scenes.ensure_notification_document(&other, "n1", html, rect, 1.0));
-        assert_eq!(scenes.notification_scenes(&out).len(), 2);
-        assert_eq!(scenes.notification_scenes(&other).len(), 1);
-        assert!(scenes.notification_scene(&out, "n1").is_some());
-
-        // 通知は入力を受け付けない (OSD は背景を奪わない)。
-        let scene = scenes.notification_scene(&out, "n1").expect("scene");
-        assert!(!scene.accepts_input);
-
-        // 破棄すると registry から消える (dismiss の回帰)。
-        assert!(scenes.detach_notification(&out, "n1").is_some());
-        assert_eq!(scenes.notification_scenes(&out).len(), 1);
-        assert!(scenes.notification_scene(&out, "n1").is_none());
-        // 同じ通知 id でも別出力の scene は残る。
-        assert_eq!(scenes.notification_scenes(&other).len(), 1);
-    }
-
-    #[test]
-    fn sync_outputs_removes_notification_scenes_with_the_output() {
-        let out = output("A");
-        let mut scenes = UiSceneRegistry::default();
-        scenes.attach(&out);
-        let rect = Rectangle::new((424, 520).into(), (360, 64).into());
-        let html = "<style>body{margin:0}</style><div class=\"toast\"></div>";
-        scenes.ensure_notification_document(&out, "n1", html, rect, 1.0);
-        let scene_id = scenes.notification_scene(&out, "n1").expect("scene").id;
-
-        let detached = scenes.sync_outputs(&[]);
-        assert!(detached
-            .iter()
-            .any(|d| d.notification.as_deref() == Some("n1") && d.scene_id == scene_id));
-        assert!(scenes.notification_scenes(&out).is_empty());
     }
 
     #[test]

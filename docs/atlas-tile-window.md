@@ -63,7 +63,7 @@ Nexus 本体 (Rust) は「窓ID と配置の適用」だけを担い、**タイ�
   平行移動のみ (サイズ不変) なので合成タイルも変形しない。変換の無い構造編集は
   即時配置する。可視域外へ出たタイルは負値/画面外の矩形のまま Marks に残るため、
   スライドアウトしながら画面外へ消える。品質は `animations.marks`
-  (low/medium/high、Atlas既定high)。
+  (low/medium/high、Atlas example は high)。
 
 ### API不足
 - `Nexus.focus(id)` はある。**`Nexus.blur()` (窓フォーカス解除) を新設**し、

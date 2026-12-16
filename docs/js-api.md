@@ -1,7 +1,9 @@
 # Nexus JS API Reference
 
-compositor設定ファイル (`$NEXUS_CONFIG` > `./nexus.js` > `~/.config/nexus/compositor.js`。
-`NEXUS_CONFIG` 明示時はフォールバックしない)
+compositor設定ファイル (`$NEXUS_CONFIG` > `$NEXUS_TEMPLATE` / 既定 `standard` テンプレートの
+`config.js` > `./nexus.js` > `~/.config/nexus/compositor.js` > `./templates/standard/config.js`。
+既定テンプレートは実行時読込で、設定が無ければ Rust フォールバックで起動する。
+`NEXUS_CONFIG` 明示時に存在しなければフォールバックしない)
 から使えるAPI。
 
 設計原則:
@@ -99,96 +101,14 @@ Nexus.theme.on("changed", cb);// テーマ変更通知 (Nexus.on("theme-changed"
 
 ## 18. 通知 / OSD
 
-```js
-await Nexus.notify(spec);        // 通知を1件表示する
-await Nexus.dismissNotification(id); // 通知を消す
-await Nexus.notifications();     // {items:[...], count, maxVisiblePerOutput}
-await Nexus.notificationZone();  // 通知が出る場所 (出力ごとの矩形)
-```
-
-正本は **Rust 側の `NotificationState`**。JS/HTTP は追加・消去を要求して
-メインループが適用する (他 API と同じ non-blocking 契約)。
-
-### spec のフィールド
-
-| フィールド | 型 | 既定 | 説明 |
-|---|---|---|---|
-| `title` | string | - | 既定 toast の表題 (プレーンテキスト) |
-| `body` | string | - | 既定 toast の本文 (プレーンテキスト) |
-| `html` | string | - | 生 HTML (`title`/`body` より優先) |
-| `output` | string | アクティブ出力 | 表示する出力名 (**追加した時点** で固定) |
-| `priority` | number | `0` | 大きいほど前面。表示順は priority → 作成順 (古いほど前面) |
-| `ttlMs` (別名 `ttl`) | number | `0` | 表示時間 (ms)。`0` は自動消滅しない。上限10分 |
-| `width` | number | `360` | 幅 (logical px) |
-| `height` | number | `64` | 高さ (logical px) |
-
-- `output` を省略した通知は、**追加した時点** のアクティブ出力へ固定される。
-  ポインタを別画面へ動かしても通知が画面間を移動することはない。
-- `title`/`body` のどちらか (または `html`) が無いと **拒否** される。
-- `title`/`body` は **プレーンテキスト** として扱い、既定 toast の HTML に
-  埋め込むときにエスケープする (`<` → `&#60;` など)。通知内容経由の
-  markup injection は起こらない。
-- 既定 toast はテーマ (E-3) の custom property を使う
-  (`var(--nexus-panel)` / `var(--nexus-accent)` / `var(--nexus-text)` / ...)。
-
-### 決まった振舞い
-
-- 通知1件 = 出力ごとに **1つの scene** (`SceneSlot::Notification(id)`)。
-  scene は出力ごとに独立した document を持つので、per-output テーマもそのまま
-  解決される。出力未指定の通知は **追加した時点** のアクティブ出力へ固定され、
-  ポインタ移動で画面間を移動することはない。
-- 同じ出力には同時に **3件** (`MAX_VISIBLE_PER_OUTPUT`) まで表示し、残りは
-  **queue** で待つ。前面の通知が dismiss / TTL切れになると queue の通知が
-  昇格する。
-- 通知は出力の **右下** に段積みする (下段から上へ)。`margin` 16px、
-  `gap` 8px。
-- **通知ゾーン表示**: 通知 toast と同じ場所 (右下 360x64, margin 16) に、
-  通知が無い出力でもテーマの accent 色で **控えめな角丸枠 (1px, 低アルファ)**
-  を常設する。通知が出ているときは toast が枠の上に重なる。
-  `Nexus.configure({notifications:{zoneHint:false}})` で OFF にできる。
-- 通知は **overlay より前面** に描画する (OSD として常に手前に出す)。
-- 通知 scene は **入力を受け付けない** (`accepts_input=false`)。背景を奪わず、
-  dismiss は API からのみ。
-- compositor 全体で保持する通知は **32件** まで。上限を超えた場合は
-  「優先度が最も低く、かつ最も古い」ものを捨てる (`notification-dismissed`
-  イベント reason=`dropped`)。
-- TTL切れ / dismiss / 上限超過で state から消え、scene も破棄される。
-
-### 通知イベント
-
-```js
-Nexus.on("notification-added", (e) => {
-  // {type:"notification-added", id, output, priority}
-});
-Nexus.on("notification-dismissed", (e) => {
-  // {type:"notification-dismissed", id, reason:"dismissed"|"expired"|"dropped"}
-});
-```
-
-### HTTP
-
-| メソッド | パス | body | 返り値 |
-|---|---|---|---|
-| `POST` | `/api/notify` | spec (オブジェクト) | `{"ok":true}` |
-| `POST` | `/api/notify/dismiss` | `{"id":"..."}` | `{"ok":true}` |
-| `GET` | `/api/notifications` | - | `{items:[...], count, maxVisiblePerOutput}` |
-| `GET` | `/api/notification-zone` | - | `{outputs:[{output,x,y,w,h}], width, height, margin, hint}` |
-
-`GET /api/state` の `notifications` にも同じ件数と要約が出る。
-`notificationZone` にも通知ゾーンの矩形 (出力ごと) が出る。
-`uiScenes` の各要素には `notification` (通知 id) が付く。
-
-### 通知ゾーン (通知が出る場所)
-
-```js
-const zone = Nexus.notificationZone();
-// {outputs:[{output:"eDP-1", x:1544, y:1000, w:360, h:64}], width:360, height:64, margin:16, hint:true}
-```
-
-- `x/y/w/h` は **出力 local の logical px**。通知 toast (既定 360x64) が
-  現れる位置そのもの。
-- `hint` は通知ゾーン表示 (控えめな枠) が有効かどうか。
-  `Nexus.configure({notifications:{zoneHint:false}})` で変更できる。
+> **削除済み (2026-12-16)**: コアの通知モジュール (`notification.rs`) と
+> `Nexus.notify` / `Nexus.dismissNotification` / `Nexus.notifications` /
+> `Nexus.notificationZone`、`notification-added` / `notification-dismissed`
+> イベント、HTTP の `/api/notify`・`/api/notify/dismiss`・`/api/notifications`・
+> `/api/notification-zone`、`/api/state` の通知フィールドと通知 scene は削除されました。
+> `notifications` は `Nexus.configure` の受理キーでもありません (HTTP では 400)。
+> 通知の描画・キューはコアに戻さず、将来は外部 notifier と汎用の overlay / layer
+> 能力で再構成します。現時点では `/api/notify` 経路は存在しません。
 
 起動時に `src/boot.js` が `globalThis.Nexus` を定義し、次に設定ファイルを実行する。
 設定ファイルは `Nexus.on(...)` 購読・`__nexus_on_layout` 定義・各種設定呼び出しを行う場所。
@@ -470,8 +390,6 @@ Nexus.configure({ animations: { marks: "high" } });
 // 1フレームのアニメーション更新予算 (ms)。超過分は次回フレームへ回す
 Nexus.configure({ animations: { frameBudget: 8 } });
 Nexus.configure({ window: { margin: 8, titlebar: false } });
-// 通知ゾーン (通知が出る場所) の控えめな枠を非表示にする
-Nexus.configure({ notifications: { zoneHint: false } });
 ```
 
 `overlay:false`はoverlayの描画だけを止めるのではありません。無効化境界で
@@ -517,7 +435,6 @@ recipientは自動復元されません。再度クリックするか `Nexus.dom
 | `effects.radius` | 12 | 角丸 (上限32) |
 | `effects.borderWidth` | 2 | アクティブ窓の縁幅px (上限8、0で無効) |
 | `effects.borderColor` | `#5b6cff` | 縁色 (`#rgb`/`#rrggbb`) |
-| `notifications.zoneHint` | true | 通知ゾーン (通知が出る場所) の控えめな枠を常設表示 |
 
 ```js
 // シャドウを青く大きく、選択窓の縁を太く赤く
@@ -953,7 +870,7 @@ Nexus.setThemeFor("HDMI-1", {});
   `_shared/` からPNGを読み込む。`width/height` 未指定なら画像の実寸。
   収め方は `data-fit="contain|cover|fill"` (既定 contain)。
 - 部品集 `Nexus.ui` (col/row/text/button/panel/bar/menu/spacer/progress,
-  theme, style) を使うと、これらのサブセットに沿ったHTMLを簡単に組める。
+  theme, style) はテンプレート配布物側のアセットで、コアには同梱しません。
   詳細は [`templates/_shared/ui/README.md`](../templates/_shared/ui/README.md)。
 
 ## 画像・SVG アセット (`<img>` / `background-image` / `/ui/`)
@@ -2069,11 +1986,11 @@ unplugのcleanupをAPIから確認できます。
 `id` 省略時のみアクティブ窓を閉じ、不正な `id` は400。
 
 `POST /api/configure` の body は `Nexus.configure(obj)` と同じ形
-(`{"notifications":{"zoneHint":false}}` など)。検証で受け付けられるキーは
+(`{"window":{"margin":8}}` など)。検証で受け付けられるキーは
 `cursor` / `overlay` / `animations` / `effects` / `layout` / `grid` / `window` /
-`keyboard` / `input` / `notifications` / `theme`。未知のキーは
-`400 {ok:false,errors[]}` になる (タイポ検出のため、`JS API` 側では
-前方互換のため無視される)。
+`keyboard` / `input` / `theme`。未知のキーは `400 {ok:false,errors[]}` になる
+(タイポ検出のため、`JS API` 側では前方互換のため無視される)。通知 API 削除に
+伴い、`notifications` も未知のキーとして拒否されます。
 
 ### JS API と HTTP API の入力契約 (parity)
 

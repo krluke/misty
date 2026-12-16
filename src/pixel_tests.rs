@@ -59,17 +59,6 @@ fn golden_border() {
     check_golden("border_48x32_r6_w2.rgba", &pm);
 }
 
-/// 通知ゾーン枠 (通知ゾーン表示) の golden。
-///
-/// 通知 toast と同じ 360x64 の角丸枠が、accent 色で低アルファに描かれる。
-#[test]
-fn golden_notification_zone_frame() {
-    let pm = effects::zone_frame_pixmap(360, 64, 10.0, 1.0, (91, 108, 255), 72)
-        .expect("notification zone frame pixmap");
-    assert_eq!((pm.width(), pm.height()), (360, 64));
-    check_golden("notification_zone_frame_360x64.rgba", &pm);
-}
-
 #[test]
 fn blitz_renders_box_and_image_region() {
     // Blitz (Stylo/Taffy/vello_cpu) で本物のCSSを描画できること。
@@ -282,96 +271,6 @@ fn timeline_style_update_reaches_the_scene() {
     });
     let pm = eng.render_html(html, 32, 32, 1.0).expect("blitz render");
     assert_eq!(golden_pixel(&pm, 16, 16), [255, 0, 0, 255]);
-}
-
-/// 通知 (E-5) の配置は出力の右下から上へ積み上がる。
-#[test]
-fn notification_rect_stacks_up_from_the_bottom_right() {
-    use crate::notification::notification_rect;
-    use smithay::utils::{Physical, Size};
-
-    let output = Size::<i32, Physical>::from((800, 600));
-    let rect = notification_rect(360, 64, 0, output, 1.0);
-    // 右端から16px、下端から16px。
-    assert_eq!(rect.loc.x, 800 - 16 - 360);
-    assert_eq!(rect.loc.y, 600 - 16 - 64);
-    assert_eq!((rect.size.w, rect.size.h), (360, 64));
-
-    // 2件目は1件目 (高さ64 + gap 8) の上へ積む。
-    let rect2 = notification_rect(360, 64, 1, output, 1.0);
-    assert_eq!(rect2.loc.x, rect.loc.x);
-    assert_eq!(rect2.loc.y, rect.loc.y - (64 + 8));
-
-    // scale 2 の出力では logical px が物理px へ2倍される。
-    let rect2x = notification_rect(360, 64, 0, output, 2.0);
-    assert_eq!((rect2x.size.w, rect2x.size.h), (720, 128));
-    assert_eq!(rect2x.loc.x, 800 - 32 - 720);
-    assert_eq!(rect2x.loc.y, 600 - 32 - 128);
-}
-
-/// 既定の通知 toast がテーマ変数で描画されること (E-5)。
-#[test]
-fn notification_toast_uses_the_theme_variables() {
-    let mut eng = ui::blitz::BlitzEngine::new();
-    let theme = crate::theme::Theme {
-        accent: "#ff0000".to_string(),
-        panel: "#00ff00".to_string(),
-        ..Default::default()
-    };
-    assert!(eng.set_theme_css(&theme.css_variables()));
-    let html = crate::notification::default_toast_html(Some("title"), Some("body"));
-    let pm = eng.render_html(&html, 360, 64, 1.0).expect("blitz render");
-    assert_eq!((pm.width(), pm.height()), (360, 64));
-    // 左端のアクセントバーは var(--nexus-accent) で塗られる。
-    assert_eq!(
-        golden_pixel(&pm, 15, 32),
-        [255, 0, 0, 255],
-        "the accent bar should use var(--nexus-accent)"
-    );
-    check_golden("notification_toast_360x64.rgba", &pm);
-}
-
-/// 通知 scene が独立した document として描画されること (E-5)。
-///
-/// 通知は overlay と同じ engine を共有しないので、通知の document を
-/// 差し替えても overlay の document へ影響しない。
-#[test]
-fn notification_scene_renders_as_its_own_document() {
-    use crate::ui::scene::UiSceneRegistry;
-    use smithay::output::{Output, PhysicalProperties, Subpixel};
-
-    let out = Output::new(
-        "notification-test".to_string(),
-        PhysicalProperties {
-            size: (0, 0).into(),
-            subpixel: Subpixel::Unknown,
-            make: "Nexus".into(),
-            model: "Test".into(),
-        },
-    );
-    let mut scenes = UiSceneRegistry::default();
-    scenes.attach(&out);
-    let rect = smithay::utils::Rectangle::new((424, 520).into(), (360, 64).into());
-    let html = crate::notification::default_toast_html(Some("hello"), None);
-    assert!(scenes.ensure_notification_document(&out, "n1", &html, rect, 1.0));
-    // 同じ HTML なら document は作り直さない。
-    assert!(!scenes.ensure_notification_document(&out, "n1", &html, rect, 1.0));
-
-    let mut scene = scenes
-        .take_notification_scene(&out, "n1")
-        .expect("notification scene");
-    let pm = scene.engine.render_current().expect("notification render");
-    assert_eq!((pm.width(), pm.height()), (360, 64));
-    // 既定のアクセント色 (テーマ未設定時) がアクセントバーに出る。
-    assert_eq!(golden_pixel(&pm, 15, 32), [0x5b, 0x6c, 0xff, 255]);
-    scenes.put_notification_scene(scene);
-
-    // 通知 scene は1件だけ。
-    assert_eq!(scenes.notification_scenes(&out).len(), 1);
-    // 破棄すると registry から消える (dismiss 後の state 破棄の回帰)。
-    assert!(scenes.detach_notification(&out, "n1").is_some());
-    assert_eq!(scenes.notification_scenes(&out).len(), 0);
-    assert!(scenes.detach_notification(&out, "n1").is_none());
 }
 
 /// カスタムタイル (E-1c) の scene が矩形内に HTML を描画すること。

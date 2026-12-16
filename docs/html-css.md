@@ -81,7 +81,8 @@ Compositor が **Blitz** で解釈し、**CPUでオフスクリーン描画**し
 
 - レイアウトが動く画面では `Nexus.onFrame(cb)` で `Nexus.setOverlay(...)` を
   呼び直すか、CSSアニメーションに任せます。
-- 部品集 `Nexus.ui` も利用できます (`templates/_shared/ui/README.md`)。
+- 部品集 `Nexus.ui` はテンプレート配布物側のアセットで、コアには同梱しません
+  (`templates/_shared/ui/README.md`)。
 
 ### テーマの CSS custom property (`--nexus-*`)
 
@@ -131,33 +132,13 @@ Compositor 側のテーマ (E-3) は、各scene document の **先頭** に
 
 ### 通知 (E-5) の toast
 
-`Nexus.notify({title, body})` の既定 toast は、通知 scene の document に
-描画される。テーマの custom property を使うので、テーマを切り替えると
-通知の見た目も追従する。
-
-```css
-/* 既定 toast が使う変数 (そのまま借用できる) */
-.toast {
-  background: var(--nexus-panel);
-  color: var(--nexus-text);
-  border: 1px solid var(--nexus-border);
-  border-radius: var(--nexus-radius);
-}
-.accent { background: var(--nexus-accent); }
-.body { color: var(--nexus-muted); }
-```
-
-- 既定 toast の **表題・本文はプレーンテキスト** として扱われ、埋め込み時に
-  エスケープされる (`<` → `&#60;`)。通知内容経由の markup injection は起こらない。
-- 自前の見た目が要るときは `Nexus.notify({html: "..."})` を渡す
-  (このとき `html` はそのまま使われ、エスケープされない)。
-- 通知は出力の **右下** に段積みし、**overlay より前面** に描画される。
-  通知 scene は入力を受け付けない (背景を奪わない)。
-- **通知ゾーン表示**: 通知 toast と同じ場所 (右下 360x64, margin 16) には、
-  通知が無くてもテーマの accent 色で低アルファの角丸枠が常設する
-  (Rust側描画。通知が出ているときは toast が枠の上に重なる)。
-  `Nexus.configure({notifications:{zoneHint:false}})` で非表示にできる。
-  位置は `Nexus.notificationZone()` / `GET /api/notification-zone` で取得できる。
+> **削除済み (2026-12-16)**: コアの通知モジュール (`notification.rs`)、
+> `Nexus.notify` / `Nexus.dismissNotification` / `Nexus.notifications` /
+> `Nexus.notificationZone`、通知 HTTP API (`/api/notify*` / `/api/notifications` /
+> `/api/notification-zone`)、通知 scene と通知ゾーン表示は削除されました。
+> 通知 UI・キュー・描画はコアに戻さず、将来は外部 notifier (D-Bus
+> `org.freedesktop.Notifications` 等) と汎用の overlay / layer 能力で
+> 再構成します。既定 overlay は設定エラーバナーのみを表示します。
 
 ### カスタムタイル (E-1c)
 

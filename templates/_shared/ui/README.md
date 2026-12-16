@@ -1,11 +1,12 @@
 # Nexus.ui — 共通UI部品
 
-`ui.js` は HTML 文字列を生成する小さな部品集です。単一の実装を
+`ui.js` は HTML 文字列を生成する小さな部品集です。テンプレート側の
+アセットであり、compositor コアには同梱されません。
 
-- compositor 内蔵 (`src/boot.js` に同梱され `Nexus.ui` として使える)
+- 使うテンプレートの設定JSが読み込む (例: `//@nexus-import` または `/ui/ui.js` の配信を利用)
 - ブラウザプレビュー (`demo.html` が `mock-nexus.js` の後に読み込む)
 
-の両方で共有します。生成するHTMLは内蔵レンダラのサブセット
+生成するHTMLは内蔵レンダラのサブセット
 (`div/span/p/button`、flex/block、限定的CSS) に収まる範囲です。
 
 ## 使う

@@ -1044,10 +1044,6 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
         ("GET", "/api/apps") => respond_json(stream, cors, js::apps_json()),
         ("GET", "/api/theme") => respond_json(stream, cors, js::theme_json()),
         ("GET", "/api/tiles") => respond_json(stream, cors, js::tiles_json()),
-        ("GET", "/api/notifications") => respond_json(stream, cors, js::notifications_json()),
-        ("GET", "/api/notification-zone") => {
-            respond_json(stream, cors, js::notification_zone_json())
-        }
         ("GET", "/api/stats/cpu") => respond_json(stream, cors, js::stats_cpu_json()),
         ("GET", "/api/stats/memory") => respond_json(stream, cors, js::stats_memory_json()),
         ("GET", "/api/stats/battery") => respond_json(stream, cors, js::stats_battery_json()),
@@ -1306,28 +1302,6 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
                         id.to_string(),
                         spec.to_string(),
                     ));
-                    ok_json(stream, cors);
-                }
-                _ => err_json(stream, cors),
-            }
-        }
-        ("POST", "/api/notify") => {
-            // 通知の追加 (`Nexus.notify` 相当)。
-            // body は spec そのもの (オブジェクト)。
-            match serde_json::from_slice::<serde_json::Value>(&req.body) {
-                Ok(v) if v.is_object() => {
-                    js::push_request(JsRequest::Notify(v.to_string()));
-                    ok_json(stream, cors);
-                }
-                _ => err_json(stream, cors),
-            }
-        }
-        ("POST", "/api/notify/dismiss") => {
-            // 通知の消去 (`Nexus.dismissNotification` 相当)。
-            let v = body_json(&req.body);
-            match v.get("id").and_then(|v| v.as_str()) {
-                Some(id) if !id.is_empty() => {
-                    js::push_request(JsRequest::NotifyDismiss(id.to_string()));
                     ok_json(stream, cors);
                 }
                 _ => err_json(stream, cors),

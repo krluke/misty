@@ -40,8 +40,8 @@ export WAYLAND_DISPLAY=wayland-nexus-0
 | `bar-state.py` | BAR 右端 (`#deco-state`) の描画ピクセルを数える | 両出力で同じ bbox |
 | `deco-dom-check.sh` | 装飾 scene の DOM 反映を窓単位で検証 | 対象窓だけ変化、他窓は 0px、復元も完全一致 |
 | `theme-check.sh` / `theme-chip.py` | テーマ (E-3 / CSS custom property) を両出力で検証 | global 変更が両出力に効く / per-output は対象出力だけ / global を変えても per-output は保持 / 不正値は拒否 / 空patchで解除 |
-| `notification-check.sh` / `notification-chip.py` | 通知 / OSD (E-5) を実ピクセルで検証 | 右下に出る / 出力指定はその出力だけ / 未指定は active へ固定 / 3件上限+queue / dismissで昇格 / TTL切れ / overlay前面 / テーマ追従 |
-| `notification-zone-check.sh` / `zone-frame.py` | 通知ゾーン表示 (通知が出る場所) を実ピクセル差分で検証 | 矩形が公開される / 通知が無くても枠が常設 / 1pxの輪郭 / アクセント色 / OFF・ONで出し入れ |
+| `notification-check.sh` / `notification-chip.py` | **obsolete** (通知 / OSD E-5 はコアから削除済み 2026-12-16) | スクリプトは SKIP 終了。旧判定は右下配置・出力指定・active固定・3件上限+queue・TTL・overlay前面・テーマ追従だった |
+| `notification-zone-check.sh` / `zone-frame.py` | **obsolete** (通知ゾーン表示はコアから削除済み 2026-12-16) | スクリプトは SKIP 終了。旧判定は公開矩形・常設枠・1px輪郭・アクセント色・OFF/ONだった |
 | `cursor-check.sh` | カーソルの画面外防止を客観検証 | 出力内はそのまま / 上下・左右の外周で止まる / 隣接出力の境界は横断できる |
 | `config-parity-check.sh` | JS/HTTP API の入力契約 (parity, Q-6) を客観検証 | HTTP が `layout.preset`・`keybinds.when` を受け付ける / 同じキーが JS 経路でも効く / HTTP は未知キーを400 / JS は無視＋警告ログ |
 | `mode-check.sh` | DRM hardware mode set (D-1) を客観検証 | opt-in が有効 / Test・Apply が `succeeded` / current mode が別のmodeへ更新される / 適用modeのサイズが一致 / 出力サイズが実際に変わる / 元のmodeへ戻せる |
@@ -99,7 +99,7 @@ scp -r scripts/device-verify luke@192.168.3.3:/tmp/
 
 # compositor を検証 config で起動
 # NEXUS_ALLOW_EVAL=1 を付けると compositor にも引き継がれる
-# (通知の追加などは eval 経由。任意JS実行なので既定は無効)。
+# (任意JS実行は eval 経由。既定は無効)
 cd ~/Compositor
 NEXUS_CONFIG=/tmp/device-verify/config.js NEXUS_ALLOW_EVAL=1 \
   bash scripts/run-nexus-release.sh /tmp/device-verify/config.js
@@ -127,10 +127,9 @@ bash scripts/device-verify/deco-dom-check.sh
 # テーマ (E-3 / CSS custom property)
 bash scripts/device-verify/theme-check.sh
 
-# 通知 / OSD (E-5)
+# 通知 / OSD (E-5) と通知ゾーン表示はコアから削除済み。
+# 旧スクリプトは obsolete として SKIP 終了する (外部 notifier + overlay/layer へ移行)。
 bash scripts/device-verify/notification-check.sh
-
-# 通知ゾーン表示 (通知が出る場所)
 bash scripts/device-verify/notification-zone-check.sh
 
 # カーソルの画面外防止
@@ -205,71 +204,25 @@ bash scripts/device-verify/sigterm-measure.sh
 テーマ変更は scene document の作り直しを伴うため、入力値を持つ scene では
 DOM state が消える (既知の副作用)。
 
-## 通知 / OSD (E-5) の客観検証
+## 通知 / OSD (E-5) の客観検証 (obsolete)
 
-`notification-check.sh` は通知の toast を **実ピクセル** で読み、通知の
-表示位置・色・前面性を判定する。通知の左端にある4pxのアクセントバー
-(`var(--nexus-accent)`) をサンプルするのが要で、BAR の `#theme-chip` も同じ
-アクセント色なので、探索領域は **右下象限** (BARより下・画面中央より右) に
-限定している。
+> **削除済み (2026-12-16)**: コアの通知モジュール (`notification.rs`)、通知 API
+> (`/api/notify` / `/api/notify/dismiss` / `/api/notifications` /
+> `/api/notification-zone`、`Nexus.notify` 等)、通知 scene、通知ゾーン表示は削除されました。
+> 現時点では `/api/notify` 経路は存在しません。
+>
+> 通知の eDP 表示は将来、外部 notifier (D-Bus `org.freedesktop.Notifications` 等) と
+> 汎用の overlay / layer 能力で再構成します。`notification-check.sh` は obsolete として
+> SKIP 終了し、`notification-chip.py` は旧検証用の補助として残しています。以前の判定は
+> 右下配置 / 出力指定 / active出力固定 / 3件上限+queue / TTL / overlay 前面 / テーマ追従の
+> 8項目でした。
 
-| # | 判定 | 観測 |
-|---|---|---|
-| 1 | 通知が **出力の右下** に出る | アクセントバーの bbox / 下端からの距離 (margin 16) |
-| 2 | `output` 指定は **その出力だけ** に出る | アクセントピクセル数 (HDMI) + 通知scene数 (両出力) |
-| 3 | 出力未指定の通知は **アクティブ出力** へ固定される | `GET /api/notifications` の `output` |
-| 4 | 出力あたり **3件** まで表示し4件目は queue | state の件数 vs 通知scene数 |
-| 5 | 前面の通知を消すと queue の通知が **昇格** する | 通知sceneの id 一覧 |
-| 6 | `ttlMs` 切れで通知が state から消える | `GET /api/notifications` の `count` |
-| 7 | 通知は **overlay より前面** に描画される | 通知位置のアクセント色 / 画面中央は overlay の赤 |
-| 8 | 通知のアクセント色は **テーマ** に追従する | テーマ切替前後のアクセント色 |
+## 通知ゾーン表示 (通知が出る場所) の客観検証 (obsolete)
 
-実機での検証 (2026-12-02): 8判定すべて PASS。eDP 1920x1080 で通知の
-アクセントバー bbox = `(1559,1019,4,26)` (期待 `(1558,1018)`)、下端から16px、
-panel は `#16202e`、overlay 全面赤のときでも通知位置はアクセント色のまま、
-テーマを `#ff8a3d` にすると `255,138,61` へ追従した。
-
-スクリプトは通知を全部消してから既定のアクセント色へ戻し、overlay も
-透明へ戻す (恒久的な状態変更はしない)。
-
-## 通知ゾーン表示 (通知が出る場所) の客観検証
-
-`notification-zone-check.sh` は **通知が無い出力でも常設する控えめな枠**
-(通知 toast と同じ場所 = 出力の右下 360x64, margin 16、1px の角丸枠、
-アクセント色・低アルファ) を **実ピクセル差分** で判定する。
-
-判定の方法は「枠を消したフレーム」と「枠を出したフレーム」の差分。
-背景色には依存しない:
-
-```
-on  = accent * a + bg * (1 - a)     (a = 72/255)
-off = bg
-⇒   off + (on - off) / a = accent
-```
-
-なので、差分から枠の色 (アクセント色) を復元できる。
-
-**差分の解析は通知ゾーン矩形の近傍 (±4px) に限定する。** 画面全体を
-比較すると、窓の内容が repaint した差分が混ざって判定がぶれるため
-(実機で一度この事象があった)。枠の位置・形・色は近傍だけで判定でき
-るので、遠い所の変化は `SCREEN_DIFF` (情報) として出すだけ。
-
-| # | 判定 | 観測 |
-|---|---|---|
-| 1 | 通知ゾーンの矩形が API で公開される | `GET /api/notification-zone` の出力ごとの矩形 |
-| 2 | 通知が無い出力でも **枠が常設** する | 枠 ON/OFF のフレーム差分が 100px 超 (塗りつぶしでない) |
-| 3 | 枠は **1px の輪郭** (塗りつぶしでない) | 内側 (3px inset) の差分 40px 未満 / 上下端の差分多数 / 矩形外 0px |
-| 4 | 枠の色は **アクセント色** | 差分から復元した色 ≈ `#5b6cff` |
-| 5 | `zoneHint:false` で消え、`true` で戻る | OFF→ON の差分が再び現れる |
-
-実機での検証 (2026-12-03, 2画面 DRM / eDP 1920x1080): **全判定 PASS**。
-差分 868px (= 輪郭の長さ 2*(360+64)=848 程度。塗りつぶしなら矩形面積
-23040px になる)、差分 bbox は `(1544,1000) 360x64` で公開矩形と完全一致、
-内側 (3px inset) の差分は角の anti-aliasing 4px だけ、復元色 `#5766f3`
-(アクセント `#5b6cff` を alpha 72/255 で clear 色に合成した値)。
-
-スクリプトは最後に `zoneHint` を既定 (表示) へ戻し、通知も全部消す
-(恒久的な状態変更はしない)。
+> **削除済み (2026-12-16)**: 通知ゾーン表示と `/api/notification-zone`、通知の
+> `configure` キーはコアから削除されました。`notification-zone-check.sh` は obsolete と
+> して SKIP 終了し、`zone-frame.py` は旧検証用の補助として残しています。以前の判定は
+> 公開矩形 / 常設枠 / 1px 輪郭 / アクセント色 / OFF・ON の5項目でした。
 
 ## カーソルの画面外防止の客観検証
 

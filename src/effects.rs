@@ -550,55 +550,6 @@ pub(crate) fn border_pixmap(
     Some(pixmap)
 }
 
-/// 通知ゾーン表示用の角丸枠pixmapを生成する。
-///
-/// テクスチャサイズはちょうど (w,h)。枠は矩形の **内側** へ
-/// `border/2` ほど inset した角丸ストロークで、通知 toast の位置を
-/// 控えめに示す (通知ゾーン表示)。
-pub(crate) fn zone_frame_pixmap(
-    w: i32,
-    h: i32,
-    radius: f32,
-    border: f32,
-    color: Rgb,
-    alpha: u8,
-) -> Option<tiny_skia::Pixmap> {
-    use tiny_skia::{Paint, PathBuilder, Stroke, Transform as SkTransform};
-    if w < 1 || h < 1 || border < 1.0 || alpha == 0 {
-        return None;
-    }
-    let mut pixmap = tiny_skia::Pixmap::new(w as u32, h as u32)?;
-    let inset = border / 2.0;
-    let (bw, bh) = ((w as f32) - border, (h as f32) - border);
-    if bw <= 0.0 || bh <= 0.0 {
-        return None;
-    }
-    let r = radius.max(0.0).min(bw / 2.0).min(bh / 2.0);
-    let mut pb = PathBuilder::new();
-    let (x, y) = (inset, inset);
-    pb.move_to(x + r, y);
-    pb.line_to(x + bw - r, y);
-    pb.quad_to(x + bw, y, x + bw, y + r);
-    pb.line_to(x + bw, y + bh - r);
-    pb.quad_to(x + bw, y + bh, x + bw - r, y + bh);
-    pb.line_to(x + r, y + bh);
-    pb.quad_to(x, y + bh, x, y + bh - r);
-    pb.line_to(x, y + r);
-    pb.quad_to(x, y, x + r, y);
-    pb.close();
-    let path = pb.finish()?;
-    let (cr, cg, cb) = color;
-    let mut paint = Paint::default();
-    paint.set_color_rgba8(cr, cg, cb, alpha);
-    paint.anti_alias = true;
-    let stroke = Stroke {
-        width: border,
-        ..Default::default()
-    };
-    pixmap.stroke_path(&path, &paint, &stroke, SkTransform::identity(), None);
-    Some(pixmap)
-}
-
 /// 方眼グリッドpixmapを生成する。市松塗り (タイル識別用)＋1px線を引く。
 pub(crate) fn grid_pixmap(
     w: i32,
