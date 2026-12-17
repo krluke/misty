@@ -1939,4 +1939,27 @@ mod tests {
         let c = eng.render_html(html, 64, 64, 1.0).expect("c");
         assert_eq!(pixel(&c, 20, 20), [255, 0, 0, 255], "scrolled back");
     }
+
+    /// Q-3: 回帰 fuzz corpus (HTML/CSS 入力) が panic せず scene を落とさない。
+    #[test]
+    fn fuzz_corpus_scene_documents_never_panic() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fuzz-corpus");
+        let mut count = 0usize;
+        for entry in std::fs::read_dir(&dir).expect("fuzz corpus directory") {
+            let path = entry.expect("dir entry").path();
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            if !name.starts_with("scene_") || !name.ends_with(".html") {
+                continue;
+            }
+            let html = std::fs::read_to_string(&path).expect("corpus file");
+            let mut eng = BlitzEngine::new();
+            eng.set_asset_roots(Some(vec![std::env::temp_dir()]));
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = eng.render_html(&html, 64, 64, 1.0);
+            }));
+            assert!(outcome.is_ok(), "scene corpus {name} panicked");
+            count += 1;
+        }
+        assert!(count >= 3, "expected scene corpus files, got {count}");
+    }
 }

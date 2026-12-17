@@ -1680,6 +1680,124 @@ rm -f "$RUNTIME_DIR/$KA_SOCK" "$RUNTIME_DIR/$KA_SOCK.lock" "$KA_BRIDGE_SOCK" \
     "$KA_LOG" "$KA_CONFIG"
 sleep 1
 
+echo "== fuzz corpus regression (bridge/config/scene) =="
+# Q-3: repo に置いた fuzz corpus (tests/fuzz-corpus) を、実際の bridge 経由で
+# config 検証/適用・疑似入力・scene HTML/CSS へ流し、panic せず compositor が
+# 生存し続けることを確認する。回帰 corpus は unit test でも同じファイルを読む。
+FUZZ_SOCK="wayland-nexus-fuzz-$$-$RANDOM"
+FUZZ_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+FUZZ_BASE="http://127.0.0.1:$FUZZ_PORT"
+FUZZ_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-fuzz-$$-$RANDOM.sock"
+FUZZ_LOG=$(mktemp /tmp/nexus-fuzz-XXXXXX.log)
+FUZZ_RESP=$(mktemp /tmp/nexus-fuzz-resp-XXXXXX.json)
+FUZZ_PAYLOAD=$(mktemp /tmp/nexus-fuzz-payload-XXXXXX.json)
+FUZZ_CORPUS="$ROOT/tests/fuzz-corpus"
+rm -f "$RUNTIME_DIR/$FUZZ_SOCK" "$RUNTIME_DIR/$FUZZ_SOCK.lock" "$FUZZ_BRIDGE_SOCK"
+fuzz_post_file() {
+    local file="$1" url="$2"
+    command curl -s --max-time 5 -o "$FUZZ_RESP" -w '%{http_code}' -X POST \
+        -H 'Content-Type: text/plain' -H "X-Nexus-Token: $TOKEN" \
+        --data-binary @"$file" "$url" 2>/dev/null
+}
+NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
+    NEXUS_CONFIG="$ROOT/examples/grid.js" \
+    NEXUS_SOCKET="$FUZZ_SOCK" NEXUS_BRIDGE_PORT="$FUZZ_PORT" \
+    NEXUS_BRIDGE_SOCK="$FUZZ_BRIDGE_SOCK" \
+    "$BIN" >"$FUZZ_LOG" 2>&1 &
+FUZZ_PID=$!
+fuzz_booted=0
+for _ in $(seq 1 100); do
+    if command curl -sf --max-time 1 -H "X-Nexus-Token: $TOKEN" \
+        "$FUZZ_BASE/api/version" >/dev/null 2>&1; then
+        fuzz_booted=1
+        break
+    fi
+    if ! kill -0 "$FUZZ_PID" 2>/dev/null; then break; fi
+    sleep 0.1
+done
+if [ "$fuzz_booted" = 1 ]; then pass "fuzz corpus: headless boot"; else fail "fuzz corpus: headless boot"; fi
+
+fuzz_ok=1
+fuzz_config_count=0
+for f in "$FUZZ_CORPUS"/config_*.json; do
+    fuzz_config_count=$((fuzz_config_count + 1))
+    code=$(fuzz_post_file "$f" "$FUZZ_BASE/api/config/validate")
+    if [ "$code" != "200" ] || ! grep -q '"ok"' "$FUZZ_RESP" || ! grep -q '"errors"' "$FUZZ_RESP"; then
+        fuzz_ok=0
+        echo "  config validate ${f##*/}: code=$code body=$(cat "$FUZZ_RESP" 2>/dev/null)"
+    fi
+    code=$(fuzz_post_file "$f" "$FUZZ_BASE/api/configure")
+    case "$code" in
+        200|400) ;;
+        *) fuzz_ok=0; echo "  configure ${f##*/}: code=$code" ;;
+    esac
+done
+if [ "$fuzz_ok" = 1 ] && [ "$fuzz_config_count" -ge 5 ] 2>/dev/null; then
+    pass "fuzz corpus: config validate/configure survive malformed corpus ($fuzz_config_count files)"
+else
+    fail "fuzz corpus: config validate/configure survive malformed corpus ($fuzz_config_count files)"
+fi
+
+fuzz_ok=1
+fuzz_input_count=0
+for f in "$FUZZ_CORPUS"/input_*.json; do
+    fuzz_input_count=$((fuzz_input_count + 1))
+    code=$(fuzz_post_file "$f" "$FUZZ_BASE/api/input")
+    case "$code" in
+        200|400) ;;
+        *) fuzz_ok=0; echo "  input ${f##*/}: code=$code" ;;
+    esac
+done
+sleep 0.2
+if [ "$fuzz_ok" = 1 ] && [ "$fuzz_input_count" -ge 4 ] 2>/dev/null && \
+   kill -0 "$FUZZ_PID" 2>/dev/null; then
+    pass "fuzz corpus: synthetic input parser survives malformed corpus ($fuzz_input_count files)"
+else
+    fail "fuzz corpus: synthetic input parser survives malformed corpus ($fuzz_input_count files)"
+fi
+
+fuzz_ok=1
+fuzz_scene_count=0
+for f in "$FUZZ_CORPUS"/scene_*.html; do
+    fuzz_scene_count=$((fuzz_scene_count + 1))
+    if ! python3 -c 'import json,sys; print(json.dumps({"html": open(sys.argv[1], encoding="utf-8").read()}))' "$f" >"$FUZZ_PAYLOAD" 2>/dev/null; then
+        fuzz_ok=0
+        echo "  scene payload ${f##*/}: json encode failed"
+        continue
+    fi
+    code=$(fuzz_post_file "$FUZZ_PAYLOAD" "$FUZZ_BASE/api/overlay")
+    if [ "$code" != "200" ]; then
+        fuzz_ok=0
+        echo "  overlay ${f##*/}: code=$code"
+    fi
+done
+sleep 0.4
+if [ "$fuzz_ok" = 1 ] && [ "$fuzz_scene_count" -ge 3 ] 2>/dev/null && \
+   kill -0 "$FUZZ_PID" 2>/dev/null; then
+    pass "fuzz corpus: scene HTML/CSS parser survives malformed corpus ($fuzz_scene_count files)"
+else
+    fail "fuzz corpus: scene HTML/CSS parser survives malformed corpus ($fuzz_scene_count files)"
+fi
+
+fuzz_healthy=0
+if kill -0 "$FUZZ_PID" 2>/dev/null && \
+   command curl -sf --max-time 2 -H "X-Nexus-Token: $TOKEN" "$FUZZ_BASE/api/version" >/dev/null 2>&1 && \
+   command curl -sf --max-time 2 -H "X-Nexus-Token: $TOKEN" "$FUZZ_BASE/api/state" >/dev/null 2>&1 && \
+   ! grep -aqE 'panicked|BAD_ALLOC|fatal' "$FUZZ_LOG" 2>/dev/null; then
+    fuzz_healthy=1
+fi
+if [ "$fuzz_healthy" = 1 ]; then
+    pass "fuzz corpus: compositor stays healthy after corpus"
+else
+    fail "fuzz corpus: compositor stays healthy after corpus"
+    tail -n 20 "$FUZZ_LOG" 2>/dev/null || true
+fi
+stop_pid "$FUZZ_PID"
+FUZZ_PID=""
+rm -f "$RUNTIME_DIR/$FUZZ_SOCK" "$RUNTIME_DIR/$FUZZ_SOCK.lock" "$FUZZ_BRIDGE_SOCK" \
+    "$FUZZ_LOG" "$FUZZ_RESP" "$FUZZ_PAYLOAD"
+sleep 1
+
 echo "== screencopy =="
 if command -v grim >/dev/null 2>&1; then
     shot=$(mktemp /tmp/nexus-shot-XXXXXX.png)

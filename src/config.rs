@@ -1099,4 +1099,34 @@ mod tests {
         );
         assert_eq!(v["ok"], true, "{v}");
     }
+
+    /// Q-3: 回帰 fuzz corpus (config 入力) が panic せず、常に
+    /// `{ok, errors[]}` の形を返すことを確認する。
+    #[test]
+    fn fuzz_corpus_config_inputs_never_panic() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fuzz-corpus");
+        let mut count = 0usize;
+        for entry in std::fs::read_dir(&dir).expect("fuzz corpus directory") {
+            let path = entry.expect("dir entry").path();
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            if !name.starts_with("config_") || !name.ends_with(".json") {
+                continue;
+            }
+            let raw = std::fs::read_to_string(&path).expect("corpus file");
+            let out = validate_config_json(&raw);
+            assert!(out.get("ok").is_some(), "{name}: {out}");
+            assert!(
+                out.get("errors").and_then(|v| v.as_array()).is_some(),
+                "{name}: errors must be an array: {out}"
+            );
+            // section 単位の検証も同じ入力を安全に扱う。
+            let errors = super::validate_section_errors("configure", &raw);
+            if !raw.trim().starts_with("{\"configure\"") {
+                // 不正 JSON やトップレベル形が違う場合はエラー配列で返る。
+                let _ = errors.len();
+            }
+            count += 1;
+        }
+        assert!(count >= 5, "expected config corpus files, got {count}");
+    }
 }

@@ -66,8 +66,8 @@
 
 | 指標 | 値 |
 |---|---|
-| 構造的 unit テスト | 511 (default) / 530 (`--features drm`) |
-| E2E (コア: 実 compositor / 実ピクセル) | 429 項目 (0 failed / ローカル 429 passed。CI は Alacritty 不在で1項目 SKIP) |
+| 構造的 unit テスト | 513 (default) / 532 (`--features drm`) |
+| E2E (コア: 実 compositor / 実ピクセル) | 434 項目 (0 failed / ローカル 434 passed。CI は Alacritty 不在で1項目 SKIP) |
 | E2E (nexus-ui: standard / atlas) | 73 項目 (0 failed / `Nexus-Ecosystem/nexus-ui/tests/e2e.sh`) |
 | UiScene E2E | 27 項目 (＋ テーマ 7 項目 ＋ 通知 API 削除 7 項目 ＋ 設定なし Rust フォールバック 5 項目 ＋ タイル 9 項目 ＋ カーソル拘束 7 項目 ＋ API parity 7 項目) |
 | headless smoke | 5 項目 (0 failed) |
@@ -165,7 +165,7 @@ ID 体系: `D` = daily driver、`E` = expression (表現力)、`R` = renderer/pl
 |---|---|---|---|---|---|
 | **Q-1** | `main.rs` 分割 / `NexusState` サブステート化 | 残存は `NexusState` struct 定義と protocol global 初期化 | 残りの monolith が解消し、差分が局所化 | 既存 suite が緑のまま | — |
 | **Q-2** | **DRM 自動 CI** (vkms / NixOS VM) | `scripts/drm-smoke.sh` を CI で nightly 実行、VM test で起動→bridge→screencopy | CI/nightly で DRM smoke が緑 (失敗時は regression として起票) | CI job 追加 | — |
-| **Q-3** | **fuzz** | bridge 入力、config parser、scene HTML/CSS parser | 既知 crash なし、fuzz corpus を repo に置く | cargo-fuzz job | — |
+| **Q-3** | **fuzz** | bridge 入力、config parser、scene HTML/CSS parser | 既知 crash なし、fuzz corpus を repo に置く。**回帰 corpus (`tests/fuzz-corpus/`) を add し unit + headless E2E で検証済み (2026-12-17)**。残: cargo-fuzz harness/job | unit (corpus) ＋ headless E2E (`fuzz corpus regression`) | — |
 | **Q-4** | release channel / bisect | nightly build、git bisect 補助スクリプト、regression 時の bisect 手順 | 問題発生時に 10分以内に bisect できる | 手順書 ([bisect.md](bisect.md)) + `scripts/bisect.sh` (`--self-test` を CI で実行) + `.github/workflows/nightly.yml` | — |
 | **Q-5** | 観測 API の拡張 | `/api/state` `/api/stats` `/api/errors` の拡張と snapshot 取得 | 診断が remote から可能 | E2E | — |
 
@@ -345,7 +345,7 @@ E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
 watchdog 発火を検証) と `tests/e2e.sh` の `sigterm: exits within 20s` |
 | Q-1 | main.rs 分割 | ほぼ完了 | 残: `NexusState` struct 定義 と protocol global 初期化 |
 | Q-2 | DRM 自動 CI | 未着手 | headless smoke は CI で緑 |
-| Q-3 | fuzz | 未着手 | |
+| Q-3 | fuzz | 一部 (2026-12-17) | `tests/fuzz-corpus/` に config 5 / synthetic input 5 / scene HTML/CSS 3 の回帰 corpus を追加。unit (`src/config.rs` の `fuzz_corpus_config_inputs_never_panic` / `src/ui/blitz.rs` の `fuzz_corpus_scene_documents_never_panic`) と headless E2E (`tests/e2e.sh` の `== fuzz corpus regression (bridge/config/scene) ==`: validate/configure/input/overlay を実 bridge 経由で送り panic なし・プロセス生存を確認) で検証。残: cargo-fuzz harness と CI job |
 | Q-4 | release channel / bisect | **実装済** (2026-12-17) | 手順書 [bisect.md](bisect.md)、`scripts/bisect.sh` (good 既定=最新タグ / bad 既定=HEAD / 終了時 `git bisect reset` で復帰、dirty 拒否、`--self-test` で一時リポジトリ検証)、nightly release build workflow (`.github/workflows/nightly.yml`、default + drm を artifact 7 日保存)、CI/check.sh で `--self-test` 実行 |
 | Q-5 | 観測 API 拡張 | 一部 | `/api/state` `/api/stats` `/api/errors` は存在 |
 | Q-6 | JS/HTTP API の parity 自動化 | 実装済 (回帰テスト付) | 受理キーの正本を Rust 側の型定義 (`src/schema.rs` の `json_schema!`) に集約し、検証 (`src/config.rs`) はその表 (`KEYS`) だけを参照する。通知 API 削除に伴い `notifications` は受理キーから外れ、HTTP では未知キーとして 400 になる。`configure` / `animations(+zoom)` / `effects` / `layout` / `grid` / `window` / `keyboard` / `input` / `inputPolicy` / `inputCapture` / `windowFlags(+floating)` / `keybinds(+when)` を対象にした。**実際に見つかった drift**: `layout.preset` と `keybinds[].when` は JS では動いていたが HTTP の検証が 400 にしていた (固定済み)。JS 経路 (`Nexus.configure` / `setKeybinds` / `setWindowFlags`) は前方互換のため未知キーは無視するが、HTTP と同じ検証を通して **警告ログ** に出す。回帰テストは `src/config.rs` の `every_declared_key_is_accepted_and_unknown_keys_are_rejected` (表駆動: 全キー サンプルの受理・キー単独の受理・未知キーの拒否・サンプルと `KEYS` の一致) / `validate_accepts_keys_the_implementation_already_supported` / `js_section_validation_matches_the_http_section`、`tests/e2e.sh` の `api/configure accepts layout.preset` / `layout.preset applied (columns)` / `JS configure applies layout.preset too` / `api/keybinds accepts when` / `api/configure rejects an unknown key (400)` / `JS configure warns about an unknown key` / `api/config/validate accepts layout.preset` の7項目 |

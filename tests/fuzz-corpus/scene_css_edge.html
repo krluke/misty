@@ -1,0 +1,9 @@
+<style>
+html,body{margin:0;width:100%;height:100%}
+:root{--loop-a:var(--loop-b);--loop-b:var(--loop-a);--cyc:var(--cyc, 1px);}
+#x{position:absolute;left:0;top:0;width:var(--cyc);height:10px;color:var(--loop-a);background:#000;filter:blur(1e309px);transform:matrix(1e309,0,0,1,0,0);animation:spin 1e309s infinite linear;content:"\10FFFF"}
+@keyframes spin{from{opacity:0}to{opacity:1}}
+@supports (display:grid){@media (min-width: 999999999px){#x{display:grid}}}
+@font-face{font-family:"missing";src:url("/ui/__missing__.woff2")}
+#x::before{content:"日本語";background-image:url("/ui/__missing__.png")}
+</style><div id="x" data-nexus="x" role="button" aria-label="Edge">テスト</div>

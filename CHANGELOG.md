@@ -28,6 +28,8 @@
   close 時の連鎖破棄、winit 実ピクセルで root<parent<child の描画順を検証。
 - `examples/fake-layer-shell.rs` の出力選択 (`FAKE_LAYER_OUTPUT_INDEX`) と
   2出力 headless での layer-shell 配置 / 90・270度 transform 追随 / pointer 座標 E2E。
+- 回帰 fuzz corpus (`tests/fuzz-corpus/`: config JSON / synthetic input JSON /
+  scene HTML・CSS) と unit + bridge E2E 検証 (Q-3 の一次対応)。
 
 ## [0.1.0] - 2026-12-17
 
