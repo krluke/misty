@@ -61,6 +61,11 @@ pub trait UiEngine {
         Vec::new()
     }
 
+    /// フォーカス中の要素のアクセシビリティ semantics (role/label 等)。
+    fn focused_semantics(&self) -> Option<UiSemantics> {
+        None
+    }
+
     /// IME (変換) イベントを文書へ渡す。Tier 2 (外部IME連携) で使用。
     fn handle_ime(&mut self, event: UiImeEvent) {
         let _ = event;
@@ -146,6 +151,19 @@ pub struct UiHit {
     pub y: f32,
     /// `data-nexus` 属性を持つ = テンプレートが操作を希望している要素。
     pub interactive: bool,
+}
+
+/// フォーカス中の要素のアクセシビリティ semantics (AccessKit 由来)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiSemantics {
+    /// AccessKit の Role 名 (例: `"Button"`, `"TextInput"`)。
+    pub role: String,
+    /// `aria-label` または要素のテキスト/プレースホルダ。
+    pub label: Option<String>,
+    /// `aria-description`。
+    pub description: Option<String>,
+    /// `aria-disabled` / disabled。
+    pub disabled: bool,
 }
 
 /// オーバーレイ要素のイベント (`__nexus_on_element` へ渡す)。

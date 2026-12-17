@@ -1953,7 +1953,11 @@ semver で、クライアントは `api` だけで互換性を判定する。
 
 - `uiScenes[]`: `output`, `sceneId`, `layer`, `decoration`, `focused`, `hovered`,
   `wantsKeyboard`, `hasDocument`, `animating`, `viewport {width,height,scale}`,
-  `focusedTextLen`, `images[]`。`focusedTextLen`は focused textのUTF-8 byte長で、
+  `focusedTextLen`, `focusedSemantics`, `images[]`。
+  `focusedSemantics`は focus 中要素のアクセシビリティ情報
+  `{role, label, description, disabled}` (role は AccessKit の Role 名、
+  label は `aria-label` / 要素テキスト / `placeholder` / `title` の順で解決)。
+  `focusedTextLen`は focused textのUTF-8 byte長で、
   入力本文は公開しません。`viewport`はoverlayのcanonical physical viewportと
   fractional scaleです (layer sceneではlayerの矩形、窓装飾sceneでは
   「窓 + inset*2」の矩形)。

@@ -1525,7 +1525,7 @@ globalThis.__nexus_on_element = (ev) => {
   }
   return { handled: true };
 };
-Nexus.setOverlay('<style>html,body{margin:0;width:100%;height:100%}#ka-input{position:absolute;left:10px;top:10px;width:180px;height:30px;font-size:16px}#ka-btn{position:absolute;left:10px;top:60px;width:120px;height:40px;font-size:16px}</style><input id="ka-input" data-nexus="ka-input"><button id="ka-btn" data-nexus="ka-btn">ACT</button>');
+Nexus.setOverlay('<style>html,body{margin:0;width:100%;height:100%}#ka-input{position:absolute;left:10px;top:10px;width:180px;height:30px;font-size:16px}#ka-btn{position:absolute;left:10px;top:60px;width:120px;height:40px;font-size:16px}</style><input id="ka-input" data-nexus="ka-input" aria-label="Name field"><button id="ka-btn" data-nexus="ka-btn" aria-label="Action button">ACT</button>');
 KA_JS
 rm -f "$RUNTIME_DIR/$KA_SOCK" "$RUNTIME_DIR/$KA_SOCK.lock" "$KA_BRIDGE_SOCK"
 ka_get() {
@@ -1580,6 +1580,11 @@ if echo "$ka_state" | python3 -c 'import json,sys; s=(json.load(sys.stdin).get("
 else
     fail "keyboard activation: clicking the text input focuses it ($ka_state)"
 fi
+if echo "$ka_state" | python3 -c 'import json,sys; s=(json.load(sys.stdin).get("uiScenes") or [{}])[0]; sem=s.get("focusedSemantics") or {}; ok=(sem.get("role")=="TextInput" and sem.get("label")=="Name field" and sem.get("disabled") is False); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "keyboard activation: focused input exposes AccessKit role and label"
+else
+    fail "keyboard activation: focused input exposes AccessKit role and label ($ka_state)"
+fi
 # Tab (XKB 23) で data-nexus button へ focus が移る。
 ka_key 23
 ka_tabbed=0
@@ -1595,6 +1600,11 @@ if [ "$ka_tabbed" = 1 ]; then
     pass "keyboard activation: Tab moves focus from input to the button"
 else
     fail "keyboard activation: Tab moves focus from input to the button ($ka_state)"
+fi
+if echo "$ka_state" | python3 -c 'import json,sys; s=(json.load(sys.stdin).get("uiScenes") or [{}])[0]; sem=s.get("focusedSemantics") or {}; ok=(sem.get("role")=="Button" and sem.get("label")=="Action button" and sem.get("disabled") is False); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "keyboard activation: focused button exposes AccessKit role and label"
+else
+    fail "keyboard activation: focused button exposes AccessKit role and label ($ka_state)"
 fi
 # Enter (XKB 36) で button の click イベントが JS へ届く。
 ka_key 36

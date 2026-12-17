@@ -1850,6 +1850,12 @@ fn state_status_json(
                     "scale": scene.viewport_scale,
                 },
                 "focusedTextLen": scene.focused_text_len,
+                "focusedSemantics": scene.focused_semantics.map(|semantics| serde_json::json!({
+                    "role": semantics.role,
+                    "label": semantics.label,
+                    "description": semantics.description,
+                    "disabled": semantics.disabled,
+                })),
                 "images": images,
             })
         })

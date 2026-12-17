@@ -16,7 +16,7 @@ use smithay::utils::{Physical, Rectangle};
 use crate::overlay::OutputOverlay;
 
 use super::blitz::{BlitzEngine, UiImageInfo};
-use super::{UiElementEvent, UiEngine, UiHit, UiImeEvent, UiKey};
+use super::{UiElementEvent, UiEngine, UiHit, UiImeEvent, UiKey, UiSemantics};
 
 /// 出力 scene の世代 ID。
 ///
@@ -184,6 +184,8 @@ pub(crate) struct UiSceneDebug {
     pub(crate) viewport_scale: f64,
     /// focused text の UTF-8 byte length。内容そのものは公開しない。
     pub(crate) focused_text_len: Option<usize>,
+    /// focused 要素の semantics (role/label/description/disabled)。
+    pub(crate) focused_semantics: Option<UiSemantics>,
 }
 
 /// scene の種別。出力ごとに overlay は1つ、layer は複数、窓装飾は窓ごと、
@@ -1933,6 +1935,7 @@ impl UiSceneRegistry {
                         viewport_height: viewport.1,
                         viewport_scale: viewport.2,
                         focused_text_len: scene.engine.focused_text().map(|text| text.len()),
+                        focused_semantics: scene.engine.focused_semantics(),
                     }
                 })
                 .collect();

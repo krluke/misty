@@ -20,6 +20,7 @@ use keyboard_types::{Code, Key, Location, Modifiers, NamedKey};
 use super::assets::{FailedAssets, LocalNet};
 use super::{
     UiElementEvent, UiEngine, UiFrame, UiHit, UiHover, UiImeEvent, UiKey, UiMods, UiNamedKey,
+    UiSemantics,
 };
 
 /// 相対URLの解決先 base URI のフォールバック。
@@ -947,6 +948,46 @@ impl UiEngine for BlitzEngine {
         std::mem::take(&mut self.pending_key_events)
     }
 
+    fn focused_semantics(&self) -> Option<UiSemantics> {
+        let doc = self.doc.as_ref()?;
+        let id = actual_focus_id(doc)?;
+        let dom_node = doc.get_node(id)?;
+        let element = dom_node.element_data()?;
+        // Blitz の AccessKit ツリーから role/description/disabled を得る。
+        let tree = doc.build_accessibility_tree();
+        let node = tree
+            .nodes
+            .iter()
+            .find(|(node_id, _)| node_id.0 == id.as_u64())
+            .map(|(_, node)| node);
+        let role = node
+            .map(|node| format!("{:?}", node.role()))
+            .unwrap_or_else(|| "Unknown".to_string());
+        let label = node
+            .and_then(|node| node.label())
+            .map(str::to_string)
+            .or_else(|| {
+                let text = dom_node.text_content();
+                let text = text.trim();
+                (!text.is_empty()).then(|| text.to_string())
+            })
+            .or_else(|| {
+                ["placeholder", "title"]
+                    .into_iter()
+                    .find_map(|name| element.attr(LocalName::from(name)))
+                    .map(str::to_string)
+            });
+        let description = node.and_then(|node| node.description()).map(str::to_string);
+        let disabled = element.has_attr(LocalName::from("disabled"))
+            || node.is_some_and(|node| node.is_disabled());
+        Some(UiSemantics {
+            role,
+            label,
+            description,
+            disabled,
+        })
+    }
+
     fn handle_key(&mut self, key: &UiKey) -> bool {
         let is_tab = key.named == Some(UiNamedKey::Tab);
         // Enter/Space は focus 中の非テキスト操作要素 (`data-nexus`) の
@@ -1606,6 +1647,36 @@ mod tests {
         assert!(!eng.wants_activation());
         assert!(!eng.handle_key(&enter));
         assert!(eng.take_pending_element_events().is_empty());
+    }
+
+    #[test]
+    fn focused_semantics_exposes_accesskit_role_and_label() {
+        let mut eng = BlitzEngine::new();
+        let html = r#"<style>body{margin:0}input,button{display:block;font-size:16px;width:80px;height:24px}</style>
+            <input id="i" data-nexus="field" aria-label="Name field">
+            <button id="b" data-nexus="button" aria-label="Save" aria-description="Writes changes">Save</button>"#;
+        eng.render_html(html, 96, 96, 1.0).expect("base");
+        assert!(eng.dom_focus("#i"));
+        let input = eng.focused_semantics().expect("input semantics");
+        assert_eq!(input.role, "TextInput");
+        assert_eq!(input.label.as_deref(), Some("Name field"));
+        assert!(!input.disabled);
+
+        assert!(eng.dom_focus("#b"));
+        let button = eng.focused_semantics().expect("button semantics");
+        assert_eq!(button.role, "Button");
+        assert_eq!(button.label.as_deref(), Some("Save"));
+        assert_eq!(button.description.as_deref(), Some("Writes changes"));
+        assert!(!button.disabled);
+
+        assert!(eng.dom_set_attribute("#b", "aria-disabled", "true"));
+        let aria_disabled = eng.focused_semantics().expect("aria-disabled keeps focus");
+        assert!(aria_disabled.disabled);
+        assert!(eng.dom_set_attribute("#b", "disabled", ""));
+        assert!(
+            eng.focused_semantics().is_none(),
+            "disabled attribute clears focus"
+        );
     }
 
     #[test]
