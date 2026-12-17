@@ -480,6 +480,8 @@ cargo build --example fake-keyboard-listener --quiet || exit 2
 cargo build --example fake-output-mgmt --quiet || exit 2
 # pointer-constraints / session-lock のprotocol lifecycle検証用クライアント。
 cargo build --example fake-pointer-constraints --quiet || exit 2
+# wlr-layer-shell クライアントの frame callback / 合成 click forward 検証用。
+cargo build --example fake-layer-shell --quiet || exit 2
 cargo build --example fake-pointer-leaf --quiet || exit 2
 cargo build --example fake-close-stack --quiet || exit 2
 cargo build --example fake-session-lock --quiet || exit 2
@@ -497,6 +499,7 @@ FAKE_TEXT_INPUT_LIFECYCLE_BIN="$ROOT/target/debug/examples/fake-text-input-lifec
 FAKE_KEYBOARD_LISTENER_BIN="$ROOT/target/debug/examples/fake-keyboard-listener"
 FAKE_OUTPUT_MGMT_BIN="$ROOT/target/debug/examples/fake-output-mgmt"
 FAKE_POINTER_CONSTRAINTS_BIN="$ROOT/target/debug/examples/fake-pointer-constraints"
+FAKE_LAYER_CLIENT_BIN="$ROOT/target/debug/examples/fake-layer-shell"
 FAKE_POINTER_LEAF_BIN="$ROOT/target/debug/examples/fake-pointer-leaf"
 FAKE_CLOSE_STACK_BIN="$ROOT/target/debug/examples/fake-close-stack"
 FAKE_INVALID_XDG_ROLE_BIN="$ROOT/target/debug/examples/fake-invalid-xdg-role"
@@ -967,6 +970,187 @@ if command -v swaybg >/dev/null 2>&1; then
 else
     echo "SKIP: swaybg not installed"
 fi
+
+echo "== wlr-layer-shell client (headless) =="
+# 外部の layer-shell クライアント (通知デーモン等) が headless でも描画完了と
+# 入力処理を進められることを検証する。headless は描画しないが、client commit に
+# 対して frame callback を返し、forward:true の合成 pointer 入力が layer 面へ
+# 届く必要がある (mako の通知表示・クリック dismiss の回帰)。
+WLC_SOCK="wayland-nexus-wlc-$$-$RANDOM"
+WLC_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+WLC_BASE="http://127.0.0.1:$WLC_PORT"
+WLC_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-wlc-$$-$RANDOM.sock"
+WLC_LOG=$(mktemp /tmp/nexus-wlc-XXXXXX.log)
+WLC_STATE=$(mktemp /tmp/nexus-wlc-state-XXXXXX.json)
+WLC_STATE2=$(mktemp /tmp/nexus-wlc-state2-XXXXXX.json)
+rm -f "$WLC_STATE" "$WLC_STATE2" "$RUNTIME_DIR/$WLC_SOCK" "$RUNTIME_DIR/$WLC_SOCK.lock" \
+    "$WLC_BRIDGE_SOCK"
+wlclient_get() {
+    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+}
+wlclient_post() {
+    command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+}
+NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
+    NEXUS_CONFIG="$ROOT/examples/grid.js" \
+    NEXUS_SOCKET="$WLC_SOCK" NEXUS_BRIDGE_PORT="$WLC_PORT" \
+    NEXUS_BRIDGE_SOCK="$WLC_BRIDGE_SOCK" \
+    "$BIN" >"$WLC_LOG" 2>&1 &
+WLC_PID=$!
+WLC_CLIENT_PID=""
+wlc_booted=0
+for _ in $(seq 1 100); do
+    if wlclient_get "$WLC_BASE/api/output" >/dev/null 2>&1; then
+        wlc_booted=1
+        break
+    fi
+    if ! kill -0 "$WLC_PID" 2>/dev/null; then break; fi
+    sleep 0.1
+done
+if [ "$wlc_booted" = 1 ]; then pass "layer-shell client: headless boot"; else fail "layer-shell client: headless boot"; fi
+
+WAYLAND_DISPLAY="$WLC_SOCK" \
+    FAKE_LAYER_STATE="$WLC_STATE" \
+    FAKE_LAYER_ANCHOR="top,right" FAKE_LAYER_WIDTH=400 FAKE_LAYER_HEIGHT=100 \
+    "$FAKE_LAYER_CLIENT_BIN" >"$WLC_LOG.client1" 2>&1 &
+WLC_CLIENT_PID=$!
+wlc_state=""
+for _ in $(seq 1 80); do
+    wlc_state=$(cat "$WLC_STATE" 2>/dev/null || true)
+    if echo "$wlc_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("configured") else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$wlc_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("configured") is True and d.get("configured_width")==400 and d.get("configured_height")==100); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "layer-shell client: configure and buffer commit"
+else
+    fail "layer-shell client: configure and buffer commit ($wlc_state)"
+fi
+# headless は描画しないが commit に対して frame callback を返す。
+for _ in $(seq 1 50); do
+    wlc_state=$(cat "$WLC_STATE" 2>/dev/null || true)
+    if echo "$wlc_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("frame_callbacks_done",0)>=1 else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$wlc_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("frame_callbacks_done",0)>=1 and not d.get("error")); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "layer-shell client: headless delivers frame callbacks"
+else
+    fail "layer-shell client: headless delivers frame callbacks ($wlc_state)"
+fi
+
+wlc_layers=""
+for _ in $(seq 1 50); do
+    wlc_layers=$(wlclient_get "$WLC_BASE/api/layers")
+    if echo "$wlc_layers" | python3 -c 'import json,sys; d=json.load(sys.stdin); x=d[0] if d else {}; g=x.get("anchor") or {}; ok=(len(d)==1 and x.get("namespace")=="fake-layer-shell" and x.get("layer")=="overlay" and x.get("x")==400 and x.get("y")==0 and x.get("w")==400 and x.get("h")==100 and g.get("top") is True and g.get("right") is True); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$wlc_layers" | python3 -c 'import json,sys; d=json.load(sys.stdin); x=d[0] if d else {}; g=x.get("anchor") or {}; ok=(len(d)==1 and x.get("namespace")=="fake-layer-shell" and x.get("layer")=="overlay" and x.get("x")==400 and x.get("y")==0 and x.get("w")==400 and x.get("h")==100 and g.get("top") is True and g.get("right") is True); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "layer-shell client: anchored geometry in /api/layers"
+else
+    fail "layer-shell client: anchored geometry in /api/layers ($wlc_layers)"
+fi
+
+# 合成 pointer-motion (forward:true) が client の layer surface に届く。
+# 最初の motion は focus 遷移なので wl_pointer.enter だけが届き、2 回目で motion
+# が届く (どちらも surface local 座標は 100,50)。
+wlclient_post -d '{"type":"pointer-motion","x":500,"y":50,"forward":true}' "$WLC_BASE/api/input" >/dev/null
+wlclient_post -d '{"type":"pointer-motion","x":500,"y":50,"forward":true}' "$WLC_BASE/api/input" >/dev/null
+for _ in $(seq 1 60); do
+    wlc_state=$(cat "$WLC_STATE" 2>/dev/null || true)
+    if echo "$wlc_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); p=d.get("last_pointer") or [0,0]; ok=(d.get("enter_count",0)>=1 and d.get("motion_count",0)>=1 and abs(p[0]-100)<1.5 and abs(p[1]-50)<1.5); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$wlc_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); p=d.get("last_pointer") or [0,0]; ok=(d.get("enter_count",0)>=1 and d.get("motion_count",0)>=1 and abs(p[0]-100)<1.5 and abs(p[1]-50)<1.5); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "layer-shell client: forwarded pointer motion reaches layer surface"
+else
+    fail "layer-shell client: forwarded pointer motion reaches layer surface ($wlc_state)"
+fi
+# 合成 pointer-button (forward:true) の press/release が届く。
+wlclient_post -d '{"type":"pointer-button","button":272,"pressed":true,"forward":true,"x":500,"y":50}' "$WLC_BASE/api/input" >/dev/null
+wlclient_post -d '{"type":"pointer-button","button":272,"pressed":false,"forward":true,"x":500,"y":50}' "$WLC_BASE/api/input" >/dev/null
+for _ in $(seq 1 60); do
+    wlc_state=$(cat "$WLC_STATE" 2>/dev/null || true)
+    if echo "$wlc_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("last_button")==272 and d.get("button_press_count",0)>=1 and d.get("button_release_count",0)>=1); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$wlc_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("last_button")==272 and d.get("button_press_count",0)>=1 and d.get("button_release_count",0)>=1); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "layer-shell client: forwarded pointer button reaches layer surface"
+else
+    fail "layer-shell client: forwarded pointer button reaches layer surface ($wlc_state)"
+fi
+stop_pid "$WLC_CLIENT_PID"
+WLC_CLIENT_PID=""
+for _ in $(seq 1 60); do
+    wlc_layers=$(wlclient_get "$WLC_BASE/api/layers")
+    if echo "$wlc_layers" | python3 -c 'import json,sys; sys.exit(0 if len(json.load(sys.stdin))==0 else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+
+# 左クリックで layer surface を破棄するクライアント (mako と同じ dismiss 経路)。
+WAYLAND_DISPLAY="$WLC_SOCK" \
+    FAKE_LAYER_STATE="$WLC_STATE2" \
+    FAKE_LAYER_ANCHOR="top,right" FAKE_LAYER_WIDTH=400 FAKE_LAYER_HEIGHT=100 \
+    FAKE_LAYER_DISMISS_ON_CLICK=1 \
+    "$FAKE_LAYER_CLIENT_BIN" >"$WLC_LOG.client2" 2>&1 &
+WLC_CLIENT_PID=$!
+for _ in $(seq 1 80); do
+    wlc_state=$(cat "$WLC_STATE2" 2>/dev/null || true)
+    if echo "$wlc_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("ready") else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+for _ in $(seq 1 50); do
+    wlc_layers=$(wlclient_get "$WLC_BASE/api/layers")
+    if echo "$wlc_layers" | python3 -c 'import json,sys; sys.exit(0 if len(json.load(sys.stdin))==1 else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+wlclient_post -d '{"type":"pointer-motion","x":500,"y":50,"forward":true}' "$WLC_BASE/api/input" >/dev/null
+wlclient_post -d '{"type":"pointer-button","button":272,"pressed":true,"forward":true,"x":500,"y":50}' "$WLC_BASE/api/input" >/dev/null
+for _ in $(seq 1 60); do
+    wlc_state=$(cat "$WLC_STATE2" 2>/dev/null || true)
+    if echo "$wlc_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("unmap_synced") else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+for _ in $(seq 1 60); do
+    wlc_layers=$(wlclient_get "$WLC_BASE/api/layers")
+    if echo "$wlc_layers" | python3 -c 'import json,sys; sys.exit(0 if len(json.load(sys.stdin))==0 else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$wlc_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("button_press_count",0)>=1 and d.get("unmapped") is True and d.get("unmap_synced") is True and not d.get("error")); sys.exit(0 if ok else 1)' 2>/dev/null && \
+   echo "$wlc_layers" | python3 -c 'import json,sys; sys.exit(0 if len(json.load(sys.stdin))==0 else 1)' 2>/dev/null; then
+    pass "layer-shell client: click dismiss removes the layer surface"
+else
+    fail "layer-shell client: click dismiss removes the layer surface (state=$wlc_state layers=$wlc_layers)"
+fi
+stop_pid "$WLC_CLIENT_PID"
+WLC_CLIENT_PID=""
+stop_pid "$WLC_PID"
+WLC_PID=""
+if [ -s "$WLC_LOG" ]; then
+    cp "$WLC_LOG" /tmp/nexus-wlc-last.log
+fi
+rm -f "$RUNTIME_DIR/$WLC_SOCK" "$RUNTIME_DIR/$WLC_SOCK.lock" "$WLC_BRIDGE_SOCK" \
+    "$WLC_LOG" "$WLC_STATE" "$WLC_STATE2" "$WLC_LOG.client1" "$WLC_LOG.client2"
+sleep 1
 
 echo "== screencopy =="
 if command -v grim >/dev/null 2>&1; then

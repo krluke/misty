@@ -1626,7 +1626,7 @@ fn pointer_motion_at(
 
 /// `/api/input` の疑似入力を処理する (テスト・自動化用)。
 /// 通常はJSフックへの配送と最小限のWM挙動だけを行う。`forward:true` の
-/// pointer motionだけが、検証用にclientへの実入力相当motionを配送する。
+/// pointer motion/buttonは、検証用にclientへの実入力相当イベントを配送する。
 pub(crate) fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJs, raw: &str) {
     // lock中のsynthetic inputも通常client/bridgeを迂回できないようにする。
     if state.session_lock.active() {
@@ -1854,6 +1854,60 @@ pub(crate) fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJ
         "key" if ev["forward"].as_bool().unwrap_or(false) => synthetic_key(state, &ev),
         _ => {}
     }
+    if ty == "pointer-button" && ev["forward"].as_bool().unwrap_or(false) {
+        synthetic_forward_pointer_button(state, &ev);
+    }
+}
+
+/// `forward: true` の合成 pointer-button を通常クライアントへ配送する。
+///
+/// 外部の layer-shell クライアント (通知デーモン等) を合成入力で操作・検証する
+/// ために、focus を現在位置へ確定してから button を送出する。
+fn synthetic_forward_pointer_button(state: &mut NexusState, ev: &serde_json::Value) {
+    use smithay::backend::input::ButtonState;
+    let Some(button) = ev["button"].as_u64() else {
+        tracing::warn!("synthetic pointer-button: button required");
+        return;
+    };
+    let pressed = ev["pressed"].as_bool().unwrap_or(true);
+    if let (Some(x), Some(y)) = (ev["x"].as_f64(), ev["y"].as_f64()) {
+        let requested = Point::<f64, Logical>::from((x, y));
+        state.pointer_pos = crate::outputs::confine_pointer(state, requested);
+    }
+    let time = state.clock.now().as_millis();
+    let pointer = state.pointer.clone();
+    // buttonだけが先に来ても現在位置のsurfaceへ配送できるよう、motionでfocusを確定する。
+    let target = pointer_target(state, state.pointer_pos);
+    let focus = target.as_ref().map(|t| (t.surface.clone(), t.origin));
+    let motion_location = target
+        .as_ref()
+        .map(|t| t.location)
+        .unwrap_or(state.pointer_pos);
+    pointer.motion(
+        state,
+        focus,
+        &smithay::input::pointer::MotionEvent {
+            location: motion_location,
+            serial: SERIAL_COUNTER.next_serial(),
+            time,
+        },
+    );
+    pointer.frame(state);
+    let button_state = if pressed {
+        ButtonState::Pressed
+    } else {
+        ButtonState::Released
+    };
+    pointer.button(
+        state,
+        &smithay::input::pointer::ButtonEvent {
+            button: button as u32,
+            state: button_state,
+            serial: SERIAL_COUNTER.next_serial(),
+            time,
+        },
+    );
+    pointer.frame(state);
 }
 
 /// 合成キーを実キーボードと同じ [`smithay::input::keyboard::KeyboardHandle::input`]

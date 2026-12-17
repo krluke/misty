@@ -280,6 +280,7 @@ pub(crate) fn run() -> Result<()> {
         hotplug_control: headless_hotplug_control_path(),
         resize_control: headless_resize_control_path(),
         last_resize: None,
+        last_frame_commit: 0,
     };
     if backend.session_lock_simulate_present {
         tracing::warn!(
@@ -320,6 +321,9 @@ struct HeadlessBackend {
     resize_control: Option<PathBuf>,
     /// 最後に適用したresizeサイズ。
     last_resize: Option<(i32, i32)>,
+    /// 最後にframe callbackを配送したときの `stats.commits`。
+    /// headlessは描画しないが、clientのcommitを契機にframe callbackを返す。
+    last_frame_commit: u64,
 }
 
 impl HeadlessBackend {
@@ -526,6 +530,25 @@ impl crate::backend::Backend for HeadlessBackend {
                 for output in outputs {
                     session_lock::send_frames(state, &output, state.clock.now());
                 }
+            }
+        } else if state.stats.commits != self.last_frame_commit {
+            // 描画しないheadlessでも、commitしたclientにはframe callbackを返す。
+            // 外部のlayer-shell client (通知デーモン等) はこれを受けて次の描画や
+            // surfaceの破棄を進めるため、返さないと通知のクリック処理などが完了しない。
+            self.last_frame_commit = state.stats.commits;
+            let time = state.clock.now();
+            let outputs: Vec<Output> = state.space.outputs().cloned().collect();
+            for output in &outputs {
+                let windows: Vec<_> = state
+                    .space
+                    .elements_for_output(output)
+                    .filter(|window| !state.is_closing(window))
+                    .cloned()
+                    .collect();
+                for window in &windows {
+                    window.send_frame(output, time, None, |_, _| Some(output.clone()));
+                }
+                crate::layer_shell::send_frames(output, time);
             }
         }
         true

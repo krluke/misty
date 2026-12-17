@@ -48,13 +48,9 @@ impl WlrLayerShellHandler for NexusState {
                 tracing::warn!("layer-shell: map failed: {e:?}");
             }
         }
-        // 初期configureは必ず送る。送らないとクライアントはsurfaceをmapしない。
-        layer.layer_surface().with_pending_state(|state| {
-            if state.size.is_none() {
-                state.size = Some((1, 1).into());
-            }
-        });
-        layer.layer_surface().send_configure();
+        // 初期configureはクライアントのinitial commit後 (`on_commit`) に送る。
+        // ここで即座に送ると、クライアントが設定するanchor/sizeがまだ反映されて
+        // いない既定状態 (画面半分のサイズ等) が初期configureになってしまう。
         self.redraw_dirty = true;
     }
 
@@ -210,7 +206,14 @@ pub fn on_commit(state: &mut NexusState, surface: &WlSurface) {
         return;
     };
     state.redraw_dirty = true;
-    layer_map_for_output(&output).arrange();
+    let mut map = layer_map_for_output(&output);
+    map.arrange();
+    // 初期configureはspecに従いinitial commitへの応答として送る。
+    // arrange後も未送信 (initial_configure_sent == false) ならここで送信され、
+    // 2回目以降は保留変更がある場合だけ送信される。
+    if let Some(layer) = map.layer_for_surface(surface, WindowSurfaceType::TOPLEVEL) {
+        layer.layer_surface().send_pending_configure();
+    }
 }
 
 /// 指定レイヤーの描画要素を出力座標で返す。
