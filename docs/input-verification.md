@@ -157,6 +157,24 @@ click grab を使うclient の両方。
 - 子 popup 上のクリックが子popupへ届く (親が奪わない)。
 - popup チェーンの破棄 (親 closes) で子も破棄される。
 
+**自動検証結果 (2026-12-17, 一部完了)**:
+
+headless protocol E2E と winit 実ピクセル E2E で自動化済み。
+
+- `tests/e2e.sh` の `== XDG popup parent/child menu (headless) ==`:
+  `examples/fake-xdg-popup.rs` が root toplevel の上に parent popup (120x80) と
+  child popup (60x40) を重ねて作成し、以下を確認する。
+  - 両 popup の configure 位置/サイズが取得され、buffer commit まで完了する。
+  - child 領域の合成クリックは child だけに届き (parent には届かない)、
+    parent-local 座標が一致する = 子が親より前面。
+  - parent 領域のみのクリックは parent に届き、local 座標が一致する。
+  - `/api/close` (toplevel close) で child → parent → toplevel の順に破棄され、
+    `/api/windows` から窓が消える。
+- `tests/e2e.sh` の `== XDG popup draw order ==` (winit + grim):
+  root < parent < child の描画順を実ピクセルで確認する
+  (root 背景 / parent のみ領域 / child 中心の色を state の configure から算出)。
+- 実機での目視 (GTK/Qt アプリの実メニュー) は未実施。
+
 ---
 
 ## IV-6: layer-shell surface の配置と座標 (multi-output)
@@ -218,7 +236,7 @@ tablet-tool pen events は **対象外**。実装・広告しておらず、本�
 | IV-2 | 複数absolute device | device별履歴分離・初回delta 0 | 未実施 (device2つ以上必要) |
 | IV-3 | pointer-constraints × absolute | motion抑止・relative維持・解除後復帰 | 未実施 |
 | IV-4 | click grab × client DnD | 開始surface別cleanupでgrab維持/解除 | 未実施 |
-| IV-5 | XDG popup 親子menu | 子が親より前面・入力が子へ届く | 未実施 |
+| IV-5 | XDG popup 親子menu | 子が親より前面・入力が子へ届く | **自動検証済み (2026-12-17)**: headless protocol E2E (configure / child 入力 / parent 入力 / close 連鎖破棄) と winit pixel E2E (root<parent<child)。実機目視は未実施 |
 | IV-6 | layer-shell 出力別配置 | anchor配置・座標一致・z-order | 未実施 |
 | IV-7 | IME 候補窓 追従 | キャレット位置へ表示・確定後消える | 未実施 (release build) |
 | IV-8 | tablet-tool pen | 対象外 (対象外宣言) | 対象外 |

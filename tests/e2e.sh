@@ -482,6 +482,8 @@ cargo build --example fake-output-mgmt --quiet || exit 2
 cargo build --example fake-pointer-constraints --quiet || exit 2
 # wlr-layer-shell クライアントの frame callback / 合成 click forward 検証用。
 cargo build --example fake-layer-shell --quiet || exit 2
+# XDG popup 親子 (menu + submenu) の configure / z-order / 入力 / 破棄検証用。
+cargo build --example fake-xdg-popup --quiet || exit 2
 cargo build --example fake-pointer-leaf --quiet || exit 2
 cargo build --example fake-close-stack --quiet || exit 2
 cargo build --example fake-session-lock --quiet || exit 2
@@ -500,6 +502,7 @@ FAKE_KEYBOARD_LISTENER_BIN="$ROOT/target/debug/examples/fake-keyboard-listener"
 FAKE_OUTPUT_MGMT_BIN="$ROOT/target/debug/examples/fake-output-mgmt"
 FAKE_POINTER_CONSTRAINTS_BIN="$ROOT/target/debug/examples/fake-pointer-constraints"
 FAKE_LAYER_CLIENT_BIN="$ROOT/target/debug/examples/fake-layer-shell"
+FAKE_XDG_POPUP_BIN="$ROOT/target/debug/examples/fake-xdg-popup"
 FAKE_POINTER_LEAF_BIN="$ROOT/target/debug/examples/fake-pointer-leaf"
 FAKE_CLOSE_STACK_BIN="$ROOT/target/debug/examples/fake-close-stack"
 FAKE_INVALID_XDG_ROLE_BIN="$ROOT/target/debug/examples/fake-invalid-xdg-role"
@@ -1150,6 +1153,168 @@ if [ -s "$WLC_LOG" ]; then
 fi
 rm -f "$RUNTIME_DIR/$WLC_SOCK" "$RUNTIME_DIR/$WLC_SOCK.lock" "$WLC_BRIDGE_SOCK" \
     "$WLC_LOG" "$WLC_STATE" "$WLC_STATE2" "$WLC_LOG.client1" "$WLC_LOG.client2"
+sleep 1
+
+echo "== XDG popup parent/child menu (headless) =="
+# IV-5: parent popup (menu) の上に child popup (submenu) を重ねたとき、
+# 子が親より前面で入力を受け、親だけの領域は親が受けること。root toplevel の
+# close で child → parent → toplevel の順に破棄されることを protocol 経由で検証する。
+XDP_SOCK="wayland-nexus-xdp-$$-$RANDOM"
+XDP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+XDP_BASE="http://127.0.0.1:$XDP_PORT"
+XDP_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-xdp-$$-$RANDOM.sock"
+XDP_LOG=$(mktemp /tmp/nexus-xdp-XXXXXX.log)
+XDP_STATE=$(mktemp /tmp/nexus-xdp-state-XXXXXX.json)
+rm -f "$XDP_STATE" "$RUNTIME_DIR/$XDP_SOCK" "$RUNTIME_DIR/$XDP_SOCK.lock" "$XDP_BRIDGE_SOCK"
+popup_get() {
+    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+}
+popup_post() {
+    command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+}
+NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
+    NEXUS_CONFIG="$ROOT/examples/grid.js" \
+    NEXUS_SOCKET="$XDP_SOCK" NEXUS_BRIDGE_PORT="$XDP_PORT" \
+    NEXUS_BRIDGE_SOCK="$XDP_BRIDGE_SOCK" \
+    "$BIN" >"$XDP_LOG" 2>&1 &
+XDP_PID=$!
+XDP_CLIENT_PID=""
+xdp_booted=0
+for _ in $(seq 1 100); do
+    if popup_get "$XDP_BASE/api/output" >/dev/null 2>&1; then
+        xdp_booted=1
+        break
+    fi
+    if ! kill -0 "$XDP_PID" 2>/dev/null; then break; fi
+    sleep 0.1
+done
+if [ "$xdp_booted" = 1 ]; then pass "XDG popup: headless boot"; else fail "XDG popup: headless boot"; fi
+
+WAYLAND_DISPLAY="$XDP_SOCK" FAKE_XDG_POPUP_STATE="$XDP_STATE" \
+    FAKE_XDG_POPUP_TIMEOUT_SECONDS=30 \
+    "$FAKE_XDG_POPUP_BIN" >"$XDP_LOG.client" 2>&1 &
+XDP_CLIENT_PID=$!
+xdp_state=""
+for _ in $(seq 1 100); do
+    xdp_state=$(cat "$XDP_STATE" 2>/dev/null || true)
+    if echo "$xdp_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("ready") is True and d.get("parent_buffer_committed") and d.get("child_buffer_committed") and (d.get("parent_configure") or [0,0,0,0])[2] > 0 and (d.get("child_configure") or [0,0,0,0])[2] > 0); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    kill -0 "$XDP_CLIENT_PID" 2>/dev/null || break
+    sleep 0.1
+done
+if echo "$xdp_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("ready") is True and d.get("parent_buffer_committed") is True and d.get("child_buffer_committed") is True and (d.get("parent_configure") or [0,0,0,0])[2] > 0 and (d.get("child_configure") or [0,0,0,0])[2] > 0 and not d.get("error")); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "XDG popup: parent and child popups configured and committed"
+else
+    fail "XDG popup: parent and child popups configured and committed ($xdp_state)"
+fi
+xdp_win=""
+for _ in $(seq 1 80); do
+    xdp_win=$(popup_get "$XDP_BASE/api/windows")
+    xdp_state=$(cat "$XDP_STATE" 2>/dev/null || true)
+    if XDP_WIN="$xdp_win" XDP_STATE="$xdp_state" python3 -c 'import json,sys,os; ws=json.loads(os.environ["XDP_WIN"]); s=json.loads(os.environ["XDP_STATE"]); w=ws[0] if ws else {}; sys.exit(0 if len(ws)==1 and w.get("w")==s.get("root_width") and w.get("h")==s.get("root_height") and w.get("w",0)>0 else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+xdp_coords=$(XDP_WIN="$xdp_win" XDP_STATE="$xdp_state" python3 -c 'import json,sys,os; ws=json.loads(os.environ["XDP_WIN"]); s=json.loads(os.environ["XDP_STATE"]); w=ws[0]; pc=s["parent_configure"]; cc=s["child_configure"]; print(w["x"]+pc[0]+cc[0]+cc[2]//2, w["y"]+pc[1]+cc[1]+cc[3]//2, w["x"]+pc[0]+pc[2]-10, w["y"]+pc[1]+pc[3]-10)' 2>/dev/null || true)
+if [ -n "$xdp_coords" ]; then
+    set -- $xdp_coords
+    XDP_CHILD_X=$1; XDP_CHILD_Y=$2; XDP_PARENT_X=$3; XDP_PARENT_Y=$4
+    # child 領域 (child が parent と重なっている中心) をクリックする。
+    popup_post -d "{\"type\":\"pointer-motion\",\"x\":$XDP_CHILD_X,\"y\":$XDP_CHILD_Y,\"forward\":true}" "$XDP_BASE/api/input" >/dev/null
+    popup_post -d "{\"type\":\"pointer-motion\",\"x\":$XDP_CHILD_X,\"y\":$XDP_CHILD_Y,\"forward\":true}" "$XDP_BASE/api/input" >/dev/null
+    popup_post -d "{\"type\":\"pointer-button\",\"button\":272,\"pressed\":true,\"forward\":true,\"x\":$XDP_CHILD_X,\"y\":$XDP_CHILD_Y}" "$XDP_BASE/api/input" >/dev/null
+    popup_post -d "{\"type\":\"pointer-button\",\"button\":272,\"pressed\":false,\"forward\":true,\"x\":$XDP_CHILD_X,\"y\":$XDP_CHILD_Y}" "$XDP_BASE/api/input" >/dev/null
+    xdp_state=""
+    XDP_STATE="$XDP_STATE" python3 - <<'PYEOF' >/dev/null 2>&1 || true
+import json, os, time
+path = os.environ['XDP_STATE']
+deadline = time.time() + 5
+while time.time() < deadline:
+    try:
+        d = json.load(open(path))
+    except Exception:
+        time.sleep(0.05); continue
+    if d.get('presses', [0,0,0])[2] >= 1 and d.get('releases', [0,0,0])[2] >= 1:
+        break
+    time.sleep(0.05)
+PYEOF
+    xdp_state=$(cat "$XDP_STATE" 2>/dev/null || true)
+    if echo "$xdp_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); cc=d.get("child_configure") or [0,0,0,0]; lp=(d.get("last_local") or [None,None,None])[2] or [0,0]; ok=(d.get("enters",[0,0,0])[2]>=1 and d.get("presses",[0,0,0])[2]==1 and d.get("releases",[0,0,0])[2]==1 and d.get("presses",[0,0,0])[1]==0 and abs(lp[0]-cc[2]/2)<1.5 and abs(lp[1]-cc[3]/2)<1.5 and lp[1]>=1); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        pass "XDG popup: child popup is above parent and receives pointer input"
+    else
+        fail "XDG popup: child popup is above parent and receives pointer input ($xdp_state)"
+    fi
+    # parent 領域のみの点をクリックする (child の外)。
+    popup_post -d "{\"type\":\"pointer-motion\",\"x\":$XDP_PARENT_X,\"y\":$XDP_PARENT_Y,\"forward\":true}" "$XDP_BASE/api/input" >/dev/null
+    popup_post -d "{\"type\":\"pointer-motion\",\"x\":$XDP_PARENT_X,\"y\":$XDP_PARENT_Y,\"forward\":true}" "$XDP_BASE/api/input" >/dev/null
+    popup_post -d "{\"type\":\"pointer-button\",\"button\":272,\"pressed\":true,\"forward\":true,\"x\":$XDP_PARENT_X,\"y\":$XDP_PARENT_Y}" "$XDP_BASE/api/input" >/dev/null
+    popup_post -d "{\"type\":\"pointer-button\",\"button\":272,\"pressed\":false,\"forward\":true,\"x\":$XDP_PARENT_X,\"y\":$XDP_PARENT_Y}" "$XDP_BASE/api/input" >/dev/null
+    XDP_STATE="$XDP_STATE" python3 - <<'PYEOF' >/dev/null 2>&1 || true
+import json, os, time
+path = os.environ['XDP_STATE']
+deadline = time.time() + 5
+while time.time() < deadline:
+    try:
+        d = json.load(open(path))
+    except Exception:
+        time.sleep(0.05); continue
+    if d.get('presses', [0,0,0])[1] >= 1 and d.get('releases', [0,0,0])[1] >= 1:
+        break
+    time.sleep(0.05)
+PYEOF
+    xdp_state=$(cat "$XDP_STATE" 2>/dev/null || true)
+    if echo "$xdp_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); pc=d.get("parent_configure") or [0,0,0,0]; lp=(d.get("last_local") or [None,None,None])[1] or [0,0]; ok=(d.get("enters",[0,0,0])[1]==1 and d.get("presses",[0,0,0])[1]==1 and d.get("releases",[0,0,0])[1]==1 and d.get("presses",[0,0,0])[2]==1 and abs(lp[0]-(pc[2]-10))<1.5 and abs(lp[1]-(pc[3]-10))<1.5 and d.get("error") is None); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        pass "XDG popup: parent popup receives pointer input outside the child"
+    else
+        fail "XDG popup: parent popup receives pointer input outside the child ($xdp_state)"
+    fi
+
+    # root toplevel を close し、child → parent → toplevel の順に破棄されること。
+    xdp_id=$(echo "$xdp_win" | python3 -c 'import json,sys; ws=json.load(sys.stdin); print(ws[0].get("id",1) if ws else 1)' 2>/dev/null || echo 1)
+    popup_post -d "{\"id\":$xdp_id}" "$XDP_BASE/api/close" >/dev/null
+    XDP_STATE="$XDP_STATE" python3 - <<'PYEOF' >/dev/null 2>&1 || true
+import json, os, time
+path = os.environ['XDP_STATE']
+deadline = time.time() + 5
+while time.time() < deadline:
+    try:
+        d = json.load(open(path))
+    except Exception:
+        time.sleep(0.05); continue
+    if d.get('close_synced') is True:
+        break
+    time.sleep(0.05)
+PYEOF
+    xdp_state=$(cat "$XDP_STATE" 2>/dev/null || true)
+    xdp_windows_after=""
+    for _ in $(seq 1 60); do
+        xdp_windows_after=$(popup_get "$XDP_BASE/api/windows")
+        if echo "$xdp_windows_after" | python3 -c 'import json,sys; sys.exit(0 if len(json.load(sys.stdin))==0 else 1)' 2>/dev/null; then
+            break
+        fi
+        sleep 0.1
+    done
+    if echo "$xdp_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("close_received") is True and d.get("closed") is True and d.get("close_synced") is True and d.get("child_destroyed") is True and d.get("parent_destroyed") is True and d.get("error") is None); sys.exit(0 if ok else 1)' 2>/dev/null && \
+       echo "$xdp_windows_after" | python3 -c 'import json,sys; sys.exit(0 if len(json.load(sys.stdin))==0 else 1)' 2>/dev/null; then
+        pass "XDG popup: close destroys child then parent then toplevel"
+    else
+        fail "XDG popup: close destroys child then parent then toplevel (state=$xdp_state windows=$xdp_windows_after)"
+    fi
+else
+    fail "XDG popup: window geometry ready ($xdp_win / $xdp_state)"
+fi
+stop_pid "$XDP_CLIENT_PID"
+XDP_CLIENT_PID=""
+stop_pid "$XDP_PID"
+XDP_PID=""
+if [ -s "$XDP_LOG" ]; then
+    cp "$XDP_LOG" /tmp/nexus-xdp-last.log
+fi
+rm -f "$RUNTIME_DIR/$XDP_SOCK" "$RUNTIME_DIR/$XDP_SOCK.lock" "$XDP_BRIDGE_SOCK" \
+    "$XDP_LOG" "$XDP_STATE" "$XDP_LOG.client"
 sleep 1
 
 echo "== screencopy =="
@@ -3009,6 +3174,144 @@ else
 fi
 stop_pid "$NEXUS_PID"
 NEXUS_PID=""
+sleep 1
+
+echo "== XDG popup draw order =="
+# parent popup (menu) の上に child popup (submenu) を重ね、実ピクセルで
+# child が parent より前面に描かれること (root < parent < child) を確認する。
+POPUP_ORDER_CONFIG="$(mktemp /tmp/nexus-popup-order.XXXXXX.js)"
+POPUP_ORDER_STATE="/tmp/nexus-popup-order-$$-$RANDOM.state"
+POPUP_ORDER_LOG="/tmp/nexus-popup-order-$$-$RANDOM.log"
+POPUP_ORDER_PPM="/tmp/nexus-popup-order-$$-$RANDOM.ppm"
+POPUP_ORDER_CLIENT_PID=""
+cat >"$POPUP_ORDER_CONFIG" <<'POPUP_JS'
+Nexus.configure({overlay:false,cursor:false,effects:{enabled:false}});
+globalThis.__nexus_on_layout = (windows) => windows.map((w) => ({
+  id: w.id, x: 0, y: 0, w: 800, h: 600, z: 0
+}));
+POPUP_JS
+rm -f "$POPUP_ORDER_STATE" "$POPUP_ORDER_LOG" "$POPUP_ORDER_PPM"
+rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
+NEXUS_CONFIG="$POPUP_ORDER_CONFIG" "$BIN" >>"$LOG" 2>&1 &
+NEXUS_PID=$!
+popup_order_booted=0
+for _ in $(seq 1 125); do
+    if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then
+        popup_order_booted=1
+        break
+    fi
+    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then
+        break
+    fi
+    sleep 0.2
+done
+if [ "$popup_order_booted" -eq 1 ] && [ -x "$FAKE_XDG_POPUP_BIN" ]; then
+    WAYLAND_DISPLAY="$SOCK" FAKE_XDG_POPUP_STATE="$POPUP_ORDER_STATE" \
+        FAKE_XDG_POPUP_TIMEOUT_SECONDS=30 \
+        "$FAKE_XDG_POPUP_BIN" >"$POPUP_ORDER_LOG" 2>&1 &
+    POPUP_ORDER_CLIENT_PID=$!
+    popup_order_ready=0
+    for _ in $(seq 1 150); do
+        if [ -f "$POPUP_ORDER_STATE" ] && grep -q '"ready": true' "$POPUP_ORDER_STATE"; then
+            popup_order_ready=1
+            break
+        fi
+        kill -0 "$POPUP_ORDER_CLIENT_PID" 2>/dev/null || break
+        sleep 0.05
+    done
+    popup_order_window=0
+    if [ "$popup_order_ready" -eq 1 ]; then
+        for _ in $(seq 1 100); do
+            popup_order_window=$(curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | \
+                python3 -c 'import json,sys; d=json.load(sys.stdin); print("1" if any((not w.get("hidden")) and int(w.get("w",0))==800 and int(w.get("h",0))==600 for w in d) else "0")' 2>/dev/null || true)
+            if [ "$popup_order_window" = "1" ]; then
+                break
+            fi
+            sleep 0.05
+        done
+    fi
+    if [ "$popup_order_ready" -eq 1 ] && [ "$popup_order_window" = "1" ]; then
+        sleep 0.3
+        popup_order_capture=0
+        if timeout 10s env WAYLAND_DISPLAY="$SOCK" grim \
+            -g "0,0 800x600" -t ppm "$POPUP_ORDER_PPM" >/dev/null 2>&1 && [ -s "$POPUP_ORDER_PPM" ]; then
+            popup_order_capture=1
+        fi
+        if [ "$popup_order_capture" -eq 1 ]; then
+            popup_order_result=$(POPUP_ORDER_PPM="$POPUP_ORDER_PPM" POPUP_ORDER_STATE="$POPUP_ORDER_STATE" python3 - <<'PYEOF' 2>/dev/null
+import json
+import os
+import sys
+
+def read_ppm(path):
+    data = open(path, 'rb').read()
+    if not data.startswith(b'P6'):
+        raise ValueError('not p6')
+    pos = 2
+    values = []
+    while len(values) < 3:
+        while pos < len(data) and data[pos:pos+1].isspace():
+            pos += 1
+        if data[pos:pos+1] == b'#':
+            while pos < len(data) and data[pos:pos+1] != b'\n':
+                pos += 1
+            continue
+        start = pos
+        while pos < len(data) and not data[pos:pos+1].isspace():
+            pos += 1
+        values.append(int(data[start:pos]))
+    pos += 1
+    width, height, max_value = values
+    if max_value != 255:
+        raise ValueError('max value')
+    pixels = data[pos:pos + width * height * 3]
+    if len(pixels) != width * height * 3:
+        raise ValueError('short pixels')
+    return width, height, pixels
+
+try:
+    width, height, pixels = read_ppm(os.environ['POPUP_ORDER_PPM'])
+    state = json.load(open(os.environ['POPUP_ORDER_STATE']))
+    pc = state['parent_configure']
+    cc = state['child_configure']
+    samples = [
+        ('root', (5, 5), tuple(state['root_color'][:3])),
+        ('parent_only', (pc[0] + pc[2] - 10, pc[1] + pc[3] - 10), tuple(state['parent_color'][:3])),
+        ('child', (pc[0] + cc[0] + cc[2] // 2, pc[1] + cc[1] + cc[3] // 2), tuple(state['child_color'][:3])),
+    ]
+    if (width, height) != (800, 600):
+        raise ValueError(f'size {width}x{height}')
+    for name, (x, y), expected in samples:
+        offset = (y * width + x) * 3
+        got = tuple(pixels[offset:offset + 3])
+        if got != expected:
+            raise ValueError(f'{name} ({x},{y}) {got} != {expected}')
+except Exception as error:
+    print(f'error:{error}')
+    sys.exit(0)
+print('ok:root<parent<child')
+PYEOF
+)
+            case "$popup_order_result" in
+                ok:*) pass "XDG popup pixel order ($popup_order_result)" ;;
+                *) fail "XDG popup pixel order (${popup_order_result:-no-result})" ;;
+            esac
+        else
+            fail "XDG popup pixel order (grim capture failed)"
+        fi
+    else
+        fail "XDG popup pixel order (client/window not ready)"
+        cat "$POPUP_ORDER_STATE" 2>/dev/null || true
+        cat "$POPUP_ORDER_LOG" 2>/dev/null || true
+    fi
+    stop_pid "$POPUP_ORDER_CLIENT_PID"
+    POPUP_ORDER_CLIENT_PID=""
+else
+    fail "XDG popup pixel order (compositor/client unavailable)"
+fi
+stop_pid "$NEXUS_PID"
+NEXUS_PID=""
+rm -f "$POPUP_ORDER_CONFIG" "$POPUP_ORDER_STATE" "$POPUP_ORDER_LOG" "$POPUP_ORDER_PPM"
 sleep 1
 
 echo "== closing window stack slot =="

@@ -18,6 +18,9 @@
 - `POST /api/input` の `forward:true` が `pointer-button` も client へ配送する。
 - 外部 notifier (mako / dunst 等) の利用手順 [docs/external-notifier.md](docs/external-notifier.md)
   と、最小 layer-shell client による headless 回帰 E2E (`examples/fake-layer-shell.rs`)。
+- 親子 XDG popup (menu + submenu) の回帰 E2E (`examples/fake-xdg-popup.rs`):
+  headless で configure / 子が親より前面で入力を受けること / 親領域の入力 /
+  close 時の連鎖破棄、winit 実ピクセルで root<parent<child の描画順を検証。
 
 ## [0.1.0] - 2026-12-17
 
