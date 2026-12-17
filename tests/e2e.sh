@@ -1801,6 +1801,12 @@ rm -f "$SESSION_FILE"
 unset NEXUS_SESSION_RESTORE NEXUS_SESSION_FILE
 
 echo "== template check =="
+cli_ver=$("$BIN" --version 2>/dev/null)
+if echo "$cli_ver" | python3 -c 'import re,sys; sys.exit(0 if re.fullmatch(r"nexus-compositor \d+\.\d+\.\d+", sys.stdin.read().strip()) else 1)' 2>/dev/null; then
+    pass "cli: --version"
+else
+    fail "cli: --version ($cli_ver)"
+fi
 if "$BIN" --check-template alpha >/tmp/nexus-check.log 2>&1; then
     pass "check-template fixture (search root)"
 else

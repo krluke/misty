@@ -210,20 +210,31 @@ Rust フォールバック (グリッド配置 + 内蔵キーバインド、既�
 
 ## 8. クイックスタート
 
+最短手順は「Nix でビルド → 親 Wayland 上で起動」です。詳細な導入手順
+(実機 DRM / NixOS module / テンプレートの追加) は [docs/getting-started.md](docs/getting-started.md)。
+
 ```bash
-# 開発環境（Rust / Wayland / Mesa / foot 等）
+# 開発環境（Rust / Wayland / Mesa / foot 等）。リポジトリ直下で:
 nix develop
 
 # 起動（親 Wayland 上に実画面大で開く。ソケット: wayland-nexus-0）
 cargo run
+# → テンプレート未配置なら Rust フォールバック (グリッド + 内蔵キーバインド) で起動する
 
-# 設定 / テンプレートの指定
-NEXUS_TEMPLATE=standard cargo run
+# UX テンプレート (standard / atlas) を使う場合:
+#   ../Nexus-Ecosystem/nexus-ui/templates を NEXUS_TEMPLATE_DIR で指定する
+NEXUS_TEMPLATE_DIR=../Nexus-Ecosystem/nexus-ui/templates \
+  cargo run -- --template standard
+
+# 任意の設定 JS を直接指定
 NEXUS_CONFIG=examples/grid.js cargo run
 
 # 別ターミナルでクライアント
 WAYLAND_DISPLAY=wayland-nexus-0 foot
 ```
+
+バージョンは `nexus-compositor --version` (または `cargo run -- --version`) で確認できます。
+変更履歴は [CHANGELOG.md](CHANGELOG.md) を参照。
 
 環境変数・ビルド・全機能の詳細は
 [分割前の詳細リファレンス](docs/archive/README-pre-split.md) を参照。
@@ -232,6 +243,8 @@ WAYLAND_DISPLAY=wayland-nexus-0 foot
 
 ## 9. ドキュメント
 
+- [はじめに (Getting Started)](docs/getting-started.md)
+- [変更履歴 (CHANGELOG)](CHANGELOG.md)
 - [ロードマップ（統合版）](docs/roadmap.md)
 - [JS API リファレンス](docs/js-api.md)
 - [ブリッジ API 契約 (バージョン・互換ポリシー)](docs/bridge-api.md)

@@ -24,7 +24,7 @@ let
   # `templates/` を `templateDir` で指定する。未指定なら雛形だけがある。
   templateDirValue =
     if cfg.templateDir != null then
-      toString cfg.templateDir
+      "${cfg.templateDir}"
     else
       "${cfg.package}/share/nexus/templates";
 in

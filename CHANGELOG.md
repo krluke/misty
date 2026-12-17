@@ -1,0 +1,67 @@
+# Changelog
+
+このプロジェクトの主な変更を記録する。形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/)
+に概ね従い、バージョンは [SemVer](https://semver.org/lang/ja/) を基本とする
+(ブリッジ API の互換境界は `api` メジャー。詳細は [docs/bridge-api.md](docs/bridge-api.md))。
+
+## [0.1.0] - 2026-12-17
+
+最初の機能リリース。プログラマブル・タイルキャンバス・コンポジタとして、
+コア (Wayland サーバ能力 + 設定 JS + ブリッジ API) を単体で成立させた。
+
+### Added
+
+- **レイアウト / タイル**: グリッド・マスタースタック等の JS レイアウトポリシー
+  (`__nexus_on_layout` / `Nexus.layout.*`)、出力内任意矩形の HTML/CSS タイル
+  (`Nexus.setTile` / `setTileFor`)、装飾描画、フローティング・ワークスペース・
+  マルチ出力 (per-output overlay/layer/tile/layout/theme)。
+- **内蔵 UI**: Blitz による HTML/CSS scene 描画 (`setOverlay` / `setLayer` /
+  `setTile`)、scene-local DOM、`data-nexus` イベント、IME (text-input-v3 /
+  input-method-v2)、focus/scroll/hover。
+- **標準プロトコル**: core / wlr-layer-shell / foreign-toplevel / idle-inhibit /
+  screencopy / pointer-gestures / pointer-constraints / keyboard-shortcuts-inhibit /
+  data-control / session-lock / XWayland / XDG popup 等。
+- **ブリッジ API**: HTTP (`/api/*`)・SSE (`/events`)・`/ui/<path>` 静的配信。
+  `GET /api/version` は `{api: "1", apiVersion: "1.0.0", compositor, deprecated: []}`
+  を返し、互換ポリシーを [docs/bridge-api.md](docs/bridge-api.md) に固定。
+- **CLI**: `--template` / `--config` / `--backend` / `--new-template` /
+  `--check-template` / `--version` / `--help`。
+- **Nix**: flake package / devShell、NixOS module (`programs.nexus`、
+  `templateDir` オプション)、DRM バックエンド (`--features drm`)。
+- **検証**: unit テスト 509 (default) / 528 (`--features drm`)、コア E2E 395 項目、
+  外部テンプレート E2E 73 項目 (`nexus-ui`)。
+- **ドキュメント**: [docs/getting-started.md](docs/getting-started.md)、
+  [docs/bridge-api.md](docs/bridge-api.md)、[docs/templates.md](docs/templates.md)、
+  [docs/js-api.md](docs/js-api.md)、[docs/html-css.md](docs/html-css.md)、
+  [docs/roadmap.md](docs/roadmap.md)。
+
+### Changed
+
+- **コアと UX の分離**: 通知 UI/キュー、外部ブラウザ監督 (browser host / dashboard)、
+  UX テンプレート (`standard` / `atlas` / `_shared`) をコアから削除し、外部プロジェクト
+  (`Nexus-Ecosystem`) へ移管。コアに残すのは Wayland サーバ内でしか実現できない能力
+  (`setLayer` / `setTile` / `setOverlay` / layer-shell / レイアウト / bridge API) のみ。
+- **外部ブラウザ監督**: 汎用 window rule (`POST /api/rules`) と外部 host プロセスへ置換。
+- **テンプレート**: コアは雛形 `templates/_template` と探索・検証・配信機構のみを持ち、
+  `standard` / `atlas` は `NEXUS_TEMPLATE_DIR` 等から実行時に探索する。
+  既定名は `standard` のまま (未配置なら Rust フォールバックで起動)。
+- **通知**: コアの通知 API (`/api/notify*` / `Nexus.notify` 等) を削除。
+  通知は外部 notifier と汎用 layer/overlay 能力で再構成する方針。
+
+### Deprecated
+
+- なし (`/api/version` の `deprecated` は空配列)。
+
+### Removed
+
+- `notification.rs` と通知関連 API / scene slot / 通知ゾーン。
+- `external_client.rs` (内蔵 browser 監督) と内蔵 dashboard。
+- コア同梱の UX テンプレート (`templates/standard`, `templates/atlas`,
+  `templates/_shared`)。
+
+### Known limitations
+
+- 通知の eDP 表示経路は未復旧 (外部 notifier の実装待ち)。
+- 実機入力の一部 (絶対入力デバイス・click grab + DnD・XDG popup 親子・layer-shell・
+  IME popup) は手順書止まりで、uinput 等による自動検証は未完了。
+- 性能 (R-1〜R-6)、アクセシビリティ (E-8) は未着手。

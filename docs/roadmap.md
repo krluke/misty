@@ -66,7 +66,7 @@
 | 指標 | 値 |
 |---|---|
 | 構造的 unit テスト | 509 (default) / 528 (`--features drm`) |
-| E2E (コア: 実 compositor / 実ピクセル) | 394 項目 (0 failed / ローカル 394 passed。CI は Alacritty 不在で1項目 SKIP) |
+| E2E (コア: 実 compositor / 実ピクセル) | 395 項目 (0 failed / ローカル 395 passed。CI は Alacritty 不在で1項目 SKIP) |
 | E2E (nexus-ui: standard / atlas) | 73 項目 (0 failed / `Nexus-Ecosystem/nexus-ui/tests/e2e.sh`) |
 | UiScene E2E | 27 項目 (＋ テーマ 7 項目 ＋ 通知 API 削除 7 項目 ＋ 設定なし Rust フォールバック 5 項目 ＋ タイル 9 項目 ＋ カーソル拘束 7 項目 ＋ API parity 7 項目) |
 | headless smoke | 5 項目 (0 failed) |
@@ -252,7 +252,7 @@ E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
 | A-2 | 外部 notifier 実装と eDP 通知経路の復旧 | コア API 追加ゼロで通知が eDP に出る |
 | A-3 | bar / dashboard / Atlas の外部 repo 移管 | **完了 (2026-12-17)**: `standard` / `atlas` / `_shared` を `Nexus-Ecosystem/nexus-ui/templates` へ移管。コアは雛形 `_template` と探索・検証・`/api/templates`・`/ui/` 配信のみ |
 | A-4 | D-6 残項目 (絶対入力・click grab + DnD・popup・layer-shell・IME popup) | 結果確定 |
-| A-5 | v0.1.0 タグ / CHANGELOG / `--version` / 導入手順 | 第三者が起動できる |
+| A-5 | v0.1.0 タグ / CHANGELOG / `--version` / 導入手順 | **完了 (2026-12-17)**: `CHANGELOG.md` / [getting-started.md](getting-started.md)、`--version` の E2E 検証、`v0.1.0` タグ |
 
 **Wave 6 exit**: 分離前のユーザー可視機能 (通知・bar・dashboard) が外部 repo 経由で
 復旧し、外部プロジェクトが `api: "1"` に依存できる。
@@ -352,7 +352,7 @@ watchdog 発火を検証) と `tests/e2e.sh` の `sigterm: exits within 20s` |
 | A-2 | 外部 notifier (`nexus-notifyd`) | 未着手 | layer-shell client として通知デーモンを実装し eDP に表示する。コアへ通知 API/プロトコルを戻さない (X-1 の実装) |
 | A-3 | 同梱 UX の外部化完了 | **実装済** (2026-12-17) | `templates/standard` / `templates/atlas` / `templates/_shared` を `../Nexus-Ecosystem/nexus-ui/templates` へ移管し、コア repo から `git rm` した。コアに残るのは雛形 `templates/_template`、探索 (`$NEXUS_TEMPLATE_DIR` > `./templates` > `~/.config/nexus/templates` > `/usr/share/nexus/templates`; 既定名は `standard` のまま実行時解決)、`list_templates_in` / `check_template`、`/api/templates`、`/ui/` 配信のみ。`NEXUS_TEMPLATE_DIR` を設定する NixOS module には `templateDir` を追加し `templates` 既定を `[]` に変更、`package.nix` は `_template` のみ同梱して `nexus.desktop` から `--template standard` を外した。回帰テストはコア unit の `lists_templates_from_search_roots` / `check_template_validates_a_fixture_config`、コア E2E のフィクスチャ (`alpha`/`beta`) による `/api/templates` と `--check-template` 検証、`nexus-ui/tests/e2e.sh` の 73 項目 (standard / atlas) |
 | A-4 | D-6 残項目 | 未着手 | 絶対入力 (IV-1/IV-2)、click grab + DnD、XDG popup 親子、layer-shell、IME popup を実機/uinput で検証する |
-| A-5 | リリース体裁 | 未着手 | v0.1.0 タグ、CHANGELOG、`--version`、Nix からの導入手順 |
+| A-5 | リリース体裁 | **実装済** (2026-12-17) | `CHANGELOG.md` (v0.1.0、Keep a Changelog 形式) と [getting-started.md](getting-started.md) (ソースから / Nix flake / UX テンプレート / NixOS module / 検証手順) を追加。`--version` は既存実装を E2E (`cli: --version`) で検証。README のクイックスタートからテンプレート非同梱を反映し `nix run` / `nix profile install` 手順を明記。`v0.1.0` タグを付与 |
 | X-1〜X-6 | 外部連携 | 未着手 | optional |
 
 ---
