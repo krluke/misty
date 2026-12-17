@@ -1317,6 +1317,195 @@ rm -f "$RUNTIME_DIR/$XDP_SOCK" "$RUNTIME_DIR/$XDP_SOCK.lock" "$XDP_BRIDGE_SOCK" 
     "$XDP_LOG" "$XDP_STATE" "$XDP_LOG.client"
 sleep 1
 
+echo "== wlr-layer-shell multi-output / transform (headless) =="
+# IV-6: 2出力 headless で、2番目の出力を指定した layer surface が anchor 通りに
+# 配置され、出力1の transform (90度) に追随して再配置され、入力座標も一致する
+# ことを検証する。headless の層は出力ローカル座標を /api/layers に返す。
+MLS_SOCK="wayland-nexus-mls-$$-$RANDOM"
+MLS_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+MLS_BASE="http://127.0.0.1:$MLS_PORT"
+MLS_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-mls-$$-$RANDOM.sock"
+MLS_LOG=$(mktemp /tmp/nexus-mls-XXXXXX.log)
+MLS_STATE=$(mktemp /tmp/nexus-mls-state-XXXXXX.json)
+MLS_OMSTATE=$(mktemp /tmp/nexus-mls-om-XXXXXX.state)
+MLS_OMLOG=$(mktemp /tmp/nexus-mls-om-XXXXXX.log)
+rm -f "$MLS_STATE" "$MLS_OMSTATE" "$MLS_OMLOG" \
+    "$RUNTIME_DIR/$MLS_SOCK" "$RUNTIME_DIR/$MLS_SOCK.lock" "$MLS_BRIDGE_SOCK"
+mls_get() {
+    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+}
+mls_post() {
+    command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+}
+NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=2 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
+    NEXUS_CONFIG="$ROOT/examples/grid.js" \
+    NEXUS_SOCKET="$MLS_SOCK" NEXUS_BRIDGE_PORT="$MLS_PORT" \
+    NEXUS_BRIDGE_SOCK="$MLS_BRIDGE_SOCK" \
+    "$BIN" >"$MLS_LOG" 2>&1 &
+MLS_PID=$!
+MLS_CLIENT_PID=""
+mls_booted=0
+for _ in $(seq 1 100); do
+    if mls_get "$MLS_BASE/api/outputs" >/dev/null 2>&1; then
+        mls_booted=1
+        break
+    fi
+    if ! kill -0 "$MLS_PID" 2>/dev/null; then break; fi
+    sleep 0.1
+done
+if [ "$mls_booted" = 1 ]; then pass "layer-shell multi-output: headless boot"; else fail "layer-shell multi-output: headless boot"; fi
+
+WAYLAND_DISPLAY="$MLS_SOCK" FAKE_LAYER_STATE="$MLS_STATE" \
+    FAKE_LAYER_OUTPUT_INDEX=1 FAKE_LAYER_ANCHOR="top,right" \
+    FAKE_LAYER_WIDTH=400 FAKE_LAYER_HEIGHT=100 \
+    FAKE_LAYER_NAMESPACE="multi-output-layer" FAKE_LAYER_TIMEOUT_SECONDS=30 \
+    "$FAKE_LAYER_CLIENT_BIN" >"$MLS_LOG.client" 2>&1 &
+MLS_CLIENT_PID=$!
+mls_state=""
+for _ in $(seq 1 100); do
+    mls_state=$(cat "$MLS_STATE" 2>/dev/null || true)
+    if echo "$mls_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("configured") is True and d.get("configured_width")==400 and d.get("configured_height")==100 and not d.get("error") else 1)' 2>/dev/null; then
+        break
+    fi
+    kill -0 "$MLS_CLIENT_PID" 2>/dev/null || break
+    sleep 0.1
+done
+if echo "$mls_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("configured") is True and d.get("configured_width")==400 and d.get("configured_height")==100 and d.get("output_index")==1 and d.get("error") is None); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "layer-shell multi-output: configure on the second output"
+else
+    fail "layer-shell multi-output: configure on the second output ($mls_state)"
+fi
+mls_layers=""
+for _ in $(seq 1 60); do
+    mls_layers=$(mls_get "$MLS_BASE/api/layers")
+    if echo "$mls_layers" | python3 -c 'import json,sys; d=json.load(sys.stdin); x=d[0] if d else {}; a=x.get("anchor") or {}; ok=(len(d)==1 and x.get("output")=="nexus-headless-1" and x.get("namespace")=="multi-output-layer" and x.get("x")==400 and x.get("y")==0 and x.get("w")==400 and x.get("h")==100 and a.get("top") is True and a.get("right") is True); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$mls_layers" | python3 -c 'import json,sys; d=json.load(sys.stdin); x=d[0] if d else {}; a=x.get("anchor") or {}; ok=(len(d)==1 and x.get("output")=="nexus-headless-1" and x.get("namespace")=="multi-output-layer" and x.get("x")==400 and x.get("y")==0 and x.get("w")==400 and x.get("h")==100 and a.get("top") is True and a.get("right") is True); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "layer-shell multi-output: layer is anchored on the second output"
+else
+    fail "layer-shell multi-output: layer is anchored on the second output ($mls_layers)"
+fi
+
+# 2番目の出力 (origin x=800) の layer (local x=400, w=400) 上の点を送る。
+# global (1250,50) は layer-local (50,50) になる。
+mls_post -d '{"type":"pointer-motion","x":1250,"y":50,"forward":true}' "$MLS_BASE/api/input" >/dev/null
+mls_post -d '{"type":"pointer-motion","x":1250,"y":50,"forward":true}' "$MLS_BASE/api/input" >/dev/null
+mls_state=""
+for _ in $(seq 1 60); do
+    mls_state=$(cat "$MLS_STATE" 2>/dev/null || true)
+    if echo "$mls_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); p=d.get("last_pointer") or [0,0]; ok=(d.get("enter_count",0)>=1 and d.get("motion_count",0)>=1 and abs(p[0]-50)<1.5 and abs(p[1]-50)<1.5); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$mls_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); p=d.get("last_pointer") or [0,0]; ok=(d.get("enter_count",0)>=1 and d.get("motion_count",0)>=1 and abs(p[0]-50)<1.5 and abs(p[1]-50)<1.5 and not d.get("error")); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "layer-shell multi-output: pointer on the second output reaches the layer"
+else
+    fail "layer-shell multi-output: pointer on the second output reaches the layer ($mls_state)"
+fi
+
+# 出力1 (2番目, head index 1) を90度・270度に回転する。どちらも logical size が
+# 800x600 → 600x800 になり、右寄せ layer が x=200 (local) に再配置される。
+mls_layers_at_x() {
+    local want="$1"
+    for _ in $(seq 1 80); do
+        mls_layers=$(mls_get "$MLS_BASE/api/layers")
+        if echo "$mls_layers" | python3 -c 'import json,sys; want=int(sys.argv[1]); d=json.load(sys.stdin); x=d[0] if d else {}; ok=(len(d)==1 and x.get("output")=="nexus-headless-1" and x.get("x")==want and x.get("y")==0 and x.get("w")==400 and x.get("h")==100); sys.exit(0 if ok else 1)' "$want" 2>/dev/null; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    return 1
+}
+for mls_tf in 90 270; do
+    case "$mls_tf" in
+        90) mls_tf_value=1 ;;
+        270) mls_tf_value=3 ;;
+    esac
+    rm -f "$MLS_OMSTATE"
+    if WAYLAND_DISPLAY="$MLS_SOCK" FAKE_OUTPUT_MGMT_STATE="$MLS_OMSTATE" \
+        FAKE_OUTPUT_MGMT_SCENARIO=transform \
+        FAKE_OUTPUT_MGMT_TRANSFORM_EXPECT=succeeded \
+        FAKE_OUTPUT_MGMT_TRANSFORM_TARGET="$mls_tf" \
+        FAKE_OUTPUT_MGMT_TRANSFORM_HEAD_INDEX=1 \
+        "$FAKE_OUTPUT_MGMT_BIN" >"$MLS_OMLOG" 2>&1 && \
+        grep -q '^status=ok$' "$MLS_OMSTATE" && \
+        grep -q "^applied_transform=$mls_tf_value\$" "$MLS_OMSTATE" && \
+        grep -q '^transform_changed=true$' "$MLS_OMSTATE"; then
+        pass "layer-shell multi-output: output 1 transform applies ($mls_tf)"
+    else
+        fail "layer-shell multi-output: output 1 transform applies ($mls_tf)"
+        cat "$MLS_OMSTATE" 2>/dev/null || true
+        cat "$MLS_OMLOG" 2>/dev/null || true
+    fi
+    if mls_layers_at_x 200; then
+        pass "layer-shell multi-output: transform $mls_tf re-arranges the anchored layer"
+    else
+        fail "layer-shell multi-output: transform $mls_tf re-arranges the anchored layer ($mls_layers)"
+    fi
+    # 回転後 logical width 600 の出力1で、右寄せ layer (local x=200, w=400) 上の
+    # global (1050,50) を送ると layer-local (50,50) になる。
+    mls_motion_before=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("motion_count",0))' "$MLS_STATE" 2>/dev/null || echo 0)
+    mls_post -d '{"type":"pointer-motion","x":1050,"y":50,"forward":true}' "$MLS_BASE/api/input" >/dev/null
+    mls_post -d '{"type":"pointer-motion","x":1050,"y":50,"forward":true}' "$MLS_BASE/api/input" >/dev/null
+    mls_state=""
+    for _ in $(seq 1 60); do
+        mls_state=$(cat "$MLS_STATE" 2>/dev/null || true)
+        if echo "$mls_state" | python3 -c 'import json,sys; before=int(sys.argv[1]); d=json.load(sys.stdin); p=d.get("last_pointer") or [0,0]; ok=(abs(p[0]-50)<1.5 and abs(p[1]-50)<1.5 and d.get("motion_count",0)>before); sys.exit(0 if ok else 1)' "$mls_motion_before" 2>/dev/null; then
+            break
+        fi
+        sleep 0.1
+    done
+    if echo "$mls_state" | python3 -c 'import json,sys; before=int(sys.argv[1]); d=json.load(sys.stdin); p=d.get("last_pointer") or [0,0]; ok=(abs(p[0]-50)<1.5 and abs(p[1]-50)<1.5 and d.get("motion_count",0)>before and not d.get("error")); sys.exit(0 if ok else 1)' "$mls_motion_before" 2>/dev/null; then
+        pass "layer-shell multi-output: pointer matches transformed layer geometry ($mls_tf)"
+    else
+        fail "layer-shell multi-output: pointer matches transformed layer geometry ($mls_tf; $mls_state)"
+    fi
+done
+
+# 元の transform (normal) へ戻し、配置が x=400 に戻ることを確認する。
+rm -f "$MLS_OMSTATE"
+if WAYLAND_DISPLAY="$MLS_SOCK" FAKE_OUTPUT_MGMT_STATE="$MLS_OMSTATE" \
+    FAKE_OUTPUT_MGMT_SCENARIO=transform \
+    FAKE_OUTPUT_MGMT_TRANSFORM_EXPECT=succeeded \
+    FAKE_OUTPUT_MGMT_TRANSFORM_TARGET=normal \
+    FAKE_OUTPUT_MGMT_TRANSFORM_HEAD_INDEX=1 \
+    "$FAKE_OUTPUT_MGMT_BIN" >"$MLS_OMLOG" 2>&1 && \
+    grep -q '^status=ok$' "$MLS_OMSTATE" && \
+    grep -q '^applied_transform=0$' "$MLS_OMSTATE"; then
+    pass "layer-shell multi-output: output 1 transform restores"
+else
+    fail "layer-shell multi-output: output 1 transform restores"
+    cat "$MLS_OMSTATE" 2>/dev/null || true
+    cat "$MLS_OMLOG" 2>/dev/null || true
+fi
+for _ in $(seq 1 80); do
+    mls_layers=$(mls_get "$MLS_BASE/api/layers")
+    if echo "$mls_layers" | python3 -c 'import json,sys; d=json.load(sys.stdin); x=d[0] if d else {}; ok=(len(d)==1 and x.get("output")=="nexus-headless-1" and x.get("x")==400 and x.get("y")==0 and x.get("w")==400 and x.get("h")==100); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$mls_layers" | python3 -c 'import json,sys; d=json.load(sys.stdin); x=d[0] if d else {}; ok=(len(d)==1 and x.get("output")=="nexus-headless-1" and x.get("x")==400 and x.get("y")==0 and x.get("w")==400 and x.get("h")==100); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "layer-shell multi-output: transform restore re-arranges the layer"
+else
+    fail "layer-shell multi-output: transform restore re-arranges the layer ($mls_layers)"
+fi
+stop_pid "$MLS_CLIENT_PID"
+MLS_CLIENT_PID=""
+stop_pid "$MLS_PID"
+MLS_PID=""
+if [ -s "$MLS_LOG" ]; then
+    cp "$MLS_LOG" /tmp/nexus-mls-last.log
+fi
+rm -f "$RUNTIME_DIR/$MLS_SOCK" "$RUNTIME_DIR/$MLS_SOCK.lock" "$MLS_BRIDGE_SOCK" \
+    "$MLS_LOG" "$MLS_STATE" "$MLS_OMSTATE" "$MLS_OMLOG" "$MLS_LOG.client"
+sleep 1
+
 echo "== screencopy =="
 if command -v grim >/dev/null 2>&1; then
     shot=$(mktemp /tmp/nexus-shot-XXXXXX.png)

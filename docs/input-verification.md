@@ -179,8 +179,8 @@ headless protocol E2E と winit 実ピクセル E2E で自動化済み。
 
 ## IV-6: layer-shell surface の配置と座標 (multi-output)
 
-**前提**: layer-shell を使うclient。`examples/` には該当clientが無いため、
-既存のlayer-shell client (waybar 等) を使うか、最小client を用意する。
+**前提**: layer-shell を使うclient。最小回帰client `examples/fake-layer-shell.rs`
+(`FAKE_LAYER_OUTPUT_INDEX` で対象 `wl_output` 添字を選択可) を使う。
 
 **手順**:
 
@@ -195,6 +195,24 @@ headless protocol E2E と winit 実ピクセル E2E で自動化済み。
 - pointer が layer 上の ENG button を正しく hit する。
 - transform 出力でも座標が一致する (既知制限: fractional-scale は最大1px差)。
 - layer-shell は overlay より前 (z-order: background → window → layer → overlay)。
+
+**自動検証結果 (2026-12-17, 自動検証済み)**:
+
+`tests/e2e.sh` の `== wlr-layer-shell multi-output / transform (headless) ==` で
+2出力 (各 800x600, 2番目は x=800) の headless compositor を使い、以下を確認する。
+
+- `FAKE_LAYER_OUTPUT_INDEX=1` と `FAKE_LAYER_ANCHOR=top,right` (400x100) を指定した
+  layer-shell client が2番目の出力 `nexus-headless-1` に configure され、
+  `/api/layers` に output=`nexus-headless-1` / local x=400 / y=0 / w=400 / h=100 /
+  anchor top+right で現れる。
+- 2番目の出力上の global (1250,50) への `forward:true` pointer motion が
+  layer-local (50,50) に届く。
+- `wlr-output-management-v1` で出力1 (head index 1) を90度・270度に回転すると
+  logical size が 800x600 → 600x800 になり、右寄せ layer が local x=200 へ
+  再配置される。回転後の global (1050,50) も layer-local (50,50) に一致する。
+- normal へ復元すると layer の配置が local x=400 に戻る。
+- 既知制限: fractional-scale の端数差、および overlay との実ピクセル z-order の
+  専用テストはこの節では扱わない (overlay/layer の描画順は別途 layer scene E2E で検証)。
 
 ---
 
@@ -237,7 +255,7 @@ tablet-tool pen events は **対象外**。実装・広告しておらず、本�
 | IV-3 | pointer-constraints × absolute | motion抑止・relative維持・解除後復帰 | 未実施 |
 | IV-4 | click grab × client DnD | 開始surface別cleanupでgrab維持/解除 | 未実施 |
 | IV-5 | XDG popup 親子menu | 子が親より前面・入力が子へ届く | **自動検証済み (2026-12-17)**: headless protocol E2E (configure / child 入力 / parent 入力 / close 連鎖破棄) と winit pixel E2E (root<parent<child)。実機目視は未実施 |
-| IV-6 | layer-shell 出力別配置 | anchor配置・座標一致・z-order | 未実施 |
+| IV-6 | layer-shell 出力別配置 | anchor配置・座標一致・z-order | **自動検証済み (2026-12-17)**: 2出力 anchor / 90・270度回転の再配置 / pointer local座標 / 復元を headless E2E で確認。overlay との実ピクセル z-order は別テストに委譲 |
 | IV-7 | IME 候補窓 追従 | キャレット位置へ表示・確定後消える | 未実施 (release build) |
 | IV-8 | tablet-tool pen | 対象外 (対象外宣言) | 対象外 |
 

@@ -14,6 +14,8 @@
 //! 環境変数:
 //! - `FAKE_LAYER_STATE`: 状態 JSON の出力先 (既定 `/tmp/fake-layer-shell.state`)
 //! - `FAKE_LAYER_ANCHOR`: `top-right` 等のカンマ区切り anchor (既定 `top-right`)
+//! - `FAKE_LAYER_OUTPUT_INDEX`: bind する `wl_output` global の添字 (既定 0)。
+//!   マルチ出力で2番目以降の出力へ layer surface を置く検証に使う。
 //! - `FAKE_LAYER_LAYER`: `overlay` / `top` / `bottom` / `background` (既定 `overlay`)
 //! - `FAKE_LAYER_NAMESPACE`: namespace (既定 `fake-layer-shell`)
 //! - `FAKE_LAYER_WIDTH` / `FAKE_LAYER_HEIGHT`: 要求サイズ (既定 400x100)
@@ -48,6 +50,10 @@ struct State {
     compositor: Option<wl_compositor::WlCompositor>,
     shm: Option<wl_shm::WlShm>,
     output: Option<wl_output::WlOutput>,
+    /// bind 対象の `wl_output` global 添字。
+    output_index: usize,
+    /// これまでに広告された `wl_output` global の数。
+    output_seen: usize,
     seat: Option<wl_seat::WlSeat>,
     pointer: Option<wl_pointer::WlPointer>,
     layer_shell: Option<ZwlrLayerShellV1>,
@@ -136,6 +142,11 @@ impl State {
             compositor: None,
             shm: None,
             output: None,
+            output_index: std::env::var("FAKE_LAYER_OUTPUT_INDEX")
+                .ok()
+                .and_then(|value| value.trim().parse::<usize>().ok())
+                .unwrap_or(0),
+            output_seen: 0,
             seat: None,
             pointer: None,
             layer_shell: None,
@@ -269,6 +280,7 @@ impl State {
             "last_pointer": self.last_pointer,
             "unmapped": self.unmapped,
             "unmap_synced": self.unmap_synced,
+            "output_index": self.output_index,
             "error": self.error,
         });
         let tmp = format!("{path}.{}.tmp", std::process::id());
@@ -319,7 +331,12 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     state.shm =
                         Some(registry.bind::<wl_shm::WlShm, _, _>(name, version.min(1), qh, ()));
                 }
-                "wl_output" if state.output.is_none() => {
+                "wl_output" => {
+                    let index = state.output_seen;
+                    state.output_seen = state.output_seen.saturating_add(1);
+                    if index != state.output_index || state.output.is_some() {
+                        return;
+                    }
                     state.output = Some(registry.bind::<wl_output::WlOutput, _, _>(
                         name,
                         version.min(4),
