@@ -559,11 +559,30 @@ fn op_nexus_blur() -> bool {
     true
 }
 
+/// ブリッジ API のバージョン (semver)。
+///
+/// **互換境界はメジャー**。クライアントは `api` (メジャー) だけで互換性を判定し、
+/// `apiVersion` で細かい機能差を判定する。同一メジャー内の変更は追加・修正のみで、
+/// 既存フィールドの削除・意味変更はメジャーを上げる。
+/// 詳細は [docs/bridge-api.md](../../docs/bridge-api.md) を参照。
+pub(crate) const API_VERSION: &str = "1.0.0";
+
+/// 互換境界 (メジャー)。`api` フィールドは従来通りこの文字列を返す。
+pub(crate) const API_MAJOR: &str = "1";
+
 /// APIバージョンとcompositorバージョン。
+///
+/// `api` は既存クライアントとの互換のためメジャーのみを返し続ける
+/// (`apiVersion` 追加は同一メジャー内の追加なので `api` は "1" のまま)。
 pub(crate) fn version_json() -> String {
+    // 将来の削除予定 API を機械可読に列挙する。空配列でもキーは常に出す
+    // (クライアントが「キーが無い=非対応」と区別できるようにする)。
+    let deprecated: Vec<&str> = Vec::new();
     serde_json::to_string(&json!({
-        "api": "1",
+        "api": API_MAJOR,
+        "apiVersion": API_VERSION,
         "compositor": env!("CARGO_PKG_VERSION"),
+        "deprecated": deprecated,
     }))
     .unwrap_or_else(|_| "{}".into())
 }
@@ -3358,8 +3377,48 @@ impl NexusJs {
 mod tests {
     use super::{
         clean_exec, parse_desktop, parse_wireless_signal, split_argv, with_syntax_check_runtime,
-        Placement, WindowGeom, ERROR_STATE_LOCK,
+        Placement, WindowGeom, API_MAJOR, API_VERSION, ERROR_STATE_LOCK,
     };
+
+    /// `/api/version` はクライアントが互換性を判定できる契約を返す。
+    ///
+    /// - `api` はメジャーのみ (既存クライアントが `== "1"` で比較している)
+    /// - `apiVersion` は semver で、メジャーは `api` と一致する
+    /// - `deprecated` は常に配列 (空でもキーを出す)
+    #[test]
+    fn version_json_exposes_a_stable_compatibility_contract() {
+        let value: serde_json::Value =
+            serde_json::from_str(&super::version_json()).expect("version json parses");
+
+        assert_eq!(value.get("api").and_then(|v| v.as_str()), Some(API_MAJOR));
+        let api_version = value
+            .get("apiVersion")
+            .and_then(|v| v.as_str())
+            .expect("apiVersion is a string");
+        assert_eq!(api_version, API_VERSION);
+
+        let parts: Vec<&str> = api_version.split('.').collect();
+        assert_eq!(parts.len(), 3, "apiVersion is major.minor.patch");
+        assert!(
+            parts
+                .iter()
+                .all(|p| !p.is_empty() && p.parse::<u32>().is_ok()),
+            "apiVersion components are numeric: {api_version}"
+        );
+        assert_eq!(parts[0], API_MAJOR, "api is the major of apiVersion");
+
+        assert!(
+            value
+                .get("compositor")
+                .and_then(|v| v.as_str())
+                .is_some_and(|v| !v.is_empty()),
+            "compositor version is reported"
+        );
+        assert!(
+            value.get("deprecated").is_some_and(|v| v.is_array()),
+            "deprecated is always an array"
+        );
+    }
 
     /// `hovered` はスナップショット (Nexus.windows() / /api/windows) から
     /// 観測できなければならない。装飾 hook が受け取る `hovered` と同じ状態を

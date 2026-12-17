@@ -7,6 +7,8 @@
 //! - `GET /api/windows` → `[{id,x,y,w,h,active}]`
 //! - `GET /api/output` → `{w,h}`
 //! - `GET /api/version /api/capabilities /api/apps /api/theme`
+//!   (`/api/version` は `{api, apiVersion, compositor, deprecated}`。
+//!   互換ポリシーは `docs/bridge-api.md`)
 //! - `GET /api/stats/cpu /api/stats/memory /api/stats/battery /api/stats/network`
 //! - `POST /api/spawn` `{"cmd":"..."}` / `/api/focus` `{"id":n}`
 //! - `POST /api/close` `{}` / `/api/configure` `{...}`

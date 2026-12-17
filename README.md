@@ -222,6 +222,7 @@ WAYLAND_DISPLAY=wayland-nexus-0 foot
 
 - [ロードマップ（統合版）](docs/roadmap.md)
 - [JS API リファレンス](docs/js-api.md)
+- [ブリッジ API 契約 (バージョン・互換ポリシー)](docs/bridge-api.md)
 - [HTML/CSS の使い方（Blitz と外部ブラウザ）](docs/html-css.md)
 - [テンプレート](docs/templates.md)
 - [Atlas タイルウィンドウ設計](docs/atlas-tile-window.md)

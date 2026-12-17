@@ -1024,6 +1024,17 @@ echo "== stage1 api =="
 ver=$(curl -sf --max-time 5 "$BASE/api/version" 2>/dev/null)
 api=$(echo "$ver" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("api",""))' 2>/dev/null)
 if [ "$api" = "1" ]; then pass "version (api=1)"; else fail "version ($ver)"; fi
+# A-1: 外部プロジェクトが依存できる契約 (docs/bridge-api.md)。
+# api はメジャーのみ、apiVersion は semver でメジャーが一致、deprecated は常に配列。
+if echo "$ver" | python3 -c 'import json,re,sys
+d=json.load(sys.stdin)
+m=re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", str(d.get("apiVersion","")))
+ok=bool(m) and m.group(1)==str(d.get("api")) and isinstance(d.get("deprecated"),list) and bool(d.get("compositor"))
+sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "version (apiVersion/deprecated contract)"
+else
+    fail "version (apiVersion/deprecated contract: $ver)"
+fi
 caps=$(curl -sf --max-time 5 "$BASE/api/capabilities" 2>/dev/null)
 missing=""
 for c in windows spawn apps theme stats animations effects keybinds keyboard drag style input-policy window-flags workspaces window-close state errors eval config input hit-test ime layer-shell screencopy pointer-gestures pointer-constraints keyboard-shortcuts-inhibit data-control ext-data-control tearing-control session-lock xdg-foreign security-context touch multi-output output-focus output-management keybind-conditions; do

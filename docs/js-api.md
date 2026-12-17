@@ -16,7 +16,7 @@ compositor設定ファイル (`$NEXUS_CONFIG` > `$NEXUS_TEMPLATE` / 既定 `stan
 ## 0. コア / メタ情報
 
 ```js
-await Nexus.version();       // { api: "1", compositor: "0.1.0" }
+await Nexus.version();       // { api: "1", apiVersion: "1.0.0", compositor: "0.1.0", deprecated: [] }
 await Nexus.capabilities();  // ["windows","spawn","layout",...] 使える機能一覧
 await Nexus.ready();         // ブリッジ接続完了 (compositor内では即時)
 Nexus.log(level, ...args);   // Rust側ログに流す (level: error/warn/info/debug)
@@ -1888,12 +1888,16 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 
 ## HTTPブリッジ (`http://127.0.0.1:3939/`, `$NEXUS_BRIDGE_PORT`で変更可)
 
+バージョニング・互換ポリシー・安定性ティア・認証の契約は
+[bridge-api.md](bridge-api.md) を参照。`api` は互換境界 (メジャー)、`apiVersion` は
+semver で、クライアントは `api` だけで互換性を判定する。
+
 | メソッド | パス | 説明 |
 |---|---|---|
 | GET | `/api/windows` | `Nexus.windows()` と同内容 |
 | GET | `/api/output` | `Nexus.output()` と同内容 |
 | GET | `/api/outputs` | `Nexus.outputs()` と同内容 |
-| GET | `/api/version` | `{api, compositor}` |
+| GET | `/api/version` | `{api, apiVersion, compositor, deprecated}` (詳細は [bridge-api.md](bridge-api.md)) |
 | GET | `/api/state` | 状態スナップショット `{appliedSeq,js,configPath,configWatch,workspace,windows,hiddenWindows,keybinds,keyboard,activeWindow,uiScenes,decorations,overlaySources,overlayIme,theme}` |
 | GET | `/api/config` | 現在の設定スナップショット (`render/grid/layout/window/input/wm/keybinds/windowRules`。ルールは件数のみ) |
 | GET | `/api/xwayland` | XWayland状態 (`{running,display,displayString,xauthority,hidpi,clientScale,dpi}`)。外部ランチャーが `DISPLAY`/`XAUTHORITY` を再利用できる。`hidpi` は `NEXUS_XWAYLAND_HIDPI` の実効ポリシー (`auto`/`on`/`off`)、`clientScale` は X11 client space の倍率 (logical × scale)、`dpi` は X11 screen の DPI (96 × clientScale) |

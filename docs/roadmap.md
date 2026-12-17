@@ -65,8 +65,8 @@
 
 | 指標 | 値 |
 |---|---|
-| 構造的 unit テスト | 508 (default) / 527 (`--features drm`) |
-| E2E (実 compositor / 実ピクセル) | 465 項目 (0 failed / ローカル 465 passed。CI は Alacritty 不在で1項目 SKIP) |
+| 構造的 unit テスト | 509 (default) / 528 (`--features drm`) |
+| E2E (実 compositor / 実ピクセル) | 466 項目 (0 failed / ローカル 466 passed。CI は Alacritty 不在で1項目 SKIP) |
 | UiScene E2E | 27 項目 (＋ テーマ 7 項目 ＋ 通知 API 削除 7 項目 ＋ 設定なし Rust フォールバック 5 項目 ＋ タイル 9 項目 ＋ Atlas タイル 2 項目 ＋ カーソル拘束 7 項目 ＋ API parity 7 項目) |
 | headless smoke | 5 項目 (0 failed) |
 | fmt / clippy (default + drm) | clean |
@@ -167,6 +167,19 @@ ID 体系: `D` = daily driver、`E` = expression (表現力)、`R` = renderer/pl
 | **Q-4** | release channel / bisect | nightly build、git bisect 補助スクリプト、regression 時の bisect 手順 | 問題発生時に 10分以内に bisect できる | 手順書 + スクリプト | — |
 | **Q-5** | 観測 API の拡張 | `/api/state` `/api/stats` `/api/errors` の拡張と snapshot 取得 | 診断が remote から可能 | E2E | — |
 
+### WS-6 分割の仕上げ (P0)
+
+コア分離 (2026-12-16) で境界は綺麗になったが、移動先がまだ空の項目を閉じる。
+**Wave 3 (性能) より先に実施する**。原則 §1 は変えない (通知プロトコルをコアへ戻さない)。
+
+| ID | 項目 | 概要 | 完了条件 | 自動検証 | 依存 |
+|---|---|---|---|---|---|
+| **A-1** | ブリッジ API 契約固定 | `GET /api/version` に `apiVersion` (semver) と `deprecated` を追加し、互換ポリシー・安定性ティア・認証・エラー形式を [bridge-api.md](bridge-api.md) に固定 | `api` はメジャーのまま、`apiVersion` が semver、`deprecated` が常に配列。契約を E2E で検証 | unit (`version_json_exposes_a_stable_compatibility_contract`) ＋ E2E | — |
+| **A-2** | 外部 notifier (`nexus-notifyd`) | 通知デーモンを layer-shell client として実装し eDP に表示。コアに通知プロトコル/API を戻さない | notify-send 相当 → eDP 表示 → クリックで消える。コアの API 追加ゼロ | 外部 repo の E2E ＋ 実機確認 | A-1 |
+| **A-3** | 同梱 UX の外部化完了 | bar / dashboard / Atlas を `Nexus-Ecosystem` へ移管し、コア repo は examples のみ | コア repo から同梱 UX が消え、外部 repo から起動できる | 外部 repo の E2E | A-1 |
+| **A-4** | D-6 残項目の検証 | 絶対入力デバイス or uinput で IV-1/IV-2 を自動化。click grab + DnD、XDG popup 親子、layer-shell、IME popup | [input-verification.md](input-verification.md) が「手順確定」から「結果確定」へ | 疑似入力 E2E ＋ 実機 | — |
+| **A-5** | リリース体裁 | v0.1.0 タグ、CHANGELOG、`--version`、Nix からの導入手順 | 第三者が clone → 起動できる最短手順が docs に存在 | CI | A-1 |
+
 ### WS-5 外部連携 (P3)
 
 | ID | 項目 | 概要 | 備考 |
@@ -227,6 +240,21 @@ R-2 (GPU renderer 一括移行、CPU fallback 維持) → E-8 (アクセシビ�
 ### Wave 5 — 外部表現 (P3)
 
 E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
+
+### Wave 6 — 分割の仕上げ (P0) — **進行中 / Wave 3 より先に実施**
+
+分離で空いた穴を閉じる。番号は追加順で、実施順は Wave 2 の直後。
+
+| 対象 | 内容 | 完了条件 |
+|---|---|---|
+| A-1 | ブリッジ API 契約固定 ([bridge-api.md](bridge-api.md)) | **完了 (2026-12-17)**: `apiVersion` / `deprecated` 追加、互換ポリシー文書化、E2E 契約テスト |
+| A-2 | 外部 notifier 実装と eDP 通知経路の復旧 | コア API 追加ゼロで通知が eDP に出る |
+| A-3 | bar / dashboard / Atlas の外部 repo 移管 | コア repo から同梱 UX が消える |
+| A-4 | D-6 残項目 (絶対入力・click grab + DnD・popup・layer-shell・IME popup) | 結果確定 |
+| A-5 | v0.1.0 タグ / CHANGELOG / `--version` / 導入手順 | 第三者が起動できる |
+
+**Wave 6 exit**: 分離前のユーザー可視機能 (通知・bar・dashboard) が外部 repo 経由で
+復旧し、外部プロジェクトが `api: "1"` に依存できる。
 
 ---
 
@@ -319,6 +347,11 @@ watchdog 発火を検証) と `tests/e2e.sh` の `sigterm: exits within 20s` |
 | Q-4 | release channel / bisect | 未着手 | |
 | Q-5 | 観測 API 拡張 | 一部 | `/api/state` `/api/stats` `/api/errors` は存在 |
 | Q-6 | JS/HTTP API の parity 自動化 | 実装済 (回帰テスト付) | 受理キーの正本を Rust 側の型定義 (`src/schema.rs` の `json_schema!`) に集約し、検証 (`src/config.rs`) はその表 (`KEYS`) だけを参照する。通知 API 削除に伴い `notifications` は受理キーから外れ、HTTP では未知キーとして 400 になる。`configure` / `animations(+zoom)` / `effects` / `layout` / `grid` / `window` / `keyboard` / `input` / `inputPolicy` / `inputCapture` / `windowFlags(+floating)` / `keybinds(+when)` を対象にした。**実際に見つかった drift**: `layout.preset` と `keybinds[].when` は JS では動いていたが HTTP の検証が 400 にしていた (固定済み)。JS 経路 (`Nexus.configure` / `setKeybinds` / `setWindowFlags`) は前方互換のため未知キーは無視するが、HTTP と同じ検証を通して **警告ログ** に出す。回帰テストは `src/config.rs` の `every_declared_key_is_accepted_and_unknown_keys_are_rejected` (表駆動: 全キー サンプルの受理・キー単独の受理・未知キーの拒否・サンプルと `KEYS` の一致) / `validate_accepts_keys_the_implementation_already_supported` / `js_section_validation_matches_the_http_section`、`tests/e2e.sh` の `api/configure accepts layout.preset` / `layout.preset applied (columns)` / `JS configure applies layout.preset too` / `api/keybinds accepts when` / `api/configure rejects an unknown key (400)` / `JS configure warns about an unknown key` / `api/config/validate accepts layout.preset` の7項目 |
+| A-1 | ブリッジ API 契約固定 | **実装済** (2026-12-17) | `GET /api/version` は `{api, apiVersion, compositor, deprecated}` を返す。`api` は既存クライアント互換のためメジャーのみ (`"1"`)、`apiVersion` は semver (`"1.0.0"`)、`deprecated` は常に配列 (空でもキーを出す)。互換ポリシー (同一メジャー内は追加のみ / 削除は `deprecated` に1マイナー置いてから / 1.0.0 が最初の固定契約)、未知キーの扱い (HTTP 400 / JS 無視＋警告)、安定性ティア (stable / experimental / debug)、認証・エラー形式を [bridge-api.md](bridge-api.md) に固定。回帰テストは `src/js.rs` の `version_json_exposes_a_stable_compatibility_contract` と `tests/e2e.sh` の `version (apiVersion/deprecated contract)` |
+| A-2 | 外部 notifier (`nexus-notifyd`) | 未着手 | layer-shell client として通知デーモンを実装し eDP に表示する。コアへ通知 API/プロトコルを戻さない (X-1 の実装) |
+| A-3 | 同梱 UX の外部化完了 | 未着手 | bar / dashboard / Atlas を `../Nexus-Ecosystem` へ移管し、コア repo は examples のみにする |
+| A-4 | D-6 残項目 | 未着手 | 絶対入力 (IV-1/IV-2)、click grab + DnD、XDG popup 親子、layer-shell、IME popup を実機/uinput で検証する |
+| A-5 | リリース体裁 | 未着手 | v0.1.0 タグ、CHANGELOG、`--version`、Nix からの導入手順 |
 | X-1〜X-6 | 外部連携 | 未着手 | optional |
 
 ---
