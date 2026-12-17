@@ -87,6 +87,10 @@ jobs:
             for f in scripts/device-verify/*.py; do python3 -m py_compile "$f"; done
           '
 
+      - name: bisect helper self-test
+        # Q-4: release/bisect 補助スクリプトの自己テスト (一時 git repo を作る)。
+        run: nix develop --command bash scripts/bisect.sh --self-test
+
       - name: cargo test
         run: nix develop --command cargo test --locked
 

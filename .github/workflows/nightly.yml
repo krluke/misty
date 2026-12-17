@@ -1,0 +1,63 @@
+name: Nightly
+
+on:
+  schedule:
+    # 毎日 03:00 UTC。
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  nightly-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v5
+      - name: free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            "${AGENT_TOOLSDIRECTORY:-/opt/hostedtoolcache}" || true
+          df -h /
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+        with:
+          use-flakehub: false
+      - name: cargo cache key
+        id: cargo-cache
+        run: |
+          rustc_version="$(nix develop --command rustc --version | tail -n 1)"
+          safe_version="${rustc_version//[^a-zA-Z0-9._-]/-}"
+          echo "rustc=${safe_version}" >> "$GITHUB_OUTPUT"
+          mkdir -p target ~/.cargo/registry ~/.cargo/git
+      - name: restore cargo cache
+        uses: actions/cache@v5
+        with:
+          path: |
+            target
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: nightly-cargo-${{ runner.os }}-${{ steps.cargo-cache.outputs.rustc }}-${{ hashFiles('Cargo.lock', 'flake.lock') }}
+          restore-keys: |
+            nightly-cargo-${{ runner.os }}-${{ steps.cargo-cache.outputs.rustc }}-
+            cargo-${{ runner.os }}-${{ steps.cargo-cache.outputs.rustc }}-
+      - name: build release (default)
+        run: nix develop --command cargo build --locked --release
+      - name: upload default binary
+        uses: actions/upload-artifact@v5
+        with:
+          name: nexus-nightly-default
+          path: target/release/nexus-compositor
+          retention-days: 7
+          if-no-files-found: error
+      - name: build release (drm feature)
+        run: nix develop --command cargo build --locked --release --features drm
+      - name: upload drm binary
+        uses: actions/upload-artifact@v5
+        with:
+          name: nexus-nightly-drm
+          path: target/release/nexus-compositor
+          retention-days: 7
+          if-no-files-found: error

@@ -253,6 +253,8 @@ WAYLAND_DISPLAY=wayland-nexus-0 foot
 - [ブリッジ API 契約 (バージョン・互換ポリシー)](docs/bridge-api.md)
 - [HTML/CSS の使い方（Blitz と外部ブラウザ）](docs/html-css.md)
 - [テンプレート](docs/templates.md)
+- [外部 notifier (mako / dunst 等) の利用](docs/external-notifier.md)
+- [リリースチャネルと回帰 bisect 手順](docs/bisect.md)
 - [Atlas タイルウィンドウ設計](docs/atlas-tile-window.md)
 - [実機入力検証手順](docs/input-verification.md)
 - [分割前の詳細リファレンス（アーカイブ）](docs/archive/README-pre-split.md)
