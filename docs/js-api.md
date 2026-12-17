@@ -1076,9 +1076,13 @@ globalThis.__nexus_on_element = (ev) => {
 - `output`: eventが起きたsceneの出力名。
 - `sceneId`: eventが起きたsceneのinstance ID (`Nexus.outputs()`の値と一致)。
 - `enter`/`leave`: ポインタが `data-nexus` 要素へ出入りしたとき。
-- `focus`/`blur`: クリックで `data-nexus` 要素へフォーカスが移ったとき
-  (非操作領域のクリックで解除)。
+- `focus`/`blur`: クリックまたは Tab で `data-nexus` 要素へフォーカスが
+  移ったとき (非操作領域のクリックで解除)。
 - `click` のみ `{handled:true}` で消費できる。
+- **キーボード操作**: `data-nexus` コントロールへフォーカスがあるとき、
+  Tab で次のフォーカス可能要素へ移動し、Enter / Space (修飾なし) で
+  `click` イベントを発火する (`x`/`y` は要素中心、`id`/`tag` は要素の値)。
+  disabled のコントロールや Ctrl/Alt/Meta 付きのキーでは活性化しない。
 
 > 内蔵エンジンは CSS `animation`/`transition`/`@keyframes`/`transform`、
 > `:hover`/`:focus`、`overflow:auto` のホイールスクロールに対応する。

@@ -58,6 +58,8 @@ pub struct BlitzEngine {
     hover: Option<NodeId>,
     /// 現在フォーカス中の要素 (focus/blur の差分検出用)。
     focus: Option<NodeId>,
+    /// `handle_key` が生成した要素イベント (Enter/Space による click)。
+    pending_key_events: Vec<UiElementEvent>,
     /// テーマの CSS custom property 宣言 (document 先頭に注入する)。
     ///
     /// 空文字なら注入しない。変更すると既存 document は古くなるため、
@@ -81,6 +83,7 @@ impl Default for BlitzEngine {
             renderer: None,
             hover: None,
             focus: None,
+            pending_key_events: Vec::new(),
             theme_css: String::new(),
         }
     }
@@ -880,6 +883,7 @@ impl UiEngine for BlitzEngine {
         // 新しい文書では以前の NodeId は無効。
         self.hover = None;
         self.focus = None;
+        self.pending_key_events.clear();
         Ok(())
     }
 
@@ -935,8 +939,46 @@ impl UiEngine for BlitzEngine {
         self.focused_node_id().is_some()
     }
 
+    fn wants_activation(&self) -> bool {
+        self.focused_activation_target().is_some()
+    }
+
+    fn take_pending_element_events(&mut self) -> Vec<UiElementEvent> {
+        std::mem::take(&mut self.pending_key_events)
+    }
+
     fn handle_key(&mut self, key: &UiKey) -> bool {
         let is_tab = key.named == Some(UiNamedKey::Tab);
+        // Enter/Space は focus 中の非テキスト操作要素 (`data-nexus`) の
+        // 活性化キーとして click イベントを発火する。テキスト入力中は
+        // 従来どおり Blitz の text input 編集へ流す。
+        let is_activation = !key.mods.ctrl
+            && !key.mods.alt
+            && !key.mods.meta
+            && (key.named == Some(UiNamedKey::Enter) || key.text.as_deref() == Some(" "));
+        if is_activation && !self.focused_is_text_input() {
+            let Some(target) = self.focused_activation_target() else {
+                return false;
+            };
+            let event = {
+                let Some(doc) = self.doc.as_ref() else {
+                    return false;
+                };
+                let Some(node) = doc.get_node(target) else {
+                    return false;
+                };
+                let abs = node.absolute_position(0.0, 0.0);
+                let frame = node.final_layout();
+                let x = abs.x + frame.content_box_x() + frame.content_box_width() / 2.0;
+                let y = abs.y + frame.content_box_y() + frame.content_box_height() / 2.0;
+                self.element_event("click", target, x, y)
+            };
+            if let Some(event) = event {
+                self.pending_key_events.push(event);
+                return true;
+            }
+            return false;
+        }
         if !is_tab && !self.focused_is_text_input() {
             return false;
         }
@@ -1058,6 +1100,20 @@ impl UiEngine for BlitzEngine {
 
 /// Blitz のテキスト入力状態を参照するヘルパ。
 impl BlitzEngine {
+    /// フォーカス中の非テキスト操作要素 (`data-nexus` 祖先) を返す。
+    ///
+    /// disabled のコントロールとテキスト入力は活性化対象にしない。
+    fn focused_activation_target(&self) -> Option<NodeId> {
+        let doc = self.doc.as_ref()?;
+        let id = actual_focus_id(doc)?;
+        let node = doc.get_node(id)?;
+        let element = node.element_data()?;
+        if element.has_attr(LocalName::from("disabled")) || element.text_input_data().is_some() {
+            return None;
+        }
+        doc.closest(id, "[data-nexus]").ok().flatten()
+    }
+
     /// フォーカス中の要素が `<input>`/`<textarea>` か。
     fn focused_is_text_input(&self) -> bool {
         let Some(doc) = self.doc.as_ref() else {
@@ -1486,6 +1542,70 @@ mod tests {
 
         assert!(eng.handle_key(&tab));
         assert!(eng.wants_keyboard(), "next Tab returns to a text input");
+    }
+
+    #[test]
+    fn focused_control_activates_on_enter_and_space() {
+        let mut eng = BlitzEngine::new();
+        let html = r#"<style>body{margin:0}input,button{display:block;font-size:16px;width:60px;height:24px}</style>
+            <input id="i" data-nexus="field"><button id="b" data-nexus="button">B</button>"#;
+        eng.render_html(html, 80, 96, 1.0).expect("base");
+        assert!(eng.focus_at(8.0, 8.0).iter().any(|e| e.kind == "focus"));
+        assert!(eng.wants_keyboard());
+        assert!(
+            !eng.wants_activation(),
+            "text input uses the editor, not control activation"
+        );
+
+        let tab = UiKey {
+            text: None,
+            named: Some(UiNamedKey::Tab),
+            mods: UiMods::default(),
+        };
+        assert!(eng.handle_key(&tab));
+        assert!(!eng.wants_keyboard());
+        assert!(eng.wants_activation(), "focused button is activatable");
+
+        let enter = UiKey {
+            text: None,
+            named: Some(UiNamedKey::Enter),
+            mods: UiMods::default(),
+        };
+        assert!(eng.handle_key(&enter));
+        let events = eng.take_pending_element_events();
+        assert_eq!(events.len(), 1, "Enter emits one click: {events:?}");
+        assert_eq!(events[0].kind, "click");
+        assert_eq!(events[0].tag, "button");
+        assert_eq!(events[0].id.as_deref(), Some("b"));
+        assert!(eng.take_pending_element_events().is_empty());
+
+        let space = UiKey {
+            text: Some(" ".into()),
+            named: None,
+            mods: UiMods::default(),
+        };
+        assert!(eng.handle_key(&space));
+        let events = eng.take_pending_element_events();
+        assert_eq!(events.len(), 1, "Space emits one click: {events:?}");
+        assert_eq!(events[0].kind, "click");
+        assert_eq!(events[0].id.as_deref(), Some("b"));
+
+        // 修飾付きの Space (ショートカット) は活性化しない。
+        assert!(!eng.handle_key(&UiKey {
+            text: Some(" ".into()),
+            named: None,
+            mods: UiMods {
+                ctrl: true,
+                ..UiMods::default()
+            },
+        }));
+        assert!(eng.take_pending_element_events().is_empty());
+
+        // disabled になった control は活性化しない。
+        assert!(eng.dom_set_attribute("#b", "disabled", ""));
+        assert!(!eng.wants_activation());
+        assert!(!eng.handle_key(&enter));
+        assert!(eng.take_pending_element_events().is_empty());
     }
 
     #[test]

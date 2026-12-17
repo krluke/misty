@@ -524,11 +524,14 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
                     |state, mods, keysym| {
                         let key = ui_key_from_keysym(&keysym, mods);
                         let is_tab = key.named == Some(UiNamedKey::Tab);
+                        let is_activation = is_ui_activation_key(&key);
                         // テキスト入力がfocus中ならキーを文書へ渡す。text input以外の
-                        // controlへfocusが移った後も、Tab navigationだけは文書へ渡す。
+                        // controlへfocusが移った後も、Tab navigationとEnter/Spaceによる
+                        // 活性化だけは文書へ渡す。
                         if !state.render_flags.draw_overlay
                             || !(state.ui_scenes.focused_wants_keyboard()
-                                || (is_tab && state.ui_scenes.focused_wants_tab()))
+                                || (is_tab && state.ui_scenes.focused_wants_tab())
+                                || (is_activation && state.ui_scenes.focused_wants_activation()))
                         {
                             return FilterResult::Forward;
                         }
@@ -539,7 +542,8 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
                         }
                         if is_press {
                             let before = state.ui_scenes.focused_ime_target();
-                            state.ui_scenes.handle_focused_key(&key);
+                            let result = state.ui_scenes.handle_focused_key(&key);
+                            dispatch_scene_events(js, result.events);
                             if before != state.ui_scenes.focused_ime_target() {
                                 state.sync_overlay_ime();
                             }
@@ -992,6 +996,14 @@ fn named_key_from_raw(raw: u32) -> Option<UiNamedKey> {
     }
 }
 
+/// focus中の非テキスト操作要素を活性化するキー (Enter/Space) か。
+fn is_ui_activation_key(key: &UiKey) -> bool {
+    !key.mods.ctrl
+        && !key.mods.alt
+        && !key.mods.meta
+        && (key.named == Some(UiNamedKey::Enter) || key.text.as_deref() == Some(" "))
+}
+
 /// smithay のキー (keysym) をプラットフォーム非依存の [`UiKey`] へ翻訳する。
 ///
 /// 修飾付きショートカット (Ctrl+C 等) では修飾前のラテン文字を優先する。
@@ -1180,10 +1192,16 @@ pub(crate) fn route_virtual_keyboard_key(
                 );
                 return true;
             }
-            if !state.render_flags.draw_overlay || !state.ui_scenes.focused_wants_keyboard() {
+            let key = ui_key_from_virtual_event(event);
+            let is_activation = is_ui_activation_key(&key);
+            if !state.render_flags.draw_overlay
+                || !(state.ui_scenes.focused_wants_keyboard()
+                    || (is_activation && state.ui_scenes.focused_wants_activation()))
+            {
                 tracing::debug!(
                     draw_overlay = state.render_flags.draw_overlay,
                     wants_keyboard = state.ui_scenes.focused_wants_keyboard(),
+                    wants_activation = state.ui_scenes.focused_wants_activation(),
                     timestamp,
                     "virtual keyboard key fell back to application focus"
                 );
@@ -1194,15 +1212,17 @@ pub(crate) fn route_virtual_keyboard_key(
                 );
                 return false;
             }
-            let key = ui_key_from_virtual_event(event);
             tracing::debug!(
                 ?key,
                 timestamp,
                 "routing virtual keyboard key to focused scene"
             );
             let before = state.ui_scenes.focused_ime_target();
-            let handled = state.ui_scenes.handle_focused_key(&key);
-            if !handled {
+            let result = state.ui_scenes.handle_focused_key(&key);
+            if !result.events.is_empty() {
+                state.pending_scene_events.extend(result.events);
+            }
+            if !result.handled {
                 state.virtual_keyboard_routes.begin_press(
                     event.raw_keycode,
                     timestamp,
@@ -1851,7 +1871,7 @@ pub(crate) fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJ
         }
         // `forward: true` の合成キーは実キーボードと同じ経路へ流す。
         // 外部IME (fcitx5) やオーバーレイ入力の自動検証用。
-        "key" if ev["forward"].as_bool().unwrap_or(false) => synthetic_key(state, &ev),
+        "key" if ev["forward"].as_bool().unwrap_or(false) => synthetic_key(state, js, &ev),
         _ => {}
     }
     if ty == "pointer-button" && ev["forward"].as_bool().unwrap_or(false) {
@@ -1959,7 +1979,7 @@ fn synthetic_hotkey(state: &mut NexusState, code: u32, pressed: bool) -> bool {
     false
 }
 
-fn synthetic_key(state: &mut NexusState, ev: &serde_json::Value) {
+fn synthetic_key(state: &mut NexusState, js: &mut js::NexusJs, ev: &serde_json::Value) {
     use smithay::backend::input::{KeyState, Keycode};
     let code = ev["code"].as_u64().unwrap_or(0) as u32;
     let pressed = ev["pressed"].as_bool().unwrap_or(true);
@@ -2006,9 +2026,11 @@ fn synthetic_key(state: &mut NexusState, ev: &serde_json::Value) {
             |state, mods, keysym| {
                 let key = ui_key_from_keysym(&keysym, mods);
                 let is_tab = key.named == Some(UiNamedKey::Tab);
+                let is_activation = is_ui_activation_key(&key);
                 if !state.render_flags.draw_overlay
                     || !(state.ui_scenes.focused_wants_keyboard()
-                        || (is_tab && state.ui_scenes.focused_wants_tab()))
+                        || (is_tab && state.ui_scenes.focused_wants_tab())
+                        || (is_activation && state.ui_scenes.focused_wants_activation()))
                 {
                     return FilterResult::Forward;
                 }
@@ -2017,7 +2039,8 @@ fn synthetic_key(state: &mut NexusState, ev: &serde_json::Value) {
                 }
                 if pressed {
                     let before = state.ui_scenes.focused_ime_target();
-                    state.ui_scenes.handle_focused_key(&key);
+                    let result = state.ui_scenes.handle_focused_key(&key);
+                    dispatch_scene_events(js, result.events);
                     if before != state.ui_scenes.focused_ime_target() {
                         state.sync_overlay_ime();
                     }

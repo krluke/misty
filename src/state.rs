@@ -749,6 +749,7 @@ impl NexusState {
             #[cfg(feature = "drm")]
             absolute_input_devices: std::collections::HashSet::new(),
             pending_inputs: std::collections::VecDeque::new(),
+            pending_scene_events: Vec::new(),
             style_dirty: true,
             decoration_dirty: true,
             hovered_window: None,

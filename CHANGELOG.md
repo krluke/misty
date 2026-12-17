@@ -15,6 +15,9 @@
 
 ### Added
 
+- キーボードだけで scene UI を操作する Enter/Space 活性化: フォーカス中の
+  `data-nexus` コントロールで Enter/Space を押すと `__nexus_on_element` へ
+  `click` イベントが届く (Tab でフォーカス巡回、disabled・修飾キー付きは非活性)。
 - `POST /api/input` の `forward:true` が `pointer-button` も client へ配送する。
 - 外部 notifier (mako / dunst 等) の利用手順 [docs/external-notifier.md](docs/external-notifier.md)
   と、最小 layer-shell client による headless 回帰 E2E (`examples/fake-layer-shell.rs`)。

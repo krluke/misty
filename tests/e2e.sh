@@ -1506,6 +1506,170 @@ rm -f "$RUNTIME_DIR/$MLS_SOCK" "$RUNTIME_DIR/$MLS_SOCK.lock" "$MLS_BRIDGE_SOCK" 
     "$MLS_LOG" "$MLS_STATE" "$MLS_OMSTATE" "$MLS_OMLOG" "$MLS_LOG.client"
 sleep 1
 
+echo "== keyboard activation of scene controls (E-8) =="
+# キーボードだけで UI を操作できること: text input へ focus した状態から
+# Tab で data-nexus コントロールへ移り、Enter/Space で click イベントが
+# __nexus_on_element へ届く。修飾キー付き Space は活性化しない。
+KA_CONFIG=$(mktemp /tmp/nexus-ka-config-XXXXXX.js)
+KA_SOCK="wayland-nexus-ka-$$-$RANDOM"
+KA_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+KA_BASE="http://127.0.0.1:$KA_PORT"
+KA_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-ka-$$-$RANDOM.sock"
+KA_LOG=$(mktemp /tmp/nexus-ka-XXXXXX.log)
+cat >"$KA_CONFIG" <<'KA_JS'
+globalThis.__kaEvents = [];
+globalThis.__nexus_on_element = (ev) => {
+  // 初回クリックで input 自身にも click が届くため、button の活性化だけ数える。
+  if (ev.kind === "click" && ev.id === "ka-btn") {
+    globalThis.__kaEvents.push({id: ev.id, tag: ev.tag});
+  }
+  return { handled: true };
+};
+Nexus.setOverlay('<style>html,body{margin:0;width:100%;height:100%}#ka-input{position:absolute;left:10px;top:10px;width:180px;height:30px;font-size:16px}#ka-btn{position:absolute;left:10px;top:60px;width:120px;height:40px;font-size:16px}</style><input id="ka-input" data-nexus="ka-input"><button id="ka-btn" data-nexus="ka-btn">ACT</button>');
+KA_JS
+rm -f "$RUNTIME_DIR/$KA_SOCK" "$RUNTIME_DIR/$KA_SOCK.lock" "$KA_BRIDGE_SOCK"
+ka_get() {
+    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+}
+ka_post() {
+    command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+}
+ka_key() {
+    local code="$1"
+    ka_post -d "{\"type\":\"key\",\"code\":$code,\"pressed\":true,\"forward\":true}" "$KA_BASE/api/input" >/dev/null
+    ka_post -d "{\"type\":\"key\",\"code\":$code,\"pressed\":false,\"forward\":true}" "$KA_BASE/api/input" >/dev/null
+}
+NEXUS_ALLOW_EVAL=1 NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
+    NEXUS_CONFIG="$KA_CONFIG" \
+    NEXUS_SOCKET="$KA_SOCK" NEXUS_BRIDGE_PORT="$KA_PORT" \
+    NEXUS_BRIDGE_SOCK="$KA_BRIDGE_SOCK" \
+    "$BIN" >"$KA_LOG" 2>&1 &
+KA_PID=$!
+ka_booted=0
+for _ in $(seq 1 100); do
+    if ka_get "$KA_BASE/api/state" >/dev/null 2>&1; then
+        ka_booted=1
+        break
+    fi
+    if ! kill -0 "$KA_PID" 2>/dev/null; then break; fi
+    sleep 0.1
+done
+if [ "$ka_booted" = 1 ]; then pass "keyboard activation: headless boot"; else fail "keyboard activation: headless boot"; fi
+# scene document が生成され、input が click で focus されるまで待つ。
+ka_state=""
+for _ in $(seq 1 80); do
+    ka_state=$(ka_get "$KA_BASE/api/state")
+    if echo "$ka_state" | python3 -c 'import json,sys; s=(json.load(sys.stdin).get("uiScenes") or [{}])[0]; sys.exit(0 if s.get("hasDocument") is True else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+ka_post -d '{"type":"pointer-motion","x":50,"y":25}' "$KA_BASE/api/input" >/dev/null
+ka_post -d '{"type":"pointer-button","button":272,"pressed":true,"x":50,"y":25}' "$KA_BASE/api/input" >/dev/null
+ka_post -d '{"type":"pointer-button","button":272,"pressed":false,"x":50,"y":25}' "$KA_BASE/api/input" >/dev/null
+for _ in $(seq 1 60); do
+    ka_state=$(ka_get "$KA_BASE/api/state")
+    if echo "$ka_state" | python3 -c 'import json,sys; s=(json.load(sys.stdin).get("uiScenes") or [{}])[0]; sys.exit(0 if s.get("focused") is True and s.get("wantsKeyboard") is True else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$ka_state" | python3 -c 'import json,sys; s=(json.load(sys.stdin).get("uiScenes") or [{}])[0]; sys.exit(0 if s.get("focused") is True and s.get("wantsKeyboard") is True else 1)' 2>/dev/null; then
+    pass "keyboard activation: clicking the text input focuses it"
+else
+    fail "keyboard activation: clicking the text input focuses it ($ka_state)"
+fi
+# Tab (XKB 23) で data-nexus button へ focus が移る。
+ka_key 23
+ka_tabbed=0
+for _ in $(seq 1 60); do
+    ka_state=$(ka_get "$KA_BASE/api/state")
+    if echo "$ka_state" | python3 -c 'import json,sys; s=(json.load(sys.stdin).get("uiScenes") or [{}])[0]; sys.exit(0 if s.get("focused") is True and s.get("wantsKeyboard") is False else 1)' 2>/dev/null; then
+        ka_tabbed=1
+        break
+    fi
+    sleep 0.1
+done
+if [ "$ka_tabbed" = 1 ]; then
+    pass "keyboard activation: Tab moves focus from input to the button"
+else
+    fail "keyboard activation: Tab moves focus from input to the button ($ka_state)"
+fi
+# Enter (XKB 36) で button の click イベントが JS へ届く。
+ka_key 36
+ka_clicks=""
+for _ in $(seq 1 60); do
+    ka_clicks=$(ka_post -d '{"code":"globalThis.__kaEvents ?? []"}' "$KA_BASE/api/eval")
+    if echo "$ka_clicks" | python3 -c 'import json,sys; e=json.load(sys.stdin).get("result") or []; sys.exit(0 if len(e)>=1 else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$ka_clicks" | python3 -c 'import json,sys; e=json.load(sys.stdin).get("result") or []; ok=(len(e)==1 and e[0].get("id")=="ka-btn" and e[0].get("tag")=="button"); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "keyboard activation: Enter activates the focused button"
+else
+    fail "keyboard activation: Enter activates the focused button ($ka_clicks)"
+fi
+# Space (XKB 65) でも活性化する。
+ka_key 65
+ka_clicks=""
+for _ in $(seq 1 60); do
+    ka_clicks=$(ka_post -d '{"code":"globalThis.__kaEvents ?? []"}' "$KA_BASE/api/eval")
+    if echo "$ka_clicks" | python3 -c 'import json,sys; e=json.load(sys.stdin).get("result") or []; sys.exit(0 if len(e)>=2 else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$ka_clicks" | python3 -c 'import json,sys; e=json.load(sys.stdin).get("result") or []; ok=(len(e)==2 and all(x.get("id")=="ka-btn" and x.get("tag")=="button" for x in e)); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "keyboard activation: Space activates the focused button"
+else
+    fail "keyboard activation: Space activates the focused button ($ka_clicks)"
+fi
+# 修飾付き Space (Ctrl+Space) は click を増やさない。
+ka_post -d '{"type":"key","code":37,"pressed":true,"forward":true}' "$KA_BASE/api/input" >/dev/null
+ka_key 65
+ka_post -d '{"type":"key","code":37,"pressed":false,"forward":true}' "$KA_BASE/api/input" >/dev/null
+sleep 0.2
+ka_clicks=$(ka_post -d '{"code":"globalThis.__kaEvents ?? []"}' "$KA_BASE/api/eval")
+if echo "$ka_clicks" | python3 -c 'import json,sys; e=json.load(sys.stdin).get("result") or []; sys.exit(0 if len(e)==2 else 1)' 2>/dev/null; then
+    pass "keyboard activation: modified Space does not activate the button"
+else
+    fail "keyboard activation: modified Space does not activate the button ($ka_clicks)"
+fi
+# Tab で input へ戻ると text input が再びキーを受け付ける。
+ka_key 23
+ka_reinput=0
+for _ in $(seq 1 60); do
+    ka_state=$(ka_get "$KA_BASE/api/state")
+    if echo "$ka_state" | python3 -c 'import json,sys; s=(json.load(sys.stdin).get("uiScenes") or [{}])[0]; sys.exit(0 if s.get("focused") is True and s.get("wantsKeyboard") is True else 1)' 2>/dev/null; then
+        ka_reinput=1
+        break
+    fi
+    sleep 0.1
+done
+ka_key 38
+ka_textlen=0
+for _ in $(seq 1 60); do
+    ka_state=$(ka_get "$KA_BASE/api/state")
+    ka_textlen=$(echo "$ka_state" | python3 -c 'import json,sys; s=(json.load(sys.stdin).get("uiScenes") or [{}])[0]; print(s.get("focusedTextLen") or 0)' 2>/dev/null)
+    [ "${ka_textlen:-0}" -ge 1 ] 2>/dev/null && break
+    sleep 0.1
+done
+if [ "$ka_reinput" = 1 ] && [ "${ka_textlen:-0}" -ge 1 ] 2>/dev/null; then
+    pass "keyboard activation: Tab returns to the text input and typing still works"
+else
+    fail "keyboard activation: Tab returns to the text input and typing still works (reinput=$ka_reinput len=$ka_textlen $ka_state)"
+fi
+stop_pid "$KA_PID"
+KA_PID=""
+if [ -s "$KA_LOG" ]; then
+    cp "$KA_LOG" /tmp/nexus-ka-last.log
+fi
+rm -f "$RUNTIME_DIR/$KA_SOCK" "$RUNTIME_DIR/$KA_SOCK.lock" "$KA_BRIDGE_SOCK" \
+    "$KA_LOG" "$KA_CONFIG"
+sleep 1
+
 echo "== screencopy =="
 if command -v grim >/dev/null 2>&1; then
     shot=$(mktemp /tmp/nexus-shot-XXXXXX.png)

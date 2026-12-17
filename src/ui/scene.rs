@@ -69,6 +69,14 @@ pub(crate) struct UiSceneFocus {
     pub(crate) wants_keyboard: bool,
 }
 
+/// focused scene への key 配送結果。
+#[derive(Debug, Default)]
+pub(crate) struct UiSceneKeyResult {
+    pub(crate) handled: bool,
+    /// キー操作から生成された要素イベント (Enter/Space による click 等)。
+    pub(crate) events: Vec<UiSceneEvent>,
+}
+
 /// DOM focus 更新結果。
 #[derive(Debug, Default)]
 pub(crate) struct UiSceneDomFocus {
@@ -746,24 +754,44 @@ impl UiSceneRegistry {
             .unwrap_or(false)
     }
 
+    /// focused scene が Enter/Space 活性化キーを受け取るか。
+    pub(crate) fn focused_wants_activation(&self) -> bool {
+        self.focused
+            .as_ref()
+            .and_then(|key| self.scenes.get(key))
+            .map(|scene| scene.engine.wants_activation())
+            .unwrap_or(false)
+    }
+
     /// focused scene だけへ key を配送する。
-    pub(crate) fn handle_focused_key(&mut self, key: &UiKey) -> bool {
+    pub(crate) fn handle_focused_key(&mut self, key: &UiKey) -> UiSceneKeyResult {
         let Some(scene_key) = self.focused.clone() else {
-            return false;
+            return UiSceneKeyResult::default();
         };
         let Some(scene) = self.scenes.get_mut(&scene_key) else {
             self.focused = None;
             self.bump_focus_generation();
-            return false;
+            return UiSceneKeyResult::default();
         };
+        let output = scene.output_name.clone();
+        let scene_id = scene.id;
         let before = scene.engine.focused_node_id();
         let handled = scene.engine.handle_key(key);
+        let key_events = scene.engine.take_pending_element_events();
         let after = scene.engine.focused_node_id();
-        if handled {
+        if handled || !key_events.is_empty() {
             scene.render.dirty = true;
         }
         self.reconcile_focus_after_key(before, after);
-        handled
+        let events = key_events
+            .into_iter()
+            .map(|event| UiSceneEvent {
+                output: output.clone(),
+                scene_id,
+                event,
+            })
+            .collect();
+        UiSceneKeyResult { handled, events }
     }
 
     /// key処理前後でcanonical focusが変わった場合のglobal focusを同期する。
@@ -1980,7 +2008,7 @@ mod tests {
 
         let focus = scenes.focus_at(&a, 8.0, 8.0);
         assert!(focus.wants_keyboard);
-        assert!(scenes.handle_focused_key(&key("x")));
+        assert!(scenes.handle_focused_key(&key("x")).handled);
         assert_eq!(
             scenes.scene_for_test(&a).engine.focused_text().as_deref(),
             Some("x")
@@ -2079,7 +2107,7 @@ mod tests {
         assert!(scenes.focused_wants_keyboard());
 
         // key は B だけへ入る。
-        assert!(scenes.handle_focused_key(&key("b")));
+        assert!(scenes.handle_focused_key(&key("b")).handled);
         assert_eq!(scenes.scene_for_test(&a).engine.focused_text(), None);
         assert_eq!(
             scenes.scene_for_test(&b).engine.focused_text().as_deref(),
@@ -2214,7 +2242,7 @@ mod tests {
         let html = input_html("a");
         assert!(scenes.ensure_document(&a, &html, 100, 40, 1.0));
         scenes.focus_at(&a, 8.0, 8.0);
-        assert!(scenes.handle_focused_key(&key("x")));
+        assert!(scenes.handle_focused_key(&key("x")).handled);
 
         // output-management等によるscale変更を次のinput前に検知すると、
         // 古いCSS座標のdocumentへinputをrouteしない。
@@ -2233,7 +2261,7 @@ mod tests {
         let html = input_html("a");
         assert!(scenes.ensure_document(&a, &html, 100, 40, 1.0));
         scenes.focus_at(&a, 8.0, 8.0);
-        assert!(scenes.handle_focused_key(&key("x")));
+        assert!(scenes.handle_focused_key(&key("x")).handled);
         let id = scenes.scene_id(&a).unwrap();
         let target = scenes.focused_ime_target().unwrap();
 
@@ -2322,7 +2350,7 @@ mod tests {
         assert!(!scenes.scene_for_test(&b).render.dirty);
 
         scenes.scene_mut_for_test(&a).render.dirty = false;
-        assert!(scenes.handle_focused_key(&key("x")));
+        assert!(scenes.handle_focused_key(&key("x")).handled);
         assert!(scenes.scene_for_test(&a).render.dirty);
 
         scenes.scene_mut_for_test(&a).render.dirty = false;
@@ -2677,7 +2705,7 @@ mod tests {
         assert!(focus.wants_keyboard);
         let layer_scene_id = scenes.layer_scene_for_test(&out, "bar").id;
         assert_eq!(scenes.focused_id(), Some(layer_scene_id));
-        assert!(scenes.handle_focused_key(&key("l")));
+        assert!(scenes.handle_focused_key(&key("l")).handled);
         assert_eq!(
             scenes
                 .layer_scene_for_test(&out, "bar")

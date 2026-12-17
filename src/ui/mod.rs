@@ -42,10 +42,23 @@ pub trait UiEngine {
         false
     }
 
+    /// フォーカス中の非テキスト操作要素が Enter/Space の活性化キーを受け取るか。
+    ///
+    /// キーボードだけで UI を操作するため、`data-nexus` を持つ focus 可能な
+    /// コントロールにフォーカスがある間は活性化キーを文書へ渡す。
+    fn wants_activation(&self) -> bool {
+        false
+    }
+
     /// キーを文書へ渡す。消費した (クライアントへ流さない) なら true。
     fn handle_key(&mut self, key: &UiKey) -> bool {
         let _ = key;
         false
+    }
+
+    /// `handle_key` が生成した要素イベント (キーボードからの click 等) を取り出す。
+    fn take_pending_element_events(&mut self) -> Vec<UiElementEvent> {
+        Vec::new()
     }
 
     /// IME (変換) イベントを文書へ渡す。Tier 2 (外部IME連携) で使用。

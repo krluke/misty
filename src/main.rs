@@ -1319,6 +1319,8 @@ struct NexusState {
     absolute_input_devices: std::collections::HashSet<String>,
     /// `/api/input` の疑似入力キュー (テスト・自動化用)
     pending_inputs: std::collections::VecDeque<String>,
+    /// JSへ配送待ちの scene 要素イベント (仮想キーボード起点の活性化等)。
+    pending_scene_events: Vec<crate::ui::scene::UiSceneEvent>,
     /// per-windowスタイルを再解決すべきか (焦点/タイトル/レイアウト変化で立てる)
     style_dirty: bool,
     /// per-window装飾 (`__nexus_on_decoration`) を再解決すべきか。
@@ -2838,6 +2840,13 @@ impl CoreLoop {
         // physical renderは準備済みdocumentだけを描くため、source/size lifecycleを
         // render pathが迂回しない。
         state.prepare_ui_scenes();
+
+        // 仮想キーボード等、その場でJSポインタを持たない経路が生成した
+        // scene 要素イベントをJSへ配送する。
+        let pending_scene_events = std::mem::take(&mut state.pending_scene_events);
+        if !pending_scene_events.is_empty() {
+            input::dispatch_scene_events(js, pending_scene_events);
+        }
 
         // /api/input の疑似入力をJSフックへ流す (テスト・自動化用)。
         let mut synthetic_input = false;

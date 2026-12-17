@@ -35,7 +35,9 @@ Compositor が **Blitz** で解釈し、**CPUでオフスクリーン描画**し
 - **インタラクション**: `:hover` / `:focus` はポインタ・クリックに追従します。
   `overflow:auto` の要素はホイールでスクロールします。`data-nexus` 要素に
   対するクリック/enter/leave/focus/blur は `__nexus_on_element(ev)` へ届きます
-  (詳細は [`js-api.md`](js-api.md))。`Nexus.dom.{setStyle,setText,setHtml,
+  (詳細は [`js-api.md`](js-api.md))。キーボードでも操作でき、Tab でフォーカスが
+  移動し、フォーカス中の `data-nexus` コントロールは Enter / Space で
+  `click` を発火します。`Nexus.dom.{setStyle,setText,setHtml,
   setAttribute,removeAttribute,addClass,removeClass,toggleClass,focus,scrollBy}`
   で文書を直接書き換えられます。複数出力ではdocument/hover/focus/scroll/
   text inputをscene-localに分離し、keyboard/IMEはregistry全体で一つの
