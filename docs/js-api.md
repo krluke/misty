@@ -3,7 +3,9 @@
 compositor設定ファイル (`$NEXUS_CONFIG` > `$NEXUS_TEMPLATE` / 既定 `standard` テンプレートの
 `config.js` > `./nexus.js` > `~/.config/nexus/compositor.js` > `./templates/standard/config.js`。
 既定テンプレートは実行時読込で、設定が無ければ Rust フォールバックで起動する。
-`NEXUS_CONFIG` 明示時に存在しなければフォールバックしない)
+`NEXUS_CONFIG` 明示時に存在しなければフォールバックしない。
+UX テンプレート (`standard` / `atlas` / `_shared`) はコア非同梱で、
+`Nexus-Ecosystem/nexus-ui/templates` に配布する)
 から使えるAPI。
 
 設計原則:
@@ -871,7 +873,7 @@ Nexus.setThemeFor("HDMI-1", {});
   収め方は `data-fit="contain|cover|fill"` (既定 contain)。
 - 部品集 `Nexus.ui` (col/row/text/button/panel/bar/menu/spacer/progress,
   theme, style) はテンプレート配布物側のアセットで、コアには同梱しません。
-  詳細は [`templates/_shared/ui/README.md`](../templates/_shared/ui/README.md)。
+  詳細は `Nexus-Ecosystem/nexus-ui/templates/_shared/ui/README.md`。
 
 ## 画像・SVG アセット (`<img>` / `background-image` / `/ui/`)
 

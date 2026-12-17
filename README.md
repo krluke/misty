@@ -70,9 +70,13 @@ bridge HTTP API が公開契約であり、失敗時は Rust の内蔵フォー�
 > 外部 notifier (例: `nexus-notifyd` / mako / dunst) と汎用の overlay / layer 能力で
 > 将来再構成する。通知 UI・キューをコアへ戻さない。
 
-> **既定テンプレート**: `standard` を実行時に `templates/standard/config.js` から読み込む。
-> バイナリへの `include_str!` 同梱は行わない。設定が無い場合は Rust のグリッド配置と
-> 内蔵キーバインドで起動し、既定 overlay は設定エラーバナーのみを表示する。
+> **テンプレート**: 既定名は `standard` だが、UX テンプレート (`standard` / `atlas` /
+> `_shared`) はコアへ同梱しない (2026-12-17 に `../Nexus-Ecosystem/nexus-ui/templates`
+> へ移管)。バイナリへの `include_str!` 同梱も行わない。探索は実行時で、
+> `$NEXUS_TEMPLATE_DIR` > `./templates` > `~/.config/nexus/templates` >
+> `/usr/share/nexus/templates` の順。コアが持つのは雛形 `templates/_template` と
+> 探索・検証機構のみ。設定が無い場合は Rust のグリッド配置と内蔵キーバインドで
+> 起動し、既定 overlay は設定エラーバナーのみを表示する。
 > `Nexus.ui` はテンプレート配布物側のアセットで、コアには同梱しない。
 
 ---
@@ -142,15 +146,19 @@ crates/
   nexus-compositor/   # コア（M1〜M5 + フォールバック）
   nexus-notifyd/      # D-Bus 通知 → bridge（任意）
   nexus-web-host/     # browser 起動・監督（E-9 の後継）
-  nexus-templates/    # atlas / bar / dashboard 等の UI 設定・例
+Nexus-Ecosystem/
+  nexus-ui/           # standard / atlas / _shared テンプレート（UI 設定・例）
 ```
 
 まず Cargo workspace で論理分割し、API が安定してからリポジトリ分割する。
-bridge API にはバージョンを付ける。
+bridge API はバージョンを固定済み (`api: "1"` / `apiVersion: "1.0.0"`、
+互換ポリシーは [docs/bridge-api.md](docs/bridge-api.md))。
 
-現在のリポジトリは単一の Cargo クレートのまま。既定テンプレート (`standard`) は
-実行時に読み込み、`Nexus.ui` はコア非同梱。設定が無ければ Rust フォールバック
-(グリッド配置 + 内蔵キーバインド、既定 overlay は設定エラーバナーのみ) で起動する。
+現在のリポジトリは単一の Cargo クレートのまま。UX テンプレートは実行時に
+`NEXUS_TEMPLATE_DIR` / `./templates` 等から読み込み、`Nexus.ui` もコア非同梱。
+コアが持つのは雛形 `templates/_template` と探索・検証機構のみ。設定が無ければ
+Rust フォールバック (グリッド配置 + 内蔵キーバインド、既定 overlay は設定エラー
+バナーのみ) で起動する。
 
 ---
 
@@ -163,19 +171,21 @@ bridge API にはバージョンを付ける。
    通知ゾーン・通知 scene slot を削除した。現時点で `/api/notify` 経路はない。
    将来の通知表示は外部 notifier (D-Bus `org.freedesktop.Notifications` 等) と
    汎用 overlay / layer 能力で行う。描画・キューはクライアント側の責務へ移す。
-3. **テンプレートの外出し (一部 2026-12-16)**: 既定テンプレートを `standard` に
-   変更し、コア同梱 (`include_str!`) を廃止して実行時読込にした。`Nexus.ui` も
-   コア非同梱にした。atlas / bar / dashboard の外部リポジトリ移行は残。
-   コアは設定なしでも Rust フォールバック (グリッド + 最小 overlay) で起動する。
-4. **契約の文書化**: layout contract / tile content contract / bridge API を固定し、
-   bridge API にバージョンを付ける。
+3. **テンプレートの外出し (完了 2026-12-17)**: `standard` / `atlas` / `_shared` を
+   `../Nexus-Ecosystem/nexus-ui/templates` へ移管し、コア repo からは同梱 UX を
+   削除した。コアに残るのは雛形 `templates/_template` と探索・検証機構、
+   `/api/templates` / `/ui/` 配信のみ。標準/Atlas の E2E は nexus-ui 側
+   (`nexus-ui/tests/e2e.sh`) へ移設した。コアは設定なしでも Rust フォールバック
+   (グリッド + 最小 overlay) で起動する。
+4. **契約の文書化**: bridge API は固定済み ([docs/bridge-api.md](docs/bridge-api.md))。
+   layout contract / tile content contract の文書化は残。
 5. **リポジトリ分割**: 安定後に分割。
 
 各フェーズで自動回帰テストを移設し、カバレッジを落とさない。
 
 ---
 
-## 7. 現在の状態（2026-12-16）
+## 7. 現在の状態（2026-12-17）
 
 | 項目 | 状態 |
 |---|---|
@@ -184,15 +194,17 @@ bridge API にはバージョンを付ける。
 | M3 tile / decoration | E-1a/b/c 実装済（実機確認済み） |
 | バー | **既にテンプレート/config 側**（コアは `setLayer` 能力のみ） |
 | 通知 | **削除済み（2026-12-16）**: `notification.rs`・通知 API・通知ゾーン・通知 scene slot をコアから削除。`/api/notify` 経路は現時点で無し。通知の表示は将来、外部 notifier + 汎用 overlay/layer で再構成 |
-| テンプレート | 既定 `standard`。実行時読込で `include_str!` 同梱なし。`Nexus.ui` はコア非同梱。設定なしは Rust グリッド＋内蔵キーバインド、既定 overlay はエラーバナーのみ |
+| テンプレート | **UX テンプレートは外出し済み（2026-12-17）**: `standard` / `atlas` / `_shared` は `../Nexus-Ecosystem/nexus-ui/templates`。コアは雛形 `templates/_template` と探索・検証機構のみ。既定名は `standard`（実行時探索）、`Nexus.ui` はコア非同梱。設定なしは Rust グリッド＋内蔵キーバインド、既定 overlay はエラーバナーのみ |
 | 外部ブラウザ | **外出し済み（2026-12-16）**: `external_client.rs` を削除し、汎用 window rule（`output`/`fullscreen`/`consumeCloseKeys`）+ `POST /api/rules` に置換。監督は `../Nexus-Ecosystem/nexus-web`（dashboard / Python host / bridge クライアント）へ移行済み |
-| 未コミット/未着手 | atlas / bar / dashboard の外部リポジトリ移行・bridge API バージョニング・契約文書化 |
+| ブリッジ API | **契約固定済み（2026-12-17）**: `GET /api/version` は `{api:"1", apiVersion:"1.0.0", compositor, deprecated:[]}`。互換ポリシーは [docs/bridge-api.md](docs/bridge-api.md) |
+| 未着手 | 通知の外部 notifier 実装・layout/tile content contract 文書化・D-6 残入力検証・性能 (R-1..) |
 
 ### 未決事項
 
 - 通知の eDP 表示をどの外部 notifier に担わせるか（`nexus-notifyd` / mako / dunst 等）。
   コアには通知 UI・キュー・API を戻さない方針。
-- bridge API のバージョニング方法とリポジトリ分割の時期
+- layout / tile content contract の文書化とリポジトリ分割の時期。
+  bridge API は固定済み (`docs/bridge-api.md`)。
 
 ---
 

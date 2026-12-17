@@ -20,6 +20,13 @@ let
   cfg = config.programs.nexus;
   system = pkgs.stdenv.hostPlatform.system;
   unitName = "nexus-${cfg.tty}";
+  # UX テンプレートはコアへ同梱しない。外部配布 (nexus-ui 等) の
+  # `templates/` を `templateDir` で指定する。未指定なら雛形だけがある。
+  templateDirValue =
+    if cfg.templateDir != null then
+      toString cfg.templateDir
+    else
+      "${cfg.package}/share/nexus/templates";
 in
 {
   options.programs.nexus = {
@@ -78,16 +85,25 @@ in
       description = "Template used by the auto-start service (`--template`).";
     };
 
+    templateDir = mkOption {
+      type = types.nullOr types.path;
+      default = null;
+      example = literalExpression "./nexus-ui/templates";
+      description = ''
+        Directory containing UI templates (for example the `templates/`
+        directory of Nexus-Ecosystem/nexus-ui). The compositor no longer
+        bundles UX templates; when null, only the package's `_template`
+        scaffold is available.
+      '';
+    };
+
     templates = mkOption {
       type = types.listOf types.str;
-      default = [
-        "atlas"
-        "standard"
-      ];
+      default = [ ];
       description = ''
         Templates exposed as individual Wayland sessions (visible on the
-        login screen). Names resolve under the package's
-        `share/nexus/templates` and `$NEXUS_TEMPLATE_DIR`.
+        login screen). Names resolve under {option}`programs.nexus.templateDir`.
+        Empty by default because the core package ships no UX templates.
       '';
     };
 
@@ -135,7 +151,7 @@ in
           [Desktop Entry]
           Name=Nexus (${name})
           Comment=Web-Driven Wayland Compositor (${name})
-          Exec=env NEXUS_TEMPLATE_DIR=${cfg.package}/share/nexus/templates ${cfg.package}/bin/nexus-compositor --template ${name}
+          Exec=env NEXUS_TEMPLATE_DIR=${templateDirValue} ${cfg.package}/bin/nexus-compositor --template ${name}
           Type=Application
           DesktopNames=nexus-${name}
           EOF
@@ -202,7 +218,7 @@ in
       };
 
       environment = cfg.settings // {
-        NEXUS_TEMPLATE_DIR = "${cfg.package}/share/nexus/templates";
+        NEXUS_TEMPLATE_DIR = templateDirValue;
       } // optionalAttrs (cfg.configFile != null) {
         NEXUS_CONFIG = toString cfg.configFile;
       };

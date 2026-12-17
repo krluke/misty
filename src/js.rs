@@ -1980,9 +1980,14 @@ pub fn ui_search_roots() -> Vec<PathBuf> {
 
 /// 利用可能なテンプレート名の一覧 (探索ルート上の `<name>/config.js`)。
 pub fn list_templates() -> Vec<String> {
+    list_templates_in(&template_search_roots())
+}
+
+/// 指定した探索ルート群からテンプレート名を列挙する (`_`/`.` 始まりは除外)。
+fn list_templates_in(roots: &[PathBuf]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    for root in template_search_roots() {
-        let Ok(entries) = std::fs::read_dir(&root) else {
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -2137,6 +2142,8 @@ fn copy_template_dir(
 ///   `$NEXUS_TEMPLATE` / 既定テンプレート (`standard`) >
 ///   `./nexus.js` > `~/.config/nexus/compositor.js` >
 ///   `./templates/standard/config.js`
+/// UX テンプレート (`standard` 等) はコアへ同梱せず、探索ルート
+/// (`$NEXUS_TEMPLATE_DIR` 等) から実行時に解決する。
 /// 見つからない場合は None を返し、Rust の内蔵フォールバックで起動する。
 /// `NEXUS_CONFIG` が明示されていて存在しない場合はフォールバックせず None を返す
 /// (別設定を勝手に読む/一時的な消失で既定へ戻るのを防ぐ)。
@@ -3721,24 +3728,46 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
         assert_eq!(display_name("a_b-c"), "A B C");
     }
 
+    /// UX テンプレート (standard / atlas) は外部配布 (`nexus-ui`) へ移管したため、
+    /// コア単体では同梱 UX を持たず、探索ルート上の `<name>/config.js` を列挙する
+    /// 機構だけを検証する。
     #[test]
-    fn lists_repo_templates() {
-        // cargo test はパッケージルートで走るため ./templates が見える。
-        let names = super::list_templates();
-        assert!(names.iter().any(|n| n == "atlas"), "{names:?}");
-        assert!(names.iter().any(|n| n == "standard"), "{names:?}");
-        // 先頭が `_` の共有ディレクトリは除外される。
-        assert!(!names.iter().any(|n| n.starts_with('_')));
+    fn lists_templates_from_search_roots() {
+        use super::list_templates_in;
+        let dir = std::env::temp_dir().join(format!("nexus-list-tpl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for name in ["alpha", "beta", "_shared", ".hidden"] {
+            let tdir = dir.join(name);
+            std::fs::create_dir_all(&tdir).expect("mkdir");
+            std::fs::write(tdir.join("config.js"), "const A = 1;\n").expect("write");
+        }
+        // config.js の無いディレクトリは対象外。
+        std::fs::create_dir_all(dir.join("empty")).expect("mkdir");
+
+        let names = list_templates_in(std::slice::from_ref(&dir));
+        assert_eq!(names, vec!["alpha".to_string(), "beta".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `--check-template` はパス指定の設定JSを起動なしで検証できる。
     #[test]
-    fn shipped_templates_pass_check() {
-        // 同梱テンプレートの構文/未知APIを cargo test で常時検証する。
-        for name in super::list_templates() {
-            if let Err(issues) = super::check_template(&name) {
-                panic!("template '{name}' failed --check-template: {issues:?}");
-            }
-        }
+    fn check_template_validates_a_fixture_config() {
+        let dir = std::env::temp_dir().join(format!("nexus-check-tpl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let cfg = dir.join("config.js");
+
+        std::fs::write(&cfg, "Nexus.log(\"info\", \"fixture ready\");\n").expect("write");
+        assert!(super::check_template(cfg.to_str().expect("utf8")).is_ok());
+
+        std::fs::write(&cfg, "Nexus.nopeApi();\n").expect("write");
+        let issues = super::check_template(cfg.to_str().expect("utf8"))
+            .expect_err("unknown API must be reported");
+        assert!(
+            issues.iter().any(|e| e.contains("unknown API")),
+            "{issues:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

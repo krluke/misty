@@ -82,7 +82,7 @@ Compositor が **Blitz** で解釈し、**CPUでオフスクリーン描画**し
 - レイアウトが動く画面では `Nexus.onFrame(cb)` で `Nexus.setOverlay(...)` を
   呼び直すか、CSSアニメーションに任せます。
 - 部品集 `Nexus.ui` はテンプレート配布物側のアセットで、コアには同梱しません
-  (`templates/_shared/ui/README.md`)。
+  (`Nexus-Ecosystem/nexus-ui/templates/_shared/ui/README.md`)。
 
 ### テーマの CSS custom property (`--nexus-*`)
 
@@ -191,7 +191,7 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
 
 `nexus-bridge.js` が `globalThis.Nexus`（`windows()` は同期キャッシュ、
 `on("window-opened"…)` はSSE）を提供します。ブラウザUIは通常のウィンドウ/
-全画面クライアントとして表示されます。`templates/_shared/{taskbar,launcher}` が実例。
+全画面クライアントとして表示されます。`Nexus-Ecosystem/nexus-ui/templates/_shared/{taskbar,launcher}` が実例。
 
 外部ブラウザの起動監督・出力固定・自動再起動・dashboard 例は、コアから分離した
 `../Nexus-Ecosystem/nexus-web`（`host/nexus_web_host.py`）を参照。クライアント側は
@@ -201,7 +201,7 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
 ### プレビュー
 
 ```
-firefox templates/_shared/ui/demo.html   # mock-nexus.js でAPI模倣
+firefox Nexus-Ecosystem/nexus-ui/templates/_shared/ui/demo.html   # mock-nexus.js でAPI模倣
 ```
 
 ---

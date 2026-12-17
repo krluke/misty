@@ -95,7 +95,7 @@
             alacritty
             foot
             swaybg        # layer-shell (背景) クライアント。e2eのlayer-shell検証用
-            wofi          # 外部ランチャー (drun)。standard.js の Super+D で起動
+            wofi          # 外部ランチャー (drun)。standard テンプレート (nexus-ui) の Super+D で起動
             grim          # wlr-screencopy クライアント。e2eのscreencopy検証用
             wayland-utils # wayland-info, wayland-scanner等
 

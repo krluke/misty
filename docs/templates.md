@@ -6,18 +6,31 @@ Nexus Compositor は「Compositor は最小限」に保ち、見た目・操作�
 
 ## 構造
 
+UX テンプレート (**standard / atlas / _shared**) はコアへ同梱せず、
+`Nexus-Ecosystem/nexus-ui/templates` で配布します。コア repo に残るのは
+雛形 (`_template`) と、探索・検証・`/ui/` 配信の機構だけです。
+
 ```
-templates/
-  standard/         # 既定テンプレート (最小タイリング + 外部ランチャー)
-    config.js
-    README.md
-  atlas/            # 例: 白黒ダッシュボード + ワークスペース
-    config.js
-    README.md
-    ui/             # 任意: `/ui/` で配信される資産 (ブラウザUI用)
-  _shared/          # 全テンプレート共有 (taskbar/launcher, nexus-bridge.js 等)
-examples/           # 機能単位のサンプル (テンプレートではない)
+Nexus-Ecosystem/nexus-ui/
+  templates/
+    standard/         # 既定テンプレート (最小タイリング + 外部ランチャー)
+      config.js
+      README.md
+    atlas/            # 例: 白黒ダッシュボード + ワークスペース
+      config.js
+      README.md
+      ui/             # 任意: `/ui/` で配信される資産 (ブラウザUI用)
+    _shared/          # 全テンプレート共有 (taskbar/launcher, nexus-bridge.js 等)
+  tests/e2e.sh        # standard / atlas の E2E
+
+Compositor/ (コア)
+  templates/_template/  # `--new-template` の雛形 (UX ではない)
+  examples/             # 機能単位のサンプル (テンプレートではない)
 ```
+
+コア repo の `examples/` は機能単位のサンプルで、テンプレート配布物ではありません。
+`templates/_template` は雛形生成のためのスケルトンで、`/api/templates` の一覧には
+出ません (`_` 始まりは除外)。
 
 - `config.js` がエントリ。V8 上で評価され、**挙動** (配置・キー・`Nexus.*`) を担当。
 - `ui/index.html` があれば **UI本体 (見た目)** として読み込まれ、Blitz
@@ -36,9 +49,17 @@ NEXUS_TEMPLATE=atlas nexus-compositor       # 環境変数
 NEXUS_CONFIG=examples/grid.js nexus-compositor  # 任意ファイル (最優先)
 ```
 
-NixOS (`programs.nexus`) では `templates = [ "atlas" "standard" ]` を設定すると、
-テンプレートごとの `.desktop` が `services.displayManager.sessionPackages` に
-追加され、**ログイン画面 (Ly/greetd 等) で選べます**。
+標準/Atlas を使う場合は `NEXUS_TEMPLATE_DIR` に配布物の templates を指定します:
+
+```sh
+NEXUS_TEMPLATE_DIR=../Nexus-Ecosystem/nexus-ui/templates nexus-compositor --template atlas
+```
+
+NixOS (`programs.nexus`) では `templateDir = ./nexus-ui/templates;` と
+`templates = [ "atlas" "standard" ];` を設定すると、テンプレートごとの `.desktop` が
+`services.displayManager.sessionPackages` に追加され、
+**ログイン画面 (Ly/greetd 等) で選べます** (既定の `templates` は空。コアは
+UX テンプレートを同梱しないため)。
 
 利用可能な一覧は `GET /api/templates` で取得できます。
 
@@ -48,9 +69,10 @@ NixOS (`programs.nexus`) では `templates = [ "atlas" "standard" ]` を設定�
 2. `$NEXUS_TEMPLATE` (既定 `standard`)
 3. `./nexus.js` (自分所有・group/other 書込不可のときのみ)
 4. `~/.config/nexus/compositor.js`
-5. `./templates/standard/config.js` (開発時)
+5. `./templates/standard/config.js` (配布テンプレートを置いた場合の開発時フォールバック)
 
-既定テンプレートはバイナリへ `include_str!` せず、実行時に上記パスから読み込みます。
+既定テンプレート名は `standard` ですが、コアにテンプレートは同梱しません。
+バイナリへ `include_str!` もせず、実行時に探索ルートから読み込みます。
 設定が見つからない場合は Rust フォールバック (グリッド配置と内蔵キーバインド) で起動し、
 既定 overlay は設定エラーバナーだけを表示します。`NEXUS_CONFIG` を明示して存在しない
 場合も別テンプレートへはフォールバックしません。
@@ -125,9 +147,13 @@ nexus-compositor --check-template ./my/config.js # ファイルパス
 
 さらに `cargo test` では次を常時検証します:
 
-- **配布テンプレート**の構文/未知API (`shipped_templates_pass_check`)。
+- 探索ルートの列挙と `--check-template` の機構
+  (`lists_templates_from_search_roots` / `check_template_validates_a_fixture_config`)。
 - **共通JSヘルパ** (`Nexus.layout.*`) の動作 (`js_layout_helpers`)。deno CLI 不要で
   CI に乗ります。`Nexus.ui` はコア非同梱で、テンプレート配布物側の API です。
+
+配布テンプレート (`standard` / `atlas`) 自体の検証は `nexus-ui` 側で行います
+(`--check-template` と `nexus-ui/tests/e2e.sh`)。
 
 ## HTML/CSS をどこまで使えるか
 
@@ -145,7 +171,7 @@ nexus-compositor --check-template ./my/config.js # ファイルパス
   class で自由にデザインできます。
 - 部品: `Nexus.ui` (col/row/text/button/panel/bar/menu/spacer/progress, theme) は
   テンプレート配布物側のアセットで、コアには同梱しません。ブラウザプレビューは
-  [`templates/_shared/ui/demo.html`](../templates/_shared/ui/demo.html)。
+  `Nexus-Ecosystem/nexus-ui/templates/_shared/ui/demo.html` です。
 
 ## 作る (手動)
 
@@ -154,13 +180,13 @@ nexus-compositor --check-template ./my/config.js # ファイルパス
    キーバインド (`Nexus.setKeybinds`)・HTML オーバーレイ (`Nexus.setOverlay`) を記述。
    API は [`docs/js-api.md`](../docs/js-api.md) を参照。
 3. 見た目は `ui/index.html` (+ `ui/*.css`/画像) に置く。共有資産は
-   `templates/_shared/` を参照 (`/ui/taskbar/taskbar.html` 等)。
+   `nexus-ui/templates/_shared/` を参照 (`/ui/taskbar/taskbar.html` 等)。
 
 ### 注意
 
 - 内蔵レンダラは **Blitz** (`src/ui/blitz.rs`)。本物のCSSが使えます。
   ただし `<script>` は実行せず、資産は `/ui/` 配下のみ (外部URLは拒否)。
-- `/ui/` の資産はブラウザUI (`templates/_shared/taskbar` 等) 用です。
+- `/ui/` の資産はブラウザUI (`nexus-ui/templates/_shared/taskbar` 等) 用です。
 - 設定が例外で失敗しても Compositor は Rust フォールバックで動作を継続し、
   既定 overlay にエラーバナーを表示します。
 - 通知 API・通知 UI・通知キューはコアから削除済みです。通知表示は将来、外部

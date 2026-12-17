@@ -84,17 +84,20 @@ pkgs.rustPlatform.buildRustPackage {
   '';
 
   postInstall = ''
-    # テンプレートを配布物へ同梱する (パッケージ環境でも選択可能にする)。
+    # 雛形 (`_template`) のみ同梱する。UX テンプレート (standard / atlas / _shared)
+    # は外部配布 (Nexus-Ecosystem/nexus-ui) 側にあり、NEXUS_TEMPLATE_DIR か
+    # NixOS module の templateDir で指定する。
     mkdir -p $out/share/nexus/templates
-    cp -r ${src}/templates/. $out/share/nexus/templates/
+    cp -r ${src}/templates/_template $out/share/nexus/templates/
 
-    # 既定 (standard) のセッション。テンプレート別セッションは NixOS module が生成する。
+    # 既定セッション。設定・テンプレートは実行時に探索する。
+    # テンプレート別セッションは NixOS module が生成する。
     mkdir -p $out/share/wayland-sessions
     cat > $out/share/wayland-sessions/nexus.desktop <<EOF
     [Desktop Entry]
     Name=Nexus
     Comment=Web-Driven Wayland Compositor
-    Exec=$out/bin/nexus-compositor --template standard
+    Exec=$out/bin/nexus-compositor
     Type=Application
     DesktopNames=nexus
     EOF

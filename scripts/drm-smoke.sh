@@ -18,7 +18,7 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${NEXUS_DRM_SMOKE_BIN:-$ROOT/target/debug/nexus-compositor}"
 # このスモークは単純グリッド配置を検証するため examples/grid.js を使う
-# (既定テンプレート standard は外部ランチャー前提で、バー/タイル表示は
+# (UX テンプレート standard は外部配布 nexus-ui 側へ移管済み。バー/タイル表示は
 # テンプレート次第)。上書き可。
 CONFIG="${NEXUS_CONFIG:-$ROOT/examples/grid.js}"
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
