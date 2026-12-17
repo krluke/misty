@@ -158,9 +158,12 @@ set +e
 run_out="$(git bisect run sh -c "$cmd" 2>&1)"
 run_rc=$?
 set -e
-printf '%s\n' "$run_out" | grep -E 'is the first bad commit|^[0-9a-f]{7,} is the first bad commit|first bad commit' >/dev/null 2>&1 || true
 
-first_bad="$(printf '%s\n' "$run_out" | grep -E '^[0-9a-f]{7,40} is the first bad commit' | head -n 1 | awk '{print $1}' || true)"
+# git のバージョンによって verdict 行は
+#   "<sha> is the first bad commit"      (新しい git)
+#   "<sha> is the first 'bad' commit"    (古い git; bad が引用される)
+# と揺れるため、引用符の有無を許容して sha を取り出す。
+first_bad="$(printf '%s\n' "$run_out" | grep -E "^[0-9a-f]{7,40} is the first .?bad.? commit" | head -n 1 | awk '{print $1}' || true)"
 if [ "$run_rc" -ne 0 ] || [ -z "$first_bad" ]; then
     echo "bisect: git bisect run did not reach a verdict (rc=$run_rc)" >&2
     echo "$run_out" >&2
