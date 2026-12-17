@@ -4,6 +4,21 @@
 に概ね従い、バージョンは [SemVer](https://semver.org/lang/ja/) を基本とする
 (ブリッジ API の互換境界は `api` メジャー。詳細は [docs/bridge-api.md](docs/bridge-api.md))。
 
+## [Unreleased]
+
+### Fixed
+
+- wlr-layer-shell の初期 configure を client の initial commit 後に `arrange()` 後の
+  pending state で送るよう修正 (設定済みの anchor/size が反映された configure になる)。
+- headless バックエンドが client commit 契機で通常 window / layer の frame callback を
+  返すよう修正 (外部 layer-shell 通知デーモン等の描画完了・クリック dismiss が進む)。
+
+### Added
+
+- `POST /api/input` の `forward:true` が `pointer-button` も client へ配送する。
+- 外部 notifier (mako / dunst 等) の利用手順 [docs/external-notifier.md](docs/external-notifier.md)
+  と、最小 layer-shell client による headless 回帰 E2E (`examples/fake-layer-shell.rs`)。
+
 ## [0.1.0] - 2026-12-17
 
 最初の機能リリース。プログラマブル・タイルキャンバス・コンポジタとして、

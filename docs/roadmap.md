@@ -12,6 +12,7 @@
 - [JS API リファレンス](js-api.md) — 公開APIの契約
 - [部分再描画の設計](partial-redraw.md) — WS-3 の前提
 - [IME 統合スコープ](ime.md) — 入力表現の契約
+- [外部 notifier の利用](external-notifier.md) — mako / dunst 等を layer-shell client として動かす手順
 - [2画面 実機検証チェックリスト](two-screen-check.md) — 実機確認手順
 - [Atlas タイルウィンドウ設計](atlas-tile-window.md) — 表現力の実例
 
@@ -66,7 +67,7 @@
 | 指標 | 値 |
 |---|---|
 | 構造的 unit テスト | 509 (default) / 528 (`--features drm`) |
-| E2E (コア: 実 compositor / 実ピクセル) | 395 項目 (0 failed / ローカル 395 passed。CI は Alacritty 不在で1項目 SKIP) |
+| E2E (コア: 実 compositor / 実ピクセル) | 402 項目 (0 failed / ローカル 402 passed。CI は Alacritty 不在で1項目 SKIP) |
 | E2E (nexus-ui: standard / atlas) | 73 項目 (0 failed / `Nexus-Ecosystem/nexus-ui/tests/e2e.sh`) |
 | UiScene E2E | 27 項目 (＋ テーマ 7 項目 ＋ 通知 API 削除 7 項目 ＋ 設定なし Rust フォールバック 5 項目 ＋ タイル 9 項目 ＋ カーソル拘束 7 項目 ＋ API parity 7 項目) |
 | headless smoke | 5 項目 (0 failed) |
@@ -176,16 +177,16 @@ ID 体系: `D` = daily driver、`E` = expression (表現力)、`R` = renderer/pl
 | ID | 項目 | 概要 | 完了条件 | 自動検証 | 依存 |
 |---|---|---|---|---|---|
 | **A-1** | ブリッジ API 契約固定 | `GET /api/version` に `apiVersion` (semver) と `deprecated` を追加し、互換ポリシー・安定性ティア・認証・エラー形式を [bridge-api.md](bridge-api.md) に固定 | `api` はメジャーのまま、`apiVersion` が semver、`deprecated` が常に配列。契約を E2E で検証 | unit (`version_json_exposes_a_stable_compatibility_contract`) ＋ E2E | — |
-| **A-2** | 外部 notifier (`nexus-notifyd`) | 通知デーモンを layer-shell client として実装し eDP に表示。コアに通知プロトコル/API を戻さない | notify-send 相当 → eDP 表示 → クリックで消える。コアの API 追加ゼロ | 外部 repo の E2E ＋ 実機確認 | A-1 |
+| **A-2** | 外部 notifier の受け入れ (mako 借用) | 通知デーモンは Repository に同梱せず、mako / dunst 等の標準 layer-shell client を動作させるコア能力 (初期 configure / frame callback / pointer forward) と利用手順を整備。コアに通知プロトコル/API を戻さない | notify-send → 通知表示 → クリックで消える。コアに通知 API 追加ゼロ | headless E2E (`fake-layer-shell` / mako 手動検証) ＋ 実機確認 | A-1 |
 | **A-3** | 同梱 UX の外部化完了 | bar / dashboard / Atlas を `Nexus-Ecosystem` へ移管し、コア repo は examples のみ | コア repo から同梱 UX が消え、外部 repo から起動できる | 外部 repo の E2E (`nexus-ui/tests/e2e.sh`) | A-1 |
-| **A-4** | D-6 残項目の検証 | 絶対入力デバイス or uinput で IV-1/IV-2 を自動化。click grab + DnD、XDG popup 親子、layer-shell、IME popup | [input-verification.md](input-verification.md) が「手順確定」から「結果確定」へ | 疑似入力 E2E ＋ 実機 | — |
+| **A-4** | D-6 残項目の検証 | 絶対入力デバイス or uinput で IV-1/IV-2 を自動化。click grab + DnD、XDG popup 親子、layer-shell、IME popup | [input-verification.md](input-verification.md) が「手順確定」から「結果確定」へ。protocol 検証可能な項目 (layer-shell / XDG popup 親子 / IME popup) は headless E2E で自動化 | 疑似入力 E2E ＋ 実機 | — |
 | **A-5** | リリース体裁 | v0.1.0 タグ、CHANGELOG、`--version`、Nix からの導入手順 | 第三者が clone → 起動できる最短手順が docs に存在 | CI | A-1 |
 
 ### WS-5 外部連携 (P3)
 
 | ID | 項目 | 概要 | 備考 |
 |---|---|---|---|
-| **X-1** | 外部 notification daemon 連携 | Wayland 通知プロトコル対応 daemon を接続 (現状: コア通知は削除済みで `/api/notify` 経路なし。外部 notifier と汎用 overlay / layer で eDP 表示を移行する) | コアに protocol を増やさず client として扱う |
+| **X-1** | 外部 notification daemon 連携 | Wayland 通知プロトコル対応 daemon (mako / dunst 等) を標準 layer-shell client として接続する。コア通知は削除済みで `/api/notify` 経路なし。手順は [external-notifier.md](external-notifier.md) | コアに protocol/API を増やさず client として扱う。mako は同梱しない |
 | **X-2** | screen sharing portal | xdg-desktop-portal 相当 | 依存が大きい。P3 |
 | **X-3** | DRM lease / security-context | VR 用途・隔離クライアント | 既存 `wp-security-context-v1` あり |
 | **X-4** | WPE / WebKitGTK (旧 Phase E/F) | 任意 feature / 外部 process | コア必須依存にしない |
@@ -249,7 +250,7 @@ E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
 | 対象 | 内容 | 完了条件 |
 |---|---|---|
 | A-1 | ブリッジ API 契約固定 ([bridge-api.md](bridge-api.md)) | **完了 (2026-12-17)**: `apiVersion` / `deprecated` 追加、互換ポリシー文書化、E2E 契約テスト |
-| A-2 | 外部 notifier 実装と eDP 通知経路の復旧 | コア API 追加ゼロで通知が eDP に出る |
+| A-2 | 外部 notifier の受け入れと eDP 通知経路の復旧 | **一部完了 (2026-12-17)**: mako を同梱せず標準 layer-shell client として動かすコア能力 (初期 configure 仕様準拠 / headless frame callback / `forward:true` pointer-button) と [external-notifier.md](external-notifier.md) を整備。headless で mako 表示・クリック dismiss を確認、実機 eDP は確認待ち |
 | A-3 | bar / dashboard / Atlas の外部 repo 移管 | **完了 (2026-12-17)**: `standard` / `atlas` / `_shared` を `Nexus-Ecosystem/nexus-ui/templates` へ移管。コアは雛形 `_template` と探索・検証・`/api/templates`・`/ui/` 配信のみ |
 | A-4 | D-6 残項目 (絶対入力・click grab + DnD・popup・layer-shell・IME popup) | 結果確定 |
 | A-5 | v0.1.0 タグ / CHANGELOG / `--version` / 導入手順 | **完了 (2026-12-17)**: `CHANGELOG.md` / [getting-started.md](getting-started.md)、`--version` の E2E 検証、`v0.1.0` タグ |
@@ -349,11 +350,12 @@ watchdog 発火を検証) と `tests/e2e.sh` の `sigterm: exits within 20s` |
 | Q-5 | 観測 API 拡張 | 一部 | `/api/state` `/api/stats` `/api/errors` は存在 |
 | Q-6 | JS/HTTP API の parity 自動化 | 実装済 (回帰テスト付) | 受理キーの正本を Rust 側の型定義 (`src/schema.rs` の `json_schema!`) に集約し、検証 (`src/config.rs`) はその表 (`KEYS`) だけを参照する。通知 API 削除に伴い `notifications` は受理キーから外れ、HTTP では未知キーとして 400 になる。`configure` / `animations(+zoom)` / `effects` / `layout` / `grid` / `window` / `keyboard` / `input` / `inputPolicy` / `inputCapture` / `windowFlags(+floating)` / `keybinds(+when)` を対象にした。**実際に見つかった drift**: `layout.preset` と `keybinds[].when` は JS では動いていたが HTTP の検証が 400 にしていた (固定済み)。JS 経路 (`Nexus.configure` / `setKeybinds` / `setWindowFlags`) は前方互換のため未知キーは無視するが、HTTP と同じ検証を通して **警告ログ** に出す。回帰テストは `src/config.rs` の `every_declared_key_is_accepted_and_unknown_keys_are_rejected` (表駆動: 全キー サンプルの受理・キー単独の受理・未知キーの拒否・サンプルと `KEYS` の一致) / `validate_accepts_keys_the_implementation_already_supported` / `js_section_validation_matches_the_http_section`、`tests/e2e.sh` の `api/configure accepts layout.preset` / `layout.preset applied (columns)` / `JS configure applies layout.preset too` / `api/keybinds accepts when` / `api/configure rejects an unknown key (400)` / `JS configure warns about an unknown key` / `api/config/validate accepts layout.preset` の7項目 |
 | A-1 | ブリッジ API 契約固定 | **実装済** (2026-12-17) | `GET /api/version` は `{api, apiVersion, compositor, deprecated}` を返す。`api` は既存クライアント互換のためメジャーのみ (`"1"`)、`apiVersion` は semver (`"1.0.0"`)、`deprecated` は常に配列 (空でもキーを出す)。互換ポリシー (同一メジャー内は追加のみ / 削除は `deprecated` に1マイナー置いてから / 1.0.0 が最初の固定契約)、未知キーの扱い (HTTP 400 / JS 無視＋警告)、安定性ティア (stable / experimental / debug)、認証・エラー形式を [bridge-api.md](bridge-api.md) に固定。回帰テストは `src/js.rs` の `version_json_exposes_a_stable_compatibility_contract` と `tests/e2e.sh` の `version (apiVersion/deprecated contract)` |
-| A-2 | 外部 notifier (`nexus-notifyd`) | 未着手 | layer-shell client として通知デーモンを実装し eDP に表示する。コアへ通知 API/プロトコルを戻さない (X-1 の実装) |
+| A-2 | 外部 notifier の受け入れ (mako 借用) | 一部完了 (2026-12-17) | 通知デーモンは Repository に同梱せず、mako / dunst 等を標準 layer-shell client として動かす。コア修正: (1) wlr-layer-shell の初期 configure を client の initial commit 後に `on_commit` で `arrange()` 後に `send_pending_configure()` で送るよう修正 (以前は `new_layer_surface` の即時 configure が既定サイズ (画面半分) を送っていた)、(2) headless backend が client commit 契機で通常 window / layer の frame callback を返すよう修正 (mako の描画完了・クリック dismiss に必要)、(3) `/api/input` の `forward:true` が pointer-motion に加えて pointer-button も client へ配送。手順書は [external-notifier.md](external-notifier.md)。回帰テストは `examples/fake-layer-shell.rs` と `tests/e2e.sh` の `== wlr-layer-shell client (headless) ==` (configure+buffer commit / frame callback / `/api/layers` anchored geometry / pointer motion / pointer button / click dismiss で layer 削除)。headless + dbus-run-session + notify-send + mako で通知表示・クリック dismiss を確認済み。実機 eDP 表示は確認待ち |
 | A-3 | 同梱 UX の外部化完了 | **実装済** (2026-12-17) | `templates/standard` / `templates/atlas` / `templates/_shared` を `../Nexus-Ecosystem/nexus-ui/templates` へ移管し、コア repo から `git rm` した。コアに残るのは雛形 `templates/_template`、探索 (`$NEXUS_TEMPLATE_DIR` > `./templates` > `~/.config/nexus/templates` > `/usr/share/nexus/templates`; 既定名は `standard` のまま実行時解決)、`list_templates_in` / `check_template`、`/api/templates`、`/ui/` 配信のみ。`NEXUS_TEMPLATE_DIR` を設定する NixOS module には `templateDir` を追加し `templates` 既定を `[]` に変更、`package.nix` は `_template` のみ同梱して `nexus.desktop` から `--template standard` を外した。回帰テストはコア unit の `lists_templates_from_search_roots` / `check_template_validates_a_fixture_config`、コア E2E のフィクスチャ (`alpha`/`beta`) による `/api/templates` と `--check-template` 検証、`nexus-ui/tests/e2e.sh` の 73 項目 (standard / atlas) |
 | A-4 | D-6 残項目 | 未着手 | 絶対入力 (IV-1/IV-2)、click grab + DnD、XDG popup 親子、layer-shell、IME popup を実機/uinput で検証する |
 | A-5 | リリース体裁 | **実装済** (2026-12-17) | `CHANGELOG.md` (v0.1.0、Keep a Changelog 形式) と [getting-started.md](getting-started.md) (ソースから / Nix flake / UX テンプレート / NixOS module / 検証手順) を追加。`--version` は既存実装を E2E (`cli: --version`) で検証。README のクイックスタートからテンプレート非同梱を反映し `nix run` / `nix profile install` 手順を明記。`v0.1.0` タグを付与 |
-| X-1〜X-6 | 外部連携 | 未着手 | optional |
+| X-1 | 外部 notification daemon 連携 | 一部完了 (2026-12-17) | mako / dunst を標準 layer-shell client として接続する手順を [external-notifier.md](external-notifier.md) に追加。コアに通知 API/protocol は戻さない。mako を Repository に同梱しない。実機 eDP 表示は確認待ち |
+| X-2〜X-6 | 外部連携 | 未着手 | optional |
 
 ---
 

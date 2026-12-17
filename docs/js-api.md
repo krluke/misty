@@ -1927,7 +1927,7 @@ semver で、クライアントは `api` だけで互換性を判定する。
 | POST | `/api/configure` `{...}` | `Nexus.configure` 相当 |
 | POST | `/api/launch` `{"id"}` | アプリID指定起動 |
 | POST | `/api/keybinds` `[...]` | `Nexus.setKeybinds` 相当 |
-| POST | `/api/input` `{"type":...}` | 疑似入力 (`key`/`pointer-*`/`gesture-swipe-*`/`gesture-pinch-*`/`gesture-hold-*`)。`__nexus_on_input` と最小WM挙動、ジェスチャは `PointerHandle` へも配送。`pointer-motion` に `forward:true` を付けるとclientへ配送する実入力相当の経路を使う。`forward` は「protocol client へも流すか」だけを制御し、compositor 内部の状態 (scene の hover、装飾の hovered フラグ) は forward 無しでも実入力と同じ条件で更新される。`relative:true` + `dx`/`dy` はrelative motion、既定の `x`/`y` はabsolute motionで、absolute入力由来deltaもrelative-pointer eventとして検証できる (テスト・自動化用) |
+| POST | `/api/input` `{"type":...}` | 疑似入力 (`key`/`pointer-*`/`gesture-swipe-*`/`gesture-pinch-*`/`gesture-hold-*`)。`__nexus_on_input` と最小WM挙動、ジェスチャは `PointerHandle` へも配送。`pointer-motion` と `pointer-button` に `forward:true` を付けるとclientへ配送する実入力相当の経路を使う (`pointer-button` は現在のポインタ位置を focus として確定してから press/release を送出する。`x`/`y` を指定するとその位置・省略時は現在位置)。`forward` は「protocol client へも流すか」だけを制御し、compositor 内部の状態 (scene の hover、装飾の hovered フラグ) は forward 無しでも実入力と同じ条件で更新される。`relative:true` + `dx`/`dy` はrelative motion、既定の `x`/`y` はabsolute motionで、absolute入力由来deltaもrelative-pointer eventとして検証できる (テスト・自動化用) |
 | POST | `/api/hit-test` `{"x","y"}` | `Nexus.hitTest` 相当 |
 | POST | `/api/overlay` `{"html"}` | `Nexus.setOverlay` 相当 |
 | POST | `/api/overlay-for` `{"output","html"}` | `Nexus.setOverlayFor` 相当 (`html` 空文字で解除) |

@@ -64,11 +64,12 @@ bridge HTTP API が公開契約であり、失敗時は Rust の内蔵フォー�
 > `setLayer` / `setTile` / `setOverlay` / layer-shell はコアの能力として残す。
 > 能力まで削ると Niri と同じ「何も見せない土台」になり、差別化が消える。
 
-> **通知の現状 (2026-12-16)**: コアの通知モジュール (`notification.rs`) と通知 API
+> **通知の現状 (2026-12-17)**: コアの通知モジュール (`notification.rs`) と通知 API
 > (`/api/notify*` / `/api/notifications` / `/api/notification-zone`、`Nexus.notify` 等) は
-> 削除済み。したがって現時点では `/api/notify` 経路は存在しない。通知の eDP 表示は
-> 外部 notifier (例: `nexus-notifyd` / mako / dunst) と汎用の overlay / layer 能力で
-> 将来再構成する。通知 UI・キューをコアへ戻さない。
+> 削除済みで `/api/notify` 経路は存在しない。通知 UI・キュー・D-Bus デーモンはコアへ
+> 戻さず、mako / dunst 等の標準 layer-shell client をそのまま動かせる。
+> 手順は [docs/external-notifier.md](docs/external-notifier.md) を参照
+> (mako 等のバイナリ・設定は Repository に同梱しない)。
 
 > **テンプレート**: 既定名は `standard` だが、UX テンプレート (`standard` / `atlas` /
 > `_shared`) はコアへ同梱しない (2026-12-17 に `../Nexus-Ecosystem/nexus-ui/templates`
@@ -167,10 +168,12 @@ Rust フォールバック (グリッド配置 + 内蔵キーバインド、既�
 1. **分離の地ならし (済 2026-12-16)**: `external_client.rs` を `nexus-web-host`
    相当へ移し、コアには汎用の window rule（`output` / `fullscreen` /
    `consumeCloseKeys`）と `POST /api/rules` / `DELETE /api/rules` を残した。
-2. **通知の分離 (済 2026-12-16)**: コアから `notification.rs` と通知 API・
-   通知ゾーン・通知 scene slot を削除した。現時点で `/api/notify` 経路はない。
-   将来の通知表示は外部 notifier (D-Bus `org.freedesktop.Notifications` 等) と
-   汎用 overlay / layer 能力で行う。描画・キューはクライアント側の責務へ移す。
+2. **通知の分離 (済 2026-12-16 / 外部 notifier 受け入れ 2026-12-17)**: コアから
+   `notification.rs` と通知 API・通知ゾーン・通知 scene slot を削除した。
+   `/api/notify` 経路はない。通知表示は mako / dunst 等の外部 notifier
+   (D-Bus `org.freedesktop.Notifications`) を標準 layer-shell client として動かす
+   ([docs/external-notifier.md](docs/external-notifier.md))。描画・キューは
+   クライアント側の責務。
 3. **テンプレートの外出し (完了 2026-12-17)**: `standard` / `atlas` / `_shared` を
    `../Nexus-Ecosystem/nexus-ui/templates` へ移管し、コア repo からは同梱 UX を
    削除した。コアに残るのは雛形 `templates/_template` と探索・検証機構、
