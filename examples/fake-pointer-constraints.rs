@@ -364,7 +364,15 @@ impl State {
         if !self.unmap_mode || self.unmap_requested || !self.locked {
             return;
         }
-        if self.relative_after_lock == 0 {
+        // Wait for the explicit relative motion sent by the test after lock
+        // activation. Absolute motion probes that arrive after the lock also
+        // produce zero relative events, so triggering unmap on any relative
+        // event races with the explicit one under slow scheduler timing.
+        if self.relative_after_lock == 0
+            || self
+                .expected_relative
+                .is_some_and(|expected| !self.locked_relative_deltas.contains(&expected))
+        {
             return;
         }
         let Some(surface) = self.surface.as_ref() else {
