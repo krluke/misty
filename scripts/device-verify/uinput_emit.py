@@ -94,7 +94,7 @@ def emit(fd, event_type, code, value):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--name", default="nexus-uinput-absolute")
+    parser.add_argument("--name", default="misty-uinput-absolute")
     parser.add_argument("--x", type=float, default=0.5)
     parser.add_argument("--y", type=float, default=0.5)
     parser.add_argument("--hold", type=float, default=6.0)

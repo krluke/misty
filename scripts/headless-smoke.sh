@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Nexus headless バックエンドのスモークテスト。表示環境 (weston等) 不要。
+# Misty headless バックエンドのスモークテスト。表示環境 (weston等) 不要。
 #   ./scripts/headless-smoke.sh
 # `nix develop` の中で実行し、事前に `cargo build` 済みであること。
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="${NEXUS_BIN:-$ROOT/target/debug/nexus-compositor}"
+BIN="${MISTY_BIN:-$ROOT/target/debug/misty-compositor}"
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-PORT="${NEXUS_HEADLESS_PORT:-3949}"
-export NEXUS_BACKEND=headless
-export NEXUS_SOCKET="wayland-nexus-headless-$$"
-export NEXUS_BRIDGE_PORT="$PORT"
-export NEXUS_BRIDGE_TOKEN="headless-smoke-$$"
-export NEXUS_NO_XWAYLAND=1
-LOG="$(mktemp /tmp/nexus-headless.XXXXXX.log)"
+PORT="${MISTY_HEADLESS_PORT:-3949}"
+export MISTY_BACKEND=headless
+export MISTY_SOCKET="wayland-misty-headless-$$"
+export MISTY_BRIDGE_PORT="$PORT"
+export MISTY_BRIDGE_TOKEN="headless-smoke-$$"
+export MISTY_NO_XWAYLAND=1
+LOG="$(mktemp /tmp/misty-headless.XXXXXX.log)"
 BASE="http://127.0.0.1:$PORT"
 PASS=0
 FAIL=0
@@ -25,13 +25,13 @@ output_ready() {
     echo "$1" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("w",0)>0 and d.get("h",0)>0 else 1)' 2>/dev/null
 }
 # /api/* はトークン必須。スモークの全curlへ付与する。
-curl() { command curl -H "X-Nexus-Token: $NEXUS_BRIDGE_TOKEN" "$@"; }
+curl() { command curl -H "X-Misty-Token: $MISTY_BRIDGE_TOKEN" "$@"; }
 cleanup() {
     if [ -n "${PID:-}" ]; then
         kill "$PID" 2>/dev/null || true
         wait "$PID" 2>/dev/null || true
     fi
-    rm -f "$LOG" "$RUNTIME_DIR/$NEXUS_SOCKET" 2>/dev/null || true
+    rm -f "$LOG" "$RUNTIME_DIR/$MISTY_SOCKET" 2>/dev/null || true
 }
 trap cleanup EXIT
 

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# nexus-device-tile-check — 実機でカスタムタイル (E-1c) を客観検証する
+# misty-device-tile-check — 実機でカスタムタイル (E-1c) を客観検証する
 #
 #   bash scripts/device-verify/tile-check.sh
 #
 # 前提:
 #   - compositor が scripts/device-verify/config.js で DRM 起動済み
-#   - bridge token が有効 (NEXUS_TOKEN / NEXUS_BASE で上書きできる)
-#   - eval が有効 (NEXUS_ALLOW_EVAL=1) — overlay の差し替えは eval 経由
+#   - bridge token が有効 (MISTY_TOKEN / MISTY_BASE で上書きできる)
+#   - eval が有効 (MISTY_ALLOW_EVAL=1) — overlay の差し替えは eval 経由
 #
 # 判定する項目:
 #   1. global タイルは **各出力** の指定矩形に出る (位置も bbox で照合)
@@ -24,14 +24,14 @@
 # 出力は1台でも動く (2画面なら cross-output の判定も行う)。
 set -uo pipefail
 
-TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
-BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
+TOKEN="${MISTY_TOKEN:-misty-ime-test-87efd17}"
+BASE="${MISTY_BASE:-http://127.0.0.1:3940}"
 OUT="${OUT:-/tmp/opencode/tile-check}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}"
 
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}"
-export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-nexus-0}"
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-misty-0}"
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
@@ -46,7 +46,7 @@ skip() { echo "SKIP: $1"; }
 
 ev() {
     python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' "$1" \
-      | curl -sf -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: text/plain' \
+      | curl -sf -X POST -H "X-Misty-Token: $TOKEN" -H 'Content-Type: text/plain' \
             --data-binary @- "$BASE/api/eval"
 }
 
@@ -84,13 +84,13 @@ PY
 
 post_tile() {  # post_tile <id> <spec-json>
     python3 -c 'import json,sys; print(json.dumps({"id":sys.argv[1],"spec":json.loads(sys.argv[2])}))' "$1" "$2" \
-      | curl -sf -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: application/json' \
+      | curl -sf -X POST -H "X-Misty-Token: $TOKEN" -H 'Content-Type: application/json' \
             --data-binary @- "$BASE/api/tile" >/dev/null
 }
 
 post_tile_for() {  # post_tile_for <output> <id> <spec-json>
     python3 -c 'import json,sys; print(json.dumps({"output":sys.argv[1],"id":sys.argv[2],"spec":json.loads(sys.argv[3])}))' "$1" "$2" "$3" \
-      | curl -sf -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: application/json' \
+      | curl -sf -X POST -H "X-Misty-Token: $TOKEN" -H 'Content-Type: application/json' \
             --data-binary @- "$BASE/api/tile-for" >/dev/null
 }
 
@@ -127,7 +127,7 @@ for o in json.load(open(sys.argv[1])):
 }
 
 tile_scenes() {  # tile_scenes [tile-id] → scene数
-    curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/state" \
+    curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/state" \
       | python3 -c '
 import json,sys
 tid = sys.argv[1] if len(sys.argv) > 1 else ""
@@ -137,7 +137,7 @@ print(sum(1 for s in scenes if s.get("tile") and (not tid or s.get("tile") == ti
 }
 
 tile_focused() {  # tile_focused → フォーカスされている tile scene 数
-    curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/state" \
+    curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/state" \
       | python3 -c '
 import json,sys
 scenes = json.load(sys.stdin).get("uiScenes") or []
@@ -148,8 +148,8 @@ print(sum(1 for s in scenes if s.get("tile") and s.get("focused")))
 # --- 事前準備 -----------------------------------------------------------
 
 echo "=== setup ==="
-curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/outputs" >"$OUT/outputs.json" 2>/dev/null
-curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/windows" >"$OUT/windows.json" 2>/dev/null
+curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/outputs" >"$OUT/outputs.json" 2>/dev/null
+curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/windows" >"$OUT/windows.json" 2>/dev/null
 if [ ! -s "$OUT/outputs.json" ]; then
     ng "the compositor bridge is reachable ($BASE)"
     echo "SOME FAILED"
@@ -341,10 +341,10 @@ fi
 echo "=== 4) a DOM change on the tile scene only affects the tile ==="
 # overlay に同じセレクタの要素を置いて「document が独立」であることを見る。
 post_tile_for "$PRIMARY" "tile:check-dom" "$(tile_spec_json "$GLOBAL_CSS" "$RX" "$RY" "$TILE_W" "$TILE_H" DOM)"
-ev 'Nexus.setOverlay("<style>html,body{margin:0;width:100%;height:100%;background:transparent}</style><span id=\"tile-label\" style=\"position:absolute;left:600px;top:300px;color:#ff00ff;font:14px sans-serif\">OVERLAY</span>")' >/dev/null
+ev 'Misty.setOverlay("<style>html,body{margin:0;width:100%;height:100%;background:transparent}</style><span id=\"tile-label\" style=\"position:absolute;left:600px;top:300px;color:#ff00ff;font:14px sans-serif\">OVERLAY</span>")' >/dev/null
 sleep 1
 shot dom-before "$PRIMARY"
-ev '(async()=>{globalThis.__tileDom="pending";const ok=await Nexus.dom.request({op:"setText",selector:"#tile-label",text:"TILE-DOM-OK",tile:"tile:check-dom"});globalThis.__tileDom=ok?"applied":"not-applied";return globalThis.__tileDom;})()' >/dev/null
+ev '(async()=>{globalThis.__tileDom="pending";const ok=await Misty.dom.request({op:"setText",selector:"#tile-label",text:"TILE-DOM-OK",tile:"tile:check-dom"});globalThis.__tileDom=ok?"applied":"not-applied";return globalThis.__tileDom;})()' >/dev/null
 sleep 1
 shot dom-after "$PRIMARY"
 DOM_RESULT=$(ev 'globalThis.__tileDom' | python3 -c 'import json,sys; print(json.load(sys.stdin).get("result") or "")' 2>/dev/null)
@@ -378,9 +378,9 @@ fi
 echo "=== 5) a tile without input does not steal the pointer ==="
 CLICK_X=$((RX + 20))
 CLICK_Y=$((RY + 20))
-curl -sf -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: application/json' \
+curl -sf -X POST -H "X-Misty-Token: $TOKEN" -H 'Content-Type: application/json' \
     --data-binary "{\"type\":\"pointer-motion\",\"x\":$CLICK_X,\"y\":$CLICK_Y}" "$BASE/api/input" >/dev/null
-curl -sf -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: application/json' \
+curl -sf -X POST -H "X-Misty-Token: $TOKEN" -H 'Content-Type: application/json' \
     --data-binary "{\"type\":\"pointer-button\",\"button\":272,\"pressed\":true,\"x\":$CLICK_X,\"y\":$CLICK_Y}" "$BASE/api/input" >/dev/null
 sleep 1
 FOCUSED=$(tile_focused)
@@ -397,7 +397,7 @@ echo "  tile scenes before removal=${SCENES:-0}"
 del_tile_for "$PRIMARY" "tile:check-dom"
 sleep 1
 SCENES=$(tile_scenes "tile:check-dom")
-API_IDS=$(curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/tiles" \
+API_IDS=$(curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/tiles" \
   | python3 -c 'import json,sys; print(",".join(str(i.get("id")) for i in (json.load(sys.stdin).get("items") or [])))' 2>/dev/null)
 echo "  tile scenes after removal=${SCENES:-0} /api/tiles=$API_IDS"
 if [ "${SCENES:-0}" -eq 0 ] 2>/dev/null && ! echo "$API_IDS" | grep -q "tile:check-dom"; then
@@ -421,7 +421,7 @@ else
     ng "the tile is drawn under a transparent overlay (count=${cnt:-0})"
 fi
 # overlay を全面不透明にして、タイル色が出なくなることを確認する。
-ev 'Nexus.setOverlay("<style>html,body{margin:0;width:100%;height:100%;background:#101010}</style><div style=\"position:absolute;inset:0;background:#101010\"></div>")' >/dev/null
+ev 'Misty.setOverlay("<style>html,body{margin:0;width:100%;height:100%;background:#101010}</style><div style=\"position:absolute;inset:0;background:#101010\"></div>")' >/dev/null
 sleep 1
 shot overlay-solid-0 "$PRIMARY"
 res=$(count_in "$OUT/overlay-solid-0.ppm" "$1" "$2" "$3" "$4" "$GLOBAL_RGB")
@@ -435,7 +435,7 @@ fi
 del_tile_for "$PRIMARY" "tile:check-overlay"
 
 # overlay を元へ戻す (検証用 config の clear モード)。
-ev 'globalThis.__v && globalThis.__v.mode ? globalThis.__v.mode("clear") : Nexus.setOverlay("<style>html,body{margin:0;width:100%;height:100%;background:transparent}</style>")' >/dev/null
+ev 'globalThis.__v && globalThis.__v.mode ? globalThis.__v.mode("clear") : Misty.setOverlay("<style>html,body{margin:0;width:100%;height:100%;background:transparent}</style>")' >/dev/null
 sleep 0.5
 
 if [ "$FAILED" = 0 ]; then

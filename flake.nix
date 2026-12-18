@@ -1,5 +1,5 @@
 {
-  description = "Nexus Compositor (仮称) - Web-Driven Wayland Compositor";
+  description = "Misty Compositor (仮称) - Web-Driven Wayland Compositor";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -42,24 +42,24 @@
           export LIBGL_DRIVERS_PATH="${pkgs.mesa}/lib/dri''${LIBGL_DRIVERS_PATH:+:$LIBGL_DRIVERS_PATH}"
         '';
 
-        nexus-compositor = pkgs.callPackage ./nix/package.nix { };
+        misty-compositor = pkgs.callPackage ./nix/package.nix { };
 
         apps = {
-          nexus = {
+          misty = {
             type = "app";
-            program = "${nexus-compositor}/bin/nexus-compositor";
+            program = "${misty-compositor}/bin/misty-compositor";
           };
         };
       in {
         packages = {
-          inherit nexus-compositor;
-          default = nexus-compositor;
+          inherit misty-compositor;
+          default = misty-compositor;
         };
 
-        apps = apps // { default = apps.nexus; };
+        apps = apps // { default = apps.misty; };
 
         devShells.default = pkgs.mkShell {
-          name = "nexus-compositor";
+          name = "misty-compositor";
 
           buildInputs = with pkgs; [
             # Rust toolchain
@@ -95,7 +95,7 @@
             alacritty
             foot
             swaybg        # layer-shell (背景) クライアント。e2eのlayer-shell検証用
-            wofi          # 外部ランチャー (drun)。standard テンプレート (nexus-ui) の Super+D で起動
+            wofi          # 外部ランチャー (drun)。standard テンプレート (misty-ui) の Super+D で起動
             grim          # wlr-screencopy クライアント。e2eのscreencopy検証用
             wayland-utils # wayland-info, wayland-scanner等
 
@@ -113,7 +113,7 @@
           ];
 
           shellHook = runtimeHook + ''
-            echo "=== Nexus Compositor devShell ==="
+            echo "=== Misty Compositor devShell ==="
             echo "  rustc $(rustc --version 2>/dev/null || echo missing)"
             echo "  cargo $(cargo --version 2>/dev/null || echo missing)"
             echo "  Nested test: cargo run  (親Wayland上でwinitウィンドウが開きます)"
@@ -122,7 +122,7 @@
         };
 
         devShells.runtime = pkgs.mkShell {
-          name = "nexus-compositor-runtime";
+          name = "misty-compositor-runtime";
           buildInputs = runtimeLibs ++ (with pkgs; [
             xwayland
             xauth
@@ -136,19 +136,19 @@
             mesa-demos  # es2gears_wayland 等 (EGL/GLES = dmabuf経路)
           ]);
           shellHook = runtimeHook + ''
-            echo "=== Nexus runtime shell (DRM run/smoke) ==="
+            echo "=== Misty runtime shell (DRM run/smoke) ==="
           '';
         };
       });
-      nexusModule = import ./nix/module.nix self;
+      mistyModule = import ./nix/module.nix self;
     in
     perSystem // {
       overlays.default = final: prev: {
-        nexus-compositor = final.callPackage ./nix/package.nix { };
+        misty-compositor = final.callPackage ./nix/package.nix { };
       };
       nixosModules = {
-        nexus = nexusModule;
-        default = nexusModule;
+        misty = mistyModule;
+        default = mistyModule;
       };
     };
 }

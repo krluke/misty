@@ -4,7 +4,7 @@
 //! 接続する。X11窓は `Window::new_x11_window` として Wayland 窓と同じ
 //! `Space` に載せ、ID・フォーカス・レイアウトを共通化する。
 //!
-//! `NEXUS_NO_XWAYLAND=1` または `Xwayland` がPATHに無い場合は無効化される。
+//! `MISTY_NO_XWAYLAND=1` または `Xwayland` がPATHに無い場合は無効化される。
 
 use std::{io::Read, path::PathBuf, process::Stdio};
 
@@ -44,7 +44,7 @@ pub(crate) enum HidpiMode {
 }
 
 impl HidpiMode {
-    /// `NEXUS_XWAYLAND_HIDPI` の値を解釈する。未知の値と空文字は `Auto`。
+    /// `MISTY_XWAYLAND_HIDPI` の値を解釈する。未知の値と空文字は `Auto`。
     pub(crate) fn parse(value: &str) -> HidpiMode {
         match value.trim().to_ascii_lowercase().as_str() {
             "on" | "1" | "true" | "yes" | "always" => HidpiMode::On,
@@ -63,9 +63,9 @@ impl HidpiMode {
     }
 }
 
-/// `NEXUS_XWAYLAND_HIDPI` を読む (未設定・空文字は `Auto`)。
+/// `MISTY_XWAYLAND_HIDPI` を読む (未設定・空文字は `Auto`)。
 pub(crate) fn hidpi_mode() -> HidpiMode {
-    std::env::var("NEXUS_XWAYLAND_HIDPI")
+    std::env::var("MISTY_XWAYLAND_HIDPI")
         .map(|v| HidpiMode::parse(&v))
         .unwrap_or(HidpiMode::Auto)
 }
@@ -168,7 +168,7 @@ impl XWaylandInfo {
 
 /// XWaylandを起動するか (バイナリ有無と環境変数で判定)。
 pub(crate) fn enabled() -> bool {
-    if std::env::var("NEXUS_NO_XWAYLAND")
+    if std::env::var("MISTY_NO_XWAYLAND")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false)
     {
@@ -249,7 +249,7 @@ fn write_xauth(display: u32, cookie: &str) -> Option<PathBuf> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    let path = dir.join(format!("nexus-xauth-{}", std::process::id()));
+    let path = dir.join(format!("misty-xauth-{}", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let status = std::process::Command::new("xauth")
         .arg("-f")
@@ -272,14 +272,14 @@ fn write_xauth(display: u32, cookie: &str) -> Option<PathBuf> {
 }
 
 /// 現在の出力scale一覧を取得する。
-fn output_scales(state: &NexusState) -> Vec<f64> {
+fn output_scales(state: &MistyState) -> Vec<f64> {
     state.space.outputs().map(crate::outputs::scale).collect()
 }
 
 /// XWaylandを起動し、calloopへ登録する。失敗しても合成は継続する。
-pub(crate) fn init(state: &mut NexusState) {
+pub(crate) fn init(state: &mut MistyState) {
     if !enabled() {
-        info!("xwayland: disabled (set NEXUS_NO_XWAYLAND=1 to silence)");
+        info!("xwayland: disabled (set MISTY_NO_XWAYLAND=1 to silence)");
         return;
     }
     let display_num = pick_display();
@@ -342,7 +342,7 @@ pub(crate) fn init(state: &mut NexusState) {
     });
     let ret = handle.insert_source(
         xwayland,
-        move |event, _, data: &mut NexusState| match event {
+        move |event, _, data: &mut MistyState| match event {
             XWaylandEvent::Ready {
                 x11_socket,
                 display_number,
@@ -370,7 +370,7 @@ pub(crate) fn init(state: &mut NexusState) {
 /// `Xft/DPI` はスケール済みDPI、`Gdk/UnscaledDPI` は基準DPI、
 /// `Gdk/WindowScalingFactor` はGTK3の描画倍率を決める。Xwaylandの `-dpi` は
 /// spawn時固定なので、出力scale変更時はこの쪽でLive更新する。
-fn apply_xsettings(state: &mut NexusState, client_scale: f64) {
+fn apply_xsettings(state: &mut MistyState, client_scale: f64) {
     let Some(wm) = state.protocols.xwm.as_mut() else {
         return;
     };
@@ -387,7 +387,7 @@ fn apply_xsettings(state: &mut NexusState, client_scale: f64) {
 /// - client scale は compositor 側 per-client state にLive反映される。
 /// - 既存のX11窓は論理サイズ不変のまま、X px換算のconfigureを送り直す。
 /// - DPI / UI scaling factor はXSettingsでLive更新する。
-pub(crate) fn sync_client_scale(state: &mut NexusState) {
+pub(crate) fn sync_client_scale(state: &mut MistyState) {
     let Some((mode, current)) = state
         .xwayland
         .as_ref()
@@ -471,7 +471,7 @@ fn x11_map_transaction<S, E>(
 
 /// X11 surface を Space に載せてからmapをacknowledgeする。
 /// 既にSpaceにある場合は再mapせず、同じtransactionでacknowledgeする。
-impl NexusState {
+impl MistyState {
     pub(crate) fn x11_map(&mut self, x11: &X11Surface) -> bool {
         let xid = x11.window_id();
         let existing = self
@@ -580,7 +580,7 @@ impl NexusState {
     }
 }
 
-impl XwmHandler for NexusState {
+impl XwmHandler for MistyState {
     fn xwm_state(&mut self, _xwm: XwmId) -> &mut X11Wm {
         // 生成後は `disconnected` でも X11Wm を保持するためここは None にならない
         // (生成前はハンドラが登録されておらず呼ばれない)。
@@ -731,13 +731,13 @@ impl XwmHandler for NexusState {
                 if pid <= 0 {
                     return;
                 }
-                let cmd = NexusState::cmd_for_pid(pid);
+                let cmd = MistyState::cmd_for_pid(pid);
                 self.windows
                     .window_procs
                     .insert(surface.clone(), (pid, cmd.clone()));
                 self.windows
                     .window_argv
-                    .insert(surface.clone(), NexusState::argv_for_pid(pid, &cmd));
+                    .insert(surface.clone(), MistyState::argv_for_pid(pid, &cmd));
                 self.session_dirty = true;
                 tracing::debug!("xwayland: pid updated id={id} pid={pid}");
             }
@@ -837,7 +837,7 @@ impl XwmHandler for NexusState {
     }
 }
 
-impl XWaylandShellHandler for NexusState {
+impl XWaylandShellHandler for MistyState {
     fn xwayland_shell_state(
         &mut self,
     ) -> &mut smithay::wayland::xwayland_shell::XWaylandShellState {
@@ -849,7 +849,7 @@ impl XWaylandShellHandler for NexusState {
     }
 }
 
-delegate_xwayland_shell!(NexusState);
+delegate_xwayland_shell!(MistyState);
 
 #[cfg(test)]
 mod tests {
@@ -925,7 +925,7 @@ mod tests {
 
     #[test]
     fn lock_pid_parses_and_filters() {
-        let dir = std::env::temp_dir().join(format!("nexus-lock-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("misty-lock-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join(".X1-lock");
         std::fs::write(&p, "  1234\n").unwrap();

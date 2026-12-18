@@ -11,8 +11,8 @@
 | nightly | 毎日 03:00 UTC (`.github/workflows/nightly.yml`、`workflow_dispatch` でも手動実行可) | main 先端の release build (default / `--features drm`) を 2 種類ビルドし、artifact として 7 日保存する。失敗は main のビルド回帰として扱う |
 | CI (push / PR) | `.github/workflows/ci.yml` | fmt / clippy (default + drm) / test (default + drm) / headless smoke / e2e |
 
-nightly のバイナリは GitHub Actions の artifact (`nexus-nightly-default` /
-`nexus-nightly-drm`) から取得できる。artifact は実行環境の Nix/glibc に
+nightly のバイナリは GitHub Actions の artifact (`misty-nightly-default` /
+`misty-nightly-drm`) から取得できる。artifact は実行環境の Nix/glibc に
 依存するため、別環境での検証には同一 nixpkgs の `nix develop` を使うか、
 release tag からビルドし直す。
 
@@ -77,7 +77,7 @@ scripts/bisect.sh --good v0.1.0 --bad HEAD \
 
 ```sh
 scripts/bisect.sh --good v0.1.0 --bad HEAD \
-    --cmd 'nix develop --command bash -c "cargo build --locked --release --features drm --quiet && NEXUS_DRM_SMOKE_BIN=target/release/nexus-compositor ./scripts/drm-smoke.sh"'
+    --cmd 'nix develop --command bash -c "cargo build --locked --release --features drm --quiet && MISTY_DRM_SMOKE_BIN=target/release/misty-compositor ./scripts/drm-smoke.sh"'
 ```
 
 実機の TTY/seat を占有するため、desktop session 上では実行せず、TTY ログイン

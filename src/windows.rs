@@ -1,5 +1,5 @@
 //! ウィンドウ台帳 (surface→ID/サイズ等のメタデータと表示ライフサイクル)。
-//! NexusState から分離 (挙動は不変)。
+//! MistyState から分離 (挙動は不変)。
 
 use super::*;
 use smithay::desktop::space::SpaceElement;
@@ -327,7 +327,7 @@ impl ClosingFade {
     }
 }
 
-/// 窓ごとの装飾定義 (`__nexus_on_decoration` の解決結果)。
+/// 窓ごとの装飾定義 (`__misty_on_decoration` の解決結果)。
 ///
 /// HTML は窓の周囲 (inset) に敷く frame で、window より背面へ描画する。
 #[derive(Clone, Debug, PartialEq)]
@@ -370,7 +370,7 @@ pub(crate) struct WindowRegistry {
     /// close ショートカット (Ctrl+W等) を消費する窓ID。window rule の
     /// `consumeCloseKeys` が設定する。
     pub(crate) consume_close_keys: std::collections::HashSet<u32>,
-    /// 窓ごとの装飾 scene 定義 (`__nexus_on_decoration` の解決結果)。
+    /// 窓ごとの装飾 scene 定義 (`__misty_on_decoration` の解決結果)。
     pub(crate) window_decorations: HashMap<u32, DecorationSpec>,
     pub(crate) closing: Vec<ClosingWindow>,
     pub(crate) window_states: HashMap<WlSurface, (bool, bool)>,
@@ -587,7 +587,7 @@ pub(crate) fn window_wl_surface(win: &Window) -> Option<WlSurface> {
 /// 窓の (title, appId)。X11窓は title/class を返す。
 pub(crate) fn window_title_appid(win: &Window) -> (String, String) {
     if let Some(tl) = win.toplevel() {
-        NexusState::surface_title_appid(tl.wl_surface())
+        MistyState::surface_title_appid(tl.wl_surface())
     } else if let Some(x) = win.x11_surface() {
         (x.title(), x.class())
     } else {

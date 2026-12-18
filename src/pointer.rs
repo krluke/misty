@@ -14,7 +14,7 @@ pub(crate) enum PointerFocus {
     Window(Window),
     Layer(smithay::desktop::LayerSurface),
     /// session-lockの出力専用surface。
-    Lock(session_lock::NexusLockSurface),
+    Lock(session_lock::MistyLockSurface),
 }
 
 /// カーソル下のsurfaceと、Smithayの `pointer.motion` に渡す座標情報。
@@ -248,7 +248,7 @@ fn constraint_activation_allowed(focused: bool, in_surface: bool, in_region: boo
 /// カーソル位置の入力対象を返す。
 /// レイヤー面は Overlay → Top → 通常窓 → Bottom → Background の順に優先する。
 pub(crate) fn pointer_target(
-    state: &NexusState,
+    state: &MistyState,
     pos: Point<f64, Logical>,
 ) -> Option<PointerTarget> {
     // lock中は通常window/layerへ一切focusしない。lock surfaceだけが入力対象。
@@ -326,7 +326,7 @@ fn window_surface_local_point(
 
 /// 現在のSpace位置と表示サイズから通常窓の座標変換を作る。
 fn window_geometry_for_current_display(
-    state: &NexusState,
+    state: &MistyState,
     win: &Window,
     surface: &WlSurface,
 ) -> Option<ConstraintGeometry> {
@@ -353,7 +353,7 @@ fn window_geometry_for_current_display(
 /// rendererのアニメーション中座標にも同じ式を使うため、publicSurfaceの
 /// originとsizeだけを 引数化し、global/local変換を一箇所に集約する。
 pub(crate) fn window_geometry_for_display(
-    _state: &NexusState,
+    _state: &MistyState,
     win: &Window,
     surface: &WlSurface,
     display_origin: Point<f64, Logical>,
@@ -387,7 +387,7 @@ pub(crate) fn window_geometry_for_display(
 /// 同時に、root window座標系でのleaf originを返す。このoriginをrootの
 /// geometryへ合成することで、motion・relative motion・constraintのすべてが
 /// 同じsurface-local座標系を使う。
-fn window_target(state: &NexusState, pos: Point<f64, Logical>) -> Option<PointerTarget> {
+fn window_target(state: &MistyState, pos: Point<f64, Logical>) -> Option<PointerTarget> {
     for win in state.space.elements().rev() {
         let Some(root_surface) = window_wl_surface(win) else {
             continue;
@@ -586,7 +586,7 @@ fn window_surface_relative_location(
 
 /// constraint対象面の現在geometryを返す。
 fn constraint_geometry_for_surface(
-    state: &NexusState,
+    state: &MistyState,
     surface: &WlSurface,
 ) -> Option<ConstraintGeometry> {
     for win in state.space.elements().rev() {
@@ -626,7 +626,7 @@ fn surface_input_region(
 
 /// constraintのcommitted regionを取得する。
 fn constraint_region(
-    state: &NexusState,
+    state: &MistyState,
     surface: &WlSurface,
 ) -> Option<smithay::wayland::compositor::RegionAttributes> {
     let pointer = state.pointer.clone();
@@ -637,7 +637,7 @@ fn constraint_region(
 
 /// global位置がconstraintの有効領域 (surface bounds/input region/constraint region) 内に無いか。
 pub(crate) fn constraint_position_allowed(
-    state: &NexusState,
+    state: &MistyState,
     surface: &WlSurface,
     geometry: ConstraintGeometry,
     pos: Point<f64, Logical>,
@@ -667,7 +667,7 @@ pub(crate) fn constraint_position_allowed(
 
 /// 指定surfaceと位置がconstraintのactivation条件を満たすか。
 fn constraint_can_activate(
-    state: &NexusState,
+    state: &MistyState,
     surface: &WlSurface,
     pos: Point<f64, Logical>,
 ) -> bool {
@@ -692,7 +692,7 @@ fn constraint_can_activate(
 
 /// 新規constraintを登録し、条件成立済みならactive化する。
 pub(crate) fn register_constraint(
-    state: &mut NexusState,
+    state: &mut MistyState,
     surface: &WlSurface,
     kind: ConstraintKind,
 ) {
@@ -703,7 +703,7 @@ pub(crate) fn register_constraint(
 
 /// pending constraintを、focus/region条件成立時にactive化する。
 pub(crate) fn activate_constraint_if_ready(
-    state: &mut NexusState,
+    state: &mut MistyState,
     surface: &WlSurface,
     pos: Point<f64, Logical>,
 ) {
@@ -738,7 +738,7 @@ pub(crate) fn activate_constraint_if_ready(
 ///
 /// one-shotはSmithay内部のentryも削除されるためDefunct、persistentはInactive
 /// として残し、再focus時に再activationを試行する。
-pub(crate) fn deactivate_constraint(state: &mut NexusState, surface: &WlSurface) {
+pub(crate) fn deactivate_constraint(state: &mut MistyState, surface: &WlSurface) {
     let pointer = state.pointer.clone();
     let deactivated = with_pointer_constraint(surface, &pointer, |constraint| match constraint {
         Some(constraint) if constraint.is_active() => {
@@ -763,8 +763,8 @@ pub(crate) fn deactivate_constraint(state: &mut NexusState, surface: &WlSurface)
     }
 }
 
-/// Smithay内部状態とNexus trackerを同期する。
-pub(crate) fn reconcile_constraints(state: &mut NexusState) {
+/// Smithay内部状態とMisty trackerを同期する。
+pub(crate) fn reconcile_constraints(state: &mut MistyState) {
     let focused = state.pointer.current_focus();
     for surface in state.pointer_constraints.surfaces() {
         let pointer = state.pointer.clone();
@@ -803,7 +803,7 @@ pub(crate) fn reconcile_constraints(state: &mut NexusState) {
 /// active constraintの選択は候補hit targetではなく、`wl_pointer`の現在のfocus
 /// 基準で行う。別surfaceへの移動提案で bypass できないようにするため。
 pub(crate) fn active_constraint(
-    state: &mut NexusState,
+    state: &mut MistyState,
 ) -> Option<(WlSurface, ConstraintKind, ConstraintGeometry)> {
     reconcile_constraints(state);
     let surface = state.pointer.current_focus()?;
@@ -842,7 +842,7 @@ fn should_unset_grab_after_focus_clear<T: PartialEq>(
 ///
 /// targetを消しただけで拘束を黙って残すことを防ぎ、pointer focusを終了して
 /// Smithayのleave処理でconstraintをdeactivateする。
-pub(crate) fn on_target_unavailable(state: &mut NexusState, surface: &WlSurface) {
+pub(crate) fn on_target_unavailable(state: &mut MistyState, surface: &WlSurface) {
     let focused = state.pointer.current_focus();
     if focused.as_ref() == Some(surface) {
         let now = state.clock.now().as_millis();
@@ -877,8 +877,8 @@ pub(crate) fn on_target_unavailable(state: &mut NexusState, surface: &WlSurface)
     reconcile_constraints(state);
 }
 
-/// surface破棄時にNexus側のtrackerを完全に削除する。
-pub(crate) fn on_surface_destroyed(state: &mut NexusState, surface: &WlSurface) {
+/// surface破棄時にMisty側のtrackerを完全に削除する。
+pub(crate) fn on_surface_destroyed(state: &mut MistyState, surface: &WlSurface) {
     on_target_unavailable(state, surface);
     state.pointer_constraints.remove(surface);
 }
@@ -888,7 +888,7 @@ pub(crate) fn on_surface_destroyed(state: &mut NexusState, surface: &WlSurface) 
 /// null-bufferはここで検出し、対象surfaceのpointer focusとconstraintを
 /// 解除する。geometryを使うactivation判定は、renderer stateとlayer配置の
 /// 更新後へ遅延する。
-pub(crate) fn on_commit_before_buffer(state: &mut NexusState, surface: &WlSurface) {
+pub(crate) fn on_commit_before_buffer(state: &mut MistyState, surface: &WlSurface) {
     let removed = with_states(surface, |states| {
         let mut guard = states
             .cached_state
@@ -908,7 +908,7 @@ pub(crate) fn on_commit_before_buffer(state: &mut NexusState, surface: &WlSurfac
 /// `Window::on_commit()`はrenderer stateからwindow bboxを算出するため、
 /// buffer import後・constraint再評価前に呼ぶ必要がある。subsurface commitも
 /// rootまで辿ってowner windowを更新する。
-pub(crate) fn refresh_window_geometry(state: &mut NexusState, surface: &WlSurface) {
+pub(crate) fn refresh_window_geometry(state: &mut MistyState, surface: &WlSurface) {
     let mut root = surface.clone();
     while let Some(parent) = compositor::get_parent(&root) {
         if parent == root {
@@ -927,7 +927,7 @@ pub(crate) fn refresh_window_geometry(state: &mut NexusState, surface: &WlSurfac
 }
 
 /// renderer stateとlayer配置の更新後にconstraint状態を反映する。
-pub(crate) fn on_commit_after_geometry(state: &mut NexusState, surface: &WlSurface) {
+pub(crate) fn on_commit_after_geometry(state: &mut MistyState, surface: &WlSurface) {
     let _ = surface;
     reconcile_constraints(state);
     if let Some((active_surface, ConstraintKind::Confined, geometry)) = active_constraint(state) {
@@ -1016,7 +1016,7 @@ pub(crate) struct ResizeMove {
 }
 
 pub(crate) fn pointer_click_focus(
-    state: &mut NexusState,
+    state: &mut MistyState,
     pos: Point<f64, Logical>,
     scene_ui_interactive: bool,
 ) {
@@ -1063,7 +1063,7 @@ pub(crate) fn pointer_click_focus(
 }
 
 /// JSブリッジ用: ID指定でフォーカスする。除去中は復帰させてから当てる。
-pub(crate) fn focus_window_by_id(state: &mut NexusState, id: u32) {
+pub(crate) fn focus_window_by_id(state: &mut MistyState, id: u32) {
     // 最小化中なら復帰させる。別WSの窓ならそのWSへ切り替える。
     let ws_before = state.wm.active_workspace;
     if let Some((win, hx, hy)) = state.windows.hidden_windows.get(&id).cloned() {
@@ -1111,7 +1111,7 @@ pub(crate) fn focus_window_by_id(state: &mut NexusState, id: u32) {
 }
 
 /// カーソル下の窓IDと名前付きMarkをJSONで返す (入力イベントへ添付する)。
-pub(crate) fn hit_json(state: &NexusState, x: f64, y: f64) -> serde_json::Value {
+pub(crate) fn hit_json(state: &MistyState, x: f64, y: f64) -> serde_json::Value {
     let mark = state
         .marks
         .iter()
@@ -1127,12 +1127,12 @@ pub(crate) fn hit_json(state: &NexusState, x: f64, y: f64) -> serde_json::Value 
     serde_json::json!({ "mark": mark, "window": window })
 }
 
-/// `__nexus_on_input` にイベントを渡し、消費すべきか返す。
+/// `__misty_on_input` にイベントを渡し、消費すべきか返す。
 /// - `{pass:true}` / `{handled:false}` → 通常処理へ
 /// - `{handled:true}` → 消費 (クライアント・WM・キーバインドへ流さない)
 /// - 戻りなし/null → グラブ中なら消費、それ以外は通常処理
 pub(crate) fn js_input_handled(
-    js: &mut js::NexusJs,
+    js: &mut js::MistyJs,
     ev: serde_json::Value,
     enabled: bool,
     grab: bool,
@@ -1153,8 +1153,8 @@ pub(crate) fn js_input_handled(
     }
 }
 
-/// 直近レイアウトの窓と名前付きMarksを `Nexus.hitTest` 用に保存する。
-pub(crate) fn update_hit_scene(state: &NexusState) {
+/// 直近レイアウトの窓と名前付きMarksを `Misty.hitTest` 用に保存する。
+pub(crate) fn update_hit_scene(state: &MistyState) {
     let windows: Vec<serde_json::Value> = state
         .space
         .elements()

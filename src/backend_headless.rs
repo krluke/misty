@@ -4,7 +4,7 @@
 //! CI/VM や、表示環境の無い場所で JS/API/レイアウトの回帰を確認する用途。
 //! バックエンド非依存の毎周処理は winit/DRM と同じ `CoreLoop` を共有する。
 //!
-//! 有効化: `NEXUS_BACKEND=headless nexus-compositor`
+//! 有効化: `MISTY_BACKEND=headless misty-compositor`
 
 use super::*;
 
@@ -22,9 +22,9 @@ fn parse_headless_size(value: &str) -> Option<(i32, i32)> {
     Some((w.clamp(1, 16384), h.clamp(1, 16384)))
 }
 
-/// 仮想出力のサイズ (`NEXUS_HEADLESS_SIZE=WxH`、既定 `1280x800`)。
+/// 仮想出力のサイズ (`MISTY_HEADLESS_SIZE=WxH`、既定 `1280x800`)。
 fn headless_size() -> (i32, i32) {
-    std::env::var("NEXUS_HEADLESS_SIZE")
+    std::env::var("MISTY_HEADLESS_SIZE")
         .ok()
         .and_then(|v| parse_headless_size(&v))
         .unwrap_or((1280, 800))
@@ -35,9 +35,9 @@ fn parse_headless_output_count(value: &str) -> Option<usize> {
     value.parse::<usize>().ok().map(|n| n.clamp(1, 8))
 }
 
-/// 仮想出力の個数 (`NEXUS_HEADLESS_OUTPUTS`、既定1、最大8)。マルチ出力検証用。
+/// 仮想出力の個数 (`MISTY_HEADLESS_OUTPUTS`、既定1、最大8)。マルチ出力検証用。
 fn headless_output_count() -> usize {
-    std::env::var("NEXUS_HEADLESS_OUTPUTS")
+    std::env::var("MISTY_HEADLESS_OUTPUTS")
         .ok()
         .and_then(|v| parse_headless_output_count(&v))
         .unwrap_or(1)
@@ -48,7 +48,7 @@ fn headless_output_count() -> usize {
 /// ファイルには希望する仮想出力数 (0..=8) を書く。指定しない場合は
 /// runtime hotplug notificationを無効にする。headless backend専用のtest hook。
 fn headless_hotplug_control_path() -> Option<PathBuf> {
-    std::env::var_os("NEXUS_HEADLESS_HOTPLUG_CONTROL")
+    std::env::var_os("MISTY_HEADLESS_HOTPLUG_CONTROL")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
 }
@@ -63,7 +63,7 @@ fn parse_headless_hotplug_count(value: &str) -> Option<usize> {
 /// ファイルには `WxH` を書く。output-management外のresizeがheadのmode、
 /// current_mode、position、serial、manager.doneへ反映されることを検証する。
 fn headless_resize_control_path() -> Option<PathBuf> {
-    std::env::var_os("NEXUS_HEADLESS_RESIZE_CONTROL")
+    std::env::var_os("MISTY_HEADLESS_RESIZE_CONTROL")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
 }
@@ -92,7 +92,7 @@ fn parse_headless_session_lock_simulation(value: Option<&str>) -> bool {
 
 fn headless_session_lock_simulate_present() -> bool {
     parse_headless_session_lock_simulation(
-        std::env::var("NEXUS_HEADLESS_SESSION_LOCK_SIMULATE_PRESENT")
+        std::env::var("MISTY_HEADLESS_SESSION_LOCK_SIMULATE_PRESENT")
             .ok()
             .as_deref(),
     )
@@ -108,14 +108,14 @@ struct HeadlessOutput {
 ///
 /// `Space::map_output` だけでは `Output::current_location` が更新されないため、
 /// output-managementのhead位置とSpace layoutがずれないよう両方を更新する。
-fn map_headless_output(state: &mut NexusState, output: &Output, logical_x: i32) {
+fn map_headless_output(state: &mut MistyState, output: &Output, logical_x: i32) {
     let location = Point::<i32, Logical>::from((logical_x, 0));
     output.change_current_state(None, None, None, Some(location));
     state.space.map_output(output, (logical_x, 0));
 }
 
 /// 仮想outputをlogical幅で左から右へ並べ直す。
-fn repack_headless_outputs(state: &mut NexusState, outputs: &[HeadlessOutput]) {
+fn repack_headless_outputs(state: &mut MistyState, outputs: &[HeadlessOutput]) {
     let mut logical_x = 0;
     for entry in outputs {
         map_headless_output(state, &entry.output, logical_x);
@@ -144,15 +144,15 @@ fn create_headless_output(
     mode: Mode,
 ) -> HeadlessOutput {
     let output = Output::new(
-        format!("nexus-headless-{index}"),
+        format!("misty-headless-{index}"),
         PhysicalProperties {
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
-            make: "Nexus".into(),
+            make: "Misty".into(),
             model: "Headless".into(),
         },
     );
-    let global = output.create_global::<NexusState>(display_handle);
+    let global = output.create_global::<MistyState>(display_handle);
     output.change_current_state(
         Some(mode),
         Some(Transform::Normal),
@@ -166,23 +166,23 @@ fn create_headless_output(
 }
 
 pub(crate) fn run() -> Result<()> {
-    let mut event_loop: EventLoop<NexusState> =
+    let mut event_loop: EventLoop<MistyState> =
         EventLoop::try_new().map_err(|e| anyhow::anyhow!("eventloop: {e:?}"))?;
-    let mut display: Display<NexusState> =
+    let mut display: Display<MistyState> =
         Display::new().map_err(|e| anyhow::anyhow!("display: {e:?}"))?;
     let display_handle = display.handle();
 
     let socket_name_env =
-        std::env::var("NEXUS_SOCKET").unwrap_or_else(|_| "wayland-nexus-0".to_string());
+        std::env::var("MISTY_SOCKET").unwrap_or_else(|_| "wayland-misty-0".to_string());
     let socket = ListeningSocketSource::with_name(&socket_name_env)
         .map_err(|e| anyhow::anyhow!("socket: {e:?}"))?;
     let socket_name = socket.socket_name().to_os_string();
 
-    let output_scale = std::env::var("NEXUS_SCALE")
+    let output_scale = std::env::var("MISTY_SCALE")
         .ok()
         .and_then(|v| parse_headless_scale(&v))
         .unwrap_or(1.0);
-    let refresh_hz = std::env::var("NEXUS_REFRESH")
+    let refresh_hz = std::env::var("MISTY_REFRESH")
         .ok()
         .and_then(|v| parse_headless_refresh(&v))
         .unwrap_or(60);
@@ -191,7 +191,7 @@ pub(crate) fn run() -> Result<()> {
         size: (w, h).into(),
         refresh: refresh_hz * 1000,
     };
-    // 仮想出力は `NEXUS_HEADLESS_OUTPUTS` 個を左から右へ並べる (既定1)。
+    // 仮想出力は `MISTY_HEADLESS_OUTPUTS` 個を左から右へ並べる (既定1)。
     let count = headless_output_count();
     let mut outputs = Vec::with_capacity(count);
     for index in 0..count {
@@ -204,7 +204,7 @@ pub(crate) fn run() -> Result<()> {
         ));
     }
 
-    let mut state = NexusState::new(display_handle.clone(), event_loop.handle());
+    let mut state = MistyState::new(display_handle.clone(), event_loop.handle());
     state.socket_name = socket_name.clone();
     state.refresh_hz = refresh_hz;
     // Space上の出力位置はlogical座標。物理mode幅ではなくscale/transformを
@@ -224,7 +224,7 @@ pub(crate) fn run() -> Result<()> {
     })?;
 
     tracing::info!("==============================================");
-    tracing::info!(" Nexus Compositor (headless backend) 起動");
+    tracing::info!(" Misty Compositor (headless backend) 起動");
     tracing::info!(" WAYLAND_DISPLAY={:?}", socket_name);
     tracing::info!(
         " 仮想出力: {}個 {}x{} @ {}Hz (描画なし)",
@@ -235,20 +235,20 @@ pub(crate) fn run() -> Result<()> {
     );
     tracing::info!("==============================================");
 
-    // JSの `Nexus.outputs()` が起動直後から出力一覧とscene IDを返すようにする。
+    // JSの `Misty.outputs()` が起動直後から出力一覧とscene IDを返すようにする。
     // registryを先に同期し、scene未生成の`sceneId: null`を起動時に公開しない。
-    // (JS設定の読み込みは NexusJs::new() 内で行われるため、その前に
+    // (JS設定の読み込みは MistyJs::new() 内で行われるため、その前に
     //  出力スナップショットを投入する)
     state.prepare_ui_scenes();
     js::set_outputs(state.output_infos());
 
-    let mut js = js::NexusJs::new();
+    let mut js = js::MistyJs::new();
     if !js.is_enabled() {
         tracing::warn!("running without JS runtime");
     }
     bridge::start();
 
-    // XWaylandは既定で有効 (NEXUS_NO_XWAYLAND=1で無効)。描画はされない。
+    // XWaylandは既定で有効 (MISTY_NO_XWAYLAND=1で無効)。描画はされない。
     xwayland::init(&mut state);
     js::set_xwayland_status(state.xwayland_status_json());
 
@@ -295,7 +295,7 @@ pub(crate) fn run() -> Result<()> {
         &mut js,
     )?;
 
-    tracing::info!("Nexus Compositor (headless) 終了");
+    tracing::info!("Misty Compositor (headless) 終了");
     Ok(())
 }
 
@@ -342,7 +342,7 @@ impl HeadlessBackend {
     }
 
     /// 仮想出力をcontrol fileのWxHへ変更し、output-managementへ通知する。
-    fn reconcile_resize(&mut self, state: &mut NexusState) -> bool {
+    fn reconcile_resize(&mut self, state: &mut MistyState) -> bool {
         let Some((width, height)) = self.requested_resize() else {
             return false;
         };
@@ -370,7 +370,7 @@ impl HeadlessBackend {
     }
 
     /// 仮想出力数をcontrol fileへ合わせて変更する。
-    fn reconcile_hotplug(&mut self, state: &mut NexusState) -> bool {
+    fn reconcile_hotplug(&mut self, state: &mut MistyState) -> bool {
         let Some(desired) = self.requested_output_count() else {
             return false;
         };
@@ -384,7 +384,7 @@ impl HeadlessBackend {
             };
             state.space.unmap_output(&removed.output);
             self.display_handle
-                .remove_global::<NexusState>(removed.global);
+                .remove_global::<MistyState>(removed.global);
             // 消えた出力のdisable状態も破棄する (物理的に存在しない出力は
             // 再enableの対象にならない)。
             state.disabled_outputs.remove(&removed.output.downgrade());
@@ -427,7 +427,7 @@ impl crate::backend::Backend for HeadlessBackend {
     /// `wl_output` globalの破棄/再生成が相当処理になる。
     fn apply_output_toggle(
         &mut self,
-        state: &mut NexusState,
+        state: &mut MistyState,
         output: &Output,
         enable: bool,
     ) -> crate::backend::OutputToggleResult {
@@ -445,7 +445,7 @@ impl crate::backend::Backend for HeadlessBackend {
         if enable {
             // globalを作り直してSpaceへmapし直す。位置はdisable前の位置を
             // 維持する (configurationでposition指定があればそちらが優先)。
-            entry.global = output.create_global::<NexusState>(&display_handle);
+            entry.global = output.create_global::<MistyState>(&display_handle);
             let location = output.current_location();
             output.change_current_state(None, None, None, Some(location));
             state.space.map_output(output, location);
@@ -460,7 +460,7 @@ impl crate::backend::Backend for HeadlessBackend {
             tracing::info!("headless: output {} enabled", output.name());
         } else {
             state.space.unmap_output(output);
-            display_handle.remove_global::<NexusState>(entry.global.clone());
+            display_handle.remove_global::<MistyState>(entry.global.clone());
             tracing::info!("headless: output {} disabled", output.name());
         }
         crate::backend::OutputToggleResult::Applied
@@ -474,7 +474,7 @@ impl crate::backend::Backend for HeadlessBackend {
     /// ため、stateの更新だけで整合する。
     fn apply_output_transform(
         &mut self,
-        state: &mut NexusState,
+        state: &mut MistyState,
         output: &Output,
         transform: Transform,
     ) -> crate::backend::OutputTransformResult {
@@ -498,7 +498,7 @@ impl crate::backend::Backend for HeadlessBackend {
         crate::backend::OutputTransformResult::Applied
     }
 
-    fn reconcile_outputs(&mut self, state: &mut NexusState) -> bool {
+    fn reconcile_outputs(&mut self, state: &mut MistyState) -> bool {
         // 仮想出力のresize/hotplugを入力処理より先に反映し、その後に共通loopが
         // scene registryを同期する。
         let resized = self.reconcile_resize(state);
@@ -510,7 +510,7 @@ impl crate::backend::Backend for HeadlessBackend {
         resized || hotplugged
     }
 
-    fn update(&mut self, state: &mut NexusState, _had_input: bool, _needs_redraw: bool) -> bool {
+    fn update(&mut self, state: &mut MistyState, _had_input: bool, _needs_redraw: bool) -> bool {
         // headlessにはphysical displayがないため、既定ではpresentをsimulation
         // しない。protocol lifecycleの回帰clientだけが明示的なsimulationを
         // opt-inする。physical presentを保証するbackendはDRMのvblankだけであり、
@@ -560,7 +560,7 @@ impl crate::backend::Backend for HeadlessBackend {
 
     fn render(
         &mut self,
-        _state: &mut NexusState,
+        _state: &mut MistyState,
         _structural: bool,
         _pointer_moved: bool,
         _last_pointer: Point<f64, Logical>,

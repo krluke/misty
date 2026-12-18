@@ -1,6 +1,6 @@
 # はじめに (Getting Started)
 
-Nexus Compositor を clone して起動するまでの最短手順。前提は Nix (flakes 有効) と
+Misty Compositor を clone して起動するまでの最短手順。前提は Nix (flakes 有効) と
 Wayland セッション (ネスト起動用) です。実機の TTY/DRM で動かす場合は
 `x86_64-linux` と DRM/seat 環境が必要です。
 
@@ -11,15 +11,15 @@ git clone https://github.com/krluke/Compositor.git
 cd Compositor
 nix develop
 cargo build --locked
-./target/debug/nexus-compositor
+./target/debug/misty-compositor
 ```
 
 - バックエンドは自動判定 (`-b winit` なら親 Wayland 上のウィンドウ、`-b headless` なら画面なし)。
 - 親 Wayland セッションの上で起動すると、fullscreen ウィンドウとして表示されます。
-- ソケットは既定で `wayland-nexus-0`。別ターミナルから:
+- ソケットは既定で `wayland-misty-0`。別ターミナルから:
 
 ```sh
-WAYLAND_DISPLAY=wayland-nexus-0 foot
+WAYLAND_DISPLAY=wayland-misty-0 foot
 ```
 
 - `--version` / `--help` でバージョンとオプションを確認できます。
@@ -29,7 +29,7 @@ WAYLAND_DISPLAY=wayland-nexus-0 foot
 
 ## 2. Nix から使う
 
-flake は `packages.x86_64-linux.nexus-compositor` と `apps.x86_64-linux.nexus` を提供します。
+flake は `packages.x86_64-linux.misty-compositor` と `apps.x86_64-linux.misty` を提供します。
 
 ```sh
 # ビルドせず直接実行。Nix package の既定バックエンドは drm (実機 TTY 用)。
@@ -37,8 +37,8 @@ flake は `packages.x86_64-linux.nexus-compositor` と `apps.x86_64-linux.nexus`
 nix run github:krluke/Compositor -- --backend winit
 
 # プロファイルへインストール
-nix profile install github:krluke/Compositor#nexus-compositor
-nexus-compositor --version
+nix profile install github:krluke/Compositor#misty-compositor
+misty-compositor --version
 
 # ヘッドレスでの簡易確認 (実画面なし)
 nix run . -- --backend headless
@@ -51,63 +51,63 @@ nix run . -- --backend headless
 ```sh
 nix develop
 cargo build --locked --release --features drm
-./target/release/nexus-compositor -b drm
+./target/release/misty-compositor -b drm
 ```
 
 ## 3. UX テンプレート (standard / atlas)
 
 UX テンプレート (`standard` / `atlas` / `_shared`) はコアに同梱せず、
-`Nexus-Ecosystem/nexus-ui/templates` で配布します。コアが同梱するのは雛形
+`Misty-Ecosystem/misty-ui/templates` で配布します。コアが同梱するのは雛形
 `templates/_template` のみです。
 
 ```sh
-# 同じ親ディレクトリに Nexus-Ecosystem を clone している場合
-NEXUS_TEMPLATE_DIR=../Nexus-Ecosystem/nexus-ui/templates \
-  ./target/debug/nexus-compositor --template standard
+# 同じ親ディレクトリに Misty-Ecosystem を clone している場合
+MISTY_TEMPLATE_DIR=../Misty-Ecosystem/misty-ui/templates \
+  ./target/debug/misty-compositor --template standard
 
 # 直接 config.js を指定してもよい
-NEXUS_CONFIG=../Nexus-Ecosystem/nexus-ui/templates/atlas/config.js \
-  ./target/debug/nexus-compositor
+MISTY_CONFIG=../Misty-Ecosystem/misty-ui/templates/atlas/config.js \
+  ./target/debug/misty-compositor
 ```
 
-テンプレート探索順は `$NEXUS_TEMPLATE_DIR` > `./templates` >
-`~/.config/nexus/templates` > `/usr/share/nexus/templates` >
-`/run/current-system/sw/share/nexus/templates` です。
+テンプレート探索順は `$MISTY_TEMPLATE_DIR` > `./templates` >
+`~/.config/misty/templates` > `/usr/share/misty/templates` >
+`/run/current-system/sw/share/misty/templates` です。
 
 雛形から新しいテンプレートを作る場合:
 
 ```sh
-./target/debug/nexus-compositor --new-template my-theme
-./target/debug/nexus-compositor --check-template ./templates/my-theme/config.js
+./target/debug/misty-compositor --new-template my-theme
+./target/debug/misty-compositor --check-template ./templates/my-theme/config.js
 ```
 
 詳細は [templates.md](templates.md) を参照。
 
 ## 4. NixOS module
 
-`programs.nexus` を有効にすると、tty1 の自動起動サービスまたは
+`programs.misty` を有効にすると、tty1 の自動起動サービスまたは
 ログイン画面 (Ly 等) 用のセッションとして使えます。
 
 ```nix
 {
-  inputs.nexus.url = "github:krluke/Compositor";
+  inputs.misty.url = "github:krluke/Compositor";
   # ... flake の nixosConfigurations へ nixosModules.default を import
 
-  programs.nexus = {
+  programs.misty = {
     enable = true;
     autoStart = true;          # tty1 で systemd サービスとして起動
     template = "standard";
-    templateDir = ./nexus-ui/templates; # nexus-ui の templates ディレクトリ
+    templateDir = ./misty-ui/templates; # misty-ui の templates ディレクトリ
     templates = [ "standard" "atlas" ]; # ログイン画面に出すセッション
   };
 }
 ```
 
-- `package` の既定は flake の `nexus-compositor` (DRM feature 込み) です。
+- `package` の既定は flake の `misty-compositor` (DRM feature 込み) です。
 - `templateDir` を省略すると、パッケージ同梱の雛形 (`_template`) だけが見えます。
 - `autoStart = false` の場合は `services.displayManager.sessionPackages` に
   `templates` の各項目が追加されます (display manager が必要)。
-- 出力先やプロトコル設定は `settings` (環境変数 `NEXUS_*`) で渡せます。
+- 出力先やプロトコル設定は `settings` (環境変数 `MISTY_*`) で渡せます。
 
 ## 5. 検証
 

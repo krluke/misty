@@ -1,5 +1,5 @@
 //! フレーム統計・damage 推定 (診断用)。
-//! NexusState からサブステートとして分離 (挙動は不変)。
+//! MistyState からサブステートとして分離 (挙動は不変)。
 
 use super::*;
 
@@ -36,7 +36,7 @@ pub(crate) struct FrameStats {
     pub(crate) debug_sig: Option<u64>,
 }
 
-impl NexusState {
+impl MistyState {
     /// 1フレームの所要時間を記録し、FPSの指数移動平均を更新する。
     pub(crate) fn record_frame(&mut self, dur: std::time::Duration) {
         let ms = dur.as_secs_f64() * 1000.0;

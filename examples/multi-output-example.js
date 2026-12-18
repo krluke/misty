@@ -1,14 +1,14 @@
 // マルチ出力の最小例 (機能サンプル)。
 //
-//   NEXUS_CONFIG=examples/multi-output-example.js cargo run
+//   MISTY_CONFIG=examples/multi-output-example.js cargo run
 //
-// - 出力ごとに専用オーバーレイ (DISPLAY n) を表示 (Nexus.setOverlayFor)。
+// - 出力ごとに専用オーバーレイ (DISPLAY n) を表示 (Misty.setOverlayFor)。
 // - 窓を出力へ順に割り当てて配置 (placement の "output")。
 
 (async () => {
-  const outs = await Nexus.outputs();
+  const outs = await Misty.outputs();
   for (const [i, o] of outs.entries()) {
-    Nexus.setOverlayFor(
+    Misty.setOverlayFor(
       o.name,
       `<div style="display:flex;width:${o.w}px;height:${o.h}px;align-items:center;` +
         `justify-content:center;color:#9fe6a0;font-size:48px;letter-spacing:2px">` +
@@ -16,7 +16,7 @@
     );
   }
 
-  globalThis.__nexus_on_layout = (windows, output, outputs) => {
+  globalThis.__misty_on_layout = (windows, output, outputs) => {
     const list = outputs && outputs.length ? outputs : output ? [output] : [];
     return windows.map((w, i) => {
       const o = list[i % Math.max(1, list.length)] || output;

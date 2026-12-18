@@ -1,6 +1,6 @@
 # Smithay 0.7.0 local patch
 
-This directory contains the crates.io source of Smithay 0.7.0, with Nexus
+This directory contains the crates.io source of Smithay 0.7.0, with Misty
 patches in three areas: xdg-shell protocol validation, ordered text-input /
 input-method lifecycle support for internal overlay routing, and a virtual-
 keyboard event hook for compositor-specific key routing.
@@ -42,7 +42,7 @@ The upstream source is otherwise unchanged.
   identity. Requests received after `leave` are rejected, and a callback which
   re-enters the transition cannot interleave a second event sequence.
 - `src/wayland/seat/keyboard.rs`: honors the keyboard-focus override while
-  Nexus routes text input to its internal overlay client. Ordinary keyboard
+  Misty routes text input to its internal overlay client. Ordinary keyboard
   focus may remain on an application surface; an explicit text-input focus
   transition still runs in protocol order.
 - `src/wayland/input_method/input_method_handle.rs`,

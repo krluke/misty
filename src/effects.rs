@@ -44,7 +44,7 @@ pub fn parse_hex_color(s: &str) -> Option<Rgb> {
     bytes(hex)
 }
 
-/// JS (`Nexus.configure({effects})`) からの設定。省略時は現状維持。
+/// JS (`Misty.configure({effects})`) からの設定。省略時は現状維持。
 #[derive(Debug, Clone, Copy)]
 pub struct EffectsConfig {
     pub enabled: bool,

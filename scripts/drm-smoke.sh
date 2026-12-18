@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Nexus DRM smoke test — `nix develop` の中で、DRM/seat が使える環境で実行する。
+# Misty DRM smoke test — `nix develop` の中で、DRM/seat が使える環境で実行する。
 #
-#   NEXUS_DRM_DEVICE=/dev/dri/card1 ./scripts/drm-smoke.sh
+#   MISTY_DRM_DEVICE=/dev/dri/card1 ./scripts/drm-smoke.sh
 #
 # 目的: DRMバックエンドを起動し、HTTPブリッジ経由で最小の動作 (出力認識・
 # クライアント起動・ヒットテスト・疑似入力・フレーム統計) を確認する。
@@ -9,42 +9,42 @@
 # virtio-gpu、実機TTYで使う。
 #
 # 環境変数:
-#   NEXUS_DRM_DEVICE       使用する /dev/dri/cardN (未指定なら udev primary)
-#   NEXUS_DRM_SMOKE_BIN    既存バイナリを使う (cargo build を省略)
-#   NEXUS_DRM_REQUIRE=1    DRM不可でも失敗扱い (既定は SKIP)
-#   NEXUS_DRM_SMOKE_FORCE=1 親Wayland上でも強制実行 (既定は誤爆防止で拒否)
+#   MISTY_DRM_DEVICE       使用する /dev/dri/cardN (未指定なら udev primary)
+#   MISTY_DRM_SMOKE_BIN    既存バイナリを使う (cargo build を省略)
+#   MISTY_DRM_REQUIRE=1    DRM不可でも失敗扱い (既定は SKIP)
+#   MISTY_DRM_SMOKE_FORCE=1 親Wayland上でも強制実行 (既定は誤爆防止で拒否)
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="${NEXUS_DRM_SMOKE_BIN:-$ROOT/target/debug/nexus-compositor}"
+BIN="${MISTY_DRM_SMOKE_BIN:-$ROOT/target/debug/misty-compositor}"
 # このスモークは単純グリッド配置を検証するため examples/grid.js を使う
-# (UX テンプレート standard は外部配布 nexus-ui 側へ移管済み。バー/タイル表示は
+# (UX テンプレート standard は外部配布 misty-ui 側へ移管済み。バー/タイル表示は
 # テンプレート次第)。上書き可。
-CONFIG="${NEXUS_CONFIG:-$ROOT/examples/grid.js}"
+CONFIG="${MISTY_CONFIG:-$ROOT/examples/grid.js}"
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-PORT="${NEXUS_E2E_PORT:-3939}"
+PORT="${MISTY_E2E_PORT:-3939}"
 BASE="http://127.0.0.1:$PORT"
-SOCK="wayland-nexus-drm-$$-$RANDOM"
-BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-drm-$$.sock"
-LOG="$(mktemp /tmp/nexus-drm-smoke.XXXXXX.log)"
+SOCK="wayland-misty-drm-$$-$RANDOM"
+BRIDGE_SOCK="$RUNTIME_DIR/misty-bridge-drm-$$.sock"
+LOG="$(mktemp /tmp/misty-drm-smoke.XXXXXX.log)"
 # DRM起動中はコンポジタがTTYを占有してPASS/FAILが見えない。teeでファイルにも残す。
-RESULT_LOG="$(mktemp /tmp/nexus-drm-smoke-result.XXXXXX.log)"
+RESULT_LOG="$(mktemp /tmp/misty-drm-smoke-result.XXXXXX.log)"
 exec > >(tee "$RESULT_LOG") 2>&1
-export NEXUS_BRIDGE_TOKEN="drm-smoke-$$-$RANDOM"
-TOKEN="$NEXUS_BRIDGE_TOKEN"
+export MISTY_BRIDGE_TOKEN="drm-smoke-$$-$RANDOM"
+TOKEN="$MISTY_BRIDGE_TOKEN"
 PASS=0
 FAIL=0
-NEXUS_PID=""
+MISTY_PID=""
 
-curl() { command curl -H "X-Nexus-Token: $TOKEN" "$@"; }
+curl() { command curl -H "X-Misty-Token: $TOKEN" "$@"; }
 post() { curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' "$@"; }
 pass() { PASS=$((PASS + 1)); echo "PASS: $1"; }
 fail() { FAIL=$((FAIL + 1)); echo "FAIL: $1"; }
 
 cleanup() {
-    if [ -n "$NEXUS_PID" ] && kill -0 "$NEXUS_PID" 2>/dev/null; then
-        kill "$NEXUS_PID" 2>/dev/null || true
-        wait "$NEXUS_PID" 2>/dev/null || true
+    if [ -n "$MISTY_PID" ] && kill -0 "$MISTY_PID" 2>/dev/null; then
+        kill "$MISTY_PID" 2>/dev/null || true
+        wait "$MISTY_PID" 2>/dev/null || true
     fi
     rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock" "$BRIDGE_SOCK"
 }
@@ -53,58 +53,58 @@ trap cleanup EXIT
 skip() { echo "SKIP: $1"; exit 0; }
 
 # 親Wayland上で実行するとDRM masterを奪い、デスクトップセッションを止める。
-if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -z "${NEXUS_DRM_DEVICE:-}" ] && [ "${NEXUS_DRM_SMOKE_FORCE:-0}" != "1" ]; then
+if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -z "${MISTY_DRM_DEVICE:-}" ] && [ "${MISTY_DRM_SMOKE_FORCE:-0}" != "1" ]; then
     echo "refusing to run on an active Wayland session."
-    echo "set NEXUS_DRM_DEVICE=/dev/dri/cardN (vkms/2nd GPU) or NEXUS_DRM_SMOKE_FORCE=1 for a TTY run."
+    echo "set MISTY_DRM_DEVICE=/dev/dri/cardN (vkms/2nd GPU) or MISTY_DRM_SMOKE_FORCE=1 for a TTY run."
     exit 2
 fi
 
-DEV="${NEXUS_DRM_DEVICE:-}"
+DEV="${MISTY_DRM_DEVICE:-}"
 if [ -z "$DEV" ]; then
     # 表示/存在確認用。実際のデバイス選択は compositor 側の udev primary に
     # 任せる (simpledrm の card0 を掴まないため)。
     for c in /dev/dri/card*; do [ -e "$c" ] && DEV="$c" && break; done
 fi
 if [ -z "$DEV" ] || [ ! -e "$DEV" ]; then
-    if [ "${NEXUS_DRM_REQUIRE:-0}" = "1" ]; then fail "no DRM card device"; else skip "no DRM card device"; fi
+    if [ "${MISTY_DRM_REQUIRE:-0}" = "1" ]; then fail "no DRM card device"; else skip "no DRM card device"; fi
 fi
 
-if [ -n "${NEXUS_DRM_SMOKE_BIN:-}" ]; then
+if [ -n "${MISTY_DRM_SMOKE_BIN:-}" ]; then
     if [ ! -x "$BIN" ]; then
-        if [ "${NEXUS_DRM_REQUIRE:-0}" = "1" ]; then fail "not executable: $BIN"; else skip "not executable: $BIN"; fi
+        if [ "${MISTY_DRM_REQUIRE:-0}" = "1" ]; then fail "not executable: $BIN"; else skip "not executable: $BIN"; fi
     fi
 else
     echo "== build (drm) =="
-    if ! (cd "$ROOT" && cargo build --bin nexus-compositor --features drm --quiet); then
-        if [ "${NEXUS_DRM_REQUIRE:-0}" = "1" ]; then fail "cargo build --features drm"; else skip "build failed"; fi
+    if ! (cd "$ROOT" && cargo build --bin misty-compositor --features drm --quiet); then
+        if [ "${MISTY_DRM_REQUIRE:-0}" = "1" ]; then fail "cargo build --features drm"; else skip "build failed"; fi
     fi
 fi
 
-echo "== start (device=${NEXUS_DRM_DEVICE:-auto}) =="
+echo "== start (device=${MISTY_DRM_DEVICE:-auto}) =="
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
-if [ -n "${NEXUS_DRM_DEVICE:-}" ]; then
-    NEXUS_BACKEND=drm NEXUS_DRM_DEVICE="$NEXUS_DRM_DEVICE" NEXUS_CONFIG="$CONFIG" \
-        NEXUS_SOCKET="$SOCK" \
-        NEXUS_BRIDGE_PORT="$PORT" NEXUS_BRIDGE_SOCK="$BRIDGE_SOCK" \
+if [ -n "${MISTY_DRM_DEVICE:-}" ]; then
+    MISTY_BACKEND=drm MISTY_DRM_DEVICE="$MISTY_DRM_DEVICE" MISTY_CONFIG="$CONFIG" \
+        MISTY_SOCKET="$SOCK" \
+        MISTY_BRIDGE_PORT="$PORT" MISTY_BRIDGE_SOCK="$BRIDGE_SOCK" \
         "$BIN" >"$LOG" 2>&1 &
 else
-    NEXUS_BACKEND=drm NEXUS_CONFIG="$CONFIG" NEXUS_SOCKET="$SOCK" \
-        NEXUS_BRIDGE_PORT="$PORT" NEXUS_BRIDGE_SOCK="$BRIDGE_SOCK" \
+    MISTY_BACKEND=drm MISTY_CONFIG="$CONFIG" MISTY_SOCKET="$SOCK" \
+        MISTY_BRIDGE_PORT="$PORT" MISTY_BRIDGE_SOCK="$BRIDGE_SOCK" \
         "$BIN" >"$LOG" 2>&1 &
 fi
-NEXUS_PID=$!
+MISTY_PID=$!
 
 booted=0
 for _ in $(seq 1 100); do
     if curl -sf --max-time 1 "$BASE/api/version" >/dev/null 2>&1; then booted=1; break; fi
-    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then break; fi
+    if ! kill -0 "$MISTY_PID" 2>/dev/null; then break; fi
     sleep 0.2
 done
 if [ "$booted" != "1" ]; then
     echo "compositor log (tail):"; tail -n 40 "$LOG"
-    if [ "${NEXUS_DRM_REQUIRE:-0}" = "1" ]; then fail "boot (device=${NEXUS_DRM_DEVICE:-auto})"; else skip "boot (device=${NEXUS_DRM_DEVICE:-auto}; no seat/master?)"; fi
+    if [ "${MISTY_DRM_REQUIRE:-0}" = "1" ]; then fail "boot (device=${MISTY_DRM_DEVICE:-auto})"; else skip "boot (device=${MISTY_DRM_DEVICE:-auto}; no seat/master?)"; fi
 else
-    pass "boot (device=${NEXUS_DRM_DEVICE:-auto})"
+    pass "boot (device=${MISTY_DRM_DEVICE:-auto})"
 fi
 
 # outputsはJSの初回レイアウト後に設定されるため、短時間リトライする。

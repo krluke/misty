@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# nexus-device-deco-dom-check — 装飾 scene (window) への DOM 反映を客観検証する
+# misty-device-deco-dom-check — 装飾 scene (window) への DOM 反映を客観検証する
 #
 #   bash scripts/device-verify/deco-dom-check.sh
 #
@@ -9,26 +9,26 @@
 # scene ごとに独立であること) も確認する。
 set -uo pipefail
 
-TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
-BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
+TOKEN="${MISTY_TOKEN:-misty-ime-test-87efd17}"
+BASE="${MISTY_BASE:-http://127.0.0.1:3940}"
 OUT="${OUT:-/tmp/opencode/deco-dom}"
-EDP="${NEXUS_EDP_OUTPUT:-nexus-drm-EmbeddedDisplayPort-1}"
+EDP="${MISTY_EDP_OUTPUT:-misty-drm-EmbeddedDisplayPort-1}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}"
-export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-nexus-0}"
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-misty-0}"
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
 ev() {
     python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' "$1" \
-      | curl -sf -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: text/plain' \
+      | curl -sf -X POST -H "X-Misty-Token: $TOKEN" -H 'Content-Type: text/plain' \
             --data-binary @- "$BASE/api/eval"
 }
 
 # 窓1 / 窓2 の位置 (state.windows は id を保持しないので /api/windows を使う)
-curl -sf --max-time 5 -H "X-Nexus-Token: $TOKEN" "$BASE/api/windows" \
+curl -sf --max-time 5 -H "X-Misty-Token: $TOKEN" "$BASE/api/windows" \
     >"$OUT/windows.json" || true
 read -r W1X W1Y W2X W2Y <<<"$(python3 - "$OUT/windows.json" <<'PY'
 import json
@@ -50,7 +50,7 @@ PY
 )"
 
 # 装飾 viewport = 窓 + inset*2。#tag は viewport 内の left:16 top:6。
-INSET="${NEXUS_DECO_INSET:-32}"
+INSET="${MISTY_DECO_INSET:-32}"
 # 各窓の tag 領域は「その窓自身の位置」から導く (他窓の位置から相対計算
 # すると、窓の並び替えや Spur な配置で別の窓の領域を誤って測る)。
 T1X0=$((W1X - INSET + 16))
@@ -82,14 +82,14 @@ shot_stable() {  # shot_stable <tag>
 echo "=== before ==="
 shot_stable before
 echo "=== set decoration DOM (window 2) ==="
-ev '(async()=>await Nexus.dom.request({op:"setText",selector:"#tag",text:"DOM-OK",decoration:2}))()' >/dev/null
+ev '(async()=>await Misty.dom.request({op:"setText",selector:"#tag",text:"DOM-OK",decoration:2}))()' >/dev/null
 shot_stable after
 echo "=== set decoration DOM (window 1) ==="
-ev '(async()=>await Nexus.dom.request({op:"setText",selector:"#tag",text:"DOM-OK-1",decoration:1}))()' >/dev/null
+ev '(async()=>await Misty.dom.request({op:"setText",selector:"#tag",text:"DOM-OK-1",decoration:1}))()' >/dev/null
 shot_stable after-w1
 echo "=== restore ==="
-ev '(async()=>await Nexus.dom.request({op:"setText",selector:"#tag",text:"kitty",decoration:2}))()' >/dev/null
-ev '(async()=>await Nexus.dom.request({op:"setText",selector:"#tag",text:"foot",decoration:1}))()' >/dev/null
+ev '(async()=>await Misty.dom.request({op:"setText",selector:"#tag",text:"kitty",decoration:2}))()' >/dev/null
+ev '(async()=>await Misty.dom.request({op:"setText",selector:"#tag",text:"foot",decoration:1}))()' >/dev/null
 shot_stable restored
 
 echo "=== tag region diffs ==="

@@ -29,7 +29,7 @@ use wayland_protocols::wp::text_input::zv3::client::{
 use crate::ui::scene::UiImeTarget;
 use crate::ui::UiImeEvent;
 
-/// オーバーレイのIMEクライアント。`NexusState` が1つ保持する。
+/// オーバーレイのIMEクライアント。`MistyState` が1つ保持する。
 pub struct ImeOverlay {
     conn: Connection,
     queue: EventQueue<ImeState>,

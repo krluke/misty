@@ -1,4 +1,4 @@
-# Nexus Compositor のビルド。実行時ライブラリをラップし、
+# Misty Compositor のビルド。実行時ライブラリをラップし、
 # display-manager から起動できる wayland-sessions .desktop を同梱する。
 {
   lib,
@@ -49,7 +49,7 @@ let
   };
 in
 pkgs.rustPlatform.buildRustPackage {
-  pname = "nexus-compositor";
+  pname = "misty-compositor";
   version = "0.1.0";
   inherit src;
   cargoLock.lockFile = ../Cargo.lock;
@@ -76,39 +76,39 @@ pkgs.rustPlatform.buildRustPackage {
   '';
 
   postFixup = ''
-    wrapProgram $out/bin/nexus-compositor \
+    wrapProgram $out/bin/misty-compositor \
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}" \
       --set __EGL_VENDOR_LIBRARY_DIRS "${pkgs.mesa}/share/glvnd/egl_vendor.d" \
       --set LIBGL_DRIVERS_PATH "${pkgs.mesa}/lib/dri" \
-      --set-default NEXUS_BACKEND drm
+      --set-default MISTY_BACKEND drm
   '';
 
   postInstall = ''
     # 雛形 (`_template`) のみ同梱する。UX テンプレート (standard / atlas / _shared)
-    # は外部配布 (Nexus-Ecosystem/nexus-ui) 側にあり、NEXUS_TEMPLATE_DIR か
+    # は外部配布 (Misty-Ecosystem/misty-ui) 側にあり、MISTY_TEMPLATE_DIR か
     # NixOS module の templateDir で指定する。
-    mkdir -p $out/share/nexus/templates
-    cp -r ${src}/templates/_template $out/share/nexus/templates/
+    mkdir -p $out/share/misty/templates
+    cp -r ${src}/templates/_template $out/share/misty/templates/
 
     # 既定セッション。設定・テンプレートは実行時に探索する。
     # テンプレート別セッションは NixOS module が生成する。
     mkdir -p $out/share/wayland-sessions
-    cat > $out/share/wayland-sessions/nexus.desktop <<EOF
+    cat > $out/share/wayland-sessions/misty.desktop <<EOF
     [Desktop Entry]
-    Name=Nexus
+    Name=Misty
     Comment=Web-Driven Wayland Compositor
-    Exec=$out/bin/nexus-compositor
+    Exec=$out/bin/misty-compositor
     Type=Application
-    DesktopNames=nexus
+    DesktopNames=misty
     EOF
   '';
 
   # display-manager が wayland セッションとして列挙するための識別子。
-  passthru.providedSessions = [ "nexus" ];
+  passthru.providedSessions = [ "misty" ];
 
   meta = with lib; {
     description = "Web-Driven Wayland Compositor";
     license = licenses.mit;
-    mainProgram = "nexus-compositor";
+    mainProgram = "misty-compositor";
   };
 }

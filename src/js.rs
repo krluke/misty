@@ -35,49 +35,49 @@ pub enum JsRequest {
     Launch(String),
     CloseActive,
     Focus(u32),
-    /// 全窓のフォーカスを解除 (`Nexus.blur()`)
+    /// 全窓のフォーカスを解除 (`Misty.blur()`)
     Blur,
     ReloadConfig,
-    /// JSからの再レイアウト要求 (`Nexus.relayout()`)
+    /// JSからの再レイアウト要求 (`Misty.relayout()`)
     RequestLayout,
-    /// 注釈/ホットスポット表 (`Nexus.setMarks([...])` のJSON)
+    /// 注釈/ホットスポット表 (`Misty.setMarks([...])` のJSON)
     Marks(String),
-    /// `Nexus.configure({...})` のJSONペイロード
+    /// `Misty.configure({...})` のJSONペイロード
     Configure(String),
-    /// `Nexus.setOverlay(html)` のHTML (空=内蔵既定に戻す)
+    /// `Misty.setOverlay(html)` のHTML (空=内蔵既定に戻す)
     Overlay(String),
-    /// `Nexus.setOverlayFor(outputName, html)` — 出力専用オーバーレイ
+    /// `Misty.setOverlayFor(outputName, html)` — 出力専用オーバーレイ
     OverlayFor(String, String),
-    /// `Nexus.setLayer(id, spec)` のlayer定義 (JSON)。
+    /// `Misty.setLayer(id, spec)` のlayer定義 (JSON)。
     /// `spec` は空文字/"null" でlayer削除。
     Layer(String, String),
-    /// `Nexus.setLayerFor(outputName, id, spec)` の出力専用layer定義 (JSON)。
+    /// `Misty.setLayerFor(outputName, id, spec)` の出力専用layer定義 (JSON)。
     /// `spec` は空文字/"null" で出力専用定義を削除 (globalへ戻る)。
     LayerFor(String, String, String),
-    /// `Nexus.setTile(id, spec)` のタイル定義 (JSON)。
+    /// `Misty.setTile(id, spec)` のタイル定義 (JSON)。
     /// `spec` は空文字/"null" でタイル削除。
     Tile(String, String),
-    /// `Nexus.setTileFor(outputName, id, spec)` の出力専用タイル定義 (JSON)。
+    /// `Misty.setTileFor(outputName, id, spec)` の出力専用タイル定義 (JSON)。
     /// `spec` は空文字/"null" で出力専用定義を削除 (globalへ戻る)。
     TileFor(String, String, String),
-    /// `Nexus.setTheme(patch)` のテーマ patch (JSON)。
+    /// `Misty.setTheme(patch)` のテーマ patch (JSON)。
     Theme(String),
-    /// `Nexus.setThemeFor(output, patch)` の出力別テーマ patch (JSON)。
+    /// `Misty.setThemeFor(output, patch)` の出力別テーマ patch (JSON)。
     ThemeFor(String, String),
-    /// `Nexus.dom.*` のDOM変更要求 (JSON: {op,selector,...})。
+    /// `Misty.dom.*` のDOM変更要求 (JSON: {op,selector,...})。
     /// 適用結果 (セレクタ一致/変化あり) を reply へ返す。
     Dom(String, tokio::sync::oneshot::Sender<bool>),
-    /// `Nexus.setKeybinds([...])` のJSON (宣言的キーバインド表)
+    /// `Misty.setKeybinds([...])` のJSON (宣言的キーバインド表)
     Keybinds(String),
-    /// `Nexus.timeline({...})` のJSON (アニメーションtimeline宣言)
+    /// `Misty.timeline({...})` のJSON (アニメーションtimeline宣言)
     Timeline(String),
-    /// `Nexus.cancelTimeline(id)` のtimeline ID
+    /// `Misty.cancelTimeline(id)` のtimeline ID
     CancelTimeline(String),
-    /// `Nexus.setInputPolicy({...})` のJSON (click-to-focus等の入力ポリシー)
+    /// `Misty.setInputPolicy({...})` のJSON (click-to-focus等の入力ポリシー)
     InputPolicy(String),
-    /// `Nexus.setInputCapture({...})` のJSON (生入力フック/グラブ)
+    /// `Misty.setInputCapture({...})` のJSON (生入力フック/グラブ)
     InputCapture(String),
-    /// `Nexus.setWindowRules([...])` のJSON (宣言的ウィンドウルール)
+    /// `Misty.setWindowRules([...])` のJSON (宣言的ウィンドウルール)
     WindowRules(String),
     /// `POST /api/rules` — 外部ホストが登録するウィンドウルールを追記する。
     AppendWindowRules(String),
@@ -85,17 +85,17 @@ pub enum JsRequest {
     ClearBridgeRules,
     /// `/api/input` からの疑似入力イベント (テスト・自動化用)
     SyntheticInput(String),
-    /// `Nexus.setWindowFlags({...})` / `/api/window/flags` のJSON
+    /// `Misty.setWindowFlags({...})` / `/api/window/flags` のJSON
     WindowFlags(String),
-    /// `Nexus.setWorkspace(n)` / `/api/workspace`
+    /// `Misty.setWorkspace(n)` / `/api/workspace`
     Workspace(u32),
     /// 設定リロード時にRust側の設定由来状態を初期化する内部通知
     ResetAppliedState,
     /// デバッグ用式評価 (`/api/eval`)。結果はreplyへ返す。
     Eval(String, mpsc::Sender<Result<String, String>>),
-    /// 指定IDの窓を閉じる (`Nexus.close(id)`)
+    /// 指定IDの窓を閉じる (`Misty.close(id)`)
     Close(u32),
-    /// 開発用インスペクタ HUD の表示切替 (`Nexus.setInspect`)
+    /// 開発用インスペクタ HUD の表示切替 (`Misty.setInspect`)
     Inspect(bool),
 }
 
@@ -126,15 +126,15 @@ pub struct WindowGeom {
     pub output: String,
     /// ポインタがその窓上にあるか (装飾 scene の hover 連動と同じ状態)。
     ///
-    /// `__nexus_on_decoration` に渡す窓JSONには既に `hovered` が含まれるが、
-    /// `Nexus.windows()` / `GET /api/windows` からは観測できなかった。
+    /// `__misty_on_decoration` に渡す窓JSONには既に `hovered` が含まれるが、
+    /// `Misty.windows()` / `GET /api/windows` からは観測できなかった。
     /// hover 連動を自動検証できるよう、ここでも公開する。
     #[serde(default)]
     pub hovered: bool,
-    /// ネイティブ最小化 (`Nexus.setWindowFlags({minimized})`)
+    /// ネイティブ最小化 (`Misty.setWindowFlags({minimized})`)
     #[serde(default)]
     pub minimized: bool,
-    /// 常に前面 (`Nexus.setWindowFlags({alwaysOnTop})`)
+    /// 常に前面 (`Misty.setWindowFlags({alwaysOnTop})`)
     #[serde(rename = "alwaysOnTop", default)]
     pub always_on_top: bool,
     /// 所属ワークスペース (null=全WS)
@@ -143,7 +143,7 @@ pub struct WindowGeom {
     /// フロート矩形 (null=タイル配置)
     #[serde(default)]
     pub floating: Option<crate::wm::FloatRect>,
-    /// 非表示理由 (`js`=Nexus.hide / `wm`=最小化・別WS)。表示中は省略。
+    /// 非表示理由 (`js`=Misty.hide / `wm`=最小化・別WS)。表示中は省略。
     #[serde(rename = "hiddenBy", default, skip_serializing_if = "Option::is_none")]
     pub hidden_by: Option<String>,
 }
@@ -221,27 +221,27 @@ fn default_scale() -> f64 {
 struct JsBridge {
     requests: Vec<JsRequest>,
     events: Vec<Value>,
-    /// op_nexus_windows() が返す一覧の実体 (compositorが更新)
+    /// op_misty_windows() が返す一覧の実体 (compositorが更新)
     window_geoms: Vec<WindowGeom>,
-    /// op_nexus_output() が返す出力サイズ (compositorが更新)
+    /// op_misty_output() が返す出力サイズ (compositorが更新)
     output_wh: (i32, i32),
-    /// op_nexus_outputs() が返す出力一覧 (compositorが更新)
+    /// op_misty_outputs() が返す出力一覧 (compositorが更新)
     output_infos: Vec<OutputInfo>,
     /// アクティブ出力の利用可能領域 (x,y,w,h)
     usable: (i32, i32, i32, i32),
     /// 最後に適用したMarks表のJSON (観測・デバッグ用)
     marks_json: String,
-    /// op_nexus_keyboard() が返す修飾キー状態JSON (compositorが更新)
+    /// op_misty_keyboard() が返す修飾キー状態JSON (compositorが更新)
     keyboard_json: String,
     /// 最後の描画フレームで有効だったレイヤー状態JSON (デバッグ用)
     debug_json: String,
-    /// __nexus_request_layout応答の一時置き場
+    /// __misty_request_layout応答の一時置き場
     layout_result: Option<String>,
-    /// __nexus_request_transition応答の一時置き場
+    /// __misty_request_transition応答の一時置き場
     transition_result: Option<String>,
-    /// 汎用フック (`__nexus_on_<name>`) 応答の一時置き場 (name→JSON)
+    /// 汎用フック (`__misty_on_<name>`) 応答の一時置き場 (name→JSON)
     hook_results: std::collections::HashMap<String, String>,
-    /// `Nexus.hitTest` / `/api/hit-test` 用のシーン (直近レイアウトの窓と名前付きMarks)
+    /// `Misty.hitTest` / `/api/hit-test` 用のシーン (直近レイアウトの窓と名前付きMarks)
     hit_scene_json: String,
     /// `/api/ime` が返すIME状態JSON (compositorが更新)
     ime_json: String,
@@ -286,7 +286,7 @@ pub(crate) fn js_runtime_ok() -> bool {
     JS_RUNTIME_OK.load(Ordering::Relaxed)
 }
 
-/// `Nexus.onFrame` の購読が1件以上あるか。あれば毎フレームJSを起こし、
+/// `Misty.onFrame` の購読が1件以上あるか。あれば毎フレームJSを起こし、
 /// 描画も時間依存として連続させる。
 static FRAME_ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -302,7 +302,7 @@ static BRIDGE: LazyLock<Mutex<JsBridge>> = LazyLock::new(|| Mutex::new(JsBridge:
 /// 干渉しないよう同じlockを使う。
 #[cfg(test)]
 pub(crate) static ERROR_STATE_LOCK: Mutex<()> = Mutex::new(());
-/// `NEXUS_CONFIG` を差し替えるテスト同士 (設定なしフォールバック検証) を直列化する。
+/// `MISTY_CONFIG` を差し替えるテスト同士 (設定なしフォールバック検証) を直列化する。
 #[cfg(test)]
 static CONFIG_ENV_LOCK: Mutex<()> = Mutex::new(());
 
@@ -458,9 +458,9 @@ pub(crate) fn snapshot_xwayland_json() -> String {
 // ops (JSから呼べるRust関数。すべて同期・即時)
 // ---------------------------------------------------------------------------
 
-/// `Nexus.log(level, ...args)`。JS側のログレベル指定を受ける。
+/// `Misty.log(level, ...args)`。JS側のログレベル指定を受ける。
 #[op2(fast)]
-fn op_nexus_log(#[string] level: String, #[string] msg: String) {
+fn op_misty_log(#[string] level: String, #[string] msg: String) {
     match level.as_str() {
         "error" => tracing::error!("[js] {msg}"),
         "warn" => tracing::warn!("[js] {msg}"),
@@ -469,22 +469,22 @@ fn op_nexus_log(#[string] level: String, #[string] msg: String) {
     }
 }
 
-/// `Nexus.onFrame` 購読の有無をJSから通知する (描画の連続判定に使う)。
+/// `Misty.onFrame` 購読の有無をJSから通知する (描画の連続判定に使う)。
 #[op2(fast)]
-fn op_nexus_set_frame_active(#[bigint] active: i64) {
+fn op_misty_set_frame_active(#[bigint] active: i64) {
     FRAME_ACTIVE.store(active != 0, Ordering::Relaxed);
 }
 
 #[op2(fast)]
-fn op_nexus_spawn(#[string] cmd: String) -> bool {
+fn op_misty_spawn(#[string] cmd: String) -> bool {
     bridge().requests.push(JsRequest::Spawn(cmd));
     true
 }
 
-/// `Nexus.env(name)`。環境変数を読む (未設定は null)。
+/// `Misty.env(name)`。環境変数を読む (未設定は null)。
 #[op2]
 #[serde]
-fn op_nexus_env(#[string] name: String) -> serde_json::Value {
+fn op_misty_env(#[string] name: String) -> serde_json::Value {
     match std::env::var(name) {
         Ok(v) => serde_json::Value::String(v),
         Err(_) => serde_json::Value::Null,
@@ -493,14 +493,14 @@ fn op_nexus_env(#[string] name: String) -> serde_json::Value {
 
 #[op2]
 #[string]
-fn op_nexus_windows() -> String {
+fn op_misty_windows() -> String {
     let geoms = bridge().window_geoms.clone();
     serde_json::to_string(&geoms).unwrap_or_else(|_| "[]".into())
 }
 
 #[op2]
 #[string]
-fn op_nexus_keyboard() -> String {
+fn op_misty_keyboard() -> String {
     let s = bridge().keyboard_json.clone();
     if s.is_empty() {
         "{}".into()
@@ -509,10 +509,10 @@ fn op_nexus_keyboard() -> String {
     }
 }
 
-/// `Nexus.idleInhibited()` — idle inhibit が有効かどうかを返す (D-8)。
+/// `Misty.idleInhibited()` — idle inhibit が有効かどうかを返す (D-8)。
 #[op2(fast)]
 #[allow(dead_code)]
-fn op_nexus_idle_inhibited() -> bool {
+fn op_misty_idle_inhibited() -> bool {
     let s = snapshot_state_json();
     serde_json::from_str::<serde_json::Value>(&s)
         .ok()
@@ -522,13 +522,13 @@ fn op_nexus_idle_inhibited() -> bool {
 
 #[op2]
 #[string]
-fn op_nexus_output() -> String {
+fn op_misty_output() -> String {
     snapshot_output_json()
 }
 
 #[op2]
 #[string]
-fn op_nexus_outputs() -> String {
+fn op_misty_outputs() -> String {
     outputs_json()
 }
 
@@ -538,25 +538,25 @@ pub(crate) fn outputs_json() -> String {
 }
 
 #[op2(fast)]
-fn op_nexus_close_active() -> bool {
+fn op_misty_close_active() -> bool {
     bridge().requests.push(JsRequest::CloseActive);
     true
 }
 
 #[op2(fast)]
-fn op_nexus_close(id: u32) -> bool {
+fn op_misty_close(id: u32) -> bool {
     bridge().requests.push(JsRequest::Close(id));
     true
 }
 
 #[op2(fast)]
-fn op_nexus_focus(id: u32) -> bool {
+fn op_misty_focus(id: u32) -> bool {
     bridge().requests.push(JsRequest::Focus(id));
     true
 }
 
 #[op2(fast)]
-fn op_nexus_blur() -> bool {
+fn op_misty_blur() -> bool {
     bridge().requests.push(JsRequest::Blur);
     true
 }
@@ -591,7 +591,7 @@ pub(crate) fn version_json() -> String {
 
 #[op2]
 #[string]
-fn op_nexus_version() -> String {
+fn op_misty_version() -> String {
     version_json()
 }
 
@@ -666,7 +666,7 @@ pub(crate) fn capabilities_json() -> String {
 
 #[op2]
 #[string]
-fn op_nexus_capabilities() -> String {
+fn op_misty_capabilities() -> String {
     capabilities_json()
 }
 
@@ -916,7 +916,7 @@ pub(crate) fn resolve_app(id: &str) -> Option<Vec<String>> {
 
 #[op2]
 #[string]
-fn op_nexus_apps() -> String {
+fn op_misty_apps() -> String {
     apps_json()
 }
 
@@ -925,7 +925,7 @@ pub(crate) fn apps_json() -> String {
 }
 
 #[op2(fast)]
-fn op_nexus_launch(#[string] id: String) -> bool {
+fn op_misty_launch(#[string] id: String) -> bool {
     bridge().requests.push(JsRequest::Launch(id));
     true
 }
@@ -953,24 +953,24 @@ pub fn set_theme_snapshot(json: String) {
 
 #[op2]
 #[string]
-fn op_nexus_theme() -> String {
+fn op_misty_theme() -> String {
     theme_json()
 }
 
-/// `Nexus.setTheme(patch)` — 共有テーマを更新する。
+/// `Misty.setTheme(patch)` — 共有テーマを更新する。
 ///
 /// patch は global テーマへの差分。適用はメインループで行う。
 #[op2(fast)]
-fn op_nexus_theme_set(#[string] json: String) -> bool {
+fn op_misty_theme_set(#[string] json: String) -> bool {
     bridge().requests.push(JsRequest::Theme(json));
     true
 }
 
-/// `Nexus.setThemeFor(output, patch)` — 出力別テーマを更新する。
+/// `Misty.setThemeFor(output, patch)` — 出力別テーマを更新する。
 ///
 /// patch は global テーマへの相対差分 (global を変えても追従する)。
 #[op2(fast)]
-fn op_nexus_theme_set_for(#[string] output: String, #[string] json: String) -> bool {
+fn op_misty_theme_set_for(#[string] output: String, #[string] json: String) -> bool {
     bridge().requests.push(JsRequest::ThemeFor(output, json));
     true
 }
@@ -1025,7 +1025,7 @@ pub(crate) fn stats_cpu_json() -> String {
 
 #[op2]
 #[string]
-fn op_nexus_stats_cpu() -> String {
+fn op_misty_stats_cpu() -> String {
     stats_cpu_json()
 }
 
@@ -1044,7 +1044,7 @@ pub(crate) fn frame_stats_json() -> String {
     }
 }
 
-/// アニメーション設定・予算の統計を更新する (JSの `Nexus.animationState()`)。
+/// アニメーション設定・予算の統計を更新する (JSの `Misty.animationState()`)。
 pub(crate) fn set_animation_state(json: String) {
     bridge().animation_json = json;
 }
@@ -1052,7 +1052,7 @@ pub(crate) fn set_animation_state(json: String) {
 /// アニメーション設定・予算の統計 (未初期化時は `{}`)。
 #[op2]
 #[string]
-fn op_nexus_animation_state() -> String {
+fn op_misty_animation_state() -> String {
     let s = bridge().animation_json.clone();
     if s.is_empty() {
         "{}".into()
@@ -1080,7 +1080,7 @@ pub(crate) fn stats_memory_json() -> String {
 
 #[op2]
 #[string]
-fn op_nexus_stats_memory() -> String {
+fn op_misty_stats_memory() -> String {
     stats_memory_json()
 }
 
@@ -1141,7 +1141,7 @@ pub(crate) fn stats_battery_json() -> String {
 
 #[op2]
 #[string]
-fn op_nexus_stats_battery() -> String {
+fn op_misty_stats_battery() -> String {
     stats_battery_json()
 }
 
@@ -1233,55 +1233,55 @@ pub(crate) fn stats_network_json() -> String {
 
 #[op2]
 #[string]
-fn op_nexus_stats_network() -> String {
+fn op_misty_stats_network() -> String {
     stats_network_json()
 }
 
-/// __nexus_request_layout (boot.js) が結果を返すためのop。
+/// __misty_request_layout (boot.js) が結果を返すためのop。
 #[op2(fast)]
-fn op_nexus_layout_result(#[string] json: String) {
+fn op_misty_layout_result(#[string] json: String) {
     bridge().layout_result = Some(json);
 }
 
-/// __nexus_request_transition (boot.js) が結果を返すためのop。
+/// __misty_request_transition (boot.js) が結果を返すためのop。
 #[op2(fast)]
-fn op_nexus_transition_result(#[string] json: String) {
+fn op_misty_transition_result(#[string] json: String) {
     bridge().transition_result = Some(json);
 }
 
-/// 汎用フック (`__nexus_on_<name>`) の結果を返すためのop。
-/// boot.jsの `__nexus_hook(name, ...)` から呼ばれる。
+/// 汎用フック (`__misty_on_<name>`) の結果を返すためのop。
+/// boot.jsの `__misty_hook(name, ...)` から呼ばれる。
 #[op2(fast)]
-fn op_nexus_hook_result(#[string] name: String, #[string] json: String) {
+fn op_misty_hook_result(#[string] name: String, #[string] json: String) {
     bridge().hook_results.insert(name, json);
 }
 
-/// `Nexus.setInputPolicy({...})` を受け取り、そのままRust側へ渡す。
+/// `Misty.setInputPolicy({...})` を受け取り、そのままRust側へ渡す。
 #[op2(fast)]
-fn op_nexus_input_policy(#[string] json: String) -> bool {
+fn op_misty_input_policy(#[string] json: String) -> bool {
     bridge().requests.push(JsRequest::InputPolicy(json));
     true
 }
 
-/// `Nexus.setInputCapture({...})` を受け取り、そのままRust側へ渡す。
+/// `Misty.setInputCapture({...})` を受け取り、そのままRust側へ渡す。
 #[op2(fast)]
-fn op_nexus_input_capture(#[string] json: String) -> bool {
+fn op_misty_input_capture(#[string] json: String) -> bool {
     bridge().requests.push(JsRequest::InputCapture(json));
     true
 }
 
-/// `Nexus.setWindowRules([...])` を受け取り、そのままRust側へ渡す。
+/// `Misty.setWindowRules([...])` を受け取り、そのままRust側へ渡す。
 #[op2(fast)]
-fn op_nexus_window_rules(#[string] json: String) -> bool {
+fn op_misty_window_rules(#[string] json: String) -> bool {
     bridge().requests.push(JsRequest::WindowRules(json));
     true
 }
 
-/// `Nexus.setWindowFlags(id, {...})` を受け取り、そのままRust側へ渡す。
+/// `Misty.setWindowFlags(id, {...})` を受け取り、そのままRust側へ渡す。
 ///
 /// HTTP (`POST /api/window/flags`) と同じ検証を通して未知キーを警告する。
 #[op2(fast)]
-fn op_nexus_window_flags(#[string] json: String) -> bool {
+fn op_misty_window_flags(#[string] json: String) -> bool {
     let errors = crate::config::validate_section_errors("windowFlags", &json);
     if !errors.is_empty() {
         tracing::warn!(
@@ -1293,21 +1293,21 @@ fn op_nexus_window_flags(#[string] json: String) -> bool {
     true
 }
 
-/// `Nexus.setInspect(bool)` — 開発用インスペクタ HUD の切替。
+/// `Misty.setInspect(bool)` — 開発用インスペクタ HUD の切替。
 #[op2(fast)]
-fn op_nexus_set_inspect(enabled: u32) -> bool {
+fn op_misty_set_inspect(enabled: u32) -> bool {
     bridge().requests.push(JsRequest::Inspect(enabled != 0));
     true
 }
 
-/// `Nexus.setWorkspace(n)` を受け取り、そのままRust側へ渡す。
+/// `Misty.setWorkspace(n)` を受け取り、そのままRust側へ渡す。
 #[op2(fast)]
-fn op_nexus_set_workspace(index: u32) -> bool {
+fn op_misty_set_workspace(index: u32) -> bool {
     bridge().requests.push(JsRequest::Workspace(index));
     true
 }
 
-/// テンプレート状態の保存先 (`$XDG_STATE_HOME/nexus/<template>.json`)。
+/// テンプレート状態の保存先 (`$XDG_STATE_HOME/misty/<template>.json`)。
 fn state_file_path() -> Option<PathBuf> {
     // 状態キー: アクティブテンプレート名。`--config` 指定でも
     // `templates/<name>/config.js` ならその名前を使う (キー衝突を避ける)。
@@ -1326,12 +1326,12 @@ fn state_file_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    Some(base.join("nexus").join(format!("{name}.json")))
+    Some(base.join("misty").join(format!("{name}.json")))
 }
 
-/// `Nexus.saveState(obj)` — テンプレート固有状態を保存する (WS/タイル/カメラ等)。
+/// `Misty.saveState(obj)` — テンプレート固有状態を保存する (WS/タイル/カメラ等)。
 #[op2(fast)]
-fn op_nexus_state_save(#[string] json: String) -> bool {
+fn op_misty_state_save(#[string] json: String) -> bool {
     let Some(path) = state_file_path() else {
         return false;
     };
@@ -1345,30 +1345,30 @@ fn op_nexus_state_save(#[string] json: String) -> bool {
     std::fs::rename(&tmp, &path).is_ok()
 }
 
-/// `Nexus.loadState()` — 保存済みテンプレート状態 (無ければ "")。
+/// `Misty.loadState()` — 保存済みテンプレート状態 (無ければ "")。
 #[op2]
 #[string]
-fn op_nexus_state_load() -> String {
+fn op_misty_state_load() -> String {
     state_file_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .unwrap_or_default()
 }
 
-/// `Nexus.hitTest(x, y)`。直近レイアウトのシーンから最前面の窓と
+/// `Misty.hitTest(x, y)`。直近レイアウトのシーンから最前面の窓と
 /// 最前面の名前付きMarkを返す (同期)。座標は論理px。
 #[op2]
 #[string]
-fn op_nexus_hit_test(x: f64, y: f64) -> String {
+fn op_misty_hit_test(x: f64, y: f64) -> String {
     hit_test_json(x, y)
 }
 
-/// `Nexus.configure({...})` を受け取り、そのままRust側へ渡す。
+/// `Misty.configure({...})` を受け取り、そのままRust側へ渡す。
 ///
 /// 解釈はcompositor側。JS経路は将来互換のため未知キーは無視するが、
 /// **HTTP 経路と同じ検証** を通して未知キー (タイポ) を警告ログに出す。
 /// HTTP (`POST /api/configure`) は未知キーで 400 になる。
 #[op2(fast)]
-fn op_nexus_configure(#[string] json: String) -> bool {
+fn op_misty_configure(#[string] json: String) -> bool {
     let errors = crate::config::validate_section_errors("configure", &json);
     if !errors.is_empty() {
         tracing::warn!("configure: {} (ignored on the JS path)", errors.join("; "));
@@ -1377,20 +1377,20 @@ fn op_nexus_configure(#[string] json: String) -> bool {
     true
 }
 
-/// 非同期タイマop。`Nexus.sleep(ms)` の実体。
+/// 非同期タイマop。`Misty.sleep(ms)` の実体。
 /// tokioタイマで待つだけの最小実装 (setTimeout等の土台)。
 /// deferred: ポーリング駆動 (pump内のrun_event_loop) で進行する。
 #[op2(async(deferred), fast)]
-async fn op_nexus_sleep(millis: u32) {
+async fn op_misty_sleep(millis: u32) {
     tokio::time::sleep(std::time::Duration::from_millis(millis as u64)).await;
 }
 
-/// `Nexus.dom.*` のDOM変更要求 (JSON: {op,selector,...})。
+/// `Misty.dom.*` のDOM変更要求 (JSON: {op,selector,...})。
 ///
 /// 適用はメインループで行うため、結果は Promise で返す
 /// (`true`=適用, `false`=セレクタ不一致/変化なし)。
 #[op2(async(deferred), fast)]
-async fn op_nexus_dom(#[string] json: String) -> bool {
+async fn op_misty_dom(#[string] json: String) -> bool {
     let (tx, rx) = tokio::sync::oneshot::channel();
     bridge().requests.push(JsRequest::Dom(json, tx));
     // 適用結果が返らない場合 (JS無効/リロード等) は false。
@@ -1399,30 +1399,30 @@ async fn op_nexus_dom(#[string] json: String) -> bool {
 
 /// オーバーレイHTML差し替え。空文字で内蔵既定に戻す。
 #[op2(fast)]
-fn op_nexus_overlay_set(#[string] html: String) -> bool {
+fn op_misty_overlay_set(#[string] html: String) -> bool {
     bridge().requests.push(JsRequest::Overlay(html));
     true
 }
 
-/// 出力専用オーバーレイHTML差し替え (`Nexus.setOverlayFor(name, html)`)。
+/// 出力専用オーバーレイHTML差し替え (`Misty.setOverlayFor(name, html)`)。
 #[op2(fast)]
-fn op_nexus_overlay_set_for(#[string] output: String, #[string] html: String) -> bool {
+fn op_misty_overlay_set_for(#[string] output: String, #[string] html: String) -> bool {
     bridge().requests.push(JsRequest::OverlayFor(output, html));
     true
 }
 
-/// 出力別layer (バー/パネル) の設定 (`Nexus.setLayer(id, spec)`)。
+/// 出力別layer (バー/パネル) の設定 (`Misty.setLayer(id, spec)`)。
 ///
 /// `spec` はJSON文字列。空文字/"null" はlayer削除を意味する。
 #[op2(fast)]
-fn op_nexus_layer_set(#[string] id: String, #[string] spec: String) -> bool {
+fn op_misty_layer_set(#[string] id: String, #[string] spec: String) -> bool {
     bridge().requests.push(JsRequest::Layer(id, spec));
     true
 }
 
-/// 出力専用layerの設定 (`Nexus.setLayerFor(output, id, spec)`)。
+/// 出力専用layerの設定 (`Misty.setLayerFor(output, id, spec)`)。
 #[op2(fast)]
-fn op_nexus_layer_set_for(
+fn op_misty_layer_set_for(
     #[string] output: String,
     #[string] id: String,
     #[string] spec: String,
@@ -1433,18 +1433,18 @@ fn op_nexus_layer_set_for(
     true
 }
 
-/// カスタムタイルの設定 (`Nexus.setTile(id, spec)`)。
+/// カスタムタイルの設定 (`Misty.setTile(id, spec)`)。
 ///
 /// `spec` はJSON文字列。空文字/"null" はタイル削除を意味する。
 #[op2(fast)]
-fn op_nexus_tile_set(#[string] id: String, #[string] spec: String) -> bool {
+fn op_misty_tile_set(#[string] id: String, #[string] spec: String) -> bool {
     bridge().requests.push(JsRequest::Tile(id, spec));
     true
 }
 
-/// 出力専用タイルの設定 (`Nexus.setTileFor(output, id, spec)`)。
+/// 出力専用タイルの設定 (`Misty.setTileFor(output, id, spec)`)。
 #[op2(fast)]
-fn op_nexus_tile_set_for(
+fn op_misty_tile_set_for(
     #[string] output: String,
     #[string] id: String,
     #[string] spec: String,
@@ -1453,12 +1453,12 @@ fn op_nexus_tile_set_for(
     true
 }
 
-/// `Nexus.setKeybinds([...])` を受け取り、そのままRust側へ渡す。
+/// `Misty.setKeybinds([...])` を受け取り、そのままRust側へ渡す。
 ///
 /// 解釈 (mods/code/action) はcompositor側。不正は警告して無視。
 /// HTTP (`POST /api/keybinds`) と同じ検証を通して未知キーを警告する。
 #[op2(fast)]
-fn op_nexus_keybinds(#[string] json: String) -> bool {
+fn op_misty_keybinds(#[string] json: String) -> bool {
     let errors = crate::config::validate_section_errors("keybinds", &json);
     if !errors.is_empty() {
         tracing::warn!("keybinds: {} (ignored on the JS path)", errors.join("; "));
@@ -1469,88 +1469,88 @@ fn op_nexus_keybinds(#[string] json: String) -> bool {
 
 /// レイアウト再計算を要求する (カメラ移動後などに呼ぶ)。
 #[op2(fast)]
-fn op_nexus_relayout() -> bool {
+fn op_misty_relayout() -> bool {
     bridge().requests.push(JsRequest::RequestLayout);
     true
 }
 
-/// `Nexus.timeline({...})` の宣言を受け取り、そのままRust側へ渡す。
+/// `Misty.timeline({...})` の宣言を受け取り、そのままRust側へ渡す。
 ///
 /// 時刻の解決・補間・frame budget はRust側が行う。完了通知は
 /// `timeline-done` イベントとしてJSへ届く。
 #[op2(fast)]
-fn op_nexus_timeline(#[string] json: String) -> bool {
+fn op_misty_timeline(#[string] json: String) -> bool {
     bridge().requests.push(JsRequest::Timeline(json));
     true
 }
 
-/// `Nexus.cancelTimeline(id)` を受け取り、そのままRust側へ渡す。
+/// `Misty.cancelTimeline(id)` を受け取り、そのままRust側へ渡す。
 #[op2(fast)]
-fn op_nexus_cancel_timeline(#[string] id: String) -> bool {
+fn op_misty_cancel_timeline(#[string] id: String) -> bool {
     bridge().requests.push(JsRequest::CancelTimeline(id));
     true
 }
 
 /// 注釈/ホットスポット表を受け取り、そのままRust側へ渡す。
 #[op2(fast)]
-fn op_nexus_marks(#[string] json: String) -> bool {
+fn op_misty_marks(#[string] json: String) -> bool {
     bridge().requests.push(JsRequest::Marks(json));
     true
 }
 
 extension!(
-    nexus_ext,
+    misty_ext,
     ops = [
-        op_nexus_log,
-        op_nexus_set_frame_active,
-        op_nexus_env,
-        op_nexus_spawn,
-        op_nexus_windows,
-        op_nexus_keyboard,
-        op_nexus_output,
-        op_nexus_outputs,
-        op_nexus_close_active,
-        op_nexus_close,
-        op_nexus_focus,
-        op_nexus_blur,
-        op_nexus_layout_result,
-        op_nexus_transition_result,
-        op_nexus_hook_result,
-        op_nexus_input_policy,
-        op_nexus_input_capture,
-        op_nexus_window_rules,
-        op_nexus_window_flags,
-        op_nexus_set_workspace,
-        op_nexus_hit_test,
-        op_nexus_configure,
-        op_nexus_sleep,
-        op_nexus_dom,
-        op_nexus_overlay_set,
-        op_nexus_overlay_set_for,
-        op_nexus_layer_set,
-        op_nexus_layer_set_for,
-        op_nexus_tile_set,
-        op_nexus_tile_set_for,
-        op_nexus_keybinds,
-        op_nexus_relayout,
-        op_nexus_timeline,
-        op_nexus_cancel_timeline,
-        op_nexus_marks,
-        op_nexus_set_inspect,
-        op_nexus_state_save,
-        op_nexus_state_load,
-        op_nexus_version,
-        op_nexus_capabilities,
-        op_nexus_apps,
-        op_nexus_launch,
-        op_nexus_theme,
-        op_nexus_theme_set,
-        op_nexus_theme_set_for,
-        op_nexus_stats_cpu,
-        op_nexus_stats_memory,
-        op_nexus_stats_battery,
-        op_nexus_stats_network,
-        op_nexus_animation_state,
+        op_misty_log,
+        op_misty_set_frame_active,
+        op_misty_env,
+        op_misty_spawn,
+        op_misty_windows,
+        op_misty_keyboard,
+        op_misty_output,
+        op_misty_outputs,
+        op_misty_close_active,
+        op_misty_close,
+        op_misty_focus,
+        op_misty_blur,
+        op_misty_layout_result,
+        op_misty_transition_result,
+        op_misty_hook_result,
+        op_misty_input_policy,
+        op_misty_input_capture,
+        op_misty_window_rules,
+        op_misty_window_flags,
+        op_misty_set_workspace,
+        op_misty_hit_test,
+        op_misty_configure,
+        op_misty_sleep,
+        op_misty_dom,
+        op_misty_overlay_set,
+        op_misty_overlay_set_for,
+        op_misty_layer_set,
+        op_misty_layer_set_for,
+        op_misty_tile_set,
+        op_misty_tile_set_for,
+        op_misty_keybinds,
+        op_misty_relayout,
+        op_misty_timeline,
+        op_misty_cancel_timeline,
+        op_misty_marks,
+        op_misty_set_inspect,
+        op_misty_state_save,
+        op_misty_state_load,
+        op_misty_version,
+        op_misty_capabilities,
+        op_misty_apps,
+        op_misty_launch,
+        op_misty_theme,
+        op_misty_theme_set,
+        op_misty_theme_set_for,
+        op_misty_stats_cpu,
+        op_misty_stats_memory,
+        op_misty_stats_battery,
+        op_misty_stats_network,
+        op_misty_animation_state,
     ]
 );
 
@@ -1573,7 +1573,7 @@ pub fn set_usable_area(area: (i32, i32, i32, i32)) {
     bridge().usable = area;
 }
 
-/// `Nexus.hitTest` / `/api/hit-test` 用のシーンを更新する。
+/// `Misty.hitTest` / `/api/hit-test` 用のシーンを更新する。
 /// 形式: `{"windows":[{id,x,y,w,h}...], "marks":[{name,x,y,w,h}...]}`
 pub(crate) fn set_hit_scene(json: String) {
     bridge().hit_scene_json = json;
@@ -1652,7 +1652,7 @@ pub(crate) fn tiles_json() -> String {
 }
 
 /// タイル定義の公開JSON (観測用)。
-pub(crate) fn tile_specs_json(state: &crate::NexusState) -> String {
+pub(crate) fn tile_specs_json(state: &crate::MistyState) -> String {
     let mut items: Vec<Value> = Vec::new();
     for (id, spec) in state.tiles.global_specs() {
         items.push(tile_spec_json(id, spec, None));
@@ -1724,15 +1724,15 @@ pub fn take_transition_result() -> Option<String> {
     bridge().transition_result.take()
 }
 
-impl NexusJs {
-    /// `Nexus.onFrame` の購読者へ1フレーム分を配送する。`now_ms` は
+impl MistyJs {
+    /// `Misty.onFrame` の購読者へ1フレーム分を配送する。`now_ms` は
     /// プロセス起動からの単調ミリ秒 (JS側でdt算出に使う)。
     pub fn run_frame(&mut self, now_ms: f64) {
         if self.runtime.is_none() || !frame_active() {
             return;
         }
-        let code = format!("globalThis.__nexus_frame && globalThis.__nexus_frame({now_ms});");
-        let _ = self.exec("nexus:frame", code);
+        let code = format!("globalThis.__misty_frame && globalThis.__misty_frame({now_ms});");
+        let _ = self.exec("misty:frame", code);
     }
 }
 
@@ -1767,7 +1767,7 @@ pub(crate) fn snapshot_debug_json() -> String {
     }
 }
 
-/// 修飾キー/ロック状態のスナップショットを保存 (op_nexus_keyboard用)
+/// 修飾キー/ロック状態のスナップショットを保存 (op_misty_keyboard用)
 pub(crate) fn set_keyboard_snapshot(json: String) {
     bridge().keyboard_json = json;
 }
@@ -1814,7 +1814,7 @@ pub fn emit_window_opened(id: u32, title: &str, app_id: &str, pid: i32, cmd: &st
     );
 }
 
-/// テーマ変更を通知する (`Nexus.theme.on("changed", cb)` / `Nexus.on(...)`)。
+/// テーマ変更を通知する (`Misty.theme.on("changed", cb)` / `Misty.on(...)`)。
 ///
 /// `scope` は "global" または出力名。`theme` には現在のテーマ全体のJSON。
 pub fn emit_theme_changed(scope: &str, theme: &serde_json::Value) {
@@ -1829,17 +1829,17 @@ pub fn emit_window_closed(id: u32) {
     emit(json!({ "type": "window-closed", "id": id }));
 }
 
-/// キーバインド `emit:<name>` の配送 (`Nexus.on("key", e => ...)` で受ける)。
+/// キーバインド `emit:<name>` の配送 (`Misty.on("key", e => ...)` で受ける)。
 pub fn emit_key(name: &str) {
     emit(json!({ "type": "key", "name": name }));
 }
 
-/// Marksホットスポットの配送 (`Nexus.on("mark", e => ...)` で受ける)。
+/// Marksホットスポットの配送 (`Misty.on("mark", e => ...)` で受ける)。
 pub fn emit_mark(name: &str) {
     emit(json!({ "type": "mark", "name": name }));
 }
 
-/// フォーカス変更の配送 (`Nexus.on("window-focused", e => ...)` で受ける)。
+/// フォーカス変更の配送 (`Misty.on("window-focused", e => ...)` で受ける)。
 pub fn emit_window_focused(id: u32) {
     emit(json!({ "type": "window-focused", "id": id }));
 }
@@ -1850,17 +1850,17 @@ pub fn emit_window_updated(id: u32, title: &str, app_id: &str, maximized: bool, 
     );
 }
 
-/// xdg-toplevel-tag のタグ設定を配送 (`Nexus.on("window-tagged", e => ...)`)。
+/// xdg-toplevel-tag のタグ設定を配送 (`Misty.on("window-tagged", e => ...)`)。
 pub fn emit_window_tagged(id: u32, tag: &str) {
     emit(json!({ "type": "window-tagged", "id": id, "tag": tag }));
 }
 
-/// xdg-toplevel-tag の説明設定を配送 (`Nexus.on("window-described", e => ...)`)。
+/// xdg-toplevel-tag の説明設定を配送 (`Misty.on("window-described", e => ...)`)。
 pub fn emit_window_described(id: u32, description: &str) {
     emit(json!({ "type": "window-described", "id": id, "description": description }));
 }
 
-/// Ctrl+Alt+左ドラッグの終了位置を配送 (`Nexus.on("window-drag-drop", e => ...)`)。
+/// Ctrl+Alt+左ドラッグの終了位置を配送 (`Misty.on("window-drag-drop", e => ...)`)。
 /// グローバル論理座標。JS側で最寄りセル/タイルへスナップする。
 pub fn emit_window_drag_drop(id: u32, x: f64, y: f64) {
     emit(json!({ "type": "window-drag-drop", "id": id, "x": x, "y": y }));
@@ -1882,7 +1882,7 @@ static ACTIVE_TEMPLATE: Mutex<Option<ActiveTemplate>> = Mutex::new(None);
 /// アクティブテンプレートの更新を直列化するロック。
 ///
 /// テンプレートの解決は設定の読み込みと独立に走るため、並列テストで
-/// 別テストの `NexusJs::new()` が同じグローバルを書き換えることがある。
+/// 別テストの `MistyJs::new()` が同じグローバルを書き換えることがある。
 /// 読み書きを直列化して観測の一貫性を保つ。
 static TEMPLATE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -1891,23 +1891,23 @@ pub fn active_template() -> Option<ActiveTemplate> {
     ACTIVE_TEMPLATE.lock().ok().and_then(|g| g.clone())
 }
 
-/// テンプレート探索ルート。`$NEXUS_TEMPLATE_DIR` (コロン区切り) が最優先。
+/// テンプレート探索ルート。`$MISTY_TEMPLATE_DIR` (コロン区切り) が最優先。
 pub fn template_search_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    if let Ok(d) = std::env::var("NEXUS_TEMPLATE_DIR") {
+    if let Ok(d) = std::env::var("MISTY_TEMPLATE_DIR") {
         for r in d.split(':').filter(|s| !s.is_empty()) {
             roots.push(PathBuf::from(r));
         }
     }
     roots.push(PathBuf::from("./templates"));
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-        roots.push(PathBuf::from(xdg).join("nexus/templates"));
+        roots.push(PathBuf::from(xdg).join("misty/templates"));
     } else if let Some(home) = std::env::var_os("HOME") {
-        roots.push(PathBuf::from(home).join(".config/nexus/templates"));
+        roots.push(PathBuf::from(home).join(".config/misty/templates"));
     }
-    roots.push(PathBuf::from("/usr/share/nexus/templates"));
+    roots.push(PathBuf::from("/usr/share/misty/templates"));
     roots.push(PathBuf::from(
-        "/run/current-system/sw/share/nexus/templates",
+        "/run/current-system/sw/share/misty/templates",
     ));
     roots
 }
@@ -1966,17 +1966,17 @@ fn activate_template_locked(roots: &[PathBuf], name: &str) -> Option<PathBuf> {
 
 /// アクティブテンプレートを **設定ファイルの出所によらず** 解決する。
 ///
-/// `NEXUS_CONFIG` で設定ファイルを明示した場合はテンプレートの探索が
+/// `MISTY_CONFIG` で設定ファイルを明示した場合はテンプレートの探索が
 /// スキップされるが、テンプレートの `ui/` はアセット探索ルート
 /// (`/ui/` 名前空間) として使う。そのためテンプレート解決は
 /// 設定ファイルの解決とは独立に実行する。
 pub fn resolve_active_template() {
-    let name = std::env::var("NEXUS_TEMPLATE")
+    let name = std::env::var("MISTY_TEMPLATE")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "standard".to_string());
     let name = name.trim().to_string();
-    if resolve_template(&name).is_none() && std::env::var("NEXUS_TEMPLATE").is_ok() {
+    if resolve_template(&name).is_none() && std::env::var("MISTY_TEMPLATE").is_ok() {
         tracing::warn!("template {name:?} not found; falling back");
     }
 }
@@ -2104,7 +2104,7 @@ pub fn scaffold_template(name: &str) -> Result<PathBuf, String> {
         .map(|r| r.join("_template"))
         .find(|p| p.join("config.js").is_file())
         .ok_or_else(|| "template scaffold not found (templates/_template)".to_string())?;
-    let root = std::env::var("NEXUS_TEMPLATE_DIR")
+    let root = std::env::var("MISTY_TEMPLATE_DIR")
         .ok()
         .map(PathBuf::from)
         .filter(|p| p.is_dir())
@@ -2113,7 +2113,7 @@ pub fn scaffold_template(name: &str) -> Result<PathBuf, String> {
             p.is_dir().then_some(p)
         })
         .ok_or_else(|| {
-            "no templates directory to write to (create ./templates or set NEXUS_TEMPLATE_DIR)"
+            "no templates directory to write to (create ./templates or set MISTY_TEMPLATE_DIR)"
                 .to_string()
         })?;
     let dest = root.join(name);
@@ -2155,30 +2155,30 @@ fn copy_template_dir(
 }
 
 /// 設定ファイルの解決順:
-///   `$NEXUS_CONFIG` (ファイル) >
-///   `$NEXUS_TEMPLATE` / 既定テンプレート (`standard`) >
-///   `./nexus.js` > `~/.config/nexus/compositor.js` >
+///   `$MISTY_CONFIG` (ファイル) >
+///   `$MISTY_TEMPLATE` / 既定テンプレート (`standard`) >
+///   `./misty.js` > `~/.config/misty/compositor.js` >
 ///   `./templates/standard/config.js`
 /// UX テンプレート (`standard` 等) はコアへ同梱せず、探索ルート
-/// (`$NEXUS_TEMPLATE_DIR` 等) から実行時に解決する。
+/// (`$MISTY_TEMPLATE_DIR` 等) から実行時に解決する。
 /// 見つからない場合は None を返し、Rust の内蔵フォールバックで起動する。
-/// `NEXUS_CONFIG` が明示されていて存在しない場合はフォールバックせず None を返す
+/// `MISTY_CONFIG` が明示されていて存在しない場合はフォールバックせず None を返す
 /// (別設定を勝手に読む/一時的な消失で既定へ戻るのを防ぐ)。
 pub fn config_path() -> Option<PathBuf> {
     static MISSING_CONFIG_WARN: std::sync::Once = std::sync::Once::new();
-    if let Some(p) = std::env::var_os("NEXUS_CONFIG") {
+    if let Some(p) = std::env::var_os("MISTY_CONFIG") {
         let p = PathBuf::from(p);
         if p.is_file() {
             return Some(p);
         }
         MISSING_CONFIG_WARN.call_once(|| {
-            tracing::warn!("NEXUS_CONFIG={p:?} not found; config unavailable");
+            tracing::warn!("MISTY_CONFIG={p:?} not found; config unavailable");
         });
         return None;
     }
 
-    // テンプレート選択 ($NEXUS_TEMPLATE、未指定なら standard)。
-    let template = std::env::var("NEXUS_TEMPLATE")
+    // テンプレート選択 ($MISTY_TEMPLATE、未指定なら standard)。
+    let template = std::env::var("MISTY_TEMPLATE")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "standard".to_string());
@@ -2189,14 +2189,14 @@ pub fn config_path() -> Option<PathBuf> {
             return Some(cfg);
         }
         None => {
-            if std::env::var("NEXUS_TEMPLATE").is_ok() {
+            if std::env::var("MISTY_TEMPLATE").is_ok() {
                 tracing::warn!("template {template:?} not found; falling back");
             }
         }
     }
 
     // CWD相対の設定は、他ユーザーが置いたファイルによる任意コード実行を避けるため
-    // 信頼できる場合のみ読む。`NEXUS_TRUST_CWD=1` を明示するか、ファイルが自分所有で
+    // 信頼できる場合のみ読む。`MISTY_TRUST_CWD=1` を明示するか、ファイルが自分所有で
     // group/other書き込み不可なら読む。
     let trust_cwd = trust_cwd_enabled();
     let cwd_config = |p: &std::path::Path| -> Option<PathBuf> {
@@ -2209,11 +2209,11 @@ pub fn config_path() -> Option<PathBuf> {
         warn_once_untrusted_cwd(p);
         None
     };
-    if let Some(p) = cwd_config(std::path::Path::new("./nexus.js")) {
+    if let Some(p) = cwd_config(std::path::Path::new("./misty.js")) {
         return Some(p);
     }
     if let Some(home) = std::env::var_os("HOME") {
-        let p = PathBuf::from(home).join(".config/nexus/compositor.js");
+        let p = PathBuf::from(home).join(".config/misty/compositor.js");
         // $HOME 配下も所有権検査を通す (CWD だけ検査すると非対称になる)。
         if p.is_file() {
             if config_file_trusted(&p) {
@@ -2251,9 +2251,9 @@ fn config_file_trusted(path: &std::path::Path) -> bool {
     meta.uid() == euid || meta.uid() == 0
 }
 
-/// `NEXUS_TRUST_CWD=1` で CWD 相対の信頼検査を無効化できるか。
+/// `MISTY_TRUST_CWD=1` で CWD 相対の信頼検査を無効化できるか。
 fn trust_cwd_enabled() -> bool {
-    std::env::var("NEXUS_TRUST_CWD")
+    std::env::var("MISTY_TRUST_CWD")
         .map(|v| v == "1")
         .unwrap_or(false)
 }
@@ -2268,14 +2268,14 @@ fn warn_once_untrusted(path: &std::path::Path, hint: &str) {
 
 /// 信頼できないCWD設定を無視したことを一度だけ警告する。
 fn warn_once_untrusted_cwd(path: &std::path::Path) {
-    warn_once_untrusted(path, "set NEXUS_TRUST_CWD=1 to allow");
+    warn_once_untrusted(path, "set MISTY_TRUST_CWD=1 to allow");
 }
 
 /// 設定ファイルの変更検出用シグネチャ (path, 内容ハッシュ)。
 /// mtime+sizeでは同サイズの高速編集を取りこぼすため内容をハッシュする。
 /// 存在しない/読めない場合はNone (呼び出し側はリロードしない)。
 ///
-/// `//@nexus-import` で読み込まれるファイルも対象にする。
+/// `//@misty-import` で読み込まれるファイルも対象にする。
 /// (ライブラリのJSだけ編集した場合はメインファイルが変わらないため、
 ///  昔のままではホットリロードが働かなかった。)
 pub fn config_signature() -> Option<(PathBuf, u64)> {
@@ -2294,7 +2294,7 @@ pub fn config_signature() -> Option<(PathBuf, u64)> {
     Some((path, hasher.finish()))
 }
 
-/// `//@nexus-import` の参照を再帰的に辿り、依存ファイル一覧を集める。
+/// `//@misty-import` の参照を再帰的に辿り、依存ファイル一覧を集める。
 /// 正規化済みパスで重複排除する (循環参照でも無限再帰しない)。
 fn collect_import_files(path: &std::path::Path, out: &mut Vec<PathBuf>, depth: usize) {
     if depth > 16 {
@@ -2311,7 +2311,7 @@ fn collect_import_files(path: &std::path::Path, out: &mut Vec<PathBuf>, depth: u
     let base = path.parent().unwrap_or_else(|| std::path::Path::new("."));
     for line in code.lines() {
         let t = line.trim_start();
-        if let Some(rest) = t.strip_prefix("//@nexus-import") {
+        if let Some(rest) = t.strip_prefix("//@misty-import") {
             let rel = rest.trim().trim_matches(|c| c == '"' || c == '\'').trim();
             if rel.is_empty() {
                 continue;
@@ -2321,7 +2321,7 @@ fn collect_import_files(path: &std::path::Path, out: &mut Vec<PathBuf>, depth: u
     }
 }
 
-/// テンプレートJSの `//@nexus-import "./x.js"` を再帰展開する。
+/// テンプレートJSの `//@misty-import "./x.js"` を再帰展開する。
 ///
 /// ディレクティブ行を参照先ファイルの内容で置き換える (ビルド手順不要の
 /// モジュール化)。参照パスはそのファイルからの相対。循環はスキップ、
@@ -2348,16 +2348,16 @@ fn expand_imports(
     errors: &mut Vec<String>,
 ) -> String {
     if depth > 16 {
-        errors.push("nexus-import: depth limit exceeded".to_string());
+        errors.push("misty-import: depth limit exceeded".to_string());
         return String::new();
     }
     let mut out = String::with_capacity(code.len());
     for line in code.lines() {
         let t = line.trim_start();
-        if let Some(rest) = t.strip_prefix("//@nexus-import") {
+        if let Some(rest) = t.strip_prefix("//@misty-import") {
             let rel = rest.trim().trim_matches(|c| c == '"' || c == '\'').trim();
             if rel.is_empty() {
-                errors.push("nexus-import: missing path".to_string());
+                errors.push("misty-import: missing path".to_string());
                 out.push('\n');
                 continue;
             }
@@ -2372,7 +2372,7 @@ fn expand_imports(
             // 通す (検査が場所ごとに違うと抜け道になる)。
             if !trust_cwd_enabled() && !config_file_trusted(&path) {
                 errors.push(format!(
-                    "nexus-import: untrusted file (not owned by you/root, or group/other-writable): {}",
+                    "misty-import: untrusted file (not owned by you/root, or group/other-writable): {}",
                     path.display()
                 ));
                 out.push('\n');
@@ -2387,7 +2387,7 @@ fn expand_imports(
                     }
                 }
                 Err(e) => {
-                    errors.push(format!("nexus-import not found: {} ({e})", path.display()));
+                    errors.push(format!("misty-import not found: {} ({e})", path.display()));
                     out.push('\n');
                 }
             }
@@ -2431,7 +2431,7 @@ fn syntax_check_async(code: &str) -> Result<(), String> {
     let src = serde_json::to_string(code).map_err(|e| e.to_string())?;
     with_syntax_check_runtime(|rt| {
         rt.execute_script(
-            "nexus:check-syntax-async",
+            "misty:check-syntax-async",
             format!("new (Object.getPrototypeOf(async function() {{}}).constructor)({src});"),
         )
         .map(|_| ())
@@ -2821,8 +2821,8 @@ fn deduplicate_lexical_declarations(code: &str) -> String {
     current
 }
 
-/// 既知の `Nexus.*` メンバ (boot.js)。静的検証で未知APIを弾く。
-const KNOWN_NEXUS_MEMBERS: &[&str] = &[
+/// 既知の `Misty.*` メンバ (boot.js)。静的検証で未知APIを弾く。
+const KNOWN_MISTY_MEMBERS: &[&str] = &[
     "version",
     "capabilities",
     "ready",
@@ -2874,10 +2874,10 @@ const KNOWN_NEXUS_MEMBERS: &[&str] = &[
     "on",
 ];
 
-/// `Nexus.<ident>` の識別子を列挙する (最初の `Nexus.` 出現のみ)。
-fn scan_nexus_members(code: &str) -> Vec<String> {
+/// `Misty.<ident>` の識別子を列挙する (最初の `Misty.` 出現のみ)。
+fn scan_misty_members(code: &str) -> Vec<String> {
     let bytes = code.as_bytes();
-    let needle = b"Nexus.";
+    let needle = b"Misty.";
     let mut out = Vec::new();
     let mut i = 0;
     while i + needle.len() < bytes.len() {
@@ -2901,7 +2901,7 @@ fn scan_nexus_members(code: &str) -> Vec<String> {
 fn syntax_check(code: &str) -> Result<(), String> {
     let src = serde_json::to_string(code).map_err(|e| e.to_string())?;
     with_syntax_check_runtime(|rt| {
-        rt.execute_script("nexus:check-syntax", format!("new Function({src});"))
+        rt.execute_script("misty:check-syntax", format!("new Function({src});"))
             .map(|_| ())
             .map_err(|e| e.exception_message)
     })
@@ -2942,7 +2942,7 @@ fn semver_lt(a: &str, b: &str) -> bool {
 }
 
 /// テンプレート/設定JSを起動せずに検証する。
-/// 構文エラー、未知の `Nexus.*`、`template.json` の不備を報告する。
+/// 構文エラー、未知の `Misty.*`、`template.json` の不備を報告する。
 pub fn check_template(target: &str) -> Result<(), Vec<String>> {
     let (config_path, template_dir) = resolve_check_target(target)
         .ok_or_else(|| vec![format!("template/config not found: {target}")])?;
@@ -2955,9 +2955,9 @@ pub fn check_template(target: &str) -> Result<(), Vec<String>> {
     if let Err(e) = syntax_check(&code) {
         issues.push(format!("syntax error: {e}"));
     }
-    for name in scan_nexus_members(&code) {
-        if !KNOWN_NEXUS_MEMBERS.contains(&name.as_str()) {
-            issues.push(format!("unknown API: Nexus.{name}"));
+    for name in scan_misty_members(&code) {
+        if !KNOWN_MISTY_MEMBERS.contains(&name.as_str()) {
+            issues.push(format!("unknown API: Misty.{name}"));
         }
     }
     if let Some(dir) = &template_dir {
@@ -3010,12 +3010,12 @@ enum ErrorScope {
     Current,
 }
 
-fn run_config_code(js: &mut NexusJs, name: &'static str, code: String) {
+fn run_config_code(js: &mut MistyJs, name: &'static str, code: String) {
     // 購読の重複登録を避けるため、設定実行前にリセットする
     if js
         .exec(
-            "nexus:reset-handlers",
-            "__nexus_reset_handlers();".to_string(),
+            "misty:reset-handlers",
+            "__misty_reset_handlers();".to_string(),
         )
         .is_err()
     {
@@ -3033,15 +3033,15 @@ fn run_config_code(js: &mut NexusJs, name: &'static str, code: String) {
 // ランタイム所有者
 // ---------------------------------------------------------------------------
 
-pub struct NexusJs {
+pub struct MistyJs {
     runtime: Option<deno_core::JsRuntime>,
     /// 非同期op駆動用。current-threadのみ (メインスレッド専用)。
     tokio_rt: Option<tokio::runtime::Runtime>,
 }
 
-impl NexusJs {
+impl MistyJs {
     pub fn new() -> Self {
-        // アクティブテンプレートは設定ファイルの出所 (既定/ `$NEXUS_CONFIG`/
+        // アクティブテンプレートは設定ファイルの出所 (既定/ `$MISTY_CONFIG`/
         // `--config`) によらず解決する。テンプレートの `ui/` はアセット
         // 探索ルートとして使われるため。
         resolve_active_template();
@@ -3061,11 +3061,11 @@ impl NexusJs {
             }
         };
         // deno_coreはアイソレート生成時にtokioコンテキスト有無を記録し、無いと
-        // 遅延タスク (Nexus.sleep等) でpanicする。生成前にリアクタへ入っておく。
+        // 遅延タスク (Misty.sleep等) でpanicする。生成前にリアクタへ入っておく。
         let runtime = {
             let _guard = tokio_rt.enter();
             deno_core::JsRuntime::new(deno_core::RuntimeOptions {
-                extensions: vec![nexus_ext::init()],
+                extensions: vec![misty_ext::init()],
                 ..Default::default()
             })
         };
@@ -3074,21 +3074,21 @@ impl NexusJs {
             tokio_rt: Some(tokio_rt),
         };
 
-        let js = match this.exec("nexus:boot", include_str!("boot.js").to_string()) {
+        let js = match this.exec("misty:boot", include_str!("boot.js").to_string()) {
             Ok(()) => {
                 tracing::info!("JS runtime booted (deno_core, async enabled)");
                 this.load_config_file();
-                // 往復テスト用: NEXUS_JS_TEST=1 のときJSからfootを起動する
-                if crate::env_flag("NEXUS_JS_TEST") {
+                // 往復テスト用: MISTY_JS_TEST=1 のときJSからfootを起動する
+                if crate::env_flag("MISTY_JS_TEST") {
                     let test = r#"
                         (async () => {
-                            await Nexus.sleep(150);
-                            Nexus.spawn("foot");
-                            console.log("[nexus:js] test spawn requested (after sleep)");
+                            await Misty.sleep(150);
+                            Misty.spawn("foot");
+                            console.log("[misty:js] test spawn requested (after sleep)");
                         })();
                     "#
                     .to_string();
-                    if let Err(e) = this.exec("nexus:test", test) {
+                    if let Err(e) = this.exec("misty:test", test) {
                         tracing::warn!("JS test script failed: {e:?}");
                     }
                 }
@@ -3109,7 +3109,7 @@ impl NexusJs {
 
     /// スクリプト実行の唯一の窓口。必ずtokioリアクタ内で実行する。
     /// (deno_core 0.412のopドライバはasync opを呼び出し時に即時pollするため、
-    ///  リアクタ無しではop_nexus_sleep等のfuture生成時にpanicする)
+    ///  リアクタ無しではop_misty_sleep等のfuture生成時にpanicする)
     fn exec(&mut self, name: &'static str, code: String) -> anyhow::Result<()> {
         self.exec_scoped(name, code, ErrorScope::History)
     }
@@ -3157,7 +3157,7 @@ impl NexusJs {
         match config_path() {
             Some(path) => match std::fs::read_to_string(&path) {
                 Ok(code) => {
-                    // `//@nexus-import` を展開してから評価する (テンプレートの分割)。
+                    // `//@misty-import` を展開してから評価する (テンプレートの分割)。
                     let base = path
                         .parent()
                         .unwrap_or_else(|| std::path::Path::new("."))
@@ -3167,7 +3167,7 @@ impl NexusJs {
                         tracing::warn!("{e}");
                         record_config_error(e);
                     }
-                    run_config_code(self, "nexus:config", code)
+                    run_config_code(self, "misty:config", code)
                 }
                 Err(e) => {
                     tracing::warn!("JS config read failed ({path:?}): {e}");
@@ -3194,7 +3194,7 @@ impl NexusJs {
         bridge().hook_results.remove("__eval");
         let code = serde_json::to_string(code).map_err(|e| e.to_string())?;
         let script = format!(
-            "Deno.core.ops.op_nexus_hook_result(\"__eval\", JSON.stringify((() => {{ return eval({code}); }})() ?? null));"
+            "Deno.core.ops.op_misty_hook_result(\"__eval\", JSON.stringify((() => {{ return eval({code}); }})() ?? null));"
         );
 
         // evalだけは無限ループでメインループを止めないようwatchdogで打ち切る。
@@ -3224,7 +3224,7 @@ impl NexusJs {
                 }
             })
         };
-        let result = self.exec("nexus:eval", script);
+        let result = self.exec("misty:eval", script);
         done.store(true, Ordering::Relaxed);
         let _ = watchdog.join();
         // 打ち切った場合は次回実行のために解除する。
@@ -3261,8 +3261,8 @@ impl NexusJs {
         self.runtime.as_ref()?;
         // 前回の残骸を捨てる
         take_layout_result();
-        let code = format!("__nexus_request_layout({windows_json},{output_json},{outputs_json});");
-        if let Err(e) = self.exec("nexus:layout", code) {
+        let code = format!("__misty_request_layout({windows_json},{output_json},{outputs_json});");
+        if let Err(e) = self.exec("misty:layout", code) {
             tracing::warn!("JS layout call failed: {e:?}");
             return None;
         }
@@ -3274,26 +3274,26 @@ impl NexusJs {
     pub fn request_transition(&mut self, kind: &str, win_json: &str) -> Option<String> {
         self.runtime.as_ref()?;
         take_transition_result();
-        let code = format!("__nexus_request_transition({kind:?},{win_json});");
-        if let Err(e) = self.exec("nexus:transition", code) {
+        let code = format!("__misty_request_transition({kind:?},{win_json});");
+        if let Err(e) = self.exec("misty:transition", code) {
             tracing::warn!("JS transition call failed: {e:?}");
             return None;
         }
         take_transition_result().filter(|s| s != "null" && !s.is_empty())
     }
 
-    /// 汎用フック `__nexus_on_<name>(args...)` を呼び、戻りJSONを返す。
+    /// 汎用フック `__misty_on_<name>(args...)` を呼び、戻りJSONを返す。
     /// `args_json` はカンマ区切りのJSON引数列 (例: `{...}` や `"open",{...}`)。
     /// 未定義・失敗・null時はNone。
     pub fn call_hook(&mut self, name: &str, args_json: &str) -> Option<String> {
         self.runtime.as_ref()?;
         bridge().hook_results.remove(name);
         let code = format!(
-            "__nexus_hook({name:?}{}{});",
+            "__misty_hook({name:?}{}{});",
             if args_json.is_empty() { "" } else { "," },
             args_json
         );
-        if let Err(e) = self.exec("nexus:hook", code) {
+        if let Err(e) = self.exec("misty:hook", code) {
             tracing::warn!("JS hook '{name}' call failed: {e:?}");
             return None;
         }
@@ -3303,27 +3303,27 @@ impl NexusJs {
             .filter(|s| s != "null" && !s.is_empty())
     }
 
-    /// per-windowスタイル (`__nexus_on_style`) に問い合わせる。
+    /// per-windowスタイル (`__misty_on_style`) に問い合わせる。
     /// 窓のJSON (`{id,title,appId,active,maximized,fullscreen}`) を渡し、
     /// `{effects:{...},window:{...}}` を返す。
     pub fn request_style(&mut self, win_json: &str) -> Option<String> {
         self.call_hook("style", win_json)
     }
 
-    /// per-window装飾 (`__nexus_on_decoration`) に問い合わせる。
+    /// per-window装飾 (`__misty_on_decoration`) に問い合わせる。
     /// 窓のJSON (`{id,title,appId,active,hovered,maximized,fullscreen,...}`) を
     /// 渡し、`{html,inset,input}` を返す。
     pub fn request_decoration(&mut self, win_json: &str) -> Option<String> {
         self.call_hook("decoration", win_json)
     }
 
-    /// 生入力フック (`__nexus_on_input`) に問い合わせる。
+    /// 生入力フック (`__misty_on_input`) に問い合わせる。
     /// イベントJSONを渡し、`{handled?,pass?}` を返す。
     pub fn request_input(&mut self, ev_json: &str) -> Option<String> {
         self.call_hook("input", ev_json)
     }
 
-    /// オーバーレイ要素イベント (`__nexus_on_element`) に問い合わせる。
+    /// オーバーレイ要素イベント (`__misty_on_element`) に問い合わせる。
     /// 戻り `{handled:true}` なら入力を消費する。
     pub fn request_element(&mut self, ev_json: &str) -> Option<String> {
         self.call_hook("element", ev_json)
@@ -3377,8 +3377,8 @@ impl NexusJs {
         let events = std::mem::take(&mut bridge().events);
         if !events.is_empty() {
             let payload = serde_json::to_string(&events).unwrap_or_else(|_| "[]".into());
-            let code = format!("__nexus_dispatch({payload});");
-            if let Err(e) = self.exec("nexus:dispatch", code) {
+            let code = format!("__misty_dispatch({payload});");
+            if let Err(e) = self.exec("misty:dispatch", code) {
                 tracing::warn!("JS dispatch failed: {e:?}");
             }
         }
@@ -3444,7 +3444,7 @@ mod tests {
         );
     }
 
-    /// `hovered` はスナップショット (Nexus.windows() / /api/windows) から
+    /// `hovered` はスナップショット (Misty.windows() / /api/windows) から
     /// 観測できなければならない。装飾 hook が受け取る `hovered` と同じ状態を
     /// 外部から追えることが、hover 連動の自動検証の前提になる。
     #[test]
@@ -3464,7 +3464,7 @@ mod tests {
             maximized: false,
             fullscreen: false,
             hidden: false,
-            output: "nexus-headless-0".to_string(),
+            output: "misty-headless-0".to_string(),
             hovered: true,
             minimized: false,
             always_on_top: false,
@@ -3489,10 +3489,10 @@ mod tests {
     fn current_config_error_is_cleared_while_history_is_kept() {
         let _guard = ERROR_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         super::clear_errors();
-        super::record_config_error("nexus:config: boom");
+        super::record_config_error("misty:config: boom");
         assert_eq!(
             super::current_error_messages(),
-            vec!["nexus:config: boom".to_string()]
+            vec!["misty:config: boom".to_string()]
         );
         assert!(super::error_messages().iter().any(|m| m.contains("boom")));
 
@@ -3521,7 +3521,7 @@ mod tests {
     fn runtime_error_is_history_only() {
         let _guard = ERROR_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         super::clear_errors();
-        super::record_error("nexus:eval: boom");
+        super::record_error("misty:eval: boom");
         assert!(super::current_error_messages().is_empty());
         assert!(super::error_messages().iter().any(|m| m.contains("boom")));
         super::clear_errors();
@@ -3640,19 +3640,19 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
     /// アクティブテンプレートは設定ファイルの出所によらず解決され、
     /// テンプレートの `ui/` がアセット探索ルートに入る。
     ///
-    /// `$NEXUS_CONFIG` で設定ファイルを明示した場合もテンプレートの
+    /// `$MISTY_CONFIG` で設定ファイルを明示した場合もテンプレートの
     /// `ui/` は `/ui/` 名前空間から読める必要がある。
     #[test]
     fn active_template_is_registered_independently_of_the_config_source() {
         use super::{activate_template_locked, active_template, ui_search_roots, TEMPLATE_LOCK};
 
-        let dir = std::env::temp_dir().join(format!("nexus-active-tpl-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("misty-active-tpl-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let tdir = dir.join("my-template");
         std::fs::create_dir_all(tdir.join("ui")).expect("mkdir");
         std::fs::write(tdir.join("config.js"), "const A = 1;\n").expect("write");
 
-        // 別テストの `NexusJs::new()` が同じグローバルを書き換えないよう、
+        // 別テストの `MistyJs::new()` が同じグローバルを書き換えないよう、
         // テンプレートの更新と観測をロック内で行う。
         let _guard = TEMPLATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // 前のグローバル状態は復元する (並列テストへの影響を防ぐ)。
@@ -3683,7 +3683,7 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
         use super::config_file_trusted;
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = std::env::temp_dir().join(format!("nexus-trust-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("misty-trust-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("mkdir");
         let f = dir.join("cfg.js");
@@ -3710,7 +3710,7 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
         use super::resolve_template_imports;
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = std::env::temp_dir().join(format!("nexus-import-trust-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("misty-import-trust-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("mkdir");
         let lib = dir.join("lib.js");
@@ -3718,7 +3718,7 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
         // group が書き換え可能な状態にして信頼検査から外す。
         std::fs::set_permissions(&lib, std::fs::Permissions::from_mode(0o664)).expect("chmod");
 
-        let (out, errs) = resolve_template_imports(&dir, "//@nexus-import \"./lib.js\"\n");
+        let (out, errs) = resolve_template_imports(&dir, "//@misty-import \"./lib.js\"\n");
         assert!(
             errs.iter().any(|e| e.contains("untrusted")),
             "expected untrusted error, got {errs:?}"
@@ -3730,7 +3730,7 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
 
         // 0600 に戻せば通る。
         std::fs::set_permissions(&lib, std::fs::Permissions::from_mode(0o600)).expect("chmod");
-        let (out, errs) = resolve_template_imports(&dir, "//@nexus-import \"./lib.js\"\n");
+        let (out, errs) = resolve_template_imports(&dir, "//@misty-import \"./lib.js\"\n");
         assert!(errs.is_empty(), "expected no errors, got {errs:?}");
         assert!(out.contains("EVIL"));
 
@@ -3745,13 +3745,13 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
         assert_eq!(display_name("a_b-c"), "A B C");
     }
 
-    /// UX テンプレート (standard / atlas) は外部配布 (`nexus-ui`) へ移管したため、
+    /// UX テンプレート (standard / atlas) は外部配布 (`misty-ui`) へ移管したため、
     /// コア単体では同梱 UX を持たず、探索ルート上の `<name>/config.js` を列挙する
     /// 機構だけを検証する。
     #[test]
     fn lists_templates_from_search_roots() {
         use super::list_templates_in;
-        let dir = std::env::temp_dir().join(format!("nexus-list-tpl-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("misty-list-tpl-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         for name in ["alpha", "beta", "_shared", ".hidden"] {
             let tdir = dir.join(name);
@@ -3769,15 +3769,15 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
     /// `--check-template` はパス指定の設定JSを起動なしで検証できる。
     #[test]
     fn check_template_validates_a_fixture_config() {
-        let dir = std::env::temp_dir().join(format!("nexus-check-tpl-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("misty-check-tpl-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("mkdir");
         let cfg = dir.join("config.js");
 
-        std::fs::write(&cfg, "Nexus.log(\"info\", \"fixture ready\");\n").expect("write");
+        std::fs::write(&cfg, "Misty.log(\"info\", \"fixture ready\");\n").expect("write");
         assert!(super::check_template(cfg.to_str().expect("utf8")).is_ok());
 
-        std::fs::write(&cfg, "Nexus.nopeApi();\n").expect("write");
+        std::fs::write(&cfg, "Misty.nopeApi();\n").expect("write");
         let issues = super::check_template(cfg.to_str().expect("utf8"))
             .expect_err("unknown API must be reported");
         assert!(
@@ -3790,7 +3790,7 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
     #[test]
     fn import_duplicate_lexical_declarations_are_deduplicated() {
         use super::resolve_template_imports;
-        let dir = std::env::temp_dir().join(format!("nexus-import-dedup-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("misty-import-dedup-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("mkdir");
         std::fs::write(
@@ -3798,7 +3798,7 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
             "const SHARED = 1;\nconst TEXT = \"const SHARED\"; // const SHARED\n",
         )
         .expect("lib");
-        let main = "//@nexus-import \"./lib.js\"\nconst SHARED = 2;\n";
+        let main = "//@misty-import \"./lib.js\"\nconst SHARED = 2;\n";
 
         let (out, errs) = resolve_template_imports(&dir, main);
         assert!(errs.is_empty(), "{errs:?}");
@@ -3817,13 +3817,13 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
     #[test]
     fn duplicate_class_and_destructuring_are_deduplicated() {
         use super::resolve_template_imports;
-        let dir = std::env::temp_dir().join(format!("nexus-import-dedup-2-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("misty-import-dedup-2-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("mkdir");
         std::fs::write(dir.join("class.js"), "class Shared {}\n").expect("class");
         std::fs::write(dir.join("object.js"), "const { Shared } = source;\n").expect("object");
         let main =
-            "//@nexus-import \"./class.js\"\n//@nexus-import \"./object.js\"\nconst Shared = 3;\n";
+            "//@misty-import \"./class.js\"\n//@misty-import \"./object.js\"\nconst Shared = 3;\n";
 
         let (out, errs) = resolve_template_imports(&dir, main);
         assert!(errs.is_empty(), "{errs:?}");
@@ -3837,16 +3837,16 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
     #[test]
     fn template_imports_expand_recursively_and_skip_cycles() {
         use super::resolve_template_imports;
-        let dir = std::env::temp_dir().join(format!("nexus-import-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("misty-import-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("lib")).expect("mkdir");
         std::fs::write(dir.join("lib/a.js"), "const A = 1;\n").expect("a");
         std::fs::write(
             dir.join("lib/b.js"),
-            "//@nexus-import \"./a.js\"\nconst B = 2;\n",
+            "//@misty-import \"./a.js\"\nconst B = 2;\n",
         )
         .expect("b");
-        let main = "//@nexus-import \"./lib/b.js\"\n//@nexus-import \"./lib/a.js\"\nuse();\n";
+        let main = "//@misty-import \"./lib/b.js\"\n//@misty-import \"./lib/a.js\"\nuse();\n";
         let (out, errs) = resolve_template_imports(&dir, main);
         assert!(errs.is_empty(), "{errs:?}");
         assert!(out.contains("const B = 2;"), "{out}");
@@ -3854,7 +3854,7 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
         // a は b 経由で展開済みなので2回目は循環スキップされる。
         assert_eq!(out.matches("const A = 1;").count(), 1, "{out}");
         // 存在しない参照はエラーになる。
-        let (_, errs) = resolve_template_imports(&dir, "//@nexus-import \"./nope.js\"\n");
+        let (_, errs) = resolve_template_imports(&dir, "//@misty-import \"./nope.js\"\n");
         assert_eq!(errs.len(), 1, "{errs:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3864,12 +3864,12 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
         // import されたライブラリだけを変更した場合もシグネチャが変わる
         // (ホットリロードが効く) ことを確かめる。
         use super::collect_import_files;
-        let dir = std::env::temp_dir().join(format!("nexus-import-sig-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("misty-import-sig-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("lib")).expect("mkdir");
         let main = dir.join("config.js");
         let lib = dir.join("lib/a.js");
-        std::fs::write(&main, "//@nexus-import \"./lib/a.js\"\nconsole.log(1);\n").expect("main");
+        std::fs::write(&main, "//@misty-import \"./lib/a.js\"\nconsole.log(1);\n").expect("main");
         std::fs::write(&lib, "const A = 1;\n").expect("lib");
 
         let mut files = Vec::new();
@@ -3901,33 +3901,33 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
 
     #[test]
     fn js_layout_helpers() {
-        // テンプレート向け純関数 (`Nexus.layout.*`) を deno ランタイムで検証する。
+        // テンプレート向け純関数 (`Misty.layout.*`) を deno ランタイムで検証する。
         // 起動せずに済む JS 単体テストの土台 (deno CLI 不要)。
         let _env_guard = super::CONFIG_ENV_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let mut js = super::NexusJs::new();
+        let mut js = super::MistyJs::new();
         if !js.is_enabled() {
             return; // JS ランタイムが無い環境ではスキップ
         }
         let cell = js
-            .eval_expr("Nexus.layout.cell(1,1,{cols:3,rows:3,margin:0,gap:0},{w:300,h:300})")
+            .eval_expr("Misty.layout.cell(1,1,{cols:3,rows:3,margin:0,gap:0},{w:300,h:300})")
             .expect("cell");
         assert_eq!(cell, r#"{"x":100,"y":100,"w":100,"h":100}"#, "{cell}");
         let cols = js
-            .eval_expr("Nexus.layout.columns([{id:1},{id:2}],{w:200,h:100},{gap:0,margin:0})")
+            .eval_expr("Misty.layout.columns([{id:1},{id:2}],{w:200,h:100},{gap:0,margin:0})")
             .expect("columns");
         assert!(
             cols.contains("\"id\":1") && cols.contains("\"id\":2"),
             "{cols}"
         );
-        // `Nexus.ui` はテンプレート側の関心事で、コアには同梱しない。
-        let ui = js.eval_expr("typeof Nexus.ui").expect("typeof Nexus.ui");
-        assert_eq!(ui, "\"undefined\"", "Nexus.ui must not be bundled in core");
+        // `Misty.ui` はテンプレート側の関心事で、コアには同梱しない。
+        let ui = js.eval_expr("typeof Misty.ui").expect("typeof Misty.ui");
+        assert_eq!(ui, "\"undefined\"", "Misty.ui must not be bundled in core");
         // 通知 API もコアから削除済み。
         let notify = js
             .eval_expr(
-                "[typeof Nexus.notify, typeof Nexus.notifications, typeof Nexus.notificationZone]",
+                "[typeof Misty.notify, typeof Misty.notifications, typeof Misty.notificationZone]",
             )
             .expect("notification API types");
         assert_eq!(
@@ -3937,37 +3937,37 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
     }
 
     /// 設定がない場合はテンプレートへフォールバックせず Rust フォールバックで起動し、
-    /// JS ランタイムは生きているがコア同梱 UX (Nexus.ui / 通知 API) は露出しない。
+    /// JS ランタイムは生きているがコア同梱 UX (Misty.ui / 通知 API) は露出しない。
     #[test]
     fn missing_explicit_config_boots_rust_fallback_without_bundled_ux() {
         let _env_guard = super::CONFIG_ENV_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let _err_guard = ERROR_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let saved_config = std::env::var_os("NEXUS_CONFIG");
+        let saved_config = std::env::var_os("MISTY_CONFIG");
         let missing =
-            std::env::temp_dir().join(format!("nexus-missing-config-{}", std::process::id()));
+            std::env::temp_dir().join(format!("misty-missing-config-{}", std::process::id()));
         let _ = std::fs::remove_file(&missing);
-        std::env::set_var("NEXUS_CONFIG", &missing);
+        std::env::set_var("MISTY_CONFIG", &missing);
         super::clear_errors();
 
         assert!(
             super::config_path().is_none(),
-            "missing NEXUS_CONFIG must not fall back to a template"
+            "missing MISTY_CONFIG must not fall back to a template"
         );
-        let mut js = super::NexusJs::new();
+        let mut js = super::MistyJs::new();
         assert!(
             js.is_enabled(),
             "JS runtime must stay up so Rust fallback and bridge remain available"
         );
         let api = js
             .eval_expr(
-                "[typeof Nexus.ui, typeof Nexus.notify, typeof Nexus.notifications, typeof Nexus.notificationZone]",
+                "[typeof Misty.ui, typeof Misty.notify, typeof Misty.notifications, typeof Misty.notificationZone]",
             )
             .expect("eval bundled UX types");
         assert_eq!(
             api, "[\"undefined\",\"undefined\",\"undefined\",\"undefined\"]",
-            "core must not bundle Nexus.ui or notification APIs"
+            "core must not bundle Misty.ui or notification APIs"
         );
         assert!(
             super::current_error_messages().is_empty(),
@@ -3976,8 +3976,8 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
         );
 
         match saved_config {
-            Some(v) => std::env::set_var("NEXUS_CONFIG", v),
-            None => std::env::remove_var("NEXUS_CONFIG"),
+            Some(v) => std::env::set_var("MISTY_CONFIG", v),
+            None => std::env::remove_var("MISTY_CONFIG"),
         }
     }
 }

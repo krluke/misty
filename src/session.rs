@@ -1,9 +1,9 @@
 //! セッション復元 (オプトイン)。
 //!
-//! `NEXUS_SESSION_RESTORE=1` のとき、窓の appId/フラグ/起動argvを保存し、
+//! `MISTY_SESSION_RESTORE=1` のとき、窓の appId/フラグ/起動argvを保存し、
 //! 次回起動時にアプリを再起動してルールとしてフラグを再適用する。
-//! 保存先は `NEXUS_SESSION_FILE`、無ければ
-//! `$XDG_STATE_HOME/nexus/session.json` (既定 `~/.local/state/nexus/session.json`)。
+//! 保存先は `MISTY_SESSION_FILE`、無ければ
+//! `$XDG_STATE_HOME/misty/session.json` (既定 `~/.local/state/misty/session.json`)。
 //!
 //! 窓の増減・メタデータ変化時はデバウンスして自動保存する (`save` 呼び出し)。
 //! 起動順は保存順で、アプリ側の自己保存機構と併用する想定。
@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::rules::WindowRule;
 use crate::wm::WindowFlags;
-use crate::NexusState;
+use crate::MistyState;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Session {
@@ -73,15 +73,15 @@ impl Session {
     }
 }
 
-/// 機能が有効か (`NEXUS_SESSION_RESTORE=1` のみ)。
+/// 機能が有効か (`MISTY_SESSION_RESTORE=1` のみ)。
 pub(crate) fn enabled() -> bool {
-    std::env::var("NEXUS_SESSION_RESTORE")
+    std::env::var("MISTY_SESSION_RESTORE")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false)
 }
 
 fn session_path() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("NEXUS_SESSION_FILE") {
+    if let Ok(p) = std::env::var("MISTY_SESSION_FILE") {
         if !p.trim().is_empty() {
             return Some(PathBuf::from(p));
         }
@@ -89,7 +89,7 @@ fn session_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    Some(base.join("nexus/session.json"))
+    Some(base.join("misty/session.json"))
 }
 
 /// 保存済みセッションを読む。無効・不在・破損時は None。
@@ -119,7 +119,7 @@ pub(crate) fn load() -> Option<Session> {
 }
 
 /// 現在の窓状態を保存する (無効時は何もしない)。
-pub(crate) fn save(state: &NexusState) {
+pub(crate) fn save(state: &MistyState) {
     if !enabled() {
         return;
     }
@@ -130,7 +130,7 @@ pub(crate) fn save(state: &NexusState) {
     for (surface, id) in &state.windows.window_ids {
         let (title, app_id) = crate::layout::window_by_id(state, *id)
             .map(|(w, _)| crate::windows::window_title_appid(&w))
-            .unwrap_or_else(|| NexusState::surface_title_appid(surface));
+            .unwrap_or_else(|| MistyState::surface_title_appid(surface));
         let cmd = state
             .windows
             .window_procs

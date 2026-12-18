@@ -1,6 +1,6 @@
 // 内蔵グリッドと同等の配置をJSで再現した例。
-// NEXUS_CONFIG=examples/grid.js cargo run
-globalThis.__nexus_on_layout = (windows, output) => {
+// MISTY_CONFIG=examples/grid.js cargo run
+globalThis.__misty_on_layout = (windows, output) => {
   const GAP = 8;
   const n = windows.length;
   if (n === 0) return [];
@@ -21,4 +21,4 @@ globalThis.__nexus_on_layout = (windows, output) => {
   });
 };
 
-Nexus.on("window-opened", (e) => console.log(`[grid] opened id=${e.id}`));
+Misty.on("window-opened", (e) => console.log(`[grid] opened id=${e.id}`));

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# nexus-device-session-lock-recovery-check — 実機で session-lock secure recovery
+# misty-device-session-lock-recovery-check — 実機で session-lock secure recovery
 # (D-4 / takeover) を客観検証する
 #
 #   bash scripts/device-verify/session-lock-recovery-check.sh
@@ -9,10 +9,10 @@
 #     `locked` event は physical present を要するため、DRM (vblank) でないと
 #     deadline で `finished` になる。
 #   - allowlist が設定済み:
-#       NEXUS_SESSION_LOCK_CLIENTS=<fake-session-lock>,<fake-session-lock-recovery>
-#       NEXUS_SESSION_LOCK_RECOVERY_CLIENTS=<fake-session-lock-recovery>
+#       MISTY_SESSION_LOCK_CLIENTS=<fake-session-lock>,<fake-session-lock-recovery>
+#       MISTY_SESSION_LOCK_RECOVERY_CLIENTS=<fake-session-lock-recovery>
 #     (未設定なら fail-closed で recovery client は引き継げない)
-#   - bridge token が有効 (NEXUS_TOKEN / NEXUS_BASE で上書きできる)
+#   - bridge token が有効 (MISTY_TOKEN / MISTY_BASE で上書きできる)
 #   - `python3` が使える (JSON の判定用)
 #   - client binary が実機にある
 #     (`cargo build --release --features drm --example fake-session-lock
@@ -31,17 +31,17 @@
 #   6. 誤った token では unlock されない (locked=true)
 set -uo pipefail
 
-TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
-BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
-WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-nexus-0}"
-LOG="${NEXUS_COMPOSITOR_LOG:-/tmp/nexus-device-compositor.log}"
-STATE="$(mktemp /tmp/nexus-device-session-recovery-XXXXXX.state)"
-WRONG_STATE="$(mktemp /tmp/nexus-device-session-recovery-wrong-XXXXXX.state)"
-LOCK_LOG="$(mktemp /tmp/nexus-device-session-lock-XXXXXX.log)"
-RECOVERY_LOG="$(mktemp /tmp/nexus-device-session-recovery-XXXXXX.log)"
+TOKEN="${MISTY_TOKEN:-misty-ime-test-87efd17}"
+BASE="${MISTY_BASE:-http://127.0.0.1:3940}"
+WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-misty-0}"
+LOG="${MISTY_COMPOSITOR_LOG:-/tmp/misty-device-compositor.log}"
+STATE="$(mktemp /tmp/misty-device-session-recovery-XXXXXX.state)"
+WRONG_STATE="$(mktemp /tmp/misty-device-session-recovery-wrong-XXXXXX.state)"
+LOCK_LOG="$(mktemp /tmp/misty-device-session-lock-XXXXXX.log)"
+RECOVERY_LOG="$(mktemp /tmp/misty-device-session-recovery-XXXXXX.log)"
 # 正しいtoken。既定は client 側の token file
-# (`~/.config/nexus/recovery.token`) に委譲する。
-RECOVERY_TOKEN="${NEXUS_RECOVERY_TOKEN:-}"
+# (`~/.config/misty/recovery.token`) に委譲する。
+RECOVERY_TOKEN="${MISTY_RECOVERY_TOKEN:-}"
 
 FAILED=0
 ok() { echo "PASS: $1"; }
@@ -75,7 +75,7 @@ find_client() {
 # /api/stats/frame のスナップショット。token 無しでも読めるが、認証経路を
 # そのまま使うため token を付ける。
 stats() {
-    curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$BASE/api/stats/frame" 2>/dev/null
+    curl -sf --max-time 3 -H "X-Misty-Token: $TOKEN" "$BASE/api/stats/frame" 2>/dev/null
 }
 
 # snapshot を python で評価する。条件は引数の python 式。
@@ -120,12 +120,12 @@ if ! snapshot_matches "$SNAPSHOT" 'd.get("session_locked") is False'; then
     exit 1
 fi
 
-LOCK_CLIENT="$(find_client fake-session-lock "${NEXUS_SESSION_LOCK_BIN:-}")" || {
+LOCK_CLIENT="$(find_client fake-session-lock "${MISTY_SESSION_LOCK_BIN:-}")" || {
     ng "fake-session-lock client binary is missing (build: cargo build --release --features drm --example fake-session-lock)"
     echo "SOME FAILED"
     exit 1
 }
-RECOVERY_CLIENT="$(find_client fake-session-lock-recovery "${NEXUS_SESSION_LOCK_RECOVERY_BIN:-}")" || {
+RECOVERY_CLIENT="$(find_client fake-session-lock-recovery "${MISTY_SESSION_LOCK_RECOVERY_BIN:-}")" || {
     ng "fake-session-lock-recovery client binary is missing (build: cargo build --release --features drm --example fake-session-lock-recovery)"
     echo "SOME FAILED"
     exit 1
@@ -166,8 +166,8 @@ fi
 
 echo "--- 3) the recovery client takes over the dead owner ---"
 rm -f "$STATE"
-WAYLAND_DISPLAY="$WAYLAND_DISPLAY" NEXUS_RECOVERY_STATE="$STATE" \
-NEXUS_RECOVERY_SCRIPT=hold NEXUS_RECOVERY_TIMEOUT_SECONDS=25 \
+WAYLAND_DISPLAY="$WAYLAND_DISPLAY" MISTY_RECOVERY_STATE="$STATE" \
+MISTY_RECOVERY_SCRIPT=hold MISTY_RECOVERY_TIMEOUT_SECONDS=25 \
     "$RECOVERY_CLIENT" >"$RECOVERY_LOG" 2>&1 &
 RECOVERY_PID=$!
 SNAPSHOT=""
@@ -205,13 +205,13 @@ fi
 echo "--- 5) the correct token unlocks the session through the takeover ---"
 rm -f "$STATE"
 if [ -n "$RECOVERY_TOKEN" ]; then
-    NEXUS_RECOVERY_TOKEN="$RECOVERY_TOKEN" \
-        WAYLAND_DISPLAY="$WAYLAND_DISPLAY" NEXUS_RECOVERY_STATE="$STATE" \
-        NEXUS_RECOVERY_SCRIPT=unlock \
+    MISTY_RECOVERY_TOKEN="$RECOVERY_TOKEN" \
+        WAYLAND_DISPLAY="$WAYLAND_DISPLAY" MISTY_RECOVERY_STATE="$STATE" \
+        MISTY_RECOVERY_SCRIPT=unlock \
         "$RECOVERY_CLIENT" >"$RECOVERY_LOG" 2>&1
 else
-    WAYLAND_DISPLAY="$WAYLAND_DISPLAY" NEXUS_RECOVERY_STATE="$STATE" \
-    NEXUS_RECOVERY_SCRIPT=unlock \
+    WAYLAND_DISPLAY="$WAYLAND_DISPLAY" MISTY_RECOVERY_STATE="$STATE" \
+    MISTY_RECOVERY_SCRIPT=unlock \
         "$RECOVERY_CLIENT" >"$RECOVERY_LOG" 2>&1
 fi
 RECOVERY_RC=$?
@@ -237,9 +237,9 @@ kill -9 "$LOCK_PID" 2>/dev/null || true
 wait "$LOCK_PID" 2>/dev/null || true
 wait_for_snapshot 'd.get("session_lock_recovery_available") is True' >/dev/null
 rm -f "$WRONG_STATE"
-NEXUS_RECOVERY_TOKEN="wrong-token-for-device-check" \
-WAYLAND_DISPLAY="$WAYLAND_DISPLAY" NEXUS_RECOVERY_STATE="$WRONG_STATE" \
-NEXUS_RECOVERY_SCRIPT=wrong \
+MISTY_RECOVERY_TOKEN="wrong-token-for-device-check" \
+WAYLAND_DISPLAY="$WAYLAND_DISPLAY" MISTY_RECOVERY_STATE="$WRONG_STATE" \
+MISTY_RECOVERY_SCRIPT=wrong \
     "$RECOVERY_CLIENT" >"$RECOVERY_LOG" 2>&1
 WRONG_RC=$?
 SNAPSHOT="$(wait_for_snapshot 'd.get("session_locked") is True')"
@@ -257,8 +257,8 @@ fi
 echo "--- cleanup: restore the unlocked state ---"
 if ! snapshot_matches "$SNAPSHOT" 'd.get("session_locked") is False'; then
     rm -f "$STATE"
-    WAYLAND_DISPLAY="$WAYLAND_DISPLAY" NEXUS_RECOVERY_STATE="$STATE" \
-    NEXUS_RECOVERY_SCRIPT=unlock \
+    WAYLAND_DISPLAY="$WAYLAND_DISPLAY" MISTY_RECOVERY_STATE="$STATE" \
+    MISTY_RECOVERY_SCRIPT=unlock \
         "$RECOVERY_CLIENT" >"$RECOVERY_LOG" 2>&1
     wait_for_snapshot 'd.get("session_locked") is False' >/dev/null
 fi

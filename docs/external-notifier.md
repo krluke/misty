@@ -1,6 +1,6 @@
 # 外部 notifier (mako / dunst 等) の利用
 
-Nexus Compositor は通知 UI・キュー・D-Bus 通知デーモンを同梱しない
+Misty Compositor は通知 UI・キュー・D-Bus 通知デーモンを同梱しない
 (2026-12-16 にコアから通知モジュールと通知 API を削除済み)。通知の表示は
 標準の Wayland プロトコル (`wlr-layer-shell-unstable-v1`) と
 D-Bus `org.freedesktop.Notifications` を使う外部デーモンに任せる。
@@ -23,8 +23,8 @@ systemd unit はこの Repository に含めない。利用環境の Nix / ディ
 | `wl_seat` / `wl_output` / `wl_shm` / `wl_compositor` | layer client の基本依存 | 標準実装 |
 
 コアに通知専用の API・プロトコル・scene slot は無い。`/api/notify*` は存在しない。
-通知 UI を Nexus の内蔵 HTML で描きたい場合は、外部 notifier ではなく
-`Nexus.setLayer` / `Nexus.setOverlay` を使う汎用 layer 能力で設定 JS 側に書く。
+通知 UI を Misty の内蔵 HTML で描きたい場合は、外部 notifier ではなく
+`Misty.setLayer` / `Misty.setOverlay` を使う汎用 layer 能力で設定 JS 側に書く。
 
 ## mako を使う手順
 
@@ -46,11 +46,11 @@ layer surface を作る。`nix develop` の devShell が設定する `LD_LIBRARY
 ことがある。その場合は以下のように devShell のライブラリ変数を外して起動する。
 
 ```sh
-# 例: 既存の Wayland セッションで compositor が wayland-nexus-0 を公開している場合
+# 例: 既存の Wayland セッションで compositor が wayland-misty-0 を公開している場合
 env -u LD_LIBRARY_PATH -u LIBGL_DRIVERS_PATH -u __EGL_VENDOR_LIBRARY_DIRS \
     dbus-run-session -- sh -c '
         mako &
-        WAYLAND_DISPLAY=wayland-nexus-0 notify-send "Hello" "from notify-send"
+        WAYLAND_DISPLAY=wayland-misty-0 notify-send "Hello" "from notify-send"
         sleep 5
     '
 ```
@@ -63,8 +63,8 @@ env -u LD_LIBRARY_PATH -u LIBGL_DRIVERS_PATH -u __EGL_VENDOR_LIBRARY_DIRS \
 既に D-Bus セッションバスがある環境では `dbus-run-session` は不要:
 
 ```sh
-WAYLAND_DISPLAY=wayland-nexus-0 mako &
-WAYLAND_DISPLAY=wayland-nexus-0 notify-send "Hello"
+WAYLAND_DISPLAY=wayland-misty-0 mako &
+WAYLAND_DISPLAY=wayland-misty-0 notify-send "Hello"
 ```
 
 ### 3. クリックで消えることを確認する
@@ -74,14 +74,14 @@ mako は通知の領域内クリックで通知を dismiss する。headless 環
 
 ```sh
 # 通知の位置は /api/layers で確認する (例: 右上 400x100 で x=400,y=0)
-curl -s -H "X-Nexus-Token: $NEXUS_BRIDGE_TOKEN" \
+curl -s -H "X-Misty-Token: $MISTY_BRIDGE_TOKEN" \
     http://127.0.0.1:3940/api/layers
 
 # pointer motion + left button を client へ配送する (forward:true)
-curl -s -X POST -H "X-Nexus-Token: $NEXUS_BRIDGE_TOKEN" \
+curl -s -X POST -H "X-Misty-Token: $MISTY_BRIDGE_TOKEN" \
     -d '{"type":"pointer-motion","x":500,"y":50,"forward":true}' \
     http://127.0.0.1:3940/api/input
-curl -s -X POST -H "X-Nexus-Token: $NEXUS_BRIDGE_TOKEN" \
+curl -s -X POST -H "X-Misty-Token: $MISTY_BRIDGE_TOKEN" \
     -d '{"type":"pointer-button","button":272,"pressed":true,"forward":true,"x":500,"y":50}' \
     http://127.0.0.1:3940/api/input
 ```
@@ -112,7 +112,7 @@ curl -s -X POST -H "X-Nexus-Token: $NEXUS_BRIDGE_TOKEN" \
 実機 (`luke@192.168.3.3`, eDP + HDMI) で release DRM build + 既存 session bus 上で
 `mako` を起動し、`dbus-send` で `org.freedesktop.Notifications.Notify` を送った。
 
-- mako は **eDP 出力** (`nexus-drm-EmbeddedDisplayPort-1`) に
+- mako は **eDP 出力** (`misty-drm-EmbeddedDisplayPort-1`) に
   `namespace: "notifications"`, `layer: "top"`, `anchor: top+right`,
   `320x64` の layer surface を作成した。
 - `/api/layers` で layer の存在を確認後、通知中心へ `/api/input` の

@@ -10,7 +10,7 @@ use crate::windows::{window_title_appid, window_toplevel_states, window_wl_surfa
 /// stack slotは変更しない。map直後のwindow、closing窓のfocus fallback、
 /// hidden windowの復帰처럼、既存の順序を保ってactivationだけを更新したい
 /// 経路で使う。戻り値は対象windowのactivation stateが変化したか。
-pub(crate) fn activate_window_without_raise(state: &mut NexusState, window: &Window) -> bool {
+pub(crate) fn activate_window_without_raise(state: &mut MistyState, window: &Window) -> bool {
     let mut target_changed = false;
     for other in state.space.elements().cloned().collect::<Vec<_>>() {
         if other.set_activated(&other == window) {
@@ -21,7 +21,7 @@ pub(crate) fn activate_window_without_raise(state: &mut NexusState, window: &Win
         }
     }
     state.active_window = Some(window.clone());
-    // active が変わると装飾 (`__nexus_on_decoration`) の条件も変わる。
+    // active が変わると装飾 (`__misty_on_decoration`) の条件も変わる。
     state.decoration_dirty = true;
     // `/api/windows` の active snapshot をactivation直後へ反映する。
     // layout再実行はJSのz指定でraiseをやり直してactivation順序を壊すため、
@@ -32,7 +32,7 @@ pub(crate) fn activate_window_without_raise(state: &mut NexusState, window: &Win
 
 /// 指定ウィンドウをstack topへ上げ、Activated状態を更新する。
 /// stack serialの採番に失敗した場合はactivation stateも変更しない。
-pub(crate) fn activate_window(state: &mut NexusState, window: &Window) -> bool {
+pub(crate) fn activate_window(state: &mut MistyState, window: &Window) -> bool {
     // raiseとactivationを分離し、状態変更後にconfigureを送れるようにする。
     if !state.raise_window(window) {
         return false;
@@ -43,7 +43,7 @@ pub(crate) fn activate_window(state: &mut NexusState, window: &Window) -> bool {
 }
 
 /// 常に前面フラグの窓を現在の最前面へ寄せる (ID昇順で重ねる)。
-pub(crate) fn raise_always_on_top(state: &mut NexusState) {
+pub(crate) fn raise_always_on_top(state: &mut MistyState) {
     let mut wins: Vec<(u32, Window)> = state
         .space
         .elements()
@@ -69,7 +69,7 @@ pub(crate) fn raise_always_on_top(state: &mut NexusState) {
 
 /// 全ウィンドウを非アクティブ化し、キーボードフォーカスを外す (背景クリック時)。
 /// `active_window` と実際のフォーカス・Activated状態の乖離を防ぐ。
-pub(crate) fn deactivate_all(state: &mut NexusState) {
+pub(crate) fn deactivate_all(state: &mut MistyState) {
     for other in state.space.elements().cloned().collect::<Vec<_>>() {
         if other.set_activated(false) {
             if let Some(tl) = other.toplevel() {
@@ -91,7 +91,7 @@ pub(crate) fn toplevel_states(tl: &ToplevelSurface) -> (bool, bool) {
 }
 
 /// 窓の所属出力名。関連付けが無い場合はフォーカス出力名へフォールバックする。
-fn output_name_for(state: &NexusState, win: &Window) -> String {
+fn output_name_for(state: &MistyState, win: &Window) -> String {
     state
         .space
         .outputs_for_element(win)
@@ -102,7 +102,7 @@ fn output_name_for(state: &NexusState, win: &Window) -> String {
 }
 
 /// ID指定で (Window, WlSurface) を解決する。無ければNone。
-pub(crate) fn window_by_id(state: &NexusState, id: u32) -> Option<(Window, WlSurface)> {
+pub(crate) fn window_by_id(state: &MistyState, id: u32) -> Option<(Window, WlSurface)> {
     let surface = state
         .windows
         .window_ids
@@ -117,7 +117,7 @@ pub(crate) fn window_by_id(state: &NexusState, id: u32) -> Option<(Window, WlSur
 }
 
 /// 操作対象 (フォーカス) の出力取得。ポインタ直下 > アクティブ窓 > 先頭。
-pub(crate) fn active_output(state: &NexusState) -> Option<Output> {
+pub(crate) fn active_output(state: &MistyState) -> Option<Output> {
     crate::outputs::focused(state)
 }
 
@@ -196,7 +196,7 @@ fn preset_rects(
 /// ウィンドウを配置する出力を決める。
 /// 所属出力 (複数ならフォーカス出力優先) > フォーカス出力 > 先頭出力。
 fn window_output<'a>(
-    state: &NexusState,
+    state: &MistyState,
     win: &Window,
     outputs: &'a [Output],
 ) -> Option<&'a Output> {
@@ -239,7 +239,7 @@ fn placement(id: u32, output: &str, x: i32, y: i32, w: i32, h: i32) -> js::Place
 
 /// 内蔵グリッド配置を計算する (JS未定義時のフォールバック)。
 /// 出力ごとに独立して配置する (マルチモニタ対応)。
-fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
+fn compute_rust_grid(state: &MistyState) -> Vec<js::Placement> {
     let outputs: Vec<Output> = state.space.outputs().cloned().collect();
     if outputs.is_empty() {
         return vec![];
@@ -349,7 +349,7 @@ fn compute_rust_grid(state: &NexusState) -> Vec<js::Placement> {
 /// スナップショット (JSのwindows()/outputs()・HTTPが読む) を作り直す。
 /// 可視窓 + 除外中(hidden)窓を含み、closing中は含まない。
 /// toplevel状態の変化があれば`window-updated`も配送する。
-pub(crate) fn refresh_snapshot(state: &mut NexusState) {
+pub(crate) fn refresh_snapshot(state: &mut MistyState) {
     let active_surface = state.active_window.as_ref().and_then(window_wl_surface);
     let mut geoms: Vec<js::WindowGeom> = state
         .space
@@ -493,7 +493,7 @@ pub(crate) fn refresh_snapshot(state: &mut NexusState) {
 
 /// ネイティブ指定で隠した窓のうち、現在のWSで表示可能なものをspaceへ戻す。
 /// 実際の配置はこの後のレイアウトで決まる。
-pub(crate) fn restore_wm_visible(state: &mut NexusState) {
+pub(crate) fn restore_wm_visible(state: &mut MistyState) {
     let ws = state.wm.active_workspace;
     let ids: Vec<u32> = state
         .windows
@@ -524,7 +524,7 @@ pub(crate) fn restore_wm_visible(state: &mut NexusState) {
 }
 
 /// 窓をspaceから外して復帰用に保持する (既に除外中なら何もしない)。
-fn hide_window(state: &mut NexusState, id: u32, by_wm: bool) {
+fn hide_window(state: &mut MistyState, id: u32, by_wm: bool) {
     if state.windows.hidden_windows.contains_key(&id) {
         return;
     }
@@ -554,11 +554,11 @@ fn hide_window(state: &mut NexusState, id: u32, by_wm: bool) {
 /// 配置を適用する: 移動 + サイズconfigure + 除外/重ね順 + スナップショット更新。
 /// 含まれないウィンドウには触らない。`hidden`で除外、`z`で重ね順指定ができる。
 fn apply_placements(
-    state: &mut NexusState,
+    state: &mut MistyState,
     placements: Vec<js::Placement>,
     remove: Vec<u32>,
     source: &str,
-    js: &mut js::NexusJs,
+    js: &mut js::MistyJs,
 ) {
     let mut applied = 0;
     let mut zorder: Vec<(f64, usize, Window)> = Vec::new();
@@ -698,7 +698,7 @@ fn apply_placements(
             tracing::warn!("layout: window id={} could not be moved", p.id);
             continue;
         }
-        // 個別トランジション指定 (__nexus_on_transition)。無ければ全体設定。
+        // 個別トランジション指定 (__misty_on_transition)。無ければ全体設定。
         // サイズが変わったレイアウト (ズーム・リサイズ) は "zoom" として扱い、
         // animations.zoom の期間・easing を既定にする。
         let kind = if is_new {
@@ -831,7 +831,7 @@ fn parse_layout_output(s: &str) -> Option<(Vec<js::Placement>, Vec<u32>)> {
 
 /// レイアウトが必要なら実行する。JS設定があればJSに計算させ、
 /// 未定義・失敗時は内蔵グリッドにフォールバックする。
-pub(crate) fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
+pub(crate) fn layout_step(state: &mut MistyState, js: &mut js::MistyJs) {
     if !state.layout_dirty {
         return;
     }
@@ -951,10 +951,10 @@ pub(crate) fn layout_step(state: &mut NexusState, js: &mut js::NexusJs) {
     apply_placements(state, placements, remove, source, js);
 }
 
-/// per-windowスタイル (`__nexus_on_style`) を解決する。
+/// per-windowスタイル (`__misty_on_style`) を解決する。
 /// `style_dirty` のときだけ可視窓ぶんJSフックを呼び、結果をキャッシュする。
 /// フック未定義の窓はキャッシュに載せず、描画側で全体設定へフォールバックする。
-pub(crate) fn style_step(state: &mut NexusState, js: &mut js::NexusJs) {
+pub(crate) fn style_step(state: &mut MistyState, js: &mut js::MistyJs) {
     if !state.style_dirty {
         return;
     }

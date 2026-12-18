@@ -542,7 +542,7 @@ mod tests {
     impl TempDir {
         fn new(tag: &str) -> Self {
             let base = std::env::temp_dir().join(format!(
-                "nexus-assets-test-{}-{}",
+                "misty-assets-test-{}-{}",
                 tag,
                 std::process::id()
             ));

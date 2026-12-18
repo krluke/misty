@@ -4,8 +4,8 @@
 use super::*;
 use crate::schema::check_unknown_keys;
 
-/// JSの `Nexus.configure({...})` を描画フラグに反映する。省略時は現状維持。
-pub(crate) fn apply_render_config(state: &mut NexusState, json: &str) {
+/// JSの `Misty.configure({...})` を描画フラグに反映する。省略時は現状維持。
+pub(crate) fn apply_render_config(state: &mut MistyState, json: &str) {
     state.redraw_dirty = true;
     // 全体設定が変わると per-window スタイルの既定も変わるため再解決する
     state.style_dirty = true;
@@ -98,7 +98,7 @@ pub(crate) fn apply_render_config(state: &mut NexusState, json: &str) {
                     state.window_config.titlebar = t;
                 }
                 // D-7: 出力別窓装飾ポリシー上書きを raw JSON から手動パースして適用。
-                // `Nexus.configure({window:{per_output:...}})` のペイロードは
+                // `Misty.configure({window:{per_output:...}})` のペイロードは
                 // `{"window":{...}}` (configure 包みではない) のため直接 window を見る。
                 // `per_output:null` は出力別上書きを全てクリアする。
                 if let Ok(raw) = serde_json::from_str::<serde_json::Value>(json) {
@@ -217,9 +217,9 @@ pub(crate) fn apply_render_config(state: &mut NexusState, json: &str) {
     }
 }
 
-/// `Nexus.configure({keyboard})` をXKB/リピート設定へ反映する。省略キーは現状維持。
+/// `Misty.configure({keyboard})` をXKB/リピート設定へ反映する。省略キーは現状維持。
 /// 失敗時は現在の設定を維持する (壊れたキーマップへ切り替えない)。
-fn apply_keyboard_config(state: &mut NexusState, j: KeyboardJson) {
+fn apply_keyboard_config(state: &mut MistyState, j: KeyboardJson) {
     let mut next = state.keyboard_config.clone();
     let mut xkb_changed = false;
     if let Some(v) = j.rules {
@@ -278,9 +278,9 @@ fn apply_keyboard_config(state: &mut NexusState, j: KeyboardJson) {
     state.keyboard_config = next;
 }
 
-/// `Nexus.configure({input})` をlibinputデバイス設定へ反映する。
+/// `Misty.configure({input})` をlibinputデバイス設定へ反映する。
 /// winit (ネスト) では保持のみで、DRMで次回のデバイス追加/設定変更時に適用する。
-fn apply_input_device_config(state: &mut NexusState, j: InputDeviceJson) {
+fn apply_input_device_config(state: &mut MistyState, j: InputDeviceJson) {
     let c = &mut state.input_device_config;
     if let Some(v) = j.tap_to_click {
         c.tap_to_click = Some(v);
@@ -328,8 +328,8 @@ fn apply_input_device_config(state: &mut NexusState, j: InputDeviceJson) {
     }
 }
 
-/// `Nexus.setInputPolicy({...})` を適用する。省略キーは現状維持。
-pub(crate) fn apply_input_policy(state: &mut NexusState, json: &str) {
+/// `Misty.setInputPolicy({...})` を適用する。省略キーは現状維持。
+pub(crate) fn apply_input_policy(state: &mut MistyState, json: &str) {
     let j = match serde_json::from_str::<InputPolicyJson>(json) {
         Ok(j) => j,
         Err(e) => {
@@ -404,8 +404,8 @@ pub(crate) fn apply_input_policy(state: &mut NexusState, json: &str) {
     );
 }
 
-/// `Nexus.setInputCapture({...})` を適用する。省略キーは現状維持。
-pub(crate) fn apply_input_capture(state: &mut NexusState, json: &str) {
+/// `Misty.setInputCapture({...})` を適用する。省略キーは現状維持。
+pub(crate) fn apply_input_capture(state: &mut MistyState, json: &str) {
     let j = match serde_json::from_str::<InputCaptureJson>(json) {
         Ok(j) => j,
         Err(e) => {
@@ -441,7 +441,7 @@ pub(crate) fn apply_input_capture(state: &mut NexusState, json: &str) {
 
 /// 1セクションだけを `/api/config/validate` と同じ規則で検証する。
 ///
-/// HTTP (`POST /api/configure` 等) と JS (`Nexus.configure` 等) が **同じ
+/// HTTP (`POST /api/configure` 等) と JS (`Misty.configure` 等) が **同じ
 /// 検証関数** を通るようにする (受理キーの parity を担保)。
 pub(crate) fn validate_section(section: &str, value: &serde_json::Value) -> serde_json::Value {
     let mut obj = serde_json::Map::new();
@@ -451,7 +451,7 @@ pub(crate) fn validate_section(section: &str, value: &serde_json::Value) -> serd
 
 /// 1セクション分のJSON文字列を検証し、エラー一覧を返す。
 ///
-/// JS 側 (`Nexus.configure` 等) から使う。未知キーは JS 経路では前方互換のため
+/// JS 側 (`Misty.configure` 等) から使う。未知キーは JS 経路では前方互換のため
 /// 無視されるが、**警告としてログに出す** (タイポ検出)。
 pub(crate) fn validate_section_errors(section: &str, raw: &str) -> Vec<String> {
     use serde_json::Value;
@@ -1093,7 +1093,7 @@ mod tests {
         assert_eq!(v["ok"], false, "{v}");
     }
 
-    /// JS 経路 (`Nexus.configure`) も HTTP と同じ検証結果を使う。
+    /// JS 経路 (`Misty.configure`) も HTTP と同じ検証結果を使う。
     ///
     /// JS は前方互換のため未知キーは無視するが、**警告に出す** ため、
     /// 検証結果は HTTP 側と一致する (同じキーが「認識される」)。

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# nexus-device-flicker-check — 部分damageフレームでの背景色パッチ (点滅) を客観計測する
+# misty-device-flicker-check — 部分damageフレームでの背景色パッチ (点滅) を客観計測する
 #
 #   bash scripts/device-verify/flicker-check.sh [出力dir] [フレーム数]
 #
 # 前提:
 #   - compositor が DRM backend で起動済み (bridge token 有効)
-#   - `appId=nexus-busy` の client が乗っている (時刻表示で連続更新する)
+#   - `appId=misty-busy` の client が乗っている (時刻表示で連続更新する)
 #
 # 判定:
 #   - clear ピクセルが 0 なら点滅なし (修正後の期待値)
@@ -18,20 +18,20 @@
 #   このスクリプトは「背景色が透けていない」ことの補助になる。
 set -uo pipefail
 
-TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
-BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
+TOKEN="${MISTY_TOKEN:-misty-ime-test-87efd17}"
+BASE="${MISTY_BASE:-http://127.0.0.1:3940}"
 OUT="${1:-/tmp/opencode/flicker-run}"
 N="${2:-24}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}"
-export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-nexus-0}"
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-misty-0}"
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-# busy client (appId=nexus-busy) の窓矩形と出力名を取得
-curl -sf --max-time 5 -H "X-Nexus-Token: $TOKEN" "$BASE/api/windows" \
+# busy client (appId=misty-busy) の窓矩形と出力名を取得
+curl -sf --max-time 5 -H "X-Misty-Token: $TOKEN" "$BASE/api/windows" \
     >"$OUT/windows.json" || true
 python3 - "$OUT/windows.json" >"$OUT/region.txt" <<'PY'
 import json
@@ -42,12 +42,12 @@ try:
         wins = json.load(fh)
 except Exception:
     wins = []
-target = next((w for w in wins if w.get("appId") == "nexus-busy"), None)
+target = next((w for w in wins if w.get("appId") == "misty-busy"), None)
 if target is None:
-    print("0 0 100 100 nexus-drm-EmbeddedDisplayPort-1")
+    print("0 0 100 100 misty-drm-EmbeddedDisplayPort-1")
 else:
     x, y = target.get("x", 0), target.get("y", 0)
-    out = target.get("output") or "nexus-drm-EmbeddedDisplayPort-1"
+    out = target.get("output") or "misty-drm-EmbeddedDisplayPort-1"
     print(x, y, x + target.get("w", 0), y + target.get("h", 0), out)
 PY
 read -r RX0 RY0 RX1 RY1 ROUT <"$OUT/region.txt"

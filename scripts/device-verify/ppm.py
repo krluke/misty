@@ -14,7 +14,7 @@ import sys
 CLEAR = (13, 15, 31)
 CLEAR_TOL = 3
 
-# 装飾 ring の色。config の `__nexus_on_decoration` が返す frame の
+# 装飾 ring の色。config の `__misty_on_decoration` が返す frame の
 # border-color と一致する。
 RING_COLORS = {
     (58, 90, 138): "inactive-blue #3a5a8a",

@@ -188,7 +188,7 @@ impl State {
         let height = height.clamp(1, i32::MAX as u32) as usize;
         let stride = width * 4;
         let size = stride * height;
-        let fd = unsafe { libc::memfd_create(c"nexus-fake-xdg-popup".as_ptr(), libc::MFD_CLOEXEC) };
+        let fd = unsafe { libc::memfd_create(c"misty-fake-xdg-popup".as_ptr(), libc::MFD_CLOEXEC) };
         if fd < 0 {
             self.error = Some(io::Error::last_os_error().to_string());
             return None;
@@ -233,7 +233,7 @@ impl State {
         let xdg_surface = wm_base.get_xdg_surface(&surface, qh, Role::Root);
         let toplevel = xdg_surface.get_toplevel(qh, ());
         toplevel.set_title("fake-xdg-popup".to_string());
-        toplevel.set_app_id("nexus.fake.xdg.popup".to_string());
+        toplevel.set_app_id("misty.fake.xdg.popup".to_string());
         surface.commit();
         self.root_surface_id = Some(surface.id().protocol_id());
         self.root_surface = Some(surface);

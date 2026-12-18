@@ -1,12 +1,12 @@
 // エフェクト・デザインの例。
-// NEXUS_CONFIG=examples/effects-example.js cargo run
+// MISTY_CONFIG=examples/effects-example.js cargo run
 //
 // シャドウ (色・濃さ・広がり・オフセット) と選択窓の縁 (幅・色) を
 // HTML/CSS/JS側=この設定ファイルから自由にデザインできる。
 // 不正値 (色名など) は無視して現状維持になる。
 (async () => {
   // 大きめの青シャドウ + 赤い太縁 + 薄めのディム
-  await Nexus.configure({
+  await Misty.configure({
     effects: {
       shadows: true,
       shadowColor: "#1a2aff",
@@ -24,7 +24,7 @@
   });
 
   // シャドウなし・縁のみのミニマル例 (試すときは上のconfigureと置換):
-  // await Nexus.configure({ effects: { shadows: false, borderWidth: 2, borderColor: "#5b6cff" } });
+  // await Misty.configure({ effects: { shadows: false, borderWidth: 2, borderColor: "#5b6cff" } });
 
-  Nexus.on("window-opened", (e) => console.log(`[effects] opened id=${e.id}`));
+  Misty.on("window-opened", (e) => console.log(`[effects] opened id=${e.id}`));
 })();

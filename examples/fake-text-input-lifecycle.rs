@@ -109,7 +109,7 @@ impl ClientState {
                 let xdg = wm_base.get_xdg_surface(&surface, qh, ());
                 let toplevel = xdg.get_toplevel(qh, ());
                 toplevel.set_title(format!("fake text input lifecycle {index}"));
-                toplevel.set_app_id(format!("nexus.fake.text-input-lifecycle.{index}"));
+                toplevel.set_app_id(format!("misty.fake.text-input-lifecycle.{index}"));
                 // The compositor maps an XDG toplevel when the role is created.
                 // The initial empty commit is still required by the protocol.
                 surface.commit();

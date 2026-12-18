@@ -55,7 +55,7 @@ where
     let height = height.max(1) as usize;
     let stride = width * 4;
     let size = stride * height;
-    let fd = unsafe { libc::memfd_create(c"nexus-fake-dnd".as_ptr(), libc::MFD_CLOEXEC) };
+    let fd = unsafe { libc::memfd_create(c"misty-fake-dnd".as_ptr(), libc::MFD_CLOEXEC) };
     if fd < 0 {
         return None;
     }
@@ -140,7 +140,7 @@ impl SourceState {
                 let xdg_surface = wm_base.get_xdg_surface(&surface, qh, ());
                 let toplevel = xdg_surface.get_toplevel(qh, ());
                 toplevel.set_title("fake-dnd-source".to_string());
-                toplevel.set_app_id("nexus.fake.dnd.source".to_string());
+                toplevel.set_app_id("misty.fake.dnd.source".to_string());
                 surface.commit();
                 self.surface = Some(surface);
                 self.xdg_surface = Some(xdg_surface);
@@ -439,7 +439,7 @@ impl TargetState {
                 let xdg_surface = wm_base.get_xdg_surface(&surface, qh, ());
                 let toplevel = xdg_surface.get_toplevel(qh, ());
                 toplevel.set_title("fake-dnd-target".to_string());
-                toplevel.set_app_id("nexus.fake.dnd.target".to_string());
+                toplevel.set_app_id("misty.fake.dnd.target".to_string());
                 surface.commit();
                 self.surface = Some(surface);
                 self.xdg_surface = Some(xdg_surface);

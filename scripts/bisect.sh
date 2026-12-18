@@ -29,7 +29,7 @@ cmd="nix develop --command cargo test --locked --quiet"
 
 self_test() {
     local tmp
-    tmp="$(mktemp -d /tmp/nexus-bisect-selftest-XXXXXX)"
+    tmp="$(mktemp -d /tmp/misty-bisect-selftest-XXXXXX)"
     trap 'rm -rf "$tmp"' RETURN
     local script="$PWD/scripts/bisect.sh"
     [ -f "$script" ] || script="$0"

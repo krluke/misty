@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# nexus-input-devices.sh — 接続中の入力deviceとconnector関連付けを表示する
+# misty-input-devices.sh — 接続中の入力deviceとconnector関連付けを表示する
 #
 #   ./scripts/input-devices.sh
 #
@@ -15,19 +15,19 @@
 #   CAPABILITIES         keyboard/pointer/touch/tabletTool/... (comma区切り)
 #
 # 環境変数:
-#   NEXUS_TOKEN  bridge token (既定 nexus-ime-test-87efd17)
-#   NEXUS_BASE   bridge base URL (既定 http://127.0.0.1:3940)
+#   MISTY_TOKEN  bridge token (既定 misty-ime-test-87efd17)
+#   MISTY_BASE   bridge base URL (既定 http://127.0.0.1:3940)
 set -u
 
-TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
-BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
+TOKEN="${MISTY_TOKEN:-misty-ime-test-87efd17}"
+BASE="${MISTY_BASE:-http://127.0.0.1:3940}"
 
-state="$(curl -sf --max-time 5 -H "X-Nexus-Token: $TOKEN" "$BASE/api/state" 2>/dev/null)" || {
+state="$(curl -sf --max-time 5 -H "X-Misty-Token: $TOKEN" "$BASE/api/state" 2>/dev/null)" || {
     echo "FAIL: /api/state を取得できません (base=$BASE)" >&2
     exit 1
 }
 
-STATE_FILE="$(mktemp /tmp/nexus-input-devices.XXXXXX.json)"
+STATE_FILE="$(mktemp /tmp/misty-input-devices.XXXXXX.json)"
 trap 'rm -f "$STATE_FILE"' EXIT
 printf '%s' "$state" >"$STATE_FILE"
 

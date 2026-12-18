@@ -52,7 +52,7 @@ impl std::fmt::Debug for RenderError {
 
 /// セッションロック中の描画。黒背景の上に各出力のロック面を描くだけ。
 fn render_locked(
-    state: &mut NexusState,
+    state: &mut MistyState,
     backend: &mut smithay::backend::winit::WinitGraphicsBackend<GlesRenderer>,
     output: &Output,
 ) -> Result<(), RenderError> {
@@ -69,10 +69,10 @@ fn render_locked(
         let (renderer, mut framebuffer) = backend
             .bind()
             .map_err(|e| RenderError::Other(anyhow::anyhow!("bind: {e:?}")))?;
-        let elems: Vec<NexusRenderElement> =
+        let elems: Vec<MistyRenderElement> =
             session_lock::render_surfaces(state, renderer, scale, output)
                 .into_iter()
-                .map(NexusRenderElement::Surface)
+                .map(MistyRenderElement::Surface)
                 .collect();
 
         // Winitのスワップチェーンは内容を保持せず、そのframebufferを直接
@@ -491,14 +491,14 @@ fn draw_main_scene(
     damage: &[Rectangle<i32, Physical>],
     scale: Scale<f64>,
     grid_draw: Option<&(GlesTexture, f32)>,
-    elements: &[NexusRenderElement],
+    elements: &[MistyRenderElement],
     // 出力別layer (バー/パネル) のテクスチャと出力local物理座標。
     // 古い順 (背面) → 新しい順 (前面)。
     layer_draws: &[(GlesTexture, i32, i32)],
     overlay: Option<&GlesTexture>,
     mark_draws: &[(GlesTexture, i32, i32)],
-    cursor_elements: &[NexusRenderElement],
-    cursor: &[NexusRenderElement],
+    cursor_elements: &[MistyRenderElement],
+    cursor: &[MistyRenderElement],
     cursor_compositing: CursorCompositing,
     // overlay (source space) → display space のtransform (D-3)。
     //
@@ -603,7 +603,7 @@ struct DecorationTexture {
 /// scene-local DOM を現在の viewport で描画し、GPU texture として返す。
 /// 戻り値は (texture, 物理pxサイズ, テクスチャを更新したか)。
 fn render_decoration_texture(
-    state: &mut NexusState,
+    state: &mut MistyState,
     renderer: &mut GlesRenderer,
     output: &Output,
     window_id: u32,
@@ -689,7 +689,7 @@ type TileTexture = (GlesTexture, Rectangle<i32, Physical>);
 /// タイルは **窓より背面** に描画するため、要素化は window loop より前に
 /// 行う (marks 塗り → タイル → 窓装飾 → 窓 の順)。
 fn render_tile_textures(
-    state: &mut NexusState,
+    state: &mut MistyState,
     renderer: &mut GlesRenderer,
     output: &Output,
     scale: Scale<f64>,
@@ -770,9 +770,9 @@ struct Prepared {
     #[allow(dead_code)]
     overlay_damage: Vec<Rectangle<i32, Physical>>,
     /// Top/OverlayレイヤーとIME候補 (カーソルの背面)。
-    cursor_elements: Vec<NexusRenderElement>,
+    cursor_elements: Vec<MistyRenderElement>,
     /// カーソル要素 (最前面)。DRMではHWカーソル面へ渡す。
-    cursor: Vec<NexusRenderElement>,
+    cursor: Vec<MistyRenderElement>,
     needs_capture: bool,
     /// DRMバックエンドの部分再描画判定で使う (winitは全描画のため未使用)。
     #[allow(dead_code)]
@@ -800,7 +800,7 @@ fn mark_physical_geometry(
     (position, inset)
 }
 
-/// windowのsurface tree群をNexusのbottom-to-top描画順で返す。
+/// windowのsurface tree群をMistyのbottom-to-top描画順で返す。
 ///
 /// Smithayの`Window::render_elements`はXDG/X11のroot、popup、subsurfaceを
 /// 一つのfront-to-back groupとして返す。group境界で一度だけ反転することで、
@@ -867,7 +867,7 @@ fn render_closing_window_tree(
 }
 
 /// closing windowが表示対象のoutputへ重なっているか判定する。
-fn closing_overlaps_output(state: &NexusState, closing: &ClosingWindow, output: &Output) -> bool {
+fn closing_overlaps_output(state: &MistyState, closing: &ClosingWindow, output: &Output) -> bool {
     if closing.outputs.iter().any(|candidate| candidate == output) {
         return true;
     }
@@ -883,7 +883,7 @@ fn closing_overlaps_output(state: &NexusState, closing: &ClosingWindow, output: 
 }
 
 fn prepare_scene(
-    state: &mut NexusState,
+    state: &mut MistyState,
     renderer: &mut GlesRenderer,
     output: &Output,
     size: Size<i32, Physical>,
@@ -1103,7 +1103,7 @@ fn prepare_scene(
                     .is_some_and(|active| active == *window)
             })
             .and_then(crate::windows::window_wl_surface);
-        let mut elements: Vec<NexusRenderElement> = Vec::new();
+        let mut elements: Vec<MistyRenderElement> = Vec::new();
         // live/closingを同じstack keyで統合する。closingは破棄時のslotを保持し、
         // その間にmap/raiseされたlive windowだけがclosingより前へ出る。
         // 欠落keyはinvariant違反として明示し、最前面serialを補って順序を壊さない。
@@ -1181,7 +1181,7 @@ fn prepare_scene(
                 continue;
             };
             let (pos, _) = mark_physical_geometry(mx, my, 0, output_origin, scale);
-            elements.push(NexusRenderElement::Cursor(
+            elements.push(MistyRenderElement::Cursor(
                 TextureRenderElement::from_texture_buffer(
                     pos.to_f64(),
                     buf,
@@ -1201,13 +1201,13 @@ fn prepare_scene(
                 &[WlrLayer::Background, WlrLayer::Bottom],
             )
             .into_iter()
-            .map(NexusRenderElement::Surface),
+            .map(MistyRenderElement::Surface),
         );
         // タイル scene (E-1c) は **窓より背面** に描く。
         // (z-order: background → tile → decoration → window → layer → overlay)
         let (tile_textures, tile_damage) = render_tile_textures(state, renderer, output, scale);
         for (tex, rect) in tile_textures {
-            elements.push(NexusRenderElement::Cursor(physical_texture_element(
+            elements.push(MistyRenderElement::Cursor(physical_texture_element(
                 renderer, tex, rect.size, rect.loc, scale, 1.0,
             )));
         }
@@ -1228,9 +1228,9 @@ fn prepare_scene(
                         {
                             if scaled {
                                 elements
-                                    .push(NexusRenderElement::ScaledSurface(element, phys, fx, fy));
+                                    .push(MistyRenderElement::ScaledSurface(element, phys, fx, fy));
                             } else {
-                                elements.push(NexusRenderElement::Surface(element));
+                                elements.push(MistyRenderElement::Surface(element));
                             }
                         }
                     }
@@ -1331,7 +1331,7 @@ fn prepare_scene(
                     let shadow_pos: Point<i32, Physical> = (display_loc.to_f64()
                         - Point::<i32, Logical>::from((pad - ox, pad - oy)).to_f64())
                     .to_physical_precise_round(scale);
-                    elements.push(NexusRenderElement::Cursor(
+                    elements.push(MistyRenderElement::Cursor(
                         TextureRenderElement::from_texture_buffer(
                             shadow_pos.to_f64(),
                             buf,
@@ -1360,7 +1360,7 @@ fn prepare_scene(
                             // 要素単位のdamage収集では検出できない)。
                             decoration_damage.push(Rectangle::new(dec_pos, dec.size));
                         }
-                        elements.push(NexusRenderElement::Cursor(physical_texture_element(
+                        elements.push(MistyRenderElement::Cursor(physical_texture_element(
                             renderer,
                             dec.texture,
                             dec.size,
@@ -1375,7 +1375,7 @@ fn prepare_scene(
                 // 光学ズーム: 各要素をunderlying surface原点基準で表示サイズへ
                 // スケールする。
                 for elem in render_window_tree(renderer, window, surface_phys, scale, alpha) {
-                    elements.push(NexusRenderElement::ScaledSurface(
+                    elements.push(MistyRenderElement::ScaledSurface(
                         elem,
                         surface_phys,
                         fx,
@@ -1386,7 +1386,7 @@ fn prepare_scene(
                 elements.extend(
                     render_window_tree(renderer, window, surface_phys, scale, alpha)
                         .into_iter()
-                        .map(NexusRenderElement::Surface),
+                        .map(MistyRenderElement::Surface),
                 );
             }
             // ディム (非アクティブ窓の前面)
@@ -1400,7 +1400,7 @@ fn prepare_scene(
                     .effects
                     .round_fill_buffer(gw, gh, cfg.radius, (0, 0, 0))
                 {
-                    elements.push(NexusRenderElement::Cursor(
+                    elements.push(MistyRenderElement::Cursor(
                         TextureRenderElement::from_texture_buffer(
                             display_phys.to_f64(),
                             buf,
@@ -1444,7 +1444,7 @@ fn prepare_scene(
                     let tpos: Point<i32, Physical> = (display_loc.to_f64()
                         - Point::<i32, Logical>::from((0, TITLEBAR_H)).to_f64())
                     .to_physical_precise_round(scale);
-                    elements.push(NexusRenderElement::Cursor(
+                    elements.push(MistyRenderElement::Cursor(
                         TextureRenderElement::from_texture_buffer(
                             tpos.to_f64(),
                             buf,
@@ -1464,7 +1464,7 @@ fn prepare_scene(
                     let border_pos: Point<i32, Physical> = (display_loc.to_f64()
                         - Point::<i32, Logical>::from((bw, bw)).to_f64())
                     .to_physical_precise_round(scale);
-                    elements.push(NexusRenderElement::Cursor(
+                    elements.push(MistyRenderElement::Cursor(
                         TextureRenderElement::from_texture_buffer(
                             border_pos.to_f64(),
                             buf,
@@ -1517,21 +1517,21 @@ fn prepare_scene(
             Some(scene_key)
         };
     }
-    let scene_elements: &[NexusRenderElement] = &scene_cache.elements;
+    let scene_elements: &[MistyRenderElement] = &scene_cache.elements;
 
     // カーソルは別配列に集める。オーバーレイ・方眼・Marksより後 (最前面) に
     // 描画し、何にも隠れないようにする。
     // IME候補ウィンドウは窓・オーバーレイの上、カーソルの下に描く。
     // Top/Overlay レイヤーは窓・HTMLオーバーレイの前面、IME/カーソルの背面。
-    let mut cursor_elements: Vec<NexusRenderElement> =
+    let mut cursor_elements: Vec<MistyRenderElement> =
         layer_shell::render_layers(output, renderer, scale, &[WlrLayer::Top, WlrLayer::Overlay])
             .into_iter()
-            .map(NexusRenderElement::Surface)
+            .map(MistyRenderElement::Surface)
             .collect();
     cursor_elements.extend(ime::render_popups(state, renderer, scale, output));
     // カーソル要素は別配列に集める。DRMバックエンドはHWカーソル面へ渡し、
     // winit等はシーン最前面へ描画する。
-    let mut cursor: Vec<NexusRenderElement> = Vec::new();
+    let mut cursor: Vec<MistyRenderElement> = Vec::new();
     match &cursor_draw {
         Some(CursorDraw::ClientSurface(surface, pos)) => {
             cursor.extend(
@@ -1540,7 +1540,7 @@ fn prepare_scene(
                     WaylandSurfaceRenderElement<GlesRenderer>,
                 >(renderer, surface, *pos, scale, 1.0)
                 .into_iter()
-                .map(NexusRenderElement::CursorSurface),
+                .map(MistyRenderElement::CursorSurface),
             );
         }
         Some(CursorDraw::Named(icon, pos)) => {
@@ -1561,7 +1561,7 @@ fn prepare_scene(
                     None,
                     Kind::Cursor,
                 ) {
-                    cursor.push(NexusRenderElement::Memory(el));
+                    cursor.push(MistyRenderElement::Memory(el));
                 }
             }
         }
@@ -1918,7 +1918,7 @@ pub(crate) type SurfaceCommitMap = std::collections::HashMap<
 #[cfg(feature = "drm")]
 #[allow(clippy::mutable_key_type)]
 fn collect_surface_damage(
-    elements: &[NexusRenderElement],
+    elements: &[MistyRenderElement],
     scale: Scale<f64>,
     commits: &mut SurfaceCommitMap,
 ) -> Vec<Rectangle<i32, Physical>> {
@@ -1926,7 +1926,7 @@ fn collect_surface_damage(
     let mut out: Vec<Rectangle<i32, Physical>> = Vec::new();
     for e in elements {
         match e {
-            NexusRenderElement::Surface(el) => {
+            MistyRenderElement::Surface(el) => {
                 let id = el.id().clone();
                 let last = commits.get(&id).copied();
                 let cur = el.current_commit();
@@ -1942,17 +1942,17 @@ fn collect_surface_damage(
                 }
                 commits.insert(id, cur);
             }
-            NexusRenderElement::ScaledSurface(el, origin, fx, fy) => {
+            MistyRenderElement::ScaledSurface(el, origin, fx, fy) => {
                 let id = el.id().clone();
                 let cur = el.current_commit();
                 // アニメ中 (構造的全画面) 以外では現れない。安全側で窓全体を返す。
                 out.push(scale_rect_about(*origin, el.geometry(scale), *fx, *fy));
                 commits.insert(id, cur);
             }
-            NexusRenderElement::Cursor(_)
-            | NexusRenderElement::CursorSurface(_)
-            | NexusRenderElement::Texture(_)
-            | NexusRenderElement::Memory(_) => {}
+            MistyRenderElement::Cursor(_)
+            | MistyRenderElement::CursorSurface(_)
+            | MistyRenderElement::Texture(_)
+            | MistyRenderElement::Memory(_) => {}
         }
     }
     out
@@ -2179,7 +2179,7 @@ impl Drop for PendingFrameCallbacks {
 #[cfg(feature = "drm")]
 pub(crate) type DrmFrameResult = (
     Vec<Rectangle<i32, Physical>>,
-    Vec<NexusRenderElement>,
+    Vec<MistyRenderElement>,
     PendingFrameCallbacks,
 );
 
@@ -2317,7 +2317,7 @@ where
 #[cfg(feature = "drm")]
 #[allow(clippy::too_many_arguments, clippy::mutable_key_type)]
 pub(crate) fn render_drm_frame(
-    state: &mut NexusState,
+    state: &mut MistyState,
     renderer: &mut GlesRenderer,
     output: &Output,
     scene: &mut DrmScene,
@@ -2332,10 +2332,10 @@ pub(crate) fn render_drm_frame(
 
     // セッションロック中はロック面のみ (カーソルなし)。
     if state.session_lock.active() {
-        let elems: Vec<NexusRenderElement> =
+        let elems: Vec<MistyRenderElement> =
             session_lock::render_surfaces(state, renderer, scale, output)
                 .into_iter()
-                .map(NexusRenderElement::Surface)
+                .map(MistyRenderElement::Surface)
                 .collect();
         let damage = vec![full];
         scene_render(
@@ -2466,7 +2466,7 @@ pub(crate) fn render_drm_frame(
 }
 
 pub(crate) fn render(
-    state: &mut NexusState,
+    state: &mut MistyState,
     backend: &mut smithay::backend::winit::WinitGraphicsBackend<GlesRenderer>,
     output: &Output,
 ) -> Result<(), RenderError> {
@@ -2808,7 +2808,7 @@ mod damage_tests {
 /// 描画要素のまとめ。ウィンドウ/カーソルの異種 texture を同一配列で扱う。
 /// `ScaledSurface` は光学ズーム用: 要素を窓原点基準で表示サイズへ縮小する。
 #[allow(clippy::large_enum_variant)]
-pub(crate) enum NexusRenderElement {
+pub(crate) enum MistyRenderElement {
     Surface(WaylandSurfaceRenderElement<GlesRenderer>),
     ScaledSurface(
         WaylandSurfaceRenderElement<GlesRenderer>,
@@ -2845,7 +2845,7 @@ fn scale_rect_about(
     Rectangle::new(loc, size)
 }
 
-impl NexusRenderElement {
+impl MistyRenderElement {
     fn draw(
         &self,
         frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
@@ -2891,7 +2891,7 @@ impl NexusRenderElement {
 
 // DrmCompositor など汎用の描画経路から使うための Element/RenderElement 実装。
 // 既存の描画は固有メソッド `draw` を使っており挙動は変わらない。
-impl Element for NexusRenderElement {
+impl Element for MistyRenderElement {
     fn id(&self) -> &smithay::backend::renderer::element::Id {
         match self {
             Self::Surface(e) | Self::CursorSurface(e) => e.id(),
@@ -2980,7 +2980,7 @@ impl Element for NexusRenderElement {
     }
 }
 
-impl RenderElement<GlesRenderer> for NexusRenderElement {
+impl RenderElement<GlesRenderer> for MistyRenderElement {
     fn draw(
         &self,
         frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
@@ -3032,7 +3032,7 @@ mod element_tests {
             PhysicalProperties {
                 size: (0, 0).into(),
                 subpixel: Subpixel::Unknown,
-                make: "Nexus".into(),
+                make: "Misty".into(),
                 model: "Test".into(),
             },
         );
@@ -3085,7 +3085,7 @@ mod element_tests {
             PhysicalProperties {
                 size: (0, 0).into(),
                 subpixel: Subpixel::Unknown,
-                make: "Nexus".into(),
+                make: "Misty".into(),
                 model: "Test".into(),
             },
         );
@@ -3111,7 +3111,7 @@ mod element_tests {
             PhysicalProperties {
                 size: (0, 0).into(),
                 subpixel: Subpixel::Unknown,
-                make: "Nexus".into(),
+                make: "Misty".into(),
                 model: "Test".into(),
             },
         );

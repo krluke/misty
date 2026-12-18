@@ -1,4 +1,4 @@
-//! CLI引数の解析 (環境変数 NEXUS_* への反映)。
+//! CLI引数の解析 (環境変数 MISTY_* への反映)。
 //!
 //! main.rs から分離した純粋な移動 (挙動は不変)。
 
@@ -19,25 +19,25 @@ pub(crate) enum CliAction {
 }
 
 pub(crate) const USAGE: &str = "\
-Nexus Compositor
+Misty Compositor
 
-使い方: nexus-compositor [options]
+使い方: misty-compositor [options]
 
 Options:
   -b, --backend <winit|drm|headless|auto>  バックエンド (既定: 自動判定)
-  -t, --template <name>                    テンプレート名 (NEXUS_TEMPLATE、既定 standard)
+  -t, --template <name>                    テンプレート名 (MISTY_TEMPLATE、既定 standard)
       --new-template <name>                 templates/<name>/ を雛形から生成して終了
       --check-template <name|path>          テンプレート/設定JSを検証して終了 (終了コード)
-  -c, --config <path>                      JS設定ファイル (NEXUS_CONFIG)
-  -s, --socket <name>                      Waylandソケット名 (NEXUS_SOCKET)
-      --output <spec>                      使用出力 (NEXUS_OUTPUT)
-      --scale <factor>                     フラクショナルスケール (NEXUS_SCALE)
-      --refresh <hz>                       リフレッシュレート (NEXUS_REFRESH)
-      --drm-device <path>                  DRMデバイス (NEXUS_DRM_DEVICE)
+  -c, --config <path>                      JS設定ファイル (MISTY_CONFIG)
+  -s, --socket <name>                      Waylandソケット名 (MISTY_SOCKET)
+      --output <spec>                      使用出力 (MISTY_OUTPUT)
+      --scale <factor>                     フラクショナルスケール (MISTY_SCALE)
+      --refresh <hz>                       リフレッシュレート (MISTY_REFRESH)
+      --drm-device <path>                  DRMデバイス (MISTY_DRM_DEVICE)
   -h, --help                               このヘルプを表示
   -V, --version                            バージョンを表示
 
-環境変数 (NEXUS_*) でも同じ設定ができる。CLI が優先される。
+環境変数 (MISTY_*) でも同じ設定ができる。CLI が優先される。
 ";
 
 /// 引数を解析する。値が必要なオプションの欠落はエラー文字列を返す。
@@ -56,14 +56,14 @@ pub(crate) fn parse_cli_args<I: IntoIterator<Item = String>>(
             "-b" | "--backend" => {
                 let v = take(&arg, &mut it)?;
                 out.push(CliAction::Set {
-                    key: "NEXUS_BACKEND",
+                    key: "MISTY_BACKEND",
                     value: v,
                 })
             }
             "-t" | "--template" => {
                 let v = take(&arg, &mut it)?;
                 out.push(CliAction::Set {
-                    key: "NEXUS_TEMPLATE",
+                    key: "MISTY_TEMPLATE",
                     value: v,
                 })
             }
@@ -78,42 +78,42 @@ pub(crate) fn parse_cli_args<I: IntoIterator<Item = String>>(
             "-c" | "--config" => {
                 let v = take(&arg, &mut it)?;
                 out.push(CliAction::Set {
-                    key: "NEXUS_CONFIG",
+                    key: "MISTY_CONFIG",
                     value: v,
                 })
             }
             "-s" | "--socket" => {
                 let v = take(&arg, &mut it)?;
                 out.push(CliAction::Set {
-                    key: "NEXUS_SOCKET",
+                    key: "MISTY_SOCKET",
                     value: v,
                 })
             }
             "--output" => {
                 let v = take(&arg, &mut it)?;
                 out.push(CliAction::Set {
-                    key: "NEXUS_OUTPUT",
+                    key: "MISTY_OUTPUT",
                     value: v,
                 })
             }
             "--scale" => {
                 let v = take(&arg, &mut it)?;
                 out.push(CliAction::Set {
-                    key: "NEXUS_SCALE",
+                    key: "MISTY_SCALE",
                     value: v,
                 })
             }
             "--refresh" => {
                 let v = take(&arg, &mut it)?;
                 out.push(CliAction::Set {
-                    key: "NEXUS_REFRESH",
+                    key: "MISTY_REFRESH",
                     value: v,
                 })
             }
             "--drm-device" => {
                 let v = take(&arg, &mut it)?;
                 out.push(CliAction::Set {
-                    key: "NEXUS_DRM_DEVICE",
+                    key: "MISTY_DRM_DEVICE",
                     value: v,
                 })
             }
@@ -140,7 +140,7 @@ pub(crate) fn apply_cli_args() {
                 std::process::exit(0);
             }
             CliAction::Version => {
-                println!("nexus-compositor {}", env!("CARGO_PKG_VERSION"));
+                println!("misty-compositor {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
             CliAction::Set { key, value } => {
@@ -150,7 +150,7 @@ pub(crate) fn apply_cli_args() {
             CliAction::NewTemplate(name) => match js::scaffold_template(&name) {
                 Ok(path) => {
                     println!("created template: {}", path.display());
-                    println!("  run: nexus-compositor --template {name}");
+                    println!("  run: misty-compositor --template {name}");
                     std::process::exit(0);
                 }
                 Err(e) => {
@@ -234,14 +234,14 @@ mod cli_tests {
         assert_eq!(
             pairs,
             vec![
-                ("NEXUS_BACKEND", "drm"),
-                ("NEXUS_TEMPLATE", "standard"),
-                ("NEXUS_CONFIG", "/tmp/n.js"),
-                ("NEXUS_SCALE", "1.5"),
-                ("NEXUS_REFRESH", "120"),
-                ("NEXUS_OUTPUT", "HDMI-A-1"),
-                ("NEXUS_DRM_DEVICE", "/dev/dri/card1"),
-                ("NEXUS_SOCKET", "wayland-x"),
+                ("MISTY_BACKEND", "drm"),
+                ("MISTY_TEMPLATE", "standard"),
+                ("MISTY_CONFIG", "/tmp/n.js"),
+                ("MISTY_SCALE", "1.5"),
+                ("MISTY_REFRESH", "120"),
+                ("MISTY_OUTPUT", "HDMI-A-1"),
+                ("MISTY_DRM_DEVICE", "/dev/dri/card1"),
+                ("MISTY_SOCKET", "wayland-x"),
             ]
         );
     }

@@ -1,10 +1,10 @@
-//! Nexus Compositor (仮称) - Phase 1: 最小Waylandコンポジタ (winit nested)
+//! Misty Compositor (仮称) - Phase 1: 最小Waylandコンポジタ (winit nested)
 //!
 //! 実行:
 //!   nix develop
 //!   cargo run
 //! 別ターミナル:
-//!   WAYLAND_DISPLAY=wayland-nexus-0 alacritty
+//!   WAYLAND_DISPLAY=wayland-misty-0 alacritty
 
 use std::{
     collections::{HashMap, HashSet},
@@ -208,7 +208,7 @@ use output_management::OutputManagementState;
 use overlay::OverlayState;
 pub(crate) use pointer::*;
 use protocols::Protocols;
-pub(crate) use render::NexusRenderElement;
+pub(crate) use render::MistyRenderElement;
 use render::RenderError;
 use schema::json_schema;
 use stats::{advance_frame_deadline, FrameStats};
@@ -367,7 +367,7 @@ impl RenderFlags {
 }
 
 json_schema! {
-    /// `Nexus.configure()` が受け付けるJSONの形。省略可フィールドのみ。
+    /// `Misty.configure()` が受け付けるJSONの形。省略可フィールドのみ。
     ///
     /// 受理キーの正本は [`RenderConfigJson::KEYS`] (検証側 `src/config.rs` が参照)。
     #[derive(Debug, Default, serde::Deserialize)]
@@ -381,14 +381,14 @@ json_schema! {
         window: Option<WindowConfigJson> => "window",
         keyboard: Option<KeyboardJson> => "keyboard",
         input: Option<InputDeviceJson> => "input",
-        /// `Nexus.configure({theme:{...}})` のテーマ patch。
+        /// `Misty.configure({theme:{...}})` のテーマ patch。
         theme: Option<serde_json::Value> => "theme",
         accessibility: Option<AccessibilityJson> => "accessibility",
     }
 }
 
 json_schema! {
-    /// `Nexus.configure({accessibility})` options.
+    /// `Misty.configure({accessibility})` options.
     #[derive(Debug, Default, serde::Deserialize)]
     struct AccessibilityJson {
         high_contrast: Option<bool> => "highContrast",
@@ -422,7 +422,7 @@ impl Default for KeyboardConfig {
 }
 
 impl KeyboardConfig {
-    /// `NEXUS_XKB_*` / `NEXUS_KEY_REPEAT_*` から起動時設定を作る。
+    /// `MISTY_XKB_*` / `MISTY_KEY_REPEAT_*` から起動時設定を作る。
     /// 未設定なら空文字のまま (xkbcommonが `XKB_DEFAULT_*` を使う)。
     fn from_env() -> Self {
         let env = |key: &str| std::env::var(key).ok().filter(|s| !s.is_empty());
@@ -432,13 +432,13 @@ impl KeyboardConfig {
                 .unwrap_or(default)
         };
         Self {
-            rules: env("NEXUS_XKB_RULES").unwrap_or_default(),
-            model: env("NEXUS_XKB_MODEL").unwrap_or_default(),
-            layout: env("NEXUS_XKB_LAYOUT").unwrap_or_default(),
-            variant: env("NEXUS_XKB_VARIANT").unwrap_or_default(),
-            options: env("NEXUS_XKB_OPTIONS").unwrap_or_default(),
-            repeat_delay: number("NEXUS_KEY_REPEAT_DELAY", 200).clamp(1, 2000),
-            repeat_rate: number("NEXUS_KEY_REPEAT_RATE", 25).clamp(1, 200),
+            rules: env("MISTY_XKB_RULES").unwrap_or_default(),
+            model: env("MISTY_XKB_MODEL").unwrap_or_default(),
+            layout: env("MISTY_XKB_LAYOUT").unwrap_or_default(),
+            variant: env("MISTY_XKB_VARIANT").unwrap_or_default(),
+            options: env("MISTY_XKB_OPTIONS").unwrap_or_default(),
+            repeat_delay: number("MISTY_KEY_REPEAT_DELAY", 200).clamp(1, 2000),
+            repeat_rate: number("MISTY_KEY_REPEAT_RATE", 25).clamp(1, 200),
         }
     }
 
@@ -454,7 +454,7 @@ impl KeyboardConfig {
 }
 
 json_schema! {
-    /// `Nexus.configure({keyboard})` が受け付けるJSON。省略キーは現状維持。
+    /// `Misty.configure({keyboard})` が受け付けるJSON。省略キーは現状維持。
     #[derive(Debug, Default, serde::Deserialize)]
     struct KeyboardJson {
         rules: Option<String> => "rules",
@@ -504,7 +504,7 @@ impl AccelProfileKind {
 }
 
 json_schema! {
-    /// `Nexus.configure({input})` が受け付けるlibinputデバイス設定。
+    /// `Misty.configure({input})` が受け付けるlibinputデバイス設定。
     #[derive(Debug, Default, serde::Deserialize)]
     struct InputDeviceJson {
         tap_to_click: Option<bool> => "tapToClick",
@@ -616,7 +616,7 @@ json_schema! {
 /// タイトルバーの高さpx (表示時のみ窓上部に描く。領域確保はしない)。
 pub(crate) const TITLEBAR_H: i32 = 28;
 
-impl NexusState {
+impl MistyState {
     /// 指定出力向けの窓装飾設定 (D-7)。
     ///
     /// `output` に対応する per-output 上書きがあれば適用した値を返す。
@@ -631,7 +631,7 @@ impl NexusState {
     }
 }
 
-/// 窓装飾設定 (`Nexus.configure({window})`)。
+/// 窓装飾設定 (`Misty.configure({window})`)。
 ///
 /// `per_output` は出力名 → その出力専用の上書き (D-7)。
 #[derive(Debug, Clone, Default)]
@@ -671,7 +671,7 @@ json_schema! {
     }
 }
 
-/// 入力ポリシー (`Nexus.setInputPolicy`)。既定は組み込み挙動と同じ。
+/// 入力ポリシー (`Misty.setInputPolicy`)。既定は組み込み挙動と同じ。
 #[derive(Debug, Clone, Copy)]
 struct InputPolicy {
     /// クリックでフォーカスを移す (既定 true)。
@@ -753,10 +753,10 @@ json_schema! {
     }
 }
 
-/// 生入力の購読/グラブ設定 (`Nexus.setInputCapture`)。すべて既定OFF。
+/// 生入力の購読/グラブ設定 (`Misty.setInputCapture`)。すべて既定OFF。
 #[derive(Debug, Clone, Copy, Default)]
 struct InputCapture {
-    /// pointer motion/button を `__nexus_on_input` に渡す
+    /// pointer motion/button を `__misty_on_input` に渡す
     pointer: bool,
     /// key press/release を渡す
     keyboard: bool,
@@ -779,7 +779,7 @@ json_schema! {
     }
 }
 
-/// per-windowスタイル (`__nexus_on_style`)。窓ごとに全体設定を上書きする。
+/// per-windowスタイル (`__misty_on_style`)。窓ごとに全体設定を上書きする。
 #[derive(Debug, Clone, Copy)]
 struct WindowStyle {
     effects: effects::EffectsConfig,
@@ -821,7 +821,7 @@ struct ClosingWindow {
     outputs: Vec<Output>,
 }
 
-/// 画面注釈/ホットスポット1件 (`Nexus.setMarks`)。
+/// 画面注釈/ホットスポット1件 (`Misty.setMarks`)。
 /// `name`付きはクリックを捕捉して`mark`イベントを配送する。
 /// `border`付きは縁を描画する (AtlasのWS緑縁・中央タイル等)。
 #[derive(Debug, Clone)]
@@ -874,7 +874,7 @@ struct AffineJson {
     th: f64,
 }
 
-/// `Nexus.setLayer` / `Nexus.setLayerFor` のlayer定義JSONを解釈する。
+/// `Misty.setLayer` / `Misty.setLayerFor` のlayer定義JSONを解釈する。
 ///
 /// - `Ok(None)`: layer削除 (空文字 / `null`)
 /// - `Ok(Some(spec))`: 有効なlayer定義
@@ -943,7 +943,7 @@ fn parse_layer_spec(id: &str, json: &str) -> Result<Option<LayerSpec>, String> {
     Ok(Some(LayerState::normalize(spec)))
 }
 
-/// `Nexus.setTile` / `Nexus.setTileFor` のタイル定義JSONを解釈する。
+/// `Misty.setTile` / `Misty.setTileFor` のタイル定義JSONを解釈する。
 ///
 /// - `Ok(None)`: タイル削除 (空文字 / `null`)
 /// - `Ok(Some(spec))`: 有効なタイル定義
@@ -1101,7 +1101,7 @@ fn build_marks(v: &serde_json::Value) -> Vec<Mark> {
     out
 }
 
-/// 方眼グリッド設定 (`Nexus.configure({grid})`)。
+/// 方眼グリッド設定 (`Misty.configure({grid})`)。
 /// stepX/stepYで矩形セルに対応し、fillで市松塗り (タイル識別用) ができる。
 #[derive(Debug, Clone, Copy)]
 struct GridConfig {
@@ -1155,11 +1155,11 @@ pub(crate) enum AbsoluteDeviceKey {
     Synthetic,
 }
 
-struct NexusState {
+struct MistyState {
     display_handle: DisplayHandle,
     space: Space<Window>,
     #[allow(dead_code)]
-    loop_handle: LoopHandle<'static, NexusState>,
+    loop_handle: LoopHandle<'static, MistyState>,
     clock: Clock<Monotonic>,
     /// プロトコルグローバルと関連状態
     protocols: Protocols,
@@ -1172,7 +1172,7 @@ struct NexusState {
     /// session-lock recovery (owner引き継ぎ) を許す実行ファイル (D-4)。
     ///
     /// 死亡したlock ownerを別clientが引き継ぎ、unlock責任を引き受けるための
-    /// 許可リスト。`NEXUS_SESSION_LOCK_RECOVERY_CLIENTS` にcanonical path +
+    /// 許可リスト。`MISTY_SESSION_LOCK_RECOVERY_CLIENTS` にcanonical path +
     /// device/inode + metadata を指定する。未設定は空 (= 誰も引き継げない)。
     pub(crate) session_lock_recovery_clients: Arc<Vec<privileged::ExecutableIdentity>>,
     /// idle-inhibit中のsurface
@@ -1180,8 +1180,8 @@ struct NexusState {
     /// logind idle inhibit の抑制プロセス (systemd-inhibit)。D-8。
     /// Child を保持してゾンビ化を防ぎ、kill+wait で確実に回収する。
     idle_inhibit_child: Option<std::process::Child>,
-    seat: Seat<NexusState>,
-    pointer: PointerHandle<NexusState>,
+    seat: Seat<MistyState>,
+    pointer: PointerHandle<MistyState>,
     /// surfaceごとのpointer constraint状態 (pending/active/deactivated)。
     pointer_constraints: ConstraintTracker,
     /// winitのボタンイベントは座標を持たないため、直近のmotion位置を保持
@@ -1202,13 +1202,13 @@ struct NexusState {
     pub(crate) drm_session: Option<backend_drm::DrmSession>,
     /// DRM hardware mode set の opt-in (D-1)。
     ///
-    /// `NEXUS_DRM_HARDWARE_MODESET=1` のときだけ true。falseのままの
+    /// `MISTY_DRM_HARDWARE_MODESET=1` のときだけ true。falseのままの
     /// mode変更は `failed` (software fallback) になる。
     pub(crate) drm_hardware_modeset: bool,
     /// 出力transformの変更を実出力へ適用できるbackendか (D-3)。
     ///
     /// headless/winitはsoftware相当なので true。DRMは
-    /// `NEXUS_DRM_HARDWARE_TRANSFORM=1` のopt-inが無いと false
+    /// `MISTY_DRM_HARDWARE_TRANSFORM=1` のopt-inが無いと false
     /// (transform変更は `failed` になり、誤ったsuccessを返さない)。
     pub(crate) output_transform_supported: bool,
     /// DRM hardware mode set の保留要求 (D-1)。DRM backendが処理する。
@@ -1234,7 +1234,7 @@ struct NexusState {
     zoom_scroll_accum: f64,
     /// クライアントが要求するカーソル画像 (None相当はdefault_named)
     cursor_status: CursorImageStatus,
-    /// 描画機能のトグル群 (JSのNexus.configureで変更可能)
+    /// 描画機能のトグル群 (JSのMisty.configureで変更可能)
     render_flags: RenderFlags,
     /// 名前付きカーソルのテーマ/テクスチャキャッシュ
     cursor_theme: cursor::CursorThemeCache,
@@ -1275,7 +1275,7 @@ struct NexusState {
     theme: theme::ThemeState,
     /// 何らかの視覚変化があり次フレームの描画が必要 (P2: 無変化時は描画スキップ)
     redraw_dirty: bool,
-    /// 開発用インスペクタ HUD を表示中か (`NEXUS_INSPECT=1` / `Nexus.setInspect`)
+    /// 開発用インスペクタ HUD を表示中か (`MISTY_INSPECT=1` / `Misty.setInspect`)
     inspect: bool,
     /// Phase 4: ウィンドウトランジション管理と設定
     anim: anim::AnimManager,
@@ -1289,15 +1289,15 @@ struct NexusState {
     /// Phase 4.2: エフェクト設定とテクスチャキャッシュ
     effects: effects::EffectsCache,
     effects_config: effects::EffectsConfig,
-    /// 配置ポリシー (gap・余白。`Nexus.configure({layout})`で変更可)
+    /// 配置ポリシー (gap・余白。`Misty.configure({layout})`で変更可)
     layout_policy: LayoutPolicy,
-    /// 窓装飾設定 (`Nexus.configure({window})`)
+    /// 窓装飾設定 (`Misty.configure({window})`)
     window_config: WindowConfig,
-    /// 入力ポリシー (`Nexus.setInputPolicy`)
+    /// 入力ポリシー (`Misty.setInputPolicy`)
     input_policy: InputPolicy,
     /// ネイティブ窓管理 (フロート/最小化/常に前面/WS)
     wm: wm::WmState,
-    /// 宣言的ウィンドウルール (`Nexus.setWindowRules`)
+    /// 宣言的ウィンドウルール (`Misty.setWindowRules`)
     window_rules: Vec<rules::WindowRule>,
     /// 外部ホスト (`POST /api/rules`) が登録したウィンドウルール。
     /// 設定リロードでは破棄しない。
@@ -1306,11 +1306,11 @@ struct NexusState {
     session_rules: Vec<rules::WindowRule>,
     /// セッション保存が必要か (窓の増減・メタデータ変化で立てる)
     session_dirty: bool,
-    /// 生入力の購読/グラブ (`Nexus.setInputCapture`)
+    /// 生入力の購読/グラブ (`Misty.setInputCapture`)
     input_capture: InputCapture,
-    /// キーボードのXKB設定 (`Nexus.configure({keyboard})`)
+    /// キーボードのXKB設定 (`Misty.configure({keyboard})`)
     keyboard_config: KeyboardConfig,
-    /// libinputデバイス設定 (`Nexus.configure({input})`。DRMのみ反映)
+    /// libinputデバイス設定 (`Misty.configure({input})`。DRMのみ反映)
     input_device_config: InputDeviceConfig,
     /// 設定適用済みのlibinputデバイス (DRMのみ)
     #[cfg(feature = "drm")]
@@ -1332,7 +1332,7 @@ struct NexusState {
     pending_scene_events: Vec<crate::ui::scene::UiSceneEvent>,
     /// per-windowスタイルを再解決すべきか (焦点/タイトル/レイアウト変化で立てる)
     style_dirty: bool,
-    /// per-window装飾 (`__nexus_on_decoration`) を再解決すべきか。
+    /// per-window装飾 (`__misty_on_decoration`) を再解決すべきか。
     ///
     /// focus / hover / レイアウト変化で立てる。
     decoration_dirty: bool,
@@ -1340,9 +1340,9 @@ struct NexusState {
     hovered_window: Option<u32>,
     /// Accessibility high-contrast preference (configure or env override).
     high_contrast: bool,
-    /// 画面注釈/ホットスポット (`Nexus.setMarks`)
+    /// 画面注釈/ホットスポット (`Misty.setMarks`)
     marks: Vec<Mark>,
-    /// 方眼グリッド設定 (`Nexus.configure({grid})`)
+    /// 方眼グリッド設定 (`Misty.configure({grid})`)
     grid_config: GridConfig,
     running: Arc<AtomicBool>,
     /// 出力リフレッシュレート (Hz)。frame pacingとresize時のmode更新に使う。
@@ -1357,7 +1357,7 @@ struct NexusState {
 
 /// ルール/モーダル用の既定フロート矩形。現在サイズが分かれば尊重し、
 /// 無ければ利用可能領域の60%で中央配置する。
-fn default_float_rect(state: &NexusState, size: (i32, i32)) -> wm::FloatRect {
+fn default_float_rect(state: &MistyState, size: (i32, i32)) -> wm::FloatRect {
     let (ux, uy, uw, uh) = active_output(state)
         .map(|o| {
             let u = crate::outputs::usable_area(state, &o);
@@ -1397,7 +1397,7 @@ impl ClientData for ClientState {
 
 /// ポップアップの位置を出力内に収まるようConstraintAdjustmentで補正する (P1-9)。
 /// 親ウィンドウの出力内位置を基準に、positionerの制約を適用したgeometryを設定する。
-fn unconstrain_popup(state: &NexusState, popup: &PopupSurface) {
+fn unconstrain_popup(state: &MistyState, popup: &PopupSurface) {
     let kind = PopupKind::Xdg(popup.clone());
     let Ok(root) = find_popup_root_surface(&kind) else {
         return;
@@ -1424,7 +1424,7 @@ fn unconstrain_popup(state: &NexusState, popup: &PopupSurface) {
 }
 
 /// 窓が載っている出力のfractional scale (未配置ならフォーカス出力)。
-fn window_fractional_scale(state: &NexusState, win: &Window) -> f64 {
+fn window_fractional_scale(state: &MistyState, win: &Window) -> f64 {
     state
         .space
         .outputs_for_element(win)
@@ -1435,7 +1435,7 @@ fn window_fractional_scale(state: &NexusState, win: &Window) -> f64 {
 }
 
 /// wp_fractional_scale_v1 クライアントへ現在の推奨scaleを通知する。
-pub(crate) fn set_window_fractional_scale(state: &NexusState, win: &Window) {
+pub(crate) fn set_window_fractional_scale(state: &MistyState, win: &Window) {
     let Some(surface) = win.wl_surface() else {
         return;
     };
@@ -1446,7 +1446,7 @@ pub(crate) fn set_window_fractional_scale(state: &NexusState, win: &Window) {
 }
 
 /// 全窓 (一時的に隠れている窓も含む) の推奨scaleを現在の配置に合わせる。
-pub(crate) fn sync_fractional_scales(state: &NexusState) {
+pub(crate) fn sync_fractional_scales(state: &MistyState) {
     for win in state.space.elements() {
         set_window_fractional_scale(state, win);
     }
@@ -1465,45 +1465,45 @@ use smithay::{
     delegate_xdg_decoration, delegate_xdg_dialog, delegate_xdg_foreign, delegate_xdg_shell,
     delegate_xdg_system_bell, delegate_xdg_toplevel_icon,
 };
-delegate_compositor!(NexusState);
-delegate_shm!(NexusState);
-delegate_dmabuf!(NexusState);
-delegate_xdg_shell!(NexusState);
-delegate_layer_shell!(NexusState);
-delegate_seat!(NexusState);
-delegate_virtual_keyboard_manager!(NexusState);
-delegate_data_device!(NexusState);
-delegate_output!(NexusState);
-delegate_fractional_scale!(NexusState);
-delegate_viewporter!(NexusState);
-delegate_primary_selection!(NexusState);
-delegate_single_pixel_buffer!(NexusState);
-delegate_xdg_activation!(NexusState);
-delegate_xdg_foreign!(NexusState);
-delegate_xdg_system_bell!(NexusState);
-delegate_xdg_toplevel_icon!(NexusState);
-delegate_xdg_toplevel_tag!(NexusState);
-delegate_xwayland_keyboard_grab!(NexusState);
-delegate_xdg_decoration!(NexusState);
-delegate_xdg_dialog!(NexusState);
-delegate_presentation!(NexusState);
-delegate_relative_pointer!(NexusState);
-delegate_pointer_gestures!(NexusState);
-delegate_pointer_constraints!(NexusState);
-delegate_keyboard_shortcuts_inhibit!(NexusState);
-delegate_data_control!(NexusState);
-delegate_ext_data_control!(NexusState);
-delegate_security_context!(NexusState);
-delegate_idle_inhibit!(NexusState);
-delegate_idle_notify!(NexusState);
-delegate_content_type!(NexusState);
-delegate_alpha_modifier!(NexusState);
-delegate_commit_timing!(NexusState);
-delegate_fifo!(NexusState);
-delegate_foreign_toplevel_list!(NexusState);
-delegate_cursor_shape!(NexusState);
-delegate_text_input_manager!(NexusState);
-delegate_input_method_manager!(NexusState);
+delegate_compositor!(MistyState);
+delegate_shm!(MistyState);
+delegate_dmabuf!(MistyState);
+delegate_xdg_shell!(MistyState);
+delegate_layer_shell!(MistyState);
+delegate_seat!(MistyState);
+delegate_virtual_keyboard_manager!(MistyState);
+delegate_data_device!(MistyState);
+delegate_output!(MistyState);
+delegate_fractional_scale!(MistyState);
+delegate_viewporter!(MistyState);
+delegate_primary_selection!(MistyState);
+delegate_single_pixel_buffer!(MistyState);
+delegate_xdg_activation!(MistyState);
+delegate_xdg_foreign!(MistyState);
+delegate_xdg_system_bell!(MistyState);
+delegate_xdg_toplevel_icon!(MistyState);
+delegate_xdg_toplevel_tag!(MistyState);
+delegate_xwayland_keyboard_grab!(MistyState);
+delegate_xdg_decoration!(MistyState);
+delegate_xdg_dialog!(MistyState);
+delegate_presentation!(MistyState);
+delegate_relative_pointer!(MistyState);
+delegate_pointer_gestures!(MistyState);
+delegate_pointer_constraints!(MistyState);
+delegate_keyboard_shortcuts_inhibit!(MistyState);
+delegate_data_control!(MistyState);
+delegate_ext_data_control!(MistyState);
+delegate_security_context!(MistyState);
+delegate_idle_inhibit!(MistyState);
+delegate_idle_notify!(MistyState);
+delegate_content_type!(MistyState);
+delegate_alpha_modifier!(MistyState);
+delegate_commit_timing!(MistyState);
+delegate_fifo!(MistyState);
+delegate_foreign_toplevel_list!(MistyState);
+delegate_cursor_shape!(MistyState);
+delegate_text_input_manager!(MistyState);
+delegate_input_method_manager!(MistyState);
 
 // --- input ---
 
@@ -1604,14 +1604,14 @@ mod default_overlay_tests {
             .unwrap_or_else(|e| e.into_inner());
         crate::js::clear_errors();
         // 実行時エラー (履歴だけ) はバナーに出さない。
-        crate::js::record_error("nexus:eval: stale runtime error");
+        crate::js::record_error("misty:eval: stale runtime error");
         assert!(!default_overlay_html(800, 600, 1.0).contains("config error"));
         // 現在の設定エラーはバナーに出す。
-        crate::js::record_config_error("nexus:config: boom");
+        crate::js::record_config_error("misty:config: boom");
         let html = default_overlay_html(800, 600, 1.0);
         assert!(html.contains("config error"), "banner missing: {html}");
         assert!(
-            html.contains("nexus:config: boom"),
+            html.contains("misty:config: boom"),
             "message missing: {html}"
         );
         assert!(
@@ -1633,24 +1633,24 @@ mod default_overlay_tests {
         crate::js::clear_errors();
         crate::js::clear_current_errors();
         let html = default_overlay_html(800, 600, 1.0);
-        assert!(!html.contains("nexus-clock"), "{html}");
-        assert!(!html.contains("nexus-window-count"), "{html}");
+        assert!(!html.contains("misty-clock"), "{html}");
+        assert!(!html.contains("misty-window-count"), "{html}");
         assert!(!html.contains("config error"), "{html}");
-        crate::js::record_config_error("nexus:config: boom");
+        crate::js::record_config_error("misty:config: boom");
         let html = default_overlay_html(800, 600, 1.0);
-        assert!(!html.contains("nexus-clock"), "{html}");
-        assert!(!html.contains("nexus-window-count"), "{html}");
+        assert!(!html.contains("misty-clock"), "{html}");
+        assert!(!html.contains("misty-window-count"), "{html}");
         assert!(html.contains("config error"), "{html}");
         crate::js::clear_current_errors();
         crate::js::clear_errors();
     }
 }
 
-/// 開発用インスペクタ HUD のHTML (`NEXUS_INSPECT=1` / `Nexus.setInspect`)。
+/// 開発用インスペクタ HUD のHTML (`MISTY_INSPECT=1` / `Misty.setInspect`)。
 ///
 /// `out_name` / `out_scale` は描画中の出力。出力ごとにHUDを合成するため、
 /// アクティブ出力ではなく「今描いている出力」を表示する。
-fn inspect_html(state: &NexusState, out_name: &str, out_scale: f64, w: i32, h: i32) -> String {
+fn inspect_html(state: &MistyState, out_name: &str, out_scale: f64, w: i32, h: i32) -> String {
     let mut rows = String::new();
     let oscale = out_scale;
     rows.push_str(&format!(
@@ -1727,9 +1727,9 @@ fn html_escape(s: &str) -> String {
 }
 
 /// WAYLAND_DISPLAYを差してクライアントを起動する (Super+T / Super+Enter用)。
-/// `Nexus.spawn` / `spawn:`キーバインド用。引数付き (`"foot -e sh"`) に対応するため
+/// `Misty.spawn` / `spawn:`キーバインド用。引数付き (`"foot -e sh"`) に対応するため
 /// シェルを経由せず`split_argv`で分割して起動する。
-fn spawn_client(state: &mut NexusState, cmd: &str) {
+fn spawn_client(state: &mut MistyState, cmd: &str) {
     let argv = crate::js::split_argv(cmd);
     if argv.is_empty() {
         tracing::warn!("spawn: empty command");
@@ -1739,7 +1739,7 @@ fn spawn_client(state: &mut NexusState, cmd: &str) {
 }
 
 /// argv指定で起動する (apps.launch用シェル不経由)。
-fn spawn_argv(state: &mut NexusState, argv: &[String]) {
+fn spawn_argv(state: &mut MistyState, argv: &[String]) {
     let Some((prog, args)) = argv.split_first() else {
         tracing::warn!("launch: empty argv");
         return;
@@ -1774,16 +1774,16 @@ fn spawn_argv(state: &mut NexusState, argv: &[String]) {
 }
 
 /// 操作対象ウィンドウを閉じる (Super+Q用)。
-fn close_active(state: &mut NexusState) {
+fn close_active(state: &mut MistyState) {
     if let Some(win) = state.active_window.clone() {
         window_send_close(&win);
         tracing::info!("close requested");
     }
 }
 
-/// 指定IDの窓へcloseを要求する (`Nexus.close(id)` / `/api/close` のid指定)。
+/// 指定IDの窓へcloseを要求する (`Misty.close(id)` / `/api/close` のid指定)。
 /// クライアントが拒否した場合はcloseされない (xdg-shellの仕様)。
-fn close_window_by_id(state: &mut NexusState, id: u32) {
+fn close_window_by_id(state: &mut MistyState, id: u32) {
     let win = state
         .windows
         .hidden_windows
@@ -1805,7 +1805,7 @@ fn rgb_hex(c: effects::Rgb) -> String {
 
 /// `/api/state` 用のスナップショット。
 fn state_status_json(
-    state: &NexusState,
+    state: &MistyState,
     config_watch: bool,
     config_path: Option<String>,
 ) -> String {
@@ -1998,7 +1998,7 @@ fn state_status_json(
         value["effective"] = serde_json::Value::Object(effective);
         value
     };
-    // 窓ごとの装飾定義 (解決済みの `__nexus_on_decoration` 戻り値)。
+    // 窓ごとの装飾定義 (解決済みの `__misty_on_decoration` 戻り値)。
     let mut decorations: Vec<serde_json::Value> = state
         .windows
         .window_decorations
@@ -2135,7 +2135,7 @@ where
 }
 
 /// `/api/config` 用の現在設定スナップショット。
-fn config_snapshot_json(state: &NexusState, config_path: Option<String>) -> String {
+fn config_snapshot_json(state: &MistyState, config_path: Option<String>) -> String {
     let grid = &state.grid_config;
     let fill = grid
         .fill
@@ -2201,11 +2201,11 @@ fn config_snapshot_json(state: &NexusState, config_path: Option<String>) -> Stri
 ///
 /// これらグローバルを任意クライアントへ広告すると、キー入力の傍受
 /// (input-method の keyboard grab) や任意キー注入 (virtual-keyboard) を
-/// 許してしまう。既定では主要IMEのみに制限する。`NEXUS_IME_CLIENTS`
+/// 許してしまう。既定では主要IMEのみに制限する。`MISTY_IME_CLIENTS`
 /// (カンマ区切り) で上書き、空文字なら一切許可しない。各項目は起動時に
 /// PATH/絶対パスからcanonical path + device/inode + metadataへ解決する。
 fn allowed_ime_clients() -> Arc<Vec<privileged::ExecutableIdentity>> {
-    let list = std::env::var("NEXUS_IME_CLIENTS")
+    let list = std::env::var("MISTY_IME_CLIENTS")
         .unwrap_or_else(|_| "fcitx5,fcitx,ibus-daemon,ibus".to_string());
     let entries: Vec<String> = list
         .split(',')
@@ -2214,7 +2214,7 @@ fn allowed_ime_clients() -> Arc<Vec<privileged::ExecutableIdentity>> {
         .collect();
     let resolved = privileged::resolve_allowlist(&entries);
     for unresolved in &resolved.unresolved {
-        tracing::warn!("NEXUS_IME_CLIENTS: unresolved entry {unresolved}");
+        tracing::warn!("MISTY_IME_CLIENTS: unresolved entry {unresolved}");
     }
     Arc::new(resolved.identities)
 }
@@ -2222,7 +2222,7 @@ fn allowed_ime_clients() -> Arc<Vec<privileged::ExecutableIdentity>> {
 /// 環境変数 `name` がフラグとして有効か。
 ///
 /// 値が `1` または `true` のときだけ有効。変数が「存在する」だけでは
-/// 有効にならない (`NEXUS_INSPECT=0` で有効になる 等を避ける)。
+/// 有効にならない (`MISTY_INSPECT=0` で有効になる 等を避ける)。
 pub(crate) fn env_flag(name: &str) -> bool {
     std::env::var(name)
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -2302,7 +2302,7 @@ fn ime_global_filter(
 ///
 /// session-lock中はlock surface以外へのfocus変更を許可しないため、selection
 /// focusを変えずisolate/restoreできる内部helperを分離する。
-pub(crate) fn set_keyboard_focus_only(state: &mut NexusState, focus: Option<WlSurface>) {
+pub(crate) fn set_keyboard_focus_only(state: &mut MistyState, focus: Option<WlSurface>) {
     state.style_dirty = true;
     state.decoration_dirty = true;
     let serial = SERIAL_COUNTER.next_serial();
@@ -2312,7 +2312,7 @@ pub(crate) fn set_keyboard_focus_only(state: &mut NexusState, focus: Option<WlSu
 }
 
 /// キーボードフォーカスを変更し、data-device / primary-selection のフォーカスも追従させる。
-fn set_keyboard_focus(state: &mut NexusState, focus: Option<WlSurface>) {
+fn set_keyboard_focus(state: &mut MistyState, focus: Option<WlSurface>) {
     // lock中も通常windowへfocusを奪わせない。lock surfaceだけがkeyboard focusを持てる。
     if state.session_lock.active() && !session_lock::is_lock_surface(state, focus.as_ref()) {
         return;
@@ -2343,11 +2343,11 @@ enum BackendKind {
     Headless,
 }
 
-/// `NEXUS_BACKEND` (`winit`/`drm`/`headless`/`auto`、既定 `auto`) から決める。
+/// `MISTY_BACKEND` (`winit`/`drm`/`headless`/`auto`、既定 `auto`) から決める。
 /// `auto` は親Wayland/X11が無く `/dev/dri` に card と render node があればDRM、
 /// それ以外はwinit。
 fn select_backend() -> BackendKind {
-    let requested = std::env::var("NEXUS_BACKEND")
+    let requested = std::env::var("MISTY_BACKEND")
         .map(|v| v.trim().to_ascii_lowercase())
         .unwrap_or_default();
     match requested.as_str() {
@@ -2356,7 +2356,7 @@ fn select_backend() -> BackendKind {
         "headless" => BackendKind::Headless,
         "auto" | "" => auto_backend(),
         other => {
-            tracing::warn!("unknown NEXUS_BACKEND={other:?}; using auto");
+            tracing::warn!("unknown MISTY_BACKEND={other:?}; using auto");
             auto_backend()
         }
     }
@@ -2429,7 +2429,7 @@ impl backend::Backend for WinitBackend {
     /// `wl_output` globalの破棄/再生成が相当処理になる。
     fn apply_output_toggle(
         &mut self,
-        state: &mut NexusState,
+        state: &mut MistyState,
         output: &Output,
         enable: bool,
     ) -> backend::OutputToggleResult {
@@ -2440,7 +2440,7 @@ impl backend::Backend for WinitBackend {
             ));
         }
         if enable {
-            self.global = output.create_global::<NexusState>(&self.display_handle);
+            self.global = output.create_global::<MistyState>(&self.display_handle);
             let location = output.current_location();
             output.change_current_state(None, None, None, Some(location));
             state.space.map_output(output, location);
@@ -2448,7 +2448,7 @@ impl backend::Backend for WinitBackend {
         } else {
             state.space.unmap_output(output);
             self.display_handle
-                .remove_global::<NexusState>(self.global.clone());
+                .remove_global::<MistyState>(self.global.clone());
             tracing::info!("winit: output {} disabled", output.name());
         }
         backend::OutputToggleResult::Applied
@@ -2456,12 +2456,12 @@ impl backend::Backend for WinitBackend {
 
     /// 毎周のbackend固有処理。output-managementのenable/disable要求を
     /// 処理する (D-2)。
-    fn reconcile_outputs(&mut self, state: &mut NexusState) -> bool {
+    fn reconcile_outputs(&mut self, state: &mut MistyState) -> bool {
         backend::process_output_toggles(self, state);
         false
     }
 
-    fn pre_dispatch(&mut self, state: &mut NexusState, js: &mut js::NexusJs) {
+    fn pre_dispatch(&mut self, state: &mut MistyState, js: &mut js::MistyJs) {
         self.events.dispatch_new_events(|event| match event {
             WinitEvent::CloseRequested => {
                 state.running.store(false, Ordering::SeqCst);
@@ -2470,7 +2470,7 @@ impl backend::Backend for WinitBackend {
         });
     }
 
-    fn note_estimated_damage(&mut self, state: &mut NexusState, full: bool, pointer_moved: bool) {
+    fn note_estimated_damage(&mut self, state: &mut MistyState, full: bool, pointer_moved: bool) {
         if full {
             let size = self.backend.window_size();
             state.note_damage(true, 1, size.w.max(0) as u64 * size.h.max(0) as u64);
@@ -2484,7 +2484,7 @@ impl backend::Backend for WinitBackend {
 
     fn render(
         &mut self,
-        state: &mut NexusState,
+        state: &mut MistyState,
         _structural: bool,
         _pointer_moved: bool,
         _last_pointer: Point<f64, Logical>,
@@ -2515,31 +2515,31 @@ fn main() -> anyhow::Result<()> {
         BackendKind::Drm => {
             #[cfg(feature = "drm")]
             {
-                tracing::info!("backend: drm (NEXUS_BACKEND)");
+                tracing::info!("backend: drm (MISTY_BACKEND)");
                 return backend_drm::run();
             }
             #[cfg(not(feature = "drm"))]
             {
                 tracing::warn!(
-                    "NEXUS_BACKEND=drm but built without `--features drm`; falling back to winit"
+                    "MISTY_BACKEND=drm but built without `--features drm`; falling back to winit"
                 );
             }
         }
         BackendKind::Headless => {
-            tracing::info!("backend: headless (NEXUS_BACKEND)");
+            tracing::info!("backend: headless (MISTY_BACKEND)");
             return backend_headless::run();
         }
         BackendKind::Winit => {}
     }
 
-    let mut event_loop: EventLoop<NexusState> =
+    let mut event_loop: EventLoop<MistyState> =
         EventLoop::try_new().map_err(|e| anyhow::anyhow!("eventloop: {e:?}"))?;
-    let mut display: Display<NexusState> =
+    let mut display: Display<MistyState> =
         Display::new().map_err(|e| anyhow::anyhow!("display: {e:?}"))?;
     let display_handle = display.handle();
 
     let socket_name_env =
-        std::env::var("NEXUS_SOCKET").unwrap_or_else(|_| "wayland-nexus-0".to_string());
+        std::env::var("MISTY_SOCKET").unwrap_or_else(|_| "wayland-misty-0".to_string());
     let socket = ListeningSocketSource::with_name(&socket_name_env)
         .map_err(|e| anyhow::anyhow!("socket: {e:?}"))?;
     let socket_name = socket.socket_name().to_os_string();
@@ -2548,8 +2548,8 @@ fn main() -> anyhow::Result<()> {
         winit::init::<GlesRenderer>().map_err(|e| anyhow::anyhow!("winit init: {e:?}"))?;
     // 親コンポジタ (niri等) のタイルに埋もれないよう、起動時にボーダーレス
     // フルスクリーンを要求する。親が受諾すれば実画面大で起動する。
-    // `NEXUS_NO_FULLSCREEN=1` で無効化 (ウィンドウのまま起動)。
-    if !env_flag("NEXUS_NO_FULLSCREEN") {
+    // `MISTY_NO_FULLSCREEN=1` で無効化 (ウィンドウのまま起動)。
+    if !env_flag("MISTY_NO_FULLSCREEN") {
         backend
             .window()
             .set_fullscreen(Some(::winit::window::Fullscreen::Borderless(None)));
@@ -2558,33 +2558,33 @@ fn main() -> anyhow::Result<()> {
     tracing::info!("winit size: {:?}", backend.window_size());
 
     // フラクショナルスケール (物理px ↔ 論理px)。既定1.0。0.5〜4.0に制限。
-    let output_scale = std::env::var("NEXUS_SCALE")
+    let output_scale = std::env::var("MISTY_SCALE")
         .ok()
         .and_then(|value| outputs::parse_scale(&value))
         .unwrap_or(1.0);
     // 出力リフレッシュレート (Hz)。フレームペーシングの基準に使う。
-    let refresh_hz = std::env::var("NEXUS_REFRESH")
+    let refresh_hz = std::env::var("MISTY_REFRESH")
         .ok()
         .and_then(|v| v.parse::<i32>().ok())
         .map(|r| r.clamp(24, 360))
         .unwrap_or(60);
     if (output_scale - 1.0).abs() > f64::EPSILON {
-        tracing::info!("fractional scale: {output_scale} (NEXUS_SCALE)");
+        tracing::info!("fractional scale: {output_scale} (MISTY_SCALE)");
     }
     let mode = Mode {
         size: backend.window_size(),
         refresh: refresh_hz * 1000,
     };
     let output = Output::new(
-        "nexus-winit-0".to_string(),
+        "misty-winit-0".to_string(),
         PhysicalProperties {
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
-            make: "Nexus".into(),
+            make: "Misty".into(),
             model: "Winit".into(),
         },
     );
-    let output_global = output.create_global::<NexusState>(&display_handle);
+    let output_global = output.create_global::<MistyState>(&display_handle);
     // winitのGL座標補正はrendererのframe transformだけで行う。outputの
     // current_transformはWaylandクライアントへ広告する実際のmonitor transform
     // であり、renderer補正のFlipped180を混在させるとpointer→DOM routingが
@@ -2597,7 +2597,7 @@ fn main() -> anyhow::Result<()> {
     );
     output.set_preferred(mode);
 
-    let mut state = NexusState::new(display_handle.clone(), event_loop.handle());
+    let mut state = MistyState::new(display_handle.clone(), event_loop.handle());
     state.socket_name = socket_name.clone();
     state.refresh_hz = refresh_hz;
     state.space.map_output(&output, (0, 0));
@@ -2613,14 +2613,14 @@ fn main() -> anyhow::Result<()> {
     let dmabuf_global = state
         .protocols
         .dmabuf_state
-        .create_global::<NexusState>(&display_handle, dmabuf_formats.iter().copied());
+        .create_global::<MistyState>(&display_handle, dmabuf_formats.iter().copied());
     state.dmabuf_formats = dmabuf_formats;
     tracing::info!("zwp_linux_dmabuf_v1 advertised");
     state.protocols.dmabuf_global = Some(dmabuf_global);
 
-    // UIテスト用: NEXUS_UI_TEST=1 で内蔵HTMLレンダラの出力をPNG保存する
+    // UIテスト用: MISTY_UI_TEST=1 で内蔵HTMLレンダラの出力をPNG保存する
     // (compositorはそのまま起動する)
-    if std::env::var_os("NEXUS_UI_TEST").is_some() {
+    if std::env::var_os("MISTY_UI_TEST").is_some() {
         let size = backend.window_size();
         let mut eng = ui::blitz::BlitzEngine::new();
         let html = default_overlay_html(size.w, size.h, 1.0);
@@ -2630,9 +2630,9 @@ fn main() -> anyhow::Result<()> {
             .and_then(|_| eng.render_html(&html, size.w as u32, size.h as u32, 1.0));
         match rendered {
             Some(pixmap) => match pixmap.encode_png() {
-                Ok(png) => match std::fs::write("/tmp/nexus-ui-test.png", &png) {
+                Ok(png) => match std::fs::write("/tmp/misty-ui-test.png", &png) {
                     Ok(()) => tracing::info!(
-                        "UI test PNG written to /tmp/nexus-ui-test.png ({} bytes)",
+                        "UI test PNG written to /tmp/misty-ui-test.png ({} bytes)",
                         png.len()
                     ),
                     Err(e) => tracing::warn!("UI test PNG write failed: {e}"),
@@ -2641,12 +2641,12 @@ fn main() -> anyhow::Result<()> {
             },
             None => tracing::warn!("UI test render failed"),
         }
-        // NEXUS_UI_TEST_HTML があればカスタムHTMLも描画する (setOverlay相当)
-        if let Some(custom) = std::env::var_os("NEXUS_UI_TEST_HTML") {
+        // MISTY_UI_TEST_HTML があればカスタムHTMLも描画する (setOverlay相当)
+        if let Some(custom) = std::env::var_os("MISTY_UI_TEST_HTML") {
             let custom = custom.to_string_lossy().into_owned();
             match eng.render_html(&custom, size.w as u32, size.h as u32, 1.0) {
                 Some(pixmap) => match pixmap.encode_png() {
-                    Ok(png) => match std::fs::write("/tmp/nexus-ui-test-custom.png", &png) {
+                    Ok(png) => match std::fs::write("/tmp/misty-ui-test-custom.png", &png) {
                         Ok(()) => {
                             tracing::info!("UI test custom PNG written ({} bytes)", png.len())
                         }
@@ -2672,21 +2672,21 @@ fn main() -> anyhow::Result<()> {
     })?;
 
     tracing::info!("==============================================");
-    tracing::info!(" Nexus Compositor Phase 1 起動");
+    tracing::info!(" Misty Compositor Phase 1 起動");
     tracing::info!(" WAYLAND_DISPLAY={:?}", socket_name);
     tracing::info!(" 例: WAYLAND_DISPLAY={:?} alacritty", socket_name);
     tracing::info!(" Super+Esc / Ctrl+Alt+Escで終了");
     tracing::info!("==============================================");
 
-    // JSの `Nexus.outputs()` が起動直後から出力一覧とscene IDを返すようにする。
+    // JSの `Misty.outputs()` が起動直後から出力一覧とscene IDを返すようにする。
     // registryを先に同期し、scene未生成の`sceneId: null`を起動時に公開しない。
-    // (JS設定の読み込みは NexusJs::new() 内で行われるため、その前に
+    // (JS設定の読み込みは MistyJs::new() 内で行われるため、その前に
     //  出力スナップショットを投入する)
     state.prepare_ui_scenes();
     js::set_outputs(state.output_infos());
 
     // Phase 2: JSランタイム起動 (失敗してもコンポジタは継続)
-    let mut js = js::NexusJs::new();
+    let mut js = js::MistyJs::new();
     if !js.is_enabled() {
         tracing::warn!("running without JS runtime");
     }
@@ -2731,7 +2731,7 @@ fn main() -> anyhow::Result<()> {
         &mut js,
     )?;
 
-    tracing::info!("Nexus Compositor 終了");
+    tracing::info!("Misty Compositor 終了");
     Ok(())
 }
 
@@ -2757,13 +2757,13 @@ pub(crate) struct CoreLoop {
     last_snapshot_at: std::time::Instant,
     last_snapshot_seq: u64,
     last_session_save: std::time::Instant,
-    /// `Nexus.onFrame` へ渡す単調時刻の基準。
+    /// `Misty.onFrame` へ渡す単調時刻の基準。
     frame_base: std::time::Instant,
 }
 
 impl CoreLoop {
     pub(crate) fn new() -> Self {
-        let config_watch = std::env::var("NEXUS_CONFIG_WATCH")
+        let config_watch = std::env::var("MISTY_CONFIG_WATCH")
             .map(|v| v != "0")
             .unwrap_or(true);
         let cfg_sig = js::config_signature();
@@ -2784,12 +2784,12 @@ impl CoreLoop {
     /// スナップショット公開・セッション保存を1周分処理する。
     pub(crate) fn step<F>(
         &mut self,
-        state: &mut NexusState,
-        js: &mut js::NexusJs,
+        state: &mut MistyState,
+        js: &mut js::MistyJs,
         mut reconcile_outputs: F,
     ) -> CoreStep
     where
-        F: FnMut(&mut NexusState),
+        F: FnMut(&mut MistyState),
     {
         // closing fadeの期限切れは描画バックエンドから独立して回収する。
         // headlessでも必ず実行し、複数出力で片方だけ先に消さない。
@@ -2829,7 +2829,7 @@ impl CoreLoop {
             }
         }
 
-        // Nexus.onFrame: 購読があれば毎周JSへ1フレーム配送する。
+        // Misty.onFrame: 購読があれば毎周JSへ1フレーム配送する。
         // (購読は連続描画を意味するため time_busy にも反映する)
         let frame_busy = js::frame_active();
         if frame_busy {
@@ -2929,8 +2929,8 @@ impl CoreLoop {
 }
 
 /// テンプレートが `ui/index.html` を提供していれば初期オーバーレイとして読み込む。
-/// (config.js の `Nexus.setOverlay` は後段の pump で上書きできる)
-pub(crate) fn load_template_ui(state: &mut NexusState) {
+/// (config.js の `Misty.setOverlay` は後段の pump で上書きできる)
+pub(crate) fn load_template_ui(state: &mut MistyState) {
     if state.overlay.custom.is_some() {
         return;
     }
@@ -2954,12 +2954,12 @@ pub(crate) fn load_template_ui(state: &mut NexusState) {
 ///
 /// 装飾 scene は窓の出力に居住するため、明示outputが無い DOM / timeline
 /// request では窓の位置から出力を解決する。
-fn decoration_output(state: &NexusState, window_id: u32) -> Option<Output> {
+fn decoration_output(state: &MistyState, window_id: u32) -> Option<Output> {
     let (win, _) = crate::layout::window_by_id(state, window_id)?;
     state.space.outputs_for_element(&win).into_iter().next()
 }
 
-/// `Nexus.dom.*` の対象scene出力一式。
+/// `Misty.dom.*` の対象scene出力一式。
 ///
 /// - `decoration` 指定: その窓が載っている出力 (1つ)。
 /// - `layer` 指定: そのlayer scene を持つ出力すべて。global layer は
@@ -2970,7 +2970,7 @@ fn decoration_output(state: &NexusState, window_id: u32) -> Option<Output> {
 /// 対象sceneが存在しない出力は `apply_dom_mutation_target` が no-op に
 /// なるため、戻り値が空でも other output へ適用されることがある。
 fn dom_target_outputs(
-    state: &NexusState,
+    state: &MistyState,
     request: &serde_json::Value,
     decoration: Option<u32>,
     layer: Option<&str>,
@@ -3051,7 +3051,7 @@ fn style_update_target<'a>(
 ///
 /// 明示outputがあればそのscene、窓装飾を指定するならその窓の出力、
 /// 未指定なら focused scene → active output の順。
-fn timeline_target_output(state: &NexusState, update: &timeline::StyleUpdate) -> Option<Output> {
+fn timeline_target_output(state: &MistyState, update: &timeline::StyleUpdate) -> Option<Output> {
     if let Some(name) = update.output.as_deref() {
         return state.ui_scenes.output_by_name(name);
     }
@@ -3065,7 +3065,7 @@ fn timeline_target_output(state: &NexusState, update: &timeline::StyleUpdate) ->
 }
 
 /// timeline の style 更新をsceneへ適用する。
-fn apply_timeline_update(state: &mut NexusState, update: &timeline::StyleUpdate) -> bool {
+fn apply_timeline_update(state: &mut MistyState, update: &timeline::StyleUpdate) -> bool {
     let Some(output) = timeline_target_output(state, update) else {
         return false;
     };
@@ -3085,10 +3085,10 @@ fn apply_timeline_update(state: &mut NexusState, update: &timeline::StyleUpdate)
     changed
 }
 
-/// `Nexus.timeline({...})` の宣言を適用する。
+/// `Misty.timeline({...})` の宣言を適用する。
 ///
 /// reduceMotion 有効時は最終値を即時適用して完了扱いにする。
-fn start_timeline(state: &mut NexusState, json: &str) {
+fn start_timeline(state: &mut MistyState, json: &str) {
     let Ok(spec) = serde_json::from_str::<timeline::TimelineSpec>(json) else {
         tracing::warn!("timeline: invalid spec");
         return;
@@ -3132,8 +3132,8 @@ fn start_timeline(state: &mut NexusState, json: &str) {
     }
 }
 
-/// `Nexus.dom.*` の変更要求を対象sceneのUIエンジンへ適用する。
-fn apply_dom(state: &mut NexusState, json: &str) -> bool {
+/// `Misty.dom.*` の変更要求を対象sceneのUIエンジンへ適用する。
+fn apply_dom(state: &mut MistyState, json: &str) -> bool {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
         return false;
     };
@@ -3190,7 +3190,7 @@ fn apply_dom(state: &mut NexusState, json: &str) -> bool {
 
 /// DOM mutation 1件を対象 scene の engine へ適用する。
 fn apply_dom_to_scene(
-    state: &mut NexusState,
+    state: &mut MistyState,
     output: &Output,
     target: crate::ui::scene::SceneTarget<'_>,
     op: &str,
@@ -3211,7 +3211,7 @@ fn apply_dom_to_scene(
         .apply_dom_mutation_target(output, target, |engine| apply_dom_op(engine, op, v))
 }
 
-/// `Nexus.dom.request` の op を engine へ適用する。
+/// `Misty.dom.request` の op を engine へ適用する。
 fn apply_dom_op(
     engine: &mut crate::ui::blitz::BlitzEngine,
     op: &str,
@@ -3264,7 +3264,7 @@ fn apply_dom_op(
 
 /// JS→Rustの要求 (spawn/config/keybinds等) を1回分適用する。
 /// 戻り値は設定が適用されたか (appliedSeqを進める判定に使う)。
-fn pump_js(state: &mut NexusState, js: &mut js::NexusJs) -> bool {
+fn pump_js(state: &mut MistyState, js: &mut js::MistyJs) -> bool {
     js.pump(|requests| {
         for req in requests {
             match req {
@@ -3914,7 +3914,7 @@ fn logind_start_idle_inhibit() -> Option<std::process::Child> {
     let child = Command::new("systemd-inhibit")
         .args([
             "--what=idle:sleep",
-            "--who=nexus-compositor",
+            "--who=misty-compositor",
             "--why=idle inhibit (wayland client)",
             "--mode=block",
             "sleep",
@@ -3943,7 +3943,7 @@ fn logind_start_idle_inhibit() -> Option<std::process::Child> {
 /// `false` で kill+wait して解除する。Child は `state.idle_inhibit_child`
 /// に保持し、ゾンビ化を防ぐ。起動直後に即座に終了した場合 (polkit 拒否等)
 /// も try_wait で回収して状態をリセットする。
-pub(crate) fn logind_set_idle_inhibited(state: &mut NexusState, inhibited: bool) {
+pub(crate) fn logind_set_idle_inhibited(state: &mut MistyState, inhibited: bool) {
     if inhibited {
         if let Some(mut child) = state.idle_inhibit_child.take() {
             // すでに抑制プロセスを持っている。生存していれば再利用、

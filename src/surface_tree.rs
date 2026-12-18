@@ -1,7 +1,7 @@
-//! Wayland surface treeの描画順をNexusの描画規約へ正規化する。
+//! Wayland surface treeの描画順をMistyの描画規約へ正規化する。
 //!
 //! Smithay 0.7の`render_elements_from_surface_tree`はtop-to-bottom順で
-//! 要素を返す。Nexusは要素列を先に描いて後続要素を前面に置くため、各
+//! 要素を返す。Mistyは要素列を先に描いて後続要素を前面に置くため、各
 //! surface treeを独立したgroupとしてbottom-to-topへ変換する必要がある。
 
 use smithay::{
@@ -19,14 +19,14 @@ use smithay::{
 /// front-to-backの要素列をbottom-to-topのgroupへ変換する。
 ///
 /// Smithayのsurface tree、およびwindow/layer popupを含む完全なgroupは
-/// front-to-back/top-firstで返す。Nexusは要素列を先に描いて後続要素を前面に
+/// front-to-back/top-firstで返す。Mistyは要素列を先に描いて後続要素を前面に
 /// 置くため、group境界で一度だけ反転する。
 pub(crate) fn bottom_to_top<T>(mut front_to_back: Vec<T>) -> Vec<T> {
     front_to_back.reverse();
     front_to_back
 }
 
-/// surface treeをNexusのbottom-to-top描画順で返す。
+/// surface treeをMistyのbottom-to-top描画順で返す。
 ///
 /// reverseするのはsurface treeのgroup内だけ。呼び出し側が連結するwindow間、
 /// layer間、popup間の既存z-orderは維持する。

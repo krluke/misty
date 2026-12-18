@@ -7,14 +7,14 @@
 //!
 //! 環境変数:
 //!
-//! - `NEXUS_RECOVERY_TOKEN`: 期待するtoken (テスト/E2E用)。
-//! - `NEXUS_RECOVERY_TOKEN_FILE`: tokenファイル (既定 `~/.config/nexus/recovery.token`)。
-//! - `NEXUS_RECOVERY_STATE`: 実行結果の状態ファイル (E2E用)。
-//! - `NEXUS_RECOVERY_SCRIPT`: `unlock` / `wrong` / `hold` (自動操作)。
-//! - `NEXUS_RECOVERY_FONT`: text描画用のTrueType font path。
-//! - `NEXUS_RECOVERY_TIMEOUT_SECONDS`: 応答待ちの上限 (既定 120秒)。
+//! - `MISTY_RECOVERY_TOKEN`: 期待するtoken (テスト/E2E用)。
+//! - `MISTY_RECOVERY_TOKEN_FILE`: tokenファイル (既定 `~/.config/misty/recovery.token`)。
+//! - `MISTY_RECOVERY_STATE`: 実行結果の状態ファイル (E2E用)。
+//! - `MISTY_RECOVERY_SCRIPT`: `unlock` / `wrong` / `hold` (自動操作)。
+//! - `MISTY_RECOVERY_FONT`: text描画用のTrueType font path。
+//! - `MISTY_RECOVERY_TIMEOUT_SECONDS`: 応答待ちの上限 (既定 120秒)。
 //!
-//! `NEXUS_RECOVERY_SCRIPT=unlock` / `wrong` は keyboard入力を介さずに
+//! `MISTY_RECOVERY_SCRIPT=unlock` / `wrong` は keyboard入力を介さずに
 //! 認証結果だけを検証する (E2E用)。未指定時はkeyboardからtokenを入力する。
 
 use std::{
@@ -51,7 +51,7 @@ use xkbcommon::xkb::{
 };
 
 /// tokenファイルの既定path (HOME相対)。
-const DEFAULT_TOKEN_FILE: &str = ".config/nexus/recovery.token";
+const DEFAULT_TOKEN_FILE: &str = ".config/misty/recovery.token";
 /// SHM bufferへ書き込むchunk size。
 const SHM_CHUNK_SIZE: usize = 1 << 20;
 
@@ -70,7 +70,7 @@ enum Script {
 
 impl Script {
     fn from_env() -> Self {
-        match env::var("NEXUS_RECOVERY_SCRIPT")
+        match env::var("MISTY_RECOVERY_SCRIPT")
             .unwrap_or_default()
             .trim()
             .to_ascii_lowercase()
@@ -205,13 +205,13 @@ impl State {
 
 /// tokenを読み込む (env → tokenファイル)。
 fn load_token() -> Option<String> {
-    if let Ok(value) = env::var("NEXUS_RECOVERY_TOKEN") {
+    if let Ok(value) = env::var("MISTY_RECOVERY_TOKEN") {
         let value = value.trim().to_string();
         if !value.is_empty() {
             return Some(value);
         }
     }
-    let path = match env::var("NEXUS_RECOVERY_TOKEN_FILE") {
+    let path = match env::var("MISTY_RECOVERY_TOKEN_FILE") {
         Ok(value) if !value.trim().is_empty() => PathBuf::from(value),
         _ => {
             let home = env::var("HOME").ok()?;
@@ -229,11 +229,11 @@ fn load_token() -> Option<String> {
 
 /// text描画用のfontを読み込む。
 ///
-/// `NEXUS_RECOVERY_FONT` → `fc-match` の順で探す。fontが見つからない場合
+/// `MISTY_RECOVERY_FONT` → `fc-match` の順で探す。fontが見つからない場合
 /// はtextなしのUI (パネルと入力dotだけ) へfallbackする。
 fn load_font() -> Option<FontVec> {
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(path) = env::var("NEXUS_RECOVERY_FONT") {
+    if let Ok(path) = env::var("MISTY_RECOVERY_FONT") {
         if !path.trim().is_empty() {
             candidates.push(PathBuf::from(path));
         }
@@ -465,7 +465,7 @@ fn render_recovery_ui(canvas: &mut Canvas, state: &State) {
         panel_x as f32 + 32.0,
         cursor_y,
         title_size,
-        "NEXUS SESSION LOCKED",
+        "MISTY SESSION LOCKED",
         [235, 238, 243, 255],
     );
     cursor_y += title_size * 1.5;
@@ -546,7 +546,7 @@ fn render_recovery_ui(canvas: &mut Canvas, state: &State) {
 /// SHM fileを作る (unlink済みのfdを返す)。
 fn create_shm_file(size: usize) -> io::Result<fs::File> {
     let path = env::temp_dir().join(format!(
-        "nexus-session-recovery-{}-{}.shm",
+        "misty-session-recovery-{}-{}.shm",
         std::process::id(),
         Instant::now().elapsed().as_nanos()
     ));
@@ -922,7 +922,7 @@ fn write_state(path: &str, status: &str, state: &State) {
 
 /// 状態ファイルpath。
 fn state_path() -> String {
-    env::var("NEXUS_RECOVERY_STATE").unwrap_or_else(|_| "/tmp/nexus-session-recovery.state".into())
+    env::var("MISTY_RECOVERY_STATE").unwrap_or_else(|_| "/tmp/misty-session-recovery.state".into())
 }
 
 fn main() {
@@ -937,7 +937,7 @@ fn main() {
 }
 
 fn run() -> Result<i32, String> {
-    let timeout = env::var("NEXUS_RECOVERY_TIMEOUT_SECONDS")
+    let timeout = env::var("MISTY_RECOVERY_TIMEOUT_SECONDS")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .unwrap_or(120);
@@ -1437,7 +1437,7 @@ mod tests {
     fn keymap_fd_is_read_from_the_beginning_even_after_another_reader() {
         let content = "xkb_keymap {\n  xkb_keycodes \"minimal\" { };\n};\n";
         let path = std::env::temp_dir().join(format!(
-            "nexus-recovery-keymap-{}-{}.xkb",
+            "misty-recovery-keymap-{}-{}.xkb",
             std::process::id(),
             content.len()
         ));
@@ -1466,7 +1466,7 @@ mod tests {
     fn keymap_fd_read_returns_the_whole_content() {
         let content = "xkb_keymap { xkb_keycodes \"minimal\" { <ESC> = 9; }; };";
         let path = std::env::temp_dir().join(format!(
-            "nexus-recovery-keymap-full-{}-{}.xkb",
+            "misty-recovery-keymap-full-{}-{}.xkb",
             std::process::id(),
             content.len()
         ));

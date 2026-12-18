@@ -4,9 +4,9 @@
 //! configuration の状態機械を実際の Wayland protocol 経由でも検証できる。
 //!
 //! 使い方:
-//!   WAYLAND_DISPLAY=wayland-nexus-0 cargo run --example fake-output-mgmt
+//!   WAYLAND_DISPLAY=wayland-misty-0 cargo run --example fake-output-mgmt
 //!   FAKE_OUTPUT_MGMT_SCENARIO=lifecycle \
-//!     WAYLAND_DISPLAY=wayland-nexus-0 cargo run --example fake-output-mgmt
+//!     WAYLAND_DISPLAY=wayland-misty-0 cargo run --example fake-output-mgmt
 //!
 //! scenario:
 //! - `readback` (既定): head 名と広告済みmode (サイズ / current) を表示する。
@@ -1012,7 +1012,7 @@ fn mode_change_scenario(
 ///
 /// `FAKE_OUTPUT_MGMT_TRANSFORM_EXPECT` で期待する終端 event を指定する。
 /// - `failed` (既定): backendがtransformを適用できない (DRMの
-///   `NEXUS_DRM_HARDWARE_TRANSFORM` 未設定) なので `failed` になり、
+///   `MISTY_DRM_HARDWARE_TRANSFORM` 未設定) なので `failed` になり、
 ///   headのtransformは変わらない。
 /// - `succeeded`: transform変更が成功し、headのtransformが新しい値へ更新され、
 ///   logical size (post-transform) も入れ替わる。

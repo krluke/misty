@@ -1,5 +1,5 @@
 //! 描画テクスチャのキャッシュ群 (タイトルバー/方眼/Marks縁/screencopy)。
-//! NexusState からサブステートとして分離 (挙動は不変)。
+//! MistyState からサブステートとして分離 (挙動は不変)。
 
 use super::*;
 
@@ -38,7 +38,7 @@ pub(crate) struct SceneCache {
     /// 直近に安定状態で構築したシーンのキー (Noneなら再利用不可)
     pub(crate) key: Option<SceneKey>,
     /// 直近に安定状態で構築した描画要素
-    pub(crate) elements: Vec<NexusRenderElement>,
+    pub(crate) elements: Vec<MistyRenderElement>,
     /// キャッシュ再利用回数 (診断用)
     pub(crate) hits: u64,
     /// 再構築回数 (診断用)

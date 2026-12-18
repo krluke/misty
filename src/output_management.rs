@@ -5,12 +5,12 @@
 //!
 //! 制限:
 //! - global は version 1 を広告する (make/model/serial/adaptive-sync は未提供)。
-//! - DRM のハードウェアモード切替は **opt-in** (`NEXUS_DRM_HARDWARE_MODESET=1`)。
+//! - DRM のハードウェアモード切替は **opt-in** (`MISTY_DRM_HARDWARE_MODESET=1`)。
 //!   opt-inしない場合はsoftware fallback (mode変更は `failed`) になる。
 //! - 出力のdisable/enable (D-2) は backend が実行する。headless/winit は
 //!   software相当 (Spaceからのunmap/map + `wl_output` globalの破棄/再生成)、
 //!   DRM はconnectorの物理停止 (atomic commit) を行う。DRMの物理停止は
-//!   **opt-in** (`NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1`)。opt-inしない場合と
+//!   **opt-in** (`MISTY_DRM_PHYSICAL_OUTPUT_DISABLE=1`)。opt-inしない場合と
 //!   kernel commitが失敗した場合は `failed` (誤ったsuccessは返さない)。
 //! - DRM hotplugではremoved headへ `finished` を送り、added headを再広告して
 //!   新しい `manager.done` 通知する。
@@ -40,7 +40,7 @@ use smithay::{
     utils::{Logical, Physical, Point, Size, Transform, SERIAL_COUNTER},
 };
 
-use crate::NexusState;
+use crate::MistyState;
 
 const VERSION: u32 = 1;
 
@@ -75,7 +75,7 @@ pub struct OutputManagementState {
 
 impl OutputManagementState {
     pub fn new(display: &DisplayHandle) -> Self {
-        let global = display.create_global::<NexusState, ZwlrOutputManagerV1, _>(VERSION, ());
+        let global = display.create_global::<MistyState, ZwlrOutputManagerV1, _>(VERSION, ());
         Self {
             global,
             runtime: Arc::new(Mutex::new(OutputManagementRuntime::default())),
@@ -450,7 +450,7 @@ struct ConfigHeadData {
 ///
 /// `Space::map_output` は `Output::current_location` を更新しないため、
 /// protocolのhead位置は常にSpaceのgeometryを第一の基準にする。
-fn output_position(state: &NexusState, output: &Output) -> Point<i32, Logical> {
+fn output_position(state: &MistyState, output: &Output) -> Point<i32, Logical> {
     state
         .space
         .output_geometry(output)
@@ -463,7 +463,7 @@ fn output_position(state: &NexusState, output: &Output) -> Point<i32, Logical> {
 /// Space上の出力に加えて、output-managementでdisableした出力も含む。
 /// disable済み出力はSpaceからunmap済みだが、headは広告したまま
 /// (enabled=0) にして、再enableできるようにする。
-pub(crate) fn known_outputs(state: &NexusState) -> Vec<Output> {
+pub(crate) fn known_outputs(state: &MistyState) -> Vec<Output> {
     let mut outputs: Vec<Output> = state.space.outputs().cloned().collect();
     for weak in &state.disabled_outputs {
         let Some(output) = weak.upgrade() else {
@@ -477,7 +477,7 @@ pub(crate) fn known_outputs(state: &NexusState) -> Vec<Output> {
 }
 
 /// 名前で出力を探す (D-2のtoggle処理用)。
-pub(crate) fn output_by_name(state: &NexusState, name: &str) -> Option<Output> {
+pub(crate) fn output_by_name(state: &MistyState, name: &str) -> Option<Output> {
     known_outputs(state)
         .into_iter()
         .find(|output| output.name() == name)
@@ -491,7 +491,7 @@ pub(crate) fn output_by_name(state: &NexusState, name: &str) -> Option<Output> {
 ///
 /// 実装: 現在の並びと目的の並びの共通接頭辞を保ったまま、残りを外して
 /// 目的の順にmapし直す (`map_output` は末尾へ積むため)。
-pub(crate) fn set_space_output_order(state: &mut NexusState, order: &[Output]) {
+pub(crate) fn set_space_output_order(state: &mut MistyState, order: &[Output]) {
     let current: Vec<Output> = state.space.outputs().cloned().collect();
     // 目的の並びのうち、今Spaceにある出力だけを扱う (disable中の出力は
     // Spaceに無いため、並びの対象外)。
@@ -532,7 +532,7 @@ fn advertise_mode(
     mode: Mode,
 ) -> Option<ZwlrOutputModeV1> {
     let resource = client
-        .create_resource::<ZwlrOutputModeV1, ModeData, NexusState>(
+        .create_resource::<ZwlrOutputModeV1, ModeData, MistyState>(
             dh,
             VERSION,
             ModeData {
@@ -564,7 +564,7 @@ fn advertise_output(
     enabled: bool,
 ) -> Option<ManagerHead> {
     let head = client
-        .create_resource::<ZwlrOutputHeadV1, HeadData, NexusState>(
+        .create_resource::<ZwlrOutputHeadV1, HeadData, MistyState>(
             dh,
             VERSION,
             HeadData {
@@ -614,7 +614,7 @@ fn advertise_output(
     })
 }
 
-impl GlobalDispatch<ZwlrOutputManagerV1, ()> for NexusState {
+impl GlobalDispatch<ZwlrOutputManagerV1, ()> for MistyState {
     fn bind(
         state: &mut Self,
         dh: &DisplayHandle,
@@ -678,7 +678,7 @@ impl GlobalDispatch<ZwlrOutputManagerV1, ()> for NexusState {
     }
 }
 
-impl Dispatch<ZwlrOutputManagerV1, ()> for NexusState {
+impl Dispatch<ZwlrOutputManagerV1, ()> for MistyState {
     fn request(
         state: &mut Self,
         _client: &Client,
@@ -747,7 +747,7 @@ impl Dispatch<ZwlrOutputManagerV1, ()> for NexusState {
     }
 
     fn destroyed(
-        state: &mut NexusState,
+        state: &mut MistyState,
         _client: ClientId,
         resource: &ZwlrOutputManagerV1,
         _data: &(),
@@ -768,7 +768,7 @@ impl Dispatch<ZwlrOutputManagerV1, ()> for NexusState {
     }
 }
 
-impl Dispatch<ZwlrOutputHeadV1, HeadData> for NexusState {
+impl Dispatch<ZwlrOutputHeadV1, HeadData> for MistyState {
     fn request(
         _state: &mut Self,
         _client: &Client,
@@ -783,7 +783,7 @@ impl Dispatch<ZwlrOutputHeadV1, HeadData> for NexusState {
     }
 }
 
-impl Dispatch<ZwlrOutputModeV1, ModeData> for NexusState {
+impl Dispatch<ZwlrOutputModeV1, ModeData> for MistyState {
     fn request(
         _state: &mut Self,
         _client: &Client,
@@ -797,7 +797,7 @@ impl Dispatch<ZwlrOutputModeV1, ModeData> for NexusState {
     }
 }
 
-impl Dispatch<ZwlrOutputConfigurationV1, ConfigData> for NexusState {
+impl Dispatch<ZwlrOutputConfigurationV1, ConfigData> for MistyState {
     fn request(
         state: &mut Self,
         _client: &Client,
@@ -1001,7 +1001,7 @@ impl Dispatch<ZwlrOutputConfigurationV1, ConfigData> for NexusState {
                 };
                 let backend = dh.backend_handle();
                 for child in child_heads {
-                    if let Err(error) = backend.destroy_object::<NexusState>(&child) {
+                    if let Err(error) = backend.destroy_object::<MistyState>(&child) {
                         tracing::debug!("output-management child destroy failed: {error:?}");
                     }
                 }
@@ -1011,7 +1011,7 @@ impl Dispatch<ZwlrOutputConfigurationV1, ConfigData> for NexusState {
     }
 }
 
-impl Dispatch<ZwlrOutputConfigurationHeadV1, ConfigHeadData> for NexusState {
+impl Dispatch<ZwlrOutputConfigurationHeadV1, ConfigHeadData> for MistyState {
     fn request(
         _state: &mut Self,
         _client: &Client,
@@ -1289,7 +1289,7 @@ fn validate_configuration(
 /// commit成功後に行う。modeはbackendが既に反映済みなので触らない。
 #[cfg_attr(not(feature = "drm"), allow(dead_code))]
 pub(crate) fn apply_logical_configuration(
-    state: &mut NexusState,
+    state: &mut MistyState,
     shared: &Arc<Mutex<ConfigState>>,
 ) {
     let enabled = {
@@ -1323,7 +1323,7 @@ pub(crate) fn apply_logical_configuration(
 
 /// configuration を検証 (test) または適用 (apply) する。
 fn apply_configuration(
-    state: &mut NexusState,
+    state: &mut MistyState,
     shared: &Arc<Mutex<ConfigState>>,
     test: bool,
     config: &ZwlrOutputConfigurationV1,
@@ -1495,7 +1495,7 @@ fn head_set_changes(
 /// server-sideのprotocol resourceを破棄する。
 fn destroy_protocol_resource(dh: &DisplayHandle, id: &ObjectId) {
     let backend = dh.backend_handle();
-    if let Err(error) = backend.destroy_object::<NexusState>(id) {
+    if let Err(error) = backend.destroy_object::<MistyState>(id) {
         tracing::debug!("output-management resource destroy failed: {error:?}");
     }
 }
@@ -1522,7 +1522,7 @@ fn finish_manager(dh: &DisplayHandle, manager: &ZwlrOutputManagerV1) {
 /// ため、capacity refusalをbind callback内で処理すると `InvalidId` になり、
 /// compositor crashやuse-after-freeの原因になり得る。Idle callbackはbind
 /// callbackのreturn後、resource registration済みの状態で `finished` を送る。
-fn defer_finish_manager(state: &NexusState, dh: &DisplayHandle, manager: ZwlrOutputManagerV1) {
+fn defer_finish_manager(state: &MistyState, dh: &DisplayHandle, manager: ZwlrOutputManagerV1) {
     let dh = dh.clone();
     // calloopのIdle handleをdropしてもcallback自体はcancelされない。
     let _idle = state.loop_handle.insert_idle(move |_state| {
@@ -1549,7 +1549,7 @@ fn retire_manager_head(dh: &DisplayHandle, head: &mut ManagerHead) {
 /// destroyする。added headは新たに広告する。Propertiesの更新はatomicなので、
 /// head add/remove後に新しいserialを持つ `manager.done` を送る。変更があれば
 /// serialもadvanceするため、変更前に作成されたconfigurationは `cancelled` になる。
-pub(crate) fn notify_output_hotplug(state: &mut NexusState) {
+pub(crate) fn notify_output_hotplug(state: &mut MistyState) {
     let live_outputs: Vec<Output> = known_outputs(state);
     let live_set: HashSet<WeakOutput> = live_outputs.iter().map(Output::downgrade).collect();
     let live_positions: HashMap<WeakOutput, Point<i32, Logical>> = live_outputs
@@ -1643,7 +1643,7 @@ pub(crate) fn notify_output_hotplug(state: &mut NexusState) {
 
 /// apply成功後、またはoutput-management外のstate変更後に、bound managerへ
 /// 変更後のhead propertyとdoneを通知する。
-pub(crate) fn notify_output_state_changed(state: &mut NexusState) {
+pub(crate) fn notify_output_state_changed(state: &mut MistyState) {
     publish_manager_updates(state);
     // `/api/outputs` と `/api/output` は起動時のスナップショットを保持して
     // いるため、出力サイズ (mode) が変わったら作り直す。headless/DRM backendは
@@ -1658,7 +1658,7 @@ pub(crate) fn notify_output_state_changed(state: &mut NexusState) {
 /// 更新してから `succeeded` を返す。失敗時は `failed` を返す
 /// (backend側で状態を元へ戻す responsibilities)。
 pub(crate) fn complete_output_toggles(
-    state: &mut NexusState,
+    state: &mut MistyState,
     request: &PendingOutputToggles,
     success: bool,
 ) {
@@ -1683,7 +1683,7 @@ pub(crate) fn complete_output_toggles(
 /// 更新してから `succeeded` を返す。失敗時は `failed` を返す
 /// (backend側で状態を元へ戻す responsibilities)。
 pub(crate) fn complete_output_transforms(
-    state: &mut NexusState,
+    state: &mut MistyState,
     request: &PendingTransformChanges,
     success: bool,
 ) {
@@ -1702,7 +1702,7 @@ pub(crate) fn complete_output_transforms(
     );
 }
 
-fn publish_manager_updates(state: &mut NexusState) {
+fn publish_manager_updates(state: &mut MistyState) {
     let mut runtime = match state.protocols.output_management_state.runtime.lock() {
         Ok(runtime) => runtime,
         Err(error) => error.into_inner(),
@@ -1783,7 +1783,7 @@ mod tests {
         wl_enum_to_transform, wl_to_transform, ConfigState, ConfigurationPlan, HeadSettings,
         MAX_MANAGER_RECORDS, MAX_MANAGER_RECORDS_PER_CLIENT,
     };
-    use crate::NexusState;
+    use crate::MistyState;
     use smithay::{
         output::{Output, PhysicalProperties, Subpixel},
         reexports::{
@@ -1799,7 +1799,7 @@ mod tests {
             PhysicalProperties {
                 size: (0, 0).into(),
                 subpixel: Subpixel::Unknown,
-                make: "Nexus".into(),
+                make: "Misty".into(),
                 model: "Test".into(),
             },
         );
@@ -2323,7 +2323,7 @@ mod tests {
         assert!(plan.toggles.is_empty());
     }
 
-    /// opt-inが無い (DRMの `NEXUS_DRM_HARDWARE_TRANSFORM` 未設定) 時は
+    /// opt-inが無い (DRMの `MISTY_DRM_HARDWARE_TRANSFORM` 未設定) 時は
     /// transform変更を拒否する (誤ったsuccessを返さない)。
     #[test]
     fn transform_change_is_rejected_without_the_backend_support() {
@@ -2424,9 +2424,9 @@ mod tests {
     /// disable済み出力も compositor のknown outputs に残る (再enable可能)。
     #[test]
     fn known_outputs_keeps_disabled_outputs() {
-        let event_loop: EventLoop<NexusState> = EventLoop::try_new().expect("event loop");
-        let display: Display<NexusState> = Display::new().expect("display");
-        let mut state = NexusState::new(display.handle(), event_loop.handle());
+        let event_loop: EventLoop<MistyState> = EventLoop::try_new().expect("event loop");
+        let display: Display<MistyState> = Display::new().expect("display");
+        let mut state = MistyState::new(display.handle(), event_loop.handle());
         let (output, _) = test_output();
         state.space.map_output(&output, (0, 0));
         assert_eq!(known_outputs(&state).len(), 1);
@@ -2446,9 +2446,9 @@ mod tests {
     /// `/api/outputs` の並びが変わる。
     #[test]
     fn set_space_output_order_restores_the_original_order() {
-        let event_loop: EventLoop<NexusState> = EventLoop::try_new().expect("event loop");
-        let display: Display<NexusState> = Display::new().expect("display");
-        let mut state = NexusState::new(display.handle(), event_loop.handle());
+        let event_loop: EventLoop<MistyState> = EventLoop::try_new().expect("event loop");
+        let display: Display<MistyState> = Display::new().expect("display");
+        let mut state = MistyState::new(display.handle(), event_loop.handle());
         let (first, _) = test_output();
         let (second, _) = test_output();
         state.space.map_output(&first, (0, 0));
@@ -2475,9 +2475,9 @@ mod tests {
     /// 並びの指定に含まれない出力は消えない (安全側のフォールバック)。
     #[test]
     fn set_space_output_order_keeps_outputs_missing_from_the_order() {
-        let event_loop: EventLoop<NexusState> = EventLoop::try_new().expect("event loop");
-        let display: Display<NexusState> = Display::new().expect("display");
-        let mut state = NexusState::new(display.handle(), event_loop.handle());
+        let event_loop: EventLoop<MistyState> = EventLoop::try_new().expect("event loop");
+        let display: Display<MistyState> = Display::new().expect("display");
+        let mut state = MistyState::new(display.handle(), event_loop.handle());
         let (first, _) = test_output();
         let (second, _) = test_output();
         state.space.map_output(&first, (0, 0));

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# nexus-device-e1-scene-manual — 実機で E-1 (統合 scene model) を目視確認する
+# misty-device-e1-scene-manual — 実機で E-1 (統合 scene model) を目視確認する
 #
 #   cd ~/Compositor && nix develop --command bash scripts/device-verify/e1-scene-manual.sh
 #
@@ -15,18 +15,55 @@
 #
 set -uo pipefail
 
-TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
-BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
-EDP="${NEXUS_EDP_OUTPUT:-nexus-drm-EmbeddedDisplayPort-1}"
-HDMI="${NEXUS_HDMI_OUTPUT:-nexus-drm-HDMIA-1}"
+TOKEN="${MISTY_TOKEN:-misty-ime-test-87efd17}"
+BASE="${MISTY_BASE:-http://127.0.0.1:3940}"
+EDP="${MISTY_EDP_OUTPUT:-misty-drm-EmbeddedDisplayPort-1}"
+HDMI="${MISTY_HDMI_OUTPUT:-misty-drm-HDMIA-1}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}"
-export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-nexus-0}"
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-misty-0}"
+
+# ------------------------------------------------------------
+# コンポジタ起動チェック・自動起動
+# ------------------------------------------------------------
+ensure_compositor_running() {
+    if curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/xwayland" >/dev/null 2>&1; then
+        echo "OK: コンポジタが起動しています (bridge応答あり)"
+        return 0
+    fi
+    echo "コンポジタが起動していません。自動起動します..."
+    # 古いプロセスが残っていれば停止
+    pkill -f "target/release/misty-compositor" 2>/dev/null || true
+    pkill -f "Xwayland :1" 2>/dev/null || true
+    sleep 2
+    rm -f /run/user/1000/wayland-misty-0
+    # 起動スクリプトでコンポジタを起動
+    if [ -f /tmp/start-misty-d4.sh ]; then
+        nohup /tmp/start-misty-d4.sh > /tmp/misty-device-compositor.log 2>&1 &
+    else
+        echo "ERROR: /tmp/start-misty-d4.sh が見つかりません。手動でコンポジタを起動してください。"
+        return 1
+    fi
+    # bridge の応答を待つ (最大 30 秒)
+    for i in $(seq 1 30); do
+        if curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/xwayland" >/dev/null 2>&1; then
+            echo "OK: コンポジタが起動しました (bridge応答あり)"
+            return 0
+        fi
+        sleep 1
+    done
+    echo "ERROR: コンポジタの起動に失敗しました (bridge応答なし)"
+    return 1
+}
+
+if ! ensure_compositor_running; then
+    exit 1
+fi
 
 ev() {
     python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' "$1" \
-      | curl -sf -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: text/plain' \
+      | curl -sf -X POST -H "X-Misty-Token: $TOKEN" -H 'Content-Type: text/plain' \
             --data-binary @- "$BASE/api/eval" >/dev/null 2>&1
 }
 
@@ -62,7 +99,7 @@ echo "  1. スクリプトが自動でバーのテキストを 'LAYER-GLOBAL' �
 echo "  2. eDP 画面と HDMI 画面の両方のバー(上部パネル)を見る。"
 echo "  3. 両方のバーに 'LAYER-GLOBAL' と表示されれば OK。"
 echo ""
-ev '(async()=>await Nexus.dom.request({op:"setText",selector:"#deco-state",text:"LAYER-GLOBAL",layer:"bar"}))()'
+ev '(async()=>await Misty.dom.request({op:"setText",selector:"#deco-state",text:"LAYER-GLOBAL",layer:"bar"}))()'
 sleep 2
 echo "  -> 実行済み。両画面のバーに 'LAYER-GLOBAL' が表示されているか？"
 echo "     表示されていれば OK、表示されていなければ NG。"
@@ -76,7 +113,7 @@ echo "  2. eDP 画面のバーを見る → 'LAYER-EDP-ONLY' と表示されて�
 echo "  3. HDMI 画面のバーを見る → 'LAYER-GLOBAL' のままか？"
 echo "  4. eDP だけ変わり、HDMI は変わっていなければ OK。"
 echo ""
-ev "(async()=>await Nexus.dom.request({op:\"setText\",selector:\"#deco-state\",text:\"LAYER-EDP-ONLY\",layer:\"bar\",output:\"$EDP\"}))()"
+ev "(async()=>await Misty.dom.request({op:\"setText\",selector:\"#deco-state\",text:\"LAYER-EDP-ONLY\",layer:\"bar\",output:\"$EDP\"}))()"
 sleep 2
 echo "  -> 実行済み。eDP のバーは 'LAYER-EDP-ONLY'、HDMI のバーは 'LAYER-GLOBAL' のままか？"
 echo "     そうであれば OK。"
@@ -88,7 +125,7 @@ echo "【手順 E-1a-3】元に戻す"
 echo "  1. スクリプトが自動でバーのテキストを元の 'deco clicks: 0' に戻す。"
 echo "  2. 両画面のバーが元の表示に戻れば OK。"
 echo ""
-ev '(async()=>await Nexus.dom.request({op:"setText",selector:"#deco-state",text:"deco clicks: 0",layer:"bar"}))()'
+ev '(async()=>await Misty.dom.request({op:"setText",selector:"#deco-state",text:"deco clicks: 0",layer:"bar"}))()'
 sleep 2
 echo "  -> 実行済み。両画面のバーが元の表示に戻ったか？"
 echo "     戻っていれば OK。"
@@ -119,7 +156,7 @@ echo ""
 echo "【手順 E-1b-1】ウィンドウ一覧を取得"
 echo "  スクリプトが自動で現在のウィンドウ一覧を取得します。"
 echo ""
-WINS_JSON="$(curl -sf --max-time 5 -H "X-Nexus-Token: $TOKEN" "$BASE/api/windows" 2>/dev/null || echo "[]")"
+WINS_JSON="$(curl -sf --max-time 5 -H "X-Misty-Token: $TOKEN" "$BASE/api/windows" 2>/dev/null || echo "[]")"
 echo "$WINS_JSON" | python3 -c '
 import json, sys
 try:
@@ -155,7 +192,7 @@ echo "  4. 1つ目のウィンドウだけ変わっていれば OK。"
 echo ""
 if [ -n "$WIN_IDS" ]; then
     W1=$(printf '%s' "$WIN_IDS" | awk '{print $1}')
-    ev "(async()=>await Nexus.dom.request({op:\"setText\",selector:\"#tag\",text:\"DECO-WIN1-$W1\",decoration:$W1}))()" 2>/dev/null || true
+    ev "(async()=>await Misty.dom.request({op:\"setText\",selector:\"#tag\",text:\"DECO-WIN1-$W1\",decoration:$W1}))()" 2>/dev/null || true
     sleep 2
     echo "  -> 実行済み。ウィンドウID $W1 の装飾タグに 'DECO-WIN1-$W1' が表示されているか？"
     echo "     もう1つのウィンドウは変わっていないか？"
@@ -172,13 +209,13 @@ echo "  1. スクリプトが自動で最初のウィンドウを閉じる。"
 echo "  2. 閉じたウィンドウの装飾(リング/タイトル)が消えるか確認する。"
 echo "  3. 残ったもう1つのウィンドウは、元の装飾(タイトルなど)に戻るか確認する。"
 echo "     ※ ウィンドウを閉じると、そのウィンドウの装飾 scene は破棄され、"
-echo "       残ったウィンドウの装飾は __nexus_on_decoration フックから再生成される。"
+echo "       残ったウィンドウの装飾は __misty_on_decoration フックから再生成される。"
 echo "       これは正しい動作。"
 echo "  4. 閉じたウィンドウの装飾だけ消えていれば OK。"
 echo ""
 if [ -n "$WIN_IDS" ]; then
     W1=$(printf '%s' "$WIN_IDS" | awk '{print $1}')
-    curl -sf -X POST -H "X-Nexus-Token: $TOKEN" "$BASE/api/close" -d "{\"id\":$W1}" >/dev/null 2>&1 || true
+    curl -sf -X POST -H "X-Misty-Token: $TOKEN" "$BASE/api/close" -d "{\"id\":$W1}" >/dev/null 2>&1 || true
     sleep 2
     echo "  -> 実行済み。ウィンドウID $W1 の装飾が消えたか？"
     echo "     残ったウィンドウの装飾は元の表示（タイトルなど）に戻っているか？"
@@ -206,7 +243,9 @@ echo "  1. スクリプトが自動で、画面上の (50,50) から (250,150) �
 echo "  2. eDP 画面と HDMI 画面の両方を見る。"
 echo "  3. 両方の画面に、左上から (50,50) の位置に赤い四角が表示されれば OK。"
 echo ""
-ev '(async()=>await Nexus.setTile("tile-global", JSON.stringify({html:"<style>html,body{margin:0;width:100%;height:100%;background:transparent}.box{position:absolute;inset:0;background:#ff0000}</style><div class=\\\"box\\\"></div>",rect:{x:50,y:50,w:200,h:100},input:false,z:0})))()'
+curl -sf -X POST -H "X-Misty-Token: $TOKEN" -H "Content-Type: application/json" \
+    --data-binary '{"id":"tile-global","spec":{"html":"<style>html,body{margin:0;width:100%;height:100%;background:transparent}.box{position:absolute;inset:0;background:#ff0000}</style><div class=\"box\"></div>","rect":{"x":50,"y":50,"w":200,"h":100},"input":false,"z":0}}' \
+    "$BASE/api/tile" >/dev/null 2>&1
 sleep 2
 echo "  -> 実行済み。両画面に赤い四角が表示されているか？"
 echo "     表示されていれば OK。"
@@ -220,7 +259,10 @@ echo "  2. eDP 画面を見る → 青い四角が表示されているか？"
 echo "  3. HDMI 画面を見る → 青い四角は出ていないか？"
 echo "  4. eDP だけ青い四角が出て、HDMI は出ていなければ OK。"
 echo ""
-ev "(async()=>await Nexus.setTileFor(\"$EDP\",\"tile-edp\",JSON.stringify({html:\"<style>html,body{margin:0;width:100%;height:100%;background:transparent}.box{position:absolute;inset:0;background:#0000ff}</style><div class=\\\"box\\\"></div>\",rect:{x:300,y:300,w:150,h:150},input:false,z:1})))()"
+echo "DEBUG: EDP=$EDP BASE=$BASE TOKEN=${TOKEN:0:10}..."
+curl -s -w "\nHTTP_STATUS:%{http_code}\n" -X POST -H "X-Misty-Token: $TOKEN" -H "Content-Type: application/json" \
+    --data-binary '{"output":"'"$EDP"'","id":"tile-edp","spec":{"html":"<style>html,body{margin:0;width:100%;height:100%;background:transparent}.box{position:absolute;inset:0;background:#0000ff}</style><div class=\"box\"></div>","rect":{"x":300,"y":300,"w":150,"h":150},"input":false,"z":1}}' \
+    "$BASE/api/tile-for"
 sleep 2
 echo "  -> 実行済み。eDP に青い四角が、HDMI には出ていないか？"
 echo "     そうであれば OK。"
@@ -229,14 +271,15 @@ read -rp "  E-1c-2 の確認が終わったら Enter を押す..."
 
 echo ""
 echo "【手順 E-1c-3】タイルはウィンドウより背面"
-echo "  1. 開いているターミナルウィンドウを、青いタイル(300,300-450,450)の上にドラッグして重ねる。"
+echo "  1. 開いているターミナルウィンドウを、青いタイル(300,300-450,450)の上に重ねる。"
 echo "     - ウィンドウのタイトルバーをマウスで掴んで、青い四角の上に移動させる。"
-echo "  2. ウィンドウがタイルの上にかかっている部分では、タイル(青い四角)が見えないことを確認する。"
-echo "     - タイルはウィンドウより背面にあるはずなので、ウィンドウで隠れたらタイルは見えない。"
+echo "     - もしドラッグが難しければ、ウィンドウをタイルの位置付近に配置するだけでよい。"
+echo "  2. ウィンドウがタイル(青い四角)の上にかかっている部分では、タイルが見えないことを確認する。"
+echo "     - タイルはウィンドウより背面にあるため、ウィンドウで隠れた部分には青い四角が見えない。"
 echo "  3. ウィンドウをどかすと、青い四角が再び見えることを確認する。"
 echo "  4. ウィンドウでタイルが隠れていれば OK。"
 echo ""
-read -rp "  ウィンドウをタイルの上に重ねたら Enter を押す..."
+read -rp "  ウィンドウをタイル(青い四角)の上に重ねたら Enter を押す..."
 echo "  -> ウィンドウで青い四角が隠れているか？"
 echo "     隠れていれば OK。ウィンドウをどかすと青い四角が再び見えるかも確認。"
 echo ""
@@ -249,7 +292,9 @@ echo "  2. 赤い四角が消えるか確認する。"
 echo "  3. 青い四角(eDP 専用タイル)はそのまま残るか確認する。"
 echo "  4. 赤だけ消えて青が残っていれば OK。"
 echo ""
-ev '(async()=>await Nexus.setTile({id:"tile-global",html:"",rect:{x:0,y:0,w:0,h:0},input:false,z:0}))()'
+curl -sf -X POST -H "X-Misty-Token: $TOKEN" -H "Content-Type: application/json" \
+    --data-binary '{"id":"tile-global","spec":null}' \
+    "$BASE/api/tile" >/dev/null 2>&1
 sleep 2
 echo "  -> 実行済み。赤い四角が消えたか？青い四角は残っているか？"
 echo "     赤だけ消えて青が残っていれば OK。"

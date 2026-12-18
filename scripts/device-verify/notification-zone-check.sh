@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# nexus-device-notification-zone-check — 実機で通知ゾーン表示を客観検証する [obsolete]
+# misty-device-notification-zone-check — 実機で通知ゾーン表示を客観検証する [obsolete]
 #
 #   bash scripts/device-verify/notification-zone-check.sh
 #

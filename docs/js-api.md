@@ -1,11 +1,11 @@
-# Nexus JS API Reference
+# Misty JS API Reference
 
-compositor設定ファイル (`$NEXUS_CONFIG` > `$NEXUS_TEMPLATE` / 既定 `standard` テンプレートの
-`config.js` > `./nexus.js` > `~/.config/nexus/compositor.js` > `./templates/standard/config.js`。
+compositor設定ファイル (`$MISTY_CONFIG` > `$MISTY_TEMPLATE` / 既定 `standard` テンプレートの
+`config.js` > `./misty.js` > `~/.config/misty/compositor.js` > `./templates/standard/config.js`。
 既定テンプレートは実行時読込で、設定が無ければ Rust フォールバックで起動する。
-`NEXUS_CONFIG` 明示時に存在しなければフォールバックしない。
+`MISTY_CONFIG` 明示時に存在しなければフォールバックしない。
 UX テンプレート (`standard` / `atlas` / `_shared`) はコア非同梱で、
-`Nexus-Ecosystem/nexus-ui/templates` に配布する)
+`Misty-Ecosystem/misty-ui/templates` に配布する)
 から使えるAPI。
 
 設計原則:
@@ -18,34 +18,34 @@ UX テンプレート (`standard` / `atlas` / `_shared`) はコア非同梱で�
 ## 0. コア / メタ情報
 
 ```js
-await Nexus.version();       // { api: "1", apiVersion: "1.0.0", compositor: "0.1.0", deprecated: [] }
-await Nexus.capabilities();  // ["windows","spawn","layout",...] 使える機能一覧
-await Nexus.ready();         // ブリッジ接続完了 (compositor内では即時)
-Nexus.log(level, ...args);   // Rust側ログに流す (level: error/warn/info/debug)
-Nexus.env("NAME");           // 環境変数を読む (未設定は null)。設定の挙動切替用
-Nexus.reducedMotion();       // true ならアニメ/トランジションを抑制 (NEXUS_REDUCE_MOTION=1)
+await Misty.version();       // { api: "1", apiVersion: "1.0.0", compositor: "0.1.0", deprecated: [] }
+await Misty.capabilities();  // ["windows","spawn","layout",...] 使える機能一覧
+await Misty.ready();         // ブリッジ接続完了 (compositor内では即時)
+Misty.log(level, ...args);   // Rust側ログに流す (level: error/warn/info/debug)
+Misty.env("NAME");           // 環境変数を読む (未設定は null)。設定の挙動切替用
+Misty.reducedMotion();       // true ならアニメ/トランジションを抑制 (MISTY_REDUCE_MOTION=1)
 ```
 
-`Nexus.log` は第1引数が level なら残りを連結してそのレベルで出力する。
+`Misty.log` は第1引数が level なら残りを連結してそのレベルで出力する。
 level が `error`/`warn`/`info`/`debug` のいずれでもない場合は
 第1引数をメッセージ本文として `info` レベルで出力する。
 
 ## 1. ウィンドウ
 
 ```js
-Nexus.windows();             // [{id,x,y,w,h,active,title,appId,pid,cmd,maximized,fullscreen,hidden,hiddenBy?,output,minimized,alwaysOnTop,workspace,floating}] (同期)
-Nexus.output();              // {w,h,usable:{x,y,w,h}} (主出力。同期)
-Nexus.outputs();             // [{name,x,y,w,h,active,scale,usableX,usableY,usableW,usableH,sceneId}] (同期)
-Nexus.modifiers();           // {ctrl,alt,shift,logo,caps,num,altgr} (同期)
-await Nexus.focus(id);       // 除外中(hidden)の窓は復帰させて当てる
-await Nexus.closeActive();
-await Nexus.close(id);       // 指定IDの窓へcloseを要求 (クライアント拒否可)
-await Nexus.setWindowFlags(id, { floating: {x,y,w,h} }); // ネイティブWM指定
-await Nexus.setWindowRules([{ appId: "pavucontrol", floating: true }]); // 宣言的ルール
-await Nexus.setWorkspace(0); // 表示するワークスペース
-Nexus.on("window-opened", e => {});   // {id,title,appId,pid,cmd}
-Nexus.on("window-updated", e => {});  // {id,title,appId,maximized,fullscreen}
-Nexus.on("window-closed", e => {});   // {id}
+Misty.windows();             // [{id,x,y,w,h,active,title,appId,pid,cmd,maximized,fullscreen,hidden,hiddenBy?,output,minimized,alwaysOnTop,workspace,floating}] (同期)
+Misty.output();              // {w,h,usable:{x,y,w,h}} (主出力。同期)
+Misty.outputs();             // [{name,x,y,w,h,active,scale,usableX,usableY,usableW,usableH,sceneId}] (同期)
+Misty.modifiers();           // {ctrl,alt,shift,logo,caps,num,altgr} (同期)
+await Misty.focus(id);       // 除外中(hidden)の窓は復帰させて当てる
+await Misty.closeActive();
+await Misty.close(id);       // 指定IDの窓へcloseを要求 (クライアント拒否可)
+await Misty.setWindowFlags(id, { floating: {x,y,w,h} }); // ネイティブWM指定
+await Misty.setWindowRules([{ appId: "pavucontrol", floating: true }]); // 宣言的ルール
+await Misty.setWorkspace(0); // 表示するワークスペース
+Misty.on("window-opened", e => {});   // {id,title,appId,pid,cmd}
+Misty.on("window-updated", e => {});  // {id,title,appId,maximized,fullscreen}
+Misty.on("window-closed", e => {});   // {id}
 ```
 
 `title`/`appId` はxdg-shell由来、`pid` はWayland credentials、
@@ -54,10 +54,10 @@ Nexus.on("window-closed", e => {});   // {id}
 ## 3. アプリ一覧・起動
 
 ```js
-await Nexus.apps.list();       // [{id,name,exec,icon,categories}]
-await Nexus.apps.search("term");
-await Nexus.apps.categories(); // カテゴリ一覧 (クライアント側で導出)
-await Nexus.apps.launch("foot"); // true=受付 (起動成否はwindows購読で確認)
+await Misty.apps.list();       // [{id,name,exec,icon,categories}]
+await Misty.apps.search("term");
+await Misty.apps.categories(); // カテゴリ一覧 (クライアント側で導出)
+await Misty.apps.launch("foot"); // true=受付 (起動成否はwindows購読で確認)
 ```
 
 `.desktop` (`XDG_DATA_DIRS` + `~/.local/share/applications`) を走査。
@@ -68,20 +68,20 @@ await Nexus.apps.launch("foot"); // true=受付 (起動成否はwindows購読で
 ## 14. システム状態 (一部)
 
 ```js
-await Nexus.stats.cpu();     // {usage, total, idle} (/proc/stat差分。初回は0)
-await Nexus.stats.memory();  // {totalKb, availKb}
-await Nexus.stats.battery(); // {present, capacity, status, ac} (/sys/class/power_supply)
-await Nexus.stats.network(); // {wifi, connected, interface, signal, wired, online}
+await Misty.stats.cpu();     // {usage, total, idle} (/proc/stat差分。初回は0)
+await Misty.stats.memory();  // {totalKb, availKb}
+await Misty.stats.battery(); // {present, capacity, status, ac} (/sys/class/power_supply)
+await Misty.stats.network(); // {wifi, connected, interface, signal, wired, online}
                              // Wi-Fiはインターフェース/接続/電波強度のみ (SSIDは取得しない)
 ```
 
 ## 17. テーマ
 
 ```js
-await Nexus.theme.get();      // {global:{...}, perOutput:{...}}
-Nexus.theme.set(patch);       // 共有テーマへ差分適用
-Nexus.theme.setFor(output, patch); // 出力別テーマへ差分適用
-Nexus.theme.on("changed", cb);// テーマ変更通知 (Nexus.on("theme-changed") と同じ)
+await Misty.theme.get();      // {global:{...}, perOutput:{...}}
+Misty.theme.set(patch);       // 共有テーマへ差分適用
+Misty.theme.setFor(output, patch); // 出力別テーマへ差分適用
+Misty.theme.on("changed", cb);// テーマ変更通知 (Misty.on("theme-changed") と同じ)
 ```
 
 正本は **Rust 側の `ThemeState`** で、JS/HTTP は patch を要求してメインループが
@@ -94,39 +94,39 @@ Nexus.theme.on("changed", cb);// テーマ変更通知 (Nexus.on("theme-changed"
   拒否** してテーマは前の状態のままになる (atomic)。不正な値
   (CSS injection Attempt等) の例は `accent: "red;} body{display:none}"`。
 - 変更すると対象出力のscene document が作り直され、**CSS custom property**
-  (`--nexus-*`) として反映される。設定リロード (config再読込) では
+  (`--misty-*`) として反映される。設定リロード (config再読込) では
   破棄されない。
-- `Nexus.theme.setFor(output, {})` はその出力のpatchを削除し global へ戻す。
+- `Misty.theme.setFor(output, {})` はその出力のpatchを削除し global へ戻す。
 - 通知イベント: `{type:"theme-changed", scope:"global"|<出力名>, theme:{global,perOutput}}`。
 
-詳細は [`Nexus.setTheme(patch) / Nexus.setThemeFor(outputName, patch)`](#nexussetthemepatch--nexussetthemeforoutputname-patch) 節。
+詳細は [`Misty.setTheme(patch) / Misty.setThemeFor(outputName, patch)`](#mistysetthemepatch--mistysetthemeforoutputname-patch) 節。
 
 ## 18. 通知 / OSD
 
 > **削除済み (2026-12-16)**: コアの通知モジュール (`notification.rs`) と
-> `Nexus.notify` / `Nexus.dismissNotification` / `Nexus.notifications` /
-> `Nexus.notificationZone`、`notification-added` / `notification-dismissed`
+> `Misty.notify` / `Misty.dismissNotification` / `Misty.notifications` /
+> `Misty.notificationZone`、`notification-added` / `notification-dismissed`
 > イベント、HTTP の `/api/notify`・`/api/notify/dismiss`・`/api/notifications`・
 > `/api/notification-zone`、`/api/state` の通知フィールドと通知 scene は削除されました。
-> `notifications` は `Nexus.configure` の受理キーでもありません (HTTP では 400)。
+> `notifications` は `Misty.configure` の受理キーでもありません (HTTP では 400)。
 > 通知の描画・キューはコアに戻さず、将来は外部 notifier と汎用の overlay / layer
 > 能力で再構成します。現時点では `/api/notify` 経路は存在しません。
 
-起動時に `src/boot.js` が `globalThis.Nexus` を定義し、次に設定ファイルを実行する。
-設定ファイルは `Nexus.on(...)` 購読・`__nexus_on_layout` 定義・各種設定呼び出しを行う場所。
+起動時に `src/boot.js` が `globalThis.Misty` を定義し、次に設定ファイルを実行する。
+設定ファイルは `Misty.on(...)` 購読・`__misty_on_layout` 定義・各種設定呼び出しを行う場所。
 
-## Nexus.spawn(cmd) -> Promise<bool>
+## Misty.spawn(cmd) -> Promise<bool>
 
 クライアントを起動する (`WAYLAND_DISPLAY` 付きでfork)。受付のみ返す。
 
 ```js
-await Nexus.spawn("foot");
+await Misty.spawn("foot");
 ```
 
-## Nexus.windows() -> [{id,x,y,w,h,active,hovered,title,appId,pid,cmd,x11,maximized,fullscreen,hidden,hiddenBy?,output,minimized,alwaysOnTop,workspace,floating}]
+## Misty.windows() -> [{id,x,y,w,h,active,hovered,title,appId,pid,cmd,x11,maximized,fullscreen,hidden,hiddenBy?,output,minimized,alwaysOnTop,workspace,floating}]
 
 `hovered` はポインタがその窓上にあるか (装飾 scene の hover 連動と同じ状態)。
-`__nexus_on_decoration` に渡す窓JSONの `hovered` と一致する。
+`__misty_on_decoration` に渡す窓JSONの `hovered` と一致する。
 
 直近スナップショットの配列。`x/y/w/h` は論理座標・サイズ。
 `title`/`appId` はxdg-shell (X11窓は `_NET_WM_NAME`/WM_CLASS) 由来 (未設定時は空文字)。
@@ -137,16 +137,16 @@ await Nexus.spawn("foot");
 `hiddenBy` は除外理由 (`js`=レイアウトのhidden指定 / `wm`=最小化・別ワークスペース。
 表示中は省略)、`output` は所属出力名 (単一時は主出力名)。
 `minimized`/`alwaysOnTop`/`workspace`/`floating` は
-`Nexus.setWindowFlags()` のネイティブ状態 (`workspace`/`floating` は未指定時null)。
+`Misty.setWindowFlags()` のネイティブ状態 (`workspace`/`floating` は未指定時null)。
 
-## Nexus.output() -> {w,h,usable}
+## Misty.output() -> {w,h,usable}
 
 フォーカス出力 (ポインタ直下 > アクティブ窓 > 先頭) の論理サイズ。
 `usable` は排他ゾーン (layer-shell のバー/パネル) を除いた利用可能領域
 `{x,y,w,h}`。JSレイアウトは通常こちらを基準にする。
 バーが無ければ `usable` は `{0,0,w,h}` と一致する。
 
-## Nexus.outputs() -> [{name,x,y,w,h,active,scale,usableX,usableY,usableW,usableH,sceneId}]
+## Misty.outputs() -> [{name,x,y,w,h,active,scale,usableX,usableY,usableW,usableH,sceneId}]
 
 出力一覧。`active` は現在フォーカスされている出力 (ポインタ直下 >
 アクティブ窓 > 先頭)。`scale` は fractional scale (通常1.0)。
@@ -154,7 +154,7 @@ await Nexus.spawn("foot");
 出力ごとに独立してこの領域を基準に配置する。
 
 `sceneId` は内蔵HTML UIのscene instance ID (scene lifecycle ID)。起動時にlive出力へ正のunique IDを
-割り当て、JavaScript設定の評価時から`Nexus.outputs()`へ公開します。各live出力は
+割り当て、JavaScript設定の評価時から`Misty.outputs()`へ公開します。各live出力は
 独立したDOM document、hover、DOM focus、scroll、text input、texture/render
 stateを持ちますが、keyboard/IME recipientはregistry全体で一つだけです。
 
@@ -164,12 +164,12 @@ stateを持ちますが、keyboard/IME recipientはregistry全体で一つだけ
 保持しますが、viewport変更でdocumentが差し替わりscene-local DOM stateは
 破棄されます。そのsceneがglobal focus所持中ならglobal focus/IMEも解除されます。
 
-## Nexus.modifiers() -> {ctrl,alt,shift,logo,caps,num,altgr}
+## Misty.modifiers() -> {ctrl,alt,shift,logo,caps,num,altgr}
 
 現在の修飾キー/ロック状態 (同期スナップショット)。`caps`/`num` はトグル状態、
 `altgr` は ISO level3 shift。入力のたびに更新される。ステータス表示用。
 
-## Nexus.close(id?) / Nexus.closeActive() / Nexus.focus(id) -> Promise<bool>
+## Misty.close(id?) / Misty.closeActive() / Misty.focus(id) -> Promise<bool>
 
 `close(id)` は指定IDの窓へcloseを要求する。id省略時は `closeActive()` と同じ。
 `closeActive()` は操作対象ウィンドウを閉じる。xdg-shellの仕様上、クライアントが
@@ -183,12 +183,12 @@ activationでclosing windowをfocus/activeへ戻すこともありません。�
 contentはunderlying `wl_surface`から取得するため、clientがsurfaceも破棄した
 場合は描画できなくなります。
 
-## Nexus.blur() -> Promise<bool>
+## Misty.blur() -> Promise<bool>
 
 全ウィンドウを非アクティブ化してキーボードフォーカスを外す。
 空きタイル選択時など、フォーカスを明示的に外したい時に使う。
 
-## Nexus.on(type, cb) -> unsubscribe
+## Misty.on(type, cb) -> unsubscribe
 
 イベント購読。戻り値の関数で購読解除する。`type` 一覧:
 
@@ -201,61 +201,61 @@ contentはunderlying `wl_surface`から取得するため、clientがsurfaceも�
 | `key` | `{name}` | キーバインド `emit:<name>` 発火時 |
 | `mark` | `{name}` | Marksホットスポット押下時 |
 | `window-focused` | `{id}` | キーボードフォーカス変更時 |
-| `timeline-done` | `{id}` | `Nexus.timeline()` のtimelineが完了したとき |
+| `timeline-done` | `{id}` | `Misty.timeline()` のtimelineが完了したとき |
 | `bridge-ready` | `{}` | HTTPブリッジ初回スナップショット到着時 (ブラウザ用) |
 
 ハンドラ例外はログ化して継続する。
 
-## Nexus.log(msg) / console.log / console.error
+## Misty.log(msg) / console.log / console.error
 
 compositorのログに出力する (`[js]` 付き)。
 
-## Nexus.sleep(ms) -> Promise
+## Misty.sleep(ms) -> Promise
 
-非同期タイマ。`await Nexus.sleep(100)` の形で使う。
+非同期タイマ。`await Misty.sleep(100)` の形で使う。
 compositorは2ms予算でイベントループを駆動するため、compositorを止めない。
 
-## Nexus.setInterval(fn, ms) -> () => void
+## Misty.setInterval(fn, ms) -> () => void
 
 `fn` を約 `ms` ミリ秒ごとに実行する。戻り値は停止関数。
 設定リロード時には登録済みの全タイマが**自動停止**されるため、旧設定の
-ループが残り続けることはない (`for(;;){await Nexus.sleep(...)}` を手書きしない)。
+ループが残り続けることはない (`for(;;){await Misty.sleep(...)}` を手書きしない)。
 
 ```js
-Nexus.setInterval(() => updateOverlay(), 20000);
-const stop = Nexus.setInterval(tick, 1000);
+Misty.setInterval(() => updateOverlay(), 20000);
+const stop = Misty.setInterval(tick, 1000);
 stop(); // 個別停止
 ```
 
-## Nexus.onFrame(cb) -> unsubscribe
+## Misty.onFrame(cb) -> unsubscribe
 
 `cb(now)` を毎フレーム (出力リフレッシュ間隔) 呼ぶ。`now` はプロセス起動からの
 単調ミリ秒。1件でも登録されている間はCompositorが**連続描画**する。戻り値で解除。
 設定リロード時は自動解除される。
 
 ```js
-const off = Nexus.onFrame((now) => {
-  Nexus.setOverlay(render(now));
+const off = Misty.onFrame((now) => {
+  Misty.setOverlay(render(now));
 });
 off();
 ```
 
-## Nexus.ease(name | fn) -> (t) => t
+## Misty.ease(name | fn) -> (t) => t
 
 イージング関数を返す。名前: `linear` / `in` / `out` / `inOut` /
 `easeIn` / `easeOut` / `easeInOut` / `quad*` / `cubic*` / `sine*` /
 `backIn` / `backOut`。関数を渡した場合はそのまま返す。
 
-## Nexus.tween(from, to, ms, opts?) -> Promise<number>
+## Misty.tween(from, to, ms, opts?) -> Promise<number>
 
 `from`→`to` を `ms` かけて補間し、最終値を resolve する。`opts`:
 `{ easing, onUpdate(v, t, dt), onComplete(v) }`。`onFrame` を使うため
 Compositorは補間中だけ連続描画する。
 
 ```js
-Nexus.tween(0, 1, 300, {
+Misty.tween(0, 1, 300, {
   easing: "cubicOut",
-  onUpdate: (v) => Nexus.setOverlay(card(v)),
+  onUpdate: (v) => Misty.setOverlay(card(v)),
 });
 ```
 
@@ -263,12 +263,12 @@ Nexus.tween(0, 1, 300, {
 
 ## アニメーション timeline
 
-`Nexus.timeline(spec)` は **Rust側** で補間する宣言型アニメーション。
+`Misty.timeline(spec)` は **Rust側** で補間する宣言型アニメーション。
 時刻の解決・easing・frame budget・動的品質はすべてCompositor側で行うため、
 JSの `setInterval` や `onFrame` に依存しない。
 
 ```js
-await Nexus.timeline({
+await Misty.timeline({
   id: "intro",                    // 省略時は `timeline-N` を自動採番
   tracks: [
     // overlay scene (既定の出力)
@@ -295,9 +295,9 @@ await Nexus.timeline({
 | フィールド | 型 | 既定 | 説明 |
 | --- | --- | --- | --- |
 | `output` | string? | focused scene → active output | 対象出力名 |
-| `layer` | string? | `null` (overlay scene) | 対象layer ID (`Nexus.setLayer` の id) |
-| `tile` | string? | `null` | 対象タイル ID (`Nexus.setTile` の id, E-1c) |
-| `decoration` | number? | `null` | 対象窓装飾の window ID (`__nexus_on_decoration` の窓) |
+| `layer` | string? | `null` (overlay scene) | 対象layer ID (`Misty.setLayer` の id) |
+| `tile` | string? | `null` | 対象タイル ID (`Misty.setTile` の id, E-1c) |
+| `decoration` | number? | `null` | 対象窓装飾の window ID (`__misty_on_decoration` の窓) |
 | `selector` | string | 必須 | CSSセレクタ |
 | `prop` | string | 必須 | CSS property 名 |
 | `from` / `to` | number | `0` | 補間の始点・終点 |
@@ -315,16 +315,16 @@ await Nexus.timeline({
 ### 完了通知
 
 - 完了時に `timeline-done` イベントが発火する (`{ type: "timeline-done", id }`)。
-- `Nexus.timeline()` の Promise も timeline ID で解決する。
+- `Misty.timeline()` の Promise も timeline ID で解決する。
 
 ```js
-Nexus.on("timeline-done", (e) => console.log("done", e.id));
+Misty.on("timeline-done", (e) => console.log("done", e.id));
 ```
 
 ### 中断
 
 ```js
-Nexus.cancelTimeline("intro"); // 最終値は適用しない
+Misty.cancelTimeline("intro"); // 最終値は適用しない
 ```
 
 中断したtimelineは `timeline-done` を発火せず、Promiseも解決しない。
@@ -332,7 +332,7 @@ Nexus.cancelTimeline("intro"); // 最終値は適用しない
 
 ### reduceMotion
 
-`animations.reduceMotion` (または環境変数 `NEXUS_REDUCE_MOTION=1`) が有効な
+`animations.reduceMotion` (または環境変数 `MISTY_REDUCE_MOTION=1`) が有効な
 場合は補間せず **最終値を即時適用** して完了扱いになる。環境変数は設定ファイル
 より優先する。
 
@@ -343,7 +343,7 @@ Nexus.cancelTimeline("intro"); // 最終値は適用しない
 `lastDeferred` として観測できる。アニメーション中は描画品質を落とし
 (shadow を簡略化)、`quality` が `"reduced"` になる。
 
-## Nexus.animationState() -> object
+## Misty.animationState() -> object
 
 アニメーション設定と統計 (読み取り専用) を返す。
 
@@ -369,39 +369,39 @@ Nexus.cancelTimeline("intro"); // 最終値は適用しない
 同じ内容は `/api/state` の `animation` と `/api/stats/frame` の `animation` にも
 含まれる (デバッグ用・read-only)。
 
-## Nexus.reducedMotion() -> boolean
+## Misty.reducedMotion() -> boolean
 
-`NEXUS_REDUCE_MOTION=1` が設定されているかを返す。設定ファイルの
-`animations.reduceMotion` とは独立 (設定側の内容は `Nexus.animationState()`)。
+`MISTY_REDUCE_MOTION=1` が設定されているかを返す。設定ファイルの
+`animations.reduceMotion` とは独立 (設定側の内容は `Misty.animationState()`)。
 
-## Nexus.configure(obj)
+## Misty.configure(obj)
 
 描画機能トグル。省略時は現状維持、未知キーは無視 (将来互換)。
 ただし未知キー (タイポ) は **警告ログ** に出ます (HTTP 経路は 400)。
 
 ```js
-Nexus.configure({ cursor: false });  // クライアントカーソル非描画
-Nexus.configure({ overlay: false }); // HTMLオーバーレイ非描画
-Nexus.configure({ animations: { duration: 220, easing: "cubic-out", fade: true, slide: true } });
-Nexus.configure({ animations: { enabled: false } }); // アニメ無効化
-Nexus.configure({ animations: { reduceMotion: true } }); // テーマ由来の非常停止
+Misty.configure({ cursor: false });  // クライアントカーソル非描画
+Misty.configure({ overlay: false }); // HTMLオーバーレイ非描画
+Misty.configure({ animations: { duration: 220, easing: "cubic-out", fade: true, slide: true } });
+Misty.configure({ animations: { enabled: false } }); // アニメ無効化
+Misty.configure({ animations: { reduceMotion: true } }); // テーマ由来の非常停止
 // 拡大縮小 (サイズ変化) 専用の時間・easing。enabled:false で即時切替
-Nexus.configure({ animations: { zoom: { enabled: true, duration: 260, easing: "cubic-out" } } });
+Misty.configure({ animations: { zoom: { enabled: true, duration: 260, easing: "cubic-out" } } });
 // カメラ移動時のタイル基盤 (marks) アニメ品質: "low" | "medium" | "high"
-Nexus.configure({ animations: { marks: "high" } });
+Misty.configure({ animations: { marks: "high" } });
 // 1フレームのアニメーション更新予算 (ms)。超過分は次回フレームへ回す
-Nexus.configure({ animations: { frameBudget: 8 } });
-Nexus.configure({ window: { margin: 8, titlebar: false } });
+Misty.configure({ animations: { frameBudget: 8 } });
+Misty.configure({ window: { margin: 8, titlebar: false } });
 ```
 
 `overlay:false`はoverlayの描画だけを止めるのではありません。無効化境界で
 全sceneのDOM focusを解除し、overlay IMEをdisableしてpending/queued
 transactionを破棄し、scene-local animation bookkeepingを停止します。
 overlay source/DOM自体は保持されますが、`overlay:true`へ戻してもfocusやIME
-recipientは自動復元されません。再度クリックするか `Nexus.dom.focus()`で
+recipientは自動復元されません。再度クリックするか `Misty.dom.focus()`で
 明示的にfocusしてください。
 
-## Nexus.configure({window})
+## Misty.configure({window})
 
 窓装飾。余白はタイル内に収め、下のタイル基盤を見せる。名前欄は
 コンポジタ描画の上部帯 (既定OFF)。領域確保はしないため画面端では
@@ -425,7 +425,7 @@ recipientは自動復元されません。再度クリックするか `Nexus.dom
 | `animations.zoom.duration` | 240 | ズームの期間ms (上限2000) |
 | `animations.zoom.easing` | `cubic-out` | ズームのイージング |
 | `animations.reduceMotion` | — | trueで全体無効 (設定時のみ) |
-| `accessibility.highContrast` | — | trueで高コントラスト用 CSS 変数 (`--nexus-high-contrast:1`, accent/text/background 等の最大コントラスト値) を注入。`NEXUS_HIGH_CONTRAST=1` が既定値 |
+| `accessibility.highContrast` | — | trueで高コントラスト用 CSS 変数 (`--misty-high-contrast:1`, accent/text/background 等の最大コントラスト値) を注入。`MISTY_HIGH_CONTRAST=1` が既定値 |
 | `animations.marks` | `medium` | カメラ移動時のタイル基盤アニメ品質 `low`/`medium`/`high` |
 | `effects.enabled` | true | エフェクト全体 |
 | `effects.shadows` | true | 窓背後のドロップシャドウ |
@@ -441,13 +441,13 @@ recipientは自動復元されません。再度クリックするか `Nexus.dom
 
 ```js
 // シャドウを青く大きく、選択窓の縁を太く赤く
-Nexus.configure({ effects: {
+Misty.configure({ effects: {
   shadows: true, shadowColor: "#1a2aff", shadowOpacity: 0.7,
   shadowBlur: 32, shadowOffsetY: 8,
   borderWidth: 3, borderColor: "#ff5555",
 } });
-Nexus.configure({ effects: { enabled: false } });
-Nexus.configure({ window: { margin: 8, titlebar: false } });
+Misty.configure({ effects: { enabled: false } });
+Misty.configure({ window: { margin: 8, titlebar: false } });
 ```
 
 | キー | 既定 | 説明 |
@@ -458,17 +458,17 @@ Nexus.configure({ window: { margin: 8, titlebar: false } });
 真の窓角丸クリップ・背景ブラーはカスタムシェーダが必要なため将来拡張。
 シャドウは多層角丸テクスチャの重ね描画による簡易実装。
 
-## Nexus.configure({keyboard})
+## Misty.configure({keyboard})
 
 キーボードのXKBレイアウトとリピート。省略キーは現状維持。XKB適用に
 失敗した場合は直前の設定を維持する (壊れたキーマップへ切り替えない)。
-起動時の既定は `NEXUS_XKB_*` / `NEXUS_KEY_REPEAT_*` 環境変数、未設定なら
+起動時の既定は `MISTY_XKB_*` / `MISTY_KEY_REPEAT_*` 環境変数、未設定なら
 xkbcommon の `XKB_DEFAULT_*` に委ねる。
 
 ```js
-Nexus.configure({ keyboard: { layout: "jp", variant: "kana" } });
-Nexus.configure({ keyboard: { layout: "us,ru", options: "grp:alt_shift_toggle" } });
-Nexus.configure({ keyboard: { repeatDelay: 250, repeatRate: 30 } });
+Misty.configure({ keyboard: { layout: "jp", variant: "kana" } });
+Misty.configure({ keyboard: { layout: "us,ru", options: "grp:alt_shift_toggle" } });
+Misty.configure({ keyboard: { repeatDelay: 250, repeatRate: 30 } });
 ```
 
 | キー | 既定 | 説明 |
@@ -481,17 +481,17 @@ Nexus.configure({ keyboard: { repeatDelay: 250, repeatRate: 30 } });
 | `repeatDelay` | 200 | リピート開始までのms (1〜2000) |
 | `repeatRate` | 25 | リピートHz (1〜200) |
 
-## Nexus.configure({input})
+## Misty.configure({input})
 
 libinputデバイス設定 (タッチパッド/マウス)。**DRMバックエンドでのみ反映**され、
 ネスト (winit) では値の保持のみ。設定後のデバイス追加/変更にも自動適用される。
 デバイスが項目をサポートしない場合はその項目だけ無視される。
 
 ```js
-Nexus.configure({ input: {
+Misty.configure({ input: {
   tapToClick: true, naturalScroll: true, accelSpeed: 0.2, accelProfile: "adaptive",
 } });
-Nexus.configure({ input: { leftHanded: true, middleEmulation: true } });
+Misty.configure({ input: { leftHanded: true, middleEmulation: true } });
 ```
 
 | キー | 説明 |
@@ -508,25 +508,25 @@ Nexus.configure({ input: { leftHanded: true, middleEmulation: true } });
 現在値は `GET /api/config` の `keyboard` / `inputDevices`、
 適用レイアウトは `GET /api/state` の `keyboard` で確認できる。
 
-## Nexus.relayout() -> Promise<bool>
+## Misty.relayout() -> Promise<bool>
 
 レイアウト再計算を要求する。カメラ移動・割当変更など、JS側の状態変化を
-配置に反映したいときに呼ぶ (次のフレームで `__nexus_on_layout` が走る)。
+配置に反映したいときに呼ぶ (次のフレームで `__misty_on_layout` が走る)。
 
 ```js
-Nexus.on("key", (e) => { /* cam更新 */ Nexus.relayout(); });
+Misty.on("key", (e) => { /* cam更新 */ Misty.relayout(); });
 ```
 
-## Nexus.setMarks(marks, opts) -> Promise<bool>
+## Misty.setMarks(marks, opts) -> Promise<bool>
 
 画面注釈/ホットスポット表の登録。空配列で解除。
 
 ```js
-await Nexus.setMarks([
+await Misty.setMarks([
   { x: 100, y: 200, w: 300, h: 200, border: "#00cc66", border_width: 3, name: "ws:0" },
   { x: 700, y: 390, w: 520, h: 100, name: "ws:0" }, // 縁なしホットスポット
 ]);
-Nexus.on("mark", (e) => { /* e.name === "ws:0" */ });
+Misty.on("mark", (e) => { /* e.name === "ws:0" */ });
 ```
 
 | フィールド | 説明 |
@@ -549,7 +549,7 @@ Nexus.on("mark", (e) => { /* e.name === "ws:0" */ });
 `opts.camera` を省略した場合は即時配置する (構造編集など)。
 旧形式の配列のみの呼び出しも受け付ける。
 
-品質は `Nexus.configure({animations:{marks}})` で切替:
+品質は `Misty.configure({animations:{marks}})` で切替:
 - `low`: 補間しない (即時配置)
 - `medium`: 目標サイズの角丸テクスチャを縮尺描画 (軽量。既定)
 - `high`: サイズが変化する間だけ補間サイズの角丸を毎フレーム生成して等倍描画
@@ -557,44 +557,44 @@ Nexus.on("mark", (e) => { /* e.name === "ws:0" */ });
   拡大する (毎フレーム生成のコスト抑制)。静止フレームは等倍キャッシュで描く。
   平行移動は`medium`と同じ等倍描画。
 
-## Nexus.setInspect(bool) / インスペクタ HUD
+## Misty.setInspect(bool) / インスペクタ HUD
 
 テンプレート開発用の HUD（出力/ポインタ/窓一覧/marks/直近エラー）を表示切替します。
-`NEXUS_INSPECT=1` で起動時から表示。キーバインドで切り替える場合は
+`MISTY_INSPECT=1` で起動時から表示。キーバインドで切り替える場合は
 `{ ..., action: "inspect" }` を使います。
 
 ```js
-Nexus.setInspect(true); // HUD を出す (テンプレートの overlay より優先)
+Misty.setInspect(true); // HUD を出す (テンプレートの overlay より優先)
 ```
 
-HUD はテンプレートの `Nexus.setOverlay` **の上に重ねて**表示します（置き換えません）。
+HUD はテンプレートの `Misty.setOverlay` **の上に重ねて**表示します（置き換えません）。
 テンプレート UI を見ながらデバッグできます（通常は切ったままに）。
 
-## Nexus.saveState(obj) / Nexus.loadState() -> obj|null
+## Misty.saveState(obj) / Misty.loadState() -> obj|null
 
 テンプレート固有の状態 (ワークスペース/カメラ/独自設定など) を永続化します。
-保存先は `$XDG_STATE_HOME/nexus/<template>.json` (無ければ
-`~/.local/state/nexus/<template>.json`)。キーはアクティブなテンプレート名で、
+保存先は `$XDG_STATE_HOME/misty/<template>.json` (無ければ
+`~/.local/state/misty/<template>.json`)。キーはアクティブなテンプレート名で、
 `--config` で単一ファイルを指定した場合は `default` になります。
 ただし `--config` のパスが `templates/<name>/config.js` の形なら
 キー衝突を避けるため `<name>` を使います。
 
 ```js
-const saved = Nexus.loadState();
+const saved = Misty.loadState();
 if (saved) Object.assign(state, saved);
 // 変更時に保存 (頻繁なら間引く)
-Nexus.saveState({ workspaces, curWs, camera: { cx: cam.cx, cy: cam.cy, z: cam.z } });
+Misty.saveState({ workspaces, curWs, camera: { cx: cam.cx, cy: cam.cy, z: cam.z } });
 ```
 
 - `saveState` は同期で `true`/`false` を返す (原子的に書き込み)。
 - `loadState` は未保存/壊れている場合 `null` を返す。
 
-## Nexus.configure({grid})
+## Misty.configure({grid})
 
 方眼グリッド表示 (Atlasのズーム・全体表示用)。
 
 ```js
-Nexus.configure({ grid: { show: true, step: 240, color: "#ffffff", alpha: 0.08 } });
+Misty.configure({ grid: { show: true, step: 240, color: "#ffffff", alpha: 0.08 } });
 ```
 
 | キー | 既定 | 説明 |
@@ -607,21 +607,21 @@ Nexus.configure({ grid: { show: true, step: 240, color: "#ffffff", alpha: 0.08 }
 | `fill` | — | 市松塗り色 (タイル識別用。省略で塗りなし) |
 | `fillAlpha` | 0.12 | 塗り濃度 (上限0.5) |
 
-## Nexus.setOverlayFor(outputName, html)
+## Misty.setOverlayFor(outputName, html)
 
 出力名ごとの専用オーバーレイ (マルチモニタ用)。指定した出力だけ別のHTMLを描きます。
-それ以外の出力は既定の `Nexus.setOverlay` を使います。`html` を空文字にすると
+それ以外の出力は既定の `Misty.setOverlay` を使います。`html` を空文字にすると
 その出力の専用オーバーレイを解除します。
 
 ```js
-const outs = await Nexus.outputs();          // [{name,x,y,w,h,active,scale,sceneId,...}]
-Nexus.setOverlayFor(outs[0].name, "<span>LEFT</span>");
-Nexus.setOverlayFor(outs[1].name, "<span>RIGHT</span>");
+const outs = await Misty.outputs();          // [{name,x,y,w,h,active,scale,sceneId,...}]
+Misty.setOverlayFor(outs[0].name, "<span>LEFT</span>");
+Misty.setOverlayFor(outs[1].name, "<span>RIGHT</span>");
 ```
 
-- レイアウトも出力別にできます: `__nexus_on_layout(windows, output, outputs)` の
+- レイアウトも出力別にできます: `__misty_on_layout(windows, output, outputs)` の
   `output` は対象出力、返す placement に `"output":"<name>"` を付けるとその出力へ
-  配置されます (省略時はアクティブ出力)。詳細は下の `__nexus_on_layout` 節。
+  配置されます (省略時はアクティブ出力)。詳細は下の `__misty_on_layout` 節。
 - 出力専用オーバーレイでも CSS の `transition`/`@keyframes` は有効です (Blitz側で再生)。
 - **DOM/描画状態は出力ごとに独立**です (document/hover/focus/scroll/text input、
   テクスチャ/内容ハッシュ/アニメ判定をscene内で管理)。
@@ -634,10 +634,10 @@ Nexus.setOverlayFor(outs[1].name, "<span>RIGHT</span>");
   source policyは保持され、同じ出力名へ replug すると専用オーバーレイが
   そのまま再適用されます (出力のscene/DOM/textureは破棄され、replug時は
   新しい `sceneId` のsceneが作られます)。未接続の出力名へ
-  `Nexus.setOverlayFor` を呼んでおくこともできます。現在のsource policyは
+  `Misty.setOverlayFor` を呼んでおくこともできます。現在のsource policyは
   `GET /api/state` の `overlaySources.perOutput` で確認できます。
 
-## Nexus.setLayer(id, spec) / Nexus.setLayerFor(outputName, id, spec)
+## Misty.setLayer(id, spec) / Misty.setLayerFor(outputName, id, spec)
 
 出力に固定する **layer** (バー/パネル/ダッシュボード) を定義する。overlayと
 同じBlitz (HTML/CSS) エンジンを使うが、出力全体ではなく出力の端に固定した
@@ -646,8 +646,8 @@ IMEはlayerごとに独立している (global keyboard focusはregistry全体�
 
 ```js
 // 全出力共通のlayer (上端バー)
-Nexus.setLayer("bar", {
-  html: '<button id="mute" data-nexus="mute">🔇</button>',
+Misty.setLayer("bar", {
+  html: '<button id="mute" data-misty="mute">🔇</button>',
   anchor: "top",   // "top" | "bottom" | "left" | "right"
   size: 40,        // anchor方向の厚み (logical px)
   input: true,     // pointer/keyboard入力を受け取るか
@@ -655,7 +655,7 @@ Nexus.setLayer("bar", {
 });
 
 // 出力1専用のlayer (下端ドック)。専用定義はglobalを上書きする。
-Nexus.setLayerFor("HDMI-1", "dock", {
+Misty.setLayerFor("HDMI-1", "dock", {
   html: '<span>dock</span>',
   anchor: "bottom",
   size: 48,
@@ -664,8 +664,8 @@ Nexus.setLayerFor("HDMI-1", "dock", {
 });
 
 // 削除: global layerを削除 / 出力専用定義を削除 (globalへ戻る)
-Nexus.setLayer("bar", null);
-Nexus.setLayerFor("HDMI-1", "dock", null);
+Misty.setLayer("bar", null);
+Misty.setLayerFor("HDMI-1", "dock", null);
 ```
 
 ### spec のフィールド
@@ -697,7 +697,7 @@ Nexus.setLayerFor("HDMI-1", "dock", null);
 - 既存の **layer-shell protocol** (`zwlr_layer_shell_v1`) とは別物。
   layer-shellは外部clientのsurface、本APIは内蔵HTMLの帯。
 
-## 19. Nexus.setTile(id, spec) / Nexus.setTileFor(outputName, id, spec)
+## 19. Misty.setTile(id, spec) / Misty.setTileFor(outputName, id, spec)
 
 出力内の **任意矩形** に置く HTML scene (カスタムタイル) を定義する。
 layerは出力の端に固定する帯、窓装飾は窓に追従する frame だが、タイルは
@@ -706,7 +706,7 @@ layerは出力の端に固定する帯、窓装飾は窓に追従する frame �
 
 ```js
 // 全出力共通のタイル (出力local logical px の矩形)
-Nexus.setTile("tile:0", {
+Misty.setTile("tile:0", {
   html: '<div class="badge">1</div>',
   rect: { x: 40, y: 50, w: 320, h: 180 },
   input: false,   // 既定 false。タイルは背景に徹して窓のクリックを奪わない
@@ -714,7 +714,7 @@ Nexus.setTile("tile:0", {
 });
 
 // 出力1専用のタイル (専用定義はglobalを上書きする)
-Nexus.setTileFor("HDMI-1", "tile:dock", {
+Misty.setTileFor("HDMI-1", "tile:dock", {
   html: '<div class="badge">DOCK</div>',
   rect: { x: 1200, y: 700, w: 360, h: 200 },
   input: true,
@@ -722,8 +722,8 @@ Nexus.setTileFor("HDMI-1", "tile:dock", {
 });
 
 // 削除: global タイルを削除 / 出力専用定義を削除 (globalへ戻る)
-Nexus.setTile("tile:0", null);
-Nexus.setTileFor("HDMI-1", "tile:dock", null);
+Misty.setTile("tile:0", null);
+Misty.setTileFor("HDMI-1", "tile:dock", null);
 ```
 
 ### spec のフィールド
@@ -753,11 +753,11 @@ Nexus.setTileFor("HDMI-1", "tile:dock", null);
 - `GET /api/state` の `uiScenes[]` に tile scene が混在して並ぶ。
   `tile` フィールドが `null` なら overlay / layer / 装飾 scene、
   文字列ならそのタイルの scene (`sceneId` もタイルごとに独立)。
-- タイル scene の DOM は `Nexus.dom.request({..., tile: "tile:0"})` で直接操作できる。
+- タイル scene の DOM は `Misty.dom.request({..., tile: "tile:0"})` で直接操作できる。
   `tile` 指定が無い場合は overlay scene への操作になる。
-  timelineも `Nexus.timeline({tracks:[{tile:"tile:0", ...}]})` で対象にできる。
+  timelineも `Misty.timeline({tracks:[{tile:"tile:0", ...}]})` で対象にできる。
 
-## Nexus.setTheme(patch) / Nexus.setThemeFor(outputName, patch)
+## Misty.setTheme(patch) / Misty.setThemeFor(outputName, patch)
 
 テーマ (配色・フォント・角丸・文字サイズ倍率) を **CSS custom property** として
 scene へ注入する。overlay / layer / 窓装飾のsceneが対象で、sceneごとに独立した
@@ -765,7 +765,7 @@ document を持つため、出力別のテーマがそのまま出力単位で�
 
 ```js
 // 全出力共通のテーマ
-Nexus.setTheme({
+Misty.setTheme({
   dark: false,
   accent: "#ff8a3d",
   panel: "#20242c",
@@ -776,20 +776,20 @@ Nexus.setTheme({
 });
 
 // 出力1だけ別のテーマ (global への相対差分)
-Nexus.setThemeFor("HDMI-1", { accent: "#00ff88" });
+Misty.setThemeFor("HDMI-1", { accent: "#00ff88" });
 
 // 出力1の独自テーマを解除 (global へ戻る)
-Nexus.setThemeFor("HDMI-1", {});
+Misty.setThemeFor("HDMI-1", {});
 ```
 
-`Nexus.theme.set(patch)` / `Nexus.theme.setFor(output, patch)` も同じ動作
+`Misty.theme.set(patch)` / `Misty.theme.setFor(output, patch)` も同じ動作
 (同一の Rust 側パスを通る)。
 
 ### patch のフィールド
 
 | フィールド | 型 | 既定値 | 説明 |
 |---|---|---|---|
-| `dark` | boolean | `true` | 暗い背景か。`--nexus-scheme` として公開 (`dark`/`light`) |
+| `dark` | boolean | `true` | 暗い背景か。`--misty-scheme` として公開 (`dark`/`light`) |
 | `accent` | string | `"#5b6cff"` | アクセント色 (主色) |
 | `text` | string | `"#eaf2fb"` | 本文色 |
 | `muted` | string | `"#8fa3b8"` | 補助文字色 (キャプション等) |
@@ -799,7 +799,7 @@ Nexus.setThemeFor("HDMI-1", {});
 | `border` | string | `"#2b3a4a"` | 境界線色 |
 | `radius` | number \| string | `10` / `"10px"` | 角丸半径。数値はpx扱い、stringは `"<n>px"` のみ (0〜64pxに丸める) |
 | `font` | string | `"sans-serif"` | 基準フォント (CSS font-family) |
-| `fonts` | object | `{}` | 名前付きフォント (`{mono:"monospace"}` → `--nexus-font-mono`) |
+| `fonts` | object | `{}` | 名前付きフォント (`{mono:"monospace"}` → `--misty-font-mono`) |
 | `textScale` | number | `1.0` | 文字サイズ倍率 (0.5〜3.0に丸める) |
 
 - 色は `#rgb` / `#rgba` / `#rrggbb` / `#rrggbbaa` と
@@ -816,25 +816,25 @@ Nexus.setThemeFor("HDMI-1", {});
 
 | 変数 | 由来 |
 |---|---|
-| `--nexus-accent` | `accent` |
-| `--nexus-text` | `text` |
-| `--nexus-muted` | `muted` |
-| `--nexus-background` | `background` |
-| `--nexus-panel` | `panel` |
-| `--nexus-panel-alt` | `panelAlt` |
-| `--nexus-border` | `border` |
-| `--nexus-radius` | `radius` |
-| `--nexus-font` | `font` |
-| `--nexus-text-scale` | `textScale` |
-| `--nexus-scheme` | `dark` → `dark`/`light` |
-| `--nexus-font-<name>` | `fonts.<name>` |
+| `--misty-accent` | `accent` |
+| `--misty-text` | `text` |
+| `--misty-muted` | `muted` |
+| `--misty-background` | `background` |
+| `--misty-panel` | `panel` |
+| `--misty-panel-alt` | `panelAlt` |
+| `--misty-border` | `border` |
+| `--misty-radius` | `radius` |
+| `--misty-font` | `font` |
+| `--misty-text-scale` | `textScale` |
+| `--misty-scheme` | `dark` → `dark`/`light` |
+| `--misty-font-<name>` | `fonts.<name>` |
 
 ```css
 .bar {
-  background: var(--nexus-panel);
-  color: var(--nexus-text);
-  border: 1px solid var(--nexus-border);
-  border-radius: var(--nexus-radius);
+  background: var(--misty-panel);
+  color: var(--misty-text);
+  border: 1px solid var(--misty-border);
+  border-radius: var(--misty-radius);
 }
 ```
 
@@ -843,7 +843,7 @@ Nexus.setThemeFor("HDMI-1", {});
   (CSSのsource order)。scene 側で独自の既定値を使いたい場合はこちらが便利。
 - 変数は scene document の再構築で解決し直す。テーマ変更時は
   document を作り直して再描画する。
-- `Nexus.configure({theme:{...}})` でも共有テーマを差分適用できる
+- `Misty.configure({theme:{...}})` でも共有テーマを差分適用できる
   (他 `configure` キーと同じく次回pumpで適用)。
 
 ### 観測
@@ -852,10 +852,10 @@ Nexus.setThemeFor("HDMI-1", {});
 - `GET /api/state` の `theme` → `{global, perOutput, effective:{<出力名>:{...}}}`
   (`effective` は global + その出力のpatchを合成した**有効テーマ**)
 - `POST /api/theme` (bodyはpatch本体) / `POST /api/theme-for`
-  (`{"output":"...","theme":{...}}`) はJSの `Nexus.setTheme` /
-  `Nexus.setThemeFor` 相当。
+  (`{"output":"...","theme":{...}}`) はJSの `Misty.setTheme` /
+  `Misty.setThemeFor` 相当。
 
-## Nexus.setOverlay(html)
+## Misty.setOverlay(html)
 
 オーバーレイHTML差し替え。空文字で内蔵既定に戻す。
 
@@ -872,9 +872,9 @@ Nexus.setThemeFor("HDMI-1", {});
 - `<img src="/ui/foo.png">`: アクティブテンプレートの `ui/` と各探索ルートの
   `_shared/` からPNGを読み込む。`width/height` 未指定なら画像の実寸。
   収め方は `data-fit="contain|cover|fill"` (既定 contain)。
-- 部品集 `Nexus.ui` (col/row/text/button/panel/bar/menu/spacer/progress,
+- 部品集 `Misty.ui` (col/row/text/button/panel/bar/menu/spacer/progress,
   theme, style) はテンプレート配布物側のアセットで、コアには同梱しません。
-  詳細は `Nexus-Ecosystem/nexus-ui/templates/_shared/ui/README.md`。
+  詳細は `Misty-Ecosystem/misty-ui/templates/_shared/ui/README.md`。
 
 ## 画像・SVG アセット (`<img>` / `background-image` / `/ui/`)
 
@@ -909,8 +909,8 @@ overlay / layer のHTMLから、ローカルの画像アセットを読み込め
 
 - **探索ルート**は「アクティブテンプレートの `ui/`」「各テンプレートの
   `_shared/`」「アクティブテンプレートのディレクトリ」です。
-  アクティブテンプレートの解決は設定ファイルの出所 (既定/ `$NEXUS_CONFIG`/
-  `--config`) に依存しません。`$NEXUS_CONFIG` で設定ファイルを明示した
+  アクティブテンプレートの解決は設定ファイルの出所 (既定/ `$MISTY_CONFIG`/
+  `--config`) に依存しません。`$MISTY_CONFIG` で設定ファイルを明示した
   場合もテンプレートの `ui/` は探索ルートに入ります。
 - `http:` / `https:` などの外部URLは **拒否** されます (空バイトで完了し、
   描画が pending で止まらないようにします)。`data:` URLも非対応です。
@@ -937,7 +937,7 @@ overlay / layer のHTMLから、ローカルの画像アセットを読み込め
 その要素だけ描画されず、シーンの他の内容はそのまま描画されます。
 
 ```bash
-curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/state | python3 -m json.tool
+curl -s -H "X-Misty-Token: $TOKEN" http://127.0.0.1:3939/api/state | python3 -m json.tool
 ```
 
 - `uiScenes[].images[]`: sceneが読み込んだ画像
@@ -949,7 +949,7 @@ curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/state | python3 -m 
   (`entries` / `bytes` / `hits` / `misses` / `evictions` /
   `rejectedLarge` / `rejectedPixels` と各上限値)。
 
-## Nexus.dom.* (文書の直接操作)
+## Misty.dom.* (文書の直接操作)
 
 内蔵エンジン (Blitz) のscene-local documentを直接編集する。選択子は
 `#id` / `.class` / `tag` / `[attr]` など CSS セレクタ。戻り値は
@@ -963,42 +963,42 @@ curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/state | python3 -m 
 複数ある場合、明示output contextはambiguousとして失敗し、`false`を返します。
 
 ```js
-await Nexus.dom.setStyle("#clock", "color", "#9fe6a0");
-await Nexus.dom.setText("#clock", "12:34");
-await Nexus.dom.setHtml("#panel", "<b>Hello</b>");
-await Nexus.dom.setAttribute("#panel", "data-state", "open");
-await Nexus.dom.removeAttribute("#panel", "data-state");
-await Nexus.dom.addClass("#panel", "active");
-await Nexus.dom.removeClass("#panel", "active");
-await Nexus.dom.toggleClass("#panel", "active");
-await Nexus.dom.focus("#search");         // :focus を当てる
-await Nexus.dom.scrollBy("#list", 0, 64); // CSS px。正の dy で下方向
+await Misty.dom.setStyle("#clock", "color", "#9fe6a0");
+await Misty.dom.setText("#clock", "12:34");
+await Misty.dom.setHtml("#panel", "<b>Hello</b>");
+await Misty.dom.setAttribute("#panel", "data-state", "open");
+await Misty.dom.removeAttribute("#panel", "data-state");
+await Misty.dom.addClass("#panel", "active");
+await Misty.dom.removeClass("#panel", "active");
+await Misty.dom.toggleClass("#panel", "active");
+await Misty.dom.focus("#search");         // :focus を当てる
+await Misty.dom.scrollBy("#list", 0, 64); // CSS px。正の dy で下方向
 
 // 出力名を指定 (どのメソッドでも最後のoptional引数)。
-await Nexus.dom.setText("#clock", "12:34", "eDP-1");
-await Nexus.dom.focus("#search", "HDMI-A-1");
+await Misty.dom.setText("#clock", "12:34", "eDP-1");
+await Misty.dom.focus("#search", "HDMI-A-1");
 
 // 窓装飾 scene を対象にする場合は payload に decoration (window id) を書く。
 // output を省略すると、その窓が載っている出力が自動的に選ばれる。
-await Nexus.dom.request({
+await Misty.dom.request({
   op: "setText",
   selector: "#close",
   text: "×",
   decoration: 3,
 });
-await Nexus.dom.request({ op: "focus", selector: "#search", decoration: 3 });
+await Misty.dom.request({ op: "focus", selector: "#search", decoration: 3 });
 
 // 出力別 layer scene を対象にする場合は payload に layer (layer id) を書く。
 // global layer は全出力に生成されるため、出力を省略するとそのlayerを持つ
 // 出力すべてへ適用される (片方だけ更新されるのを避ける)。
-await Nexus.dom.request({
+await Misty.dom.request({
   op: "setText",
   selector: "#deco-state",
   text: "deco clicks: 1",
   layer: "bar",
 });
 // 出力只想要是1つだけなら output で限定できる。
-await Nexus.dom.request({
+await Misty.dom.request({
   op: "setStyle",
   selector: "#icon",
   prop: "background",
@@ -1010,7 +1010,7 @@ await Nexus.dom.request({
 // カスタムタイル scene (E-1c) を対象にする場合は payload に tile (タイル id) を書く。
 // global タイルは全出力に生成されるため、出力を省略するとそのタイルを持つ
 // 出力すべてへ適用される。
-await Nexus.dom.request({
+await Misty.dom.request({
   op: "setText",
   selector: "#tile-label",
   text: "TILE 1",
@@ -1056,18 +1056,18 @@ await Nexus.dom.request({
 - `op:"focus"` は global focus が一つしか無いため、layer / tile 指定でも
   出力は1つ (出力名の順で最初) だけを対象にする。
 
-## __nexus_on_element(ev) -> {handled?} | null
+## __misty_on_element(ev) -> {handled?} | null
 
-オーバーレイ内の **`data-nexus` 属性を持つ要素** の操作時に呼ばれる。
+オーバーレイ内の **`data-misty` 属性を持つ要素** の操作時に呼ばれる。
 `kind` は `"click"` / `"enter"` / `"leave"` / `"focus"` / `"blur"`。
 `{handled:true}` を返すとそのクリックは消費され、下のウィンドウへは流れない
 (テンプレートが明示した要素だけが操作対象になる)。
 
 ```html
-<button data-nexus="ok" id="ok">OK</button>
+<button data-misty="ok" id="ok">OK</button>
 ```
 ```js
-globalThis.__nexus_on_element = (ev) => {
+globalThis.__misty_on_element = (ev) => {
   if (ev.id === "ok") { doSomething(); return { handled: true }; }
   return null; // 消費しない
 };
@@ -1075,12 +1075,12 @@ globalThis.__nexus_on_element = (ev) => {
 `ev = { type:"element", kind, tag, id, x, y, output, sceneId }`。
 
 - `output`: eventが起きたsceneの出力名。
-- `sceneId`: eventが起きたsceneのinstance ID (`Nexus.outputs()`の値と一致)。
-- `enter`/`leave`: ポインタが `data-nexus` 要素へ出入りしたとき。
-- `focus`/`blur`: クリックまたは Tab で `data-nexus` 要素へフォーカスが
+- `sceneId`: eventが起きたsceneのinstance ID (`Misty.outputs()`の値と一致)。
+- `enter`/`leave`: ポインタが `data-misty` 要素へ出入りしたとき。
+- `focus`/`blur`: クリックまたは Tab で `data-misty` 要素へフォーカスが
   移ったとき (非操作領域のクリックで解除)。
 - `click` のみ `{handled:true}` で消費できる。
-- **キーボード操作**: `data-nexus` コントロールへフォーカスがあるとき、
+- **キーボード操作**: `data-misty` コントロールへフォーカスがあるとき、
   Tab で次のフォーカス可能要素へ移動し、Enter / Space (修飾なし) で
   `click` イベントを発火する (`x`/`y` は要素中心、`id`/`tag` は要素の値)。
   disabled のコントロールや Ctrl/Alt/Meta 付きのキーでは活性化しない。
@@ -1089,13 +1089,13 @@ globalThis.__nexus_on_element = (ev) => {
 > `:hover`/`:focus`、`overflow:auto` のホイールスクロールに対応する。
 > 内容が変化している間はフレームを連続描画する (アイドル時は停止)。
 
-## Nexus.setKeybinds(table)
+## Misty.setKeybinds(table)
 
 宣言的キーバインド表の登録。空配列でRust内蔵既定に戻る。
 設定例は `examples/keybinds-example.js` 参照。
 
 ```js
-Nexus.setKeybinds([
+Misty.setKeybinds([
   { mods: ["logo"], code: 28, action: "spawn:foot" },
   { mods: ["ctrl", "alt"], code: 36, action: "spawn:alacritty" },
   { mods: ["logo"], code: 24, action: "close" },
@@ -1121,33 +1121,33 @@ Nexus.setKeybinds([
   - `floating` / `minimized` / `fullscreen` / `maximized`: 真偽値
   - アクティブ窓が無い、またはtoplevelでない場合は発火しない
 - `emit:<name>` はJSへ `key` イベント (`{type:"key", name}`) を配送する
-  (Atlas等のJS駆動操作用。`Nexus.on("key", e => ...)` で受ける)
+  (Atlas等のJS駆動操作用。`Misty.on("key", e => ...)` で受ける)
 - 不正エントリは警告して捨てる。表が空でない間はRust内蔵表は使われない
   (Esc終了は安全のため常時有効)
 
-## Nexus.layout.* (窓配置ヘルパ)
+## Misty.layout.* (窓配置ヘルパ)
 
-`__nexus_on_layout` の座標計算を共通化する純関数群。`placements` 配列を返します。
+`__misty_on_layout` の座標計算を共通化する純関数群。`placements` 配列を返します。
 
 ```js
-globalThis.__nexus_on_layout = (wins, out) =>
-  Nexus.layout.columns(wins, out, { gap: 8, margin: 8 });
+globalThis.__misty_on_layout = (wins, out) =>
+  Misty.layout.columns(wins, out, { gap: 8, margin: 8 });
 ```
 
 | 関数 | 説明 |
 |---|---|
-| `Nexus.layout.fullscreen(windows, output, {margin})` | 全窓を出力全面に重ねる |
-| `Nexus.layout.rows(windows, output, {gap,margin})` | 縦に等分 |
-| `Nexus.layout.columns(windows, output, {gap,margin})` | 横に等分 |
-| `Nexus.layout.grid(windows, output, {cols,gap,margin})` | グリッド (既定 `cols=ceil(sqrt(n))`) |
-| `Nexus.layout.masterStack(windows, output, {ratio,gap,margin})` | 左マスター＋右縦積み |
-| `Nexus.layout.cell(col, row, {cols,rows,gap,margin}, output)` | グリッド1セルの矩形 `{x,y,w,h}` |
-| `Nexus.layout.cells({cols,rows,gap,margin}, output)` | 全セル `[{col,row,x,y,w,h}]` |
+| `Misty.layout.fullscreen(windows, output, {margin})` | 全窓を出力全面に重ねる |
+| `Misty.layout.rows(windows, output, {gap,margin})` | 縦に等分 |
+| `Misty.layout.columns(windows, output, {gap,margin})` | 横に等分 |
+| `Misty.layout.grid(windows, output, {cols,gap,margin})` | グリッド (既定 `cols=ceil(sqrt(n))`) |
+| `Misty.layout.masterStack(windows, output, {ratio,gap,margin})` | 左マスター＋右縦積み |
+| `Misty.layout.cell(col, row, {cols,rows,gap,margin}, output)` | グリッド1セルの矩形 `{x,y,w,h}` |
+| `Misty.layout.cells({cols,rows,gap,margin}, output)` | 全セル `[{col,row,x,y,w,h}]` |
 
-- `windows` は `Nexus.windows()` の配列 (`{id,...}`)、`output` は `Nexus.output()`。
+- `windows` は `Misty.windows()` の配列 (`{id,...}`)、`output` は `Misty.output()`。
 - 端数は丸め、各辺は最小1px。`opts` は省略可。
 
-## __nexus_on_layout(windows, output, outputs) -> placements | v2 object | null
+## __misty_on_layout(windows, output, outputs) -> placements | v2 object | null
 
 設定がこの関数を定義するとレイアウト計算を担当する。
 引数は `[{id,x,y,w,h,active,title,appId,maximized,fullscreen,output,minimized,alwaysOnTop,workspace,floating,hidden}]` と
@@ -1183,12 +1183,12 @@ v2 の `remove` は指定窓をJS由来の非表示にする (`hiddenBy:"js"`)�
 ```
 
 ```js
-globalThis.__nexus_on_layout = (windows, output) => {
+globalThis.__misty_on_layout = (windows, output) => {
   return windows.map((w) => ({ id: w.id, x: 0, y: 0, w: output.w, h: output.h }));
 };
 
 // 例: フルスクリーン窓はそのまま、非アクティブを除外、zで重ね順指定
-globalThis.__nexus_on_layout = (windows, output) => {
+globalThis.__misty_on_layout = (windows, output) => {
   return windows.map((w, i) => ({
     id: w.id, x: 0, y: 0, w: output.w, h: output.h,
     hidden: !w.active && windows.length > 2,
@@ -1197,7 +1197,7 @@ globalThis.__nexus_on_layout = (windows, output) => {
 };
 
 // v2: 制約付き配置 + 明示削除
-globalThis.__nexus_on_layout = (windows, output) => ({
+globalThis.__misty_on_layout = (windows, output) => ({
   placements: windows.map((w) => ({
     id: w.id, x: 0, y: 0, w: output.w, h: output.h,
     minW: 320, minH: 200, maxW: 1600,
@@ -1208,16 +1208,16 @@ globalThis.__nexus_on_layout = (windows, output) => ({
 
 含まれない窓には触らない (除外と同等扱いではない。明示除外は`hidden:true`)。
 
-## __nexus_on_transition(kind, win) -> {duration?,easing?,fade?,slide?} | null
+## __misty_on_transition(kind, win) -> {duration?,easing?,fade?,slide?} | null
 
 個別トランジション指定。`kind`は`"open"`|`"move"`|`"zoom"`、`win`は
 `{id,x,y,w,h,title,appId}` (目標値)。表示サイズが変化するレイアウト
 (ズーム・リサイズ) は`"zoom"`で渡され、既定は`animations.zoom`が使われる。
-返値の省略項目は全体設定 (`Nexus.configure({animations})`) にフォールバック。
+返値の省略項目は全体設定 (`Misty.configure({animations})`) にフォールバック。
 未定義・null・例外時は全体設定を使う。
 
 ```js
-globalThis.__nexus_on_transition = (kind, win) => {
+globalThis.__misty_on_transition = (kind, win) => {
   if (kind === "open") return { duration: 350, easing: "cubic-out", fade: true };
   if (kind === "zoom") return {}; // animations.zoom に任せる
   if (/firefox/i.test(win.appId || "")) return { duration: 120, fade: false };
@@ -1225,16 +1225,16 @@ globalThis.__nexus_on_transition = (kind, win) => {
 };
 ```
 
-## __nexus_on_style(win) -> {effects?, window?} | null
+## __misty_on_style(win) -> {effects?, window?} | null
 
 窓ごとの見た目を返すフック。`win` は
 `{id,title,appId,active,maximized,fullscreen}`。
 レイアウト・フォーカス・タイトル/状態の変化時にだけ呼ばれ、結果は
 窓IDごとにキャッシュされる (毎フレームではない)。未定義・null・例外時は
-`Nexus.configure({effects, window})` の全体設定を使う。
+`Misty.configure({effects, window})` の全体設定を使う。
 
 ```js
-globalThis.__nexus_on_style = (win) => {
+globalThis.__misty_on_style = (win) => {
   if (/firefox/i.test(win.appId || "")) {
     return { effects: { borderColor: "#ff8a3d", shadowColor: "#3a1a00" } };
   }
@@ -1245,14 +1245,14 @@ globalThis.__nexus_on_style = (win) => {
 };
 ```
 
-- `effects`: `Nexus.configure({effects})` と同形。指定キーだけ全体設定を上書きする
+- `effects`: `Misty.configure({effects})` と同形。指定キーだけ全体設定を上書きする
   (`enabled` / `shadows` / `dim` / `dimStrength` / `radius` / `shadowColor` /
   `shadowOpacity` / `shadowBlur` / `shadowOffsetX` / `shadowOffsetY` /
   `borderWidth` / `borderColor`)。
 - `window.titlebar`: その窓だけタイトルバー表示を上書きする
-  (省略時は `Nexus.configure({window:{titlebar}})`)。
+  (省略時は `Misty.configure({window:{titlebar}})`)。
 
-## __nexus_on_decoration(win) -> {html?, inset?, input?} | null
+## __misty_on_decoration(win) -> {html?, inset?, input?} | null
 
 窓ごとの装飾 (window decoration) scene を返すフック。`win` は
 `{id,title,appId,active,hovered,maximized,fullscreen}`。
@@ -1269,7 +1269,7 @@ globalThis.__nexus_on_style = (win) => {
 装飾なし。
 
 ```js
-globalThis.__nexus_on_decoration = (win) => {
+globalThis.__misty_on_decoration = (win) => {
   const active = win.active;
   const color = active ? "#ff8a3d" : "#3a5a8a";
   return {
@@ -1280,7 +1280,7 @@ globalThis.__nexus_on_decoration = (win) => {
       .close{position:absolute;right:4px;top:4px;width:20px;height:20px}
       </style>
       <div class="frame"></div>
-      <button class="close" data-nexus="close"></button>`,
+      <button class="close" data-misty="close"></button>`,
     inset: 32,
     input: true,
   };
@@ -1309,20 +1309,20 @@ globalThis.__nexus_on_decoration = (win) => {
 - 窓が閉じた時 (XDG toplevel 破棄 / X11 unregister) には装飾 scene の
   DOM / texture / focus / hover も破棄される。
 - 装飾 scene にも overlay と同じ global focus 1 つの制約 applies。
-  `Nexus.dom.request({..., decoration: winId})` で装飾 scene を直接操作できる。
+  `Misty.dom.request({..., decoration: winId})` で装飾 scene を直接操作できる。
 
 
-## Nexus.setInputPolicy(obj) -> Promise<bool>
+## Misty.setInputPolicy(obj) -> Promise<bool>
 
 クリック・ドラッグ・フォーカスの振る舞いを宣言する。省略キーは現状維持
 (初回の既定は従来と同じ)。設定は即時反映され、次のクリックから効く。
 
 ```js
-Nexus.setInputPolicy({
+Misty.setInputPolicy({
   clickToFocus: true,          // クリックでフォーカスを移す (既定 true)
   raiseOnClick: true,          // クリックした窓を最前面へ (既定 true)
   blurOnBackgroundClick: true, // 背景クリックで全窓のフォーカスを外す (既定 true)
-                                 // sceneのinteractive要素 (data-nexus) へのクリックは
+                                 // sceneのinteractive要素 (data-misty) へのクリックは
                                  // 背景クリックではないのでwindowをblurしない
   focusNewWindows: true,       // 新規窓に自動フォーカス (既定 true)
   dragButton: "left",          // "left"|"middle"|"right" またはボタン番号 (既定 "left")
@@ -1335,7 +1335,7 @@ Nexus.setInputPolicy({
 例: クリックでフォーカスを移さず、Super+右ドラッグで移動する。
 
 ```js
-Nexus.setInputPolicy({
+Misty.setInputPolicy({
   clickToFocus: false,
   raiseOnClick: false,
   dragButton: "right",
@@ -1343,13 +1343,13 @@ Nexus.setInputPolicy({
 });
 ```
 
-## Nexus.setInputCapture(obj) -> Promise<bool>
+## Misty.setInputCapture(obj) -> Promise<bool>
 
-生入力を `__nexus_on_input` へ流すか、グラブするかを宣言する。
+生入力を `__misty_on_input` へ流すか、グラブするかを宣言する。
 すべて既定OFF。必要な種別だけ有効化する (pointer motionは高頻度なので注意)。
 
 ```js
-await Nexus.setInputCapture({
+await Misty.setInputCapture({
   pointer: true,       // pointer motion / button を渡す
   keyboard: true,      // key press / release を渡す
   axis: true,          // wheel / touchpad を渡す
@@ -1358,23 +1358,23 @@ await Nexus.setInputCapture({
 });
 ```
 
-グラブ中は「既定で消費」になり、`__nexus_on_input` が `{pass:true}` を
+グラブ中は「既定で消費」になり、`__misty_on_input` が `{pass:true}` を
 返したイベントだけがクライアント・WM・キーバインドへ流れる。
 終了キー (`Ctrl+Alt+Esc` / `Super+Esc`) もフックの後に評価されるため、
 グラブ中でもフックが `pass` を返せば通常どおり終了できる。
 
-## Nexus.setWindowFlags(id, obj) -> Promise<bool>
+## Misty.setWindowFlags(id, obj) -> Promise<bool>
 
 ネイティブの窓管理状態を宣言する。省略キーは現状維持。
-`floating` を指定すると `__nexus_on_layout` のタイル配置より優先され、
+`floating` を指定すると `__misty_on_layout` のタイル配置より優先され、
 Ctrl+Alt+左ドラッグで移動、Ctrl+Alt+右ドラッグで右下角をリサイズでき、
 結果の位置とサイズが保持される (ボタン/修飾キーは `setInputPolicy` で変更可)。
 `minimized`/`workspace` はレイアウト結果より優先して非表示にする。
-`workspace: null` は全ワークスペース表示。`Nexus.focus(id)` は最小化を解除し、
+`workspace: null` は全ワークスペース表示。`Misty.focus(id)` は最小化を解除し、
 別ワークスペースの窓ならそのワークスペースへ切り替える。
 
 ```js
-await Nexus.setWindowFlags(win.id, {
+await Misty.setWindowFlags(win.id, {
   floating: { x: 120, y: 80, w: 640, h: 400 }, // null でタイルへ戻す
   minimized: false,
   alwaysOnTop: true,
@@ -1382,7 +1382,7 @@ await Nexus.setWindowFlags(win.id, {
 });
 ```
 
-## Nexus.setWindowRules(rules) -> Promise<bool>
+## Misty.setWindowRules(rules) -> Promise<bool>
 
 宣言的ウィンドウルールを登録する。条件は `appId`/`title`/`cmd` の
 大文字小文字を無視した部分一致 (文字列または配列でOR)。複数ルールが一致した
@@ -1402,27 +1402,27 @@ await Nexus.setWindowFlags(win.id, {
 
 未知キー・型不正は拒否 (`/api/window/rules` は400)。
 `output` / `fullscreen` / `consumeCloseKeys` は汎用ルールで、外部ホスト
-(`nexus-web-host` 等) が `POST /api/rules` で追記する用途にも使う
+(`misty-web-host` 等) が `POST /api/rules` で追記する用途にも使う
 (`POST /api/rules` は設定ルールを上書きせず、`DELETE /api/rules` で追記分だけ解除)。
 モーダルダイアログ (`xdg-dialog`) は自動的にフロートする。
 
 ```js
-Nexus.setWindowRules([
+Misty.setWindowRules([
   { appId: ["pavucontrol", "nm-connection-editor"], floating: true, alwaysOnTop: true },
   { title: "Picture-in-Picture", floating: { x: 40, y: 40, w: 480, h: 270 } },
 ]);
 ```
 
-## Nexus.setWorkspace(index) -> Promise<bool>
+## Misty.setWorkspace(index) -> Promise<bool>
 
 アクティブワークスペースを切り替える (既定0)。`workspace` を指定した窓は
 一致する間だけ表示される。省略した窓は全ワークスペースで表示される。
 
 ```js
-await Nexus.setWorkspace(1);
+await Misty.setWorkspace(1);
 ```
 
-## __nexus_on_input(ev) -> {handled?, pass?} | null
+## __misty_on_input(ev) -> {handled?, pass?} | null
 
 生入力フック。戻り値の意味:
 
@@ -1458,11 +1458,11 @@ await Nexus.setWorkspace(1);
 { type:"gesture-hold-end", cancelled:false }
 ```
 
-ジェスチャは `__nexus_on_input` に渡ると同時に `PointerHandle` へ流れ、
+ジェスチャは `__misty_on_input` に渡ると同時に `PointerHandle` へ流れ、
 ポインタフォーカス面があれば `zwp_pointer_gestures_v1` のクライアントへ配信される。
 
 ```js
-globalThis.__nexus_on_input = (ev) => {
+globalThis.__misty_on_input = (ev) => {
   if (ev.type === "key" && ev.pressed && ev.code === 9) {
     // Esc をコンポジタ側で使う
     return { handled: true };
@@ -1471,14 +1471,14 @@ globalThis.__nexus_on_input = (ev) => {
 };
 ```
 
-## Nexus.hitTest(x, y) -> {window, mark}
+## Misty.hitTest(x, y) -> {window, mark}
 
 直近レイアウト時点のシーンから、`(x,y)` を含む最前面の窓と
 最前面の名前付きMarkを返す (同期)。窓は `{id,x,y,w,h}`、無ければ `null`。
 光学ズーム中でも表示座標 (logical px) で判定する。
 
 ```js
-const { window, mark } = Nexus.hitTest(120, 80);
+const { window, mark } = Misty.hitTest(120, 80);
 if (mark) console.log("mark", mark);
 else if (window) console.log("window", window.id);
 ```
@@ -1512,16 +1512,16 @@ focused_window}` を返す。IMEが繋がると `keyboard_grabbed` や `popups` 
 
 ### 内蔵オーバーレイのテキスト入力
 
-内蔵オーバーレイの `<input data-nexus="...">` はクリックでフォーカスし、
+内蔵オーバーレイの `<input data-misty="...">` はクリックでフォーカスし、
 ラテン文字と編集キー (矢印/Backspace/Home/End/Tab/Enter) を直接受け付ける
 (この間キーは下のウィンドウへ流れない)。外部IME (fcitx5等) による変換入力にも
 対応しており、候補ウィンドウはカーソル位置に追従する。詳細は
 [`ime.md`](ime.md) を参照。
 
 ```html
-<input data-nexus="query" placeholder="Search" />
+<input data-misty="query" placeholder="Search" />
 ```
-`data-nexus` は入力要素自身に付けること (祖先に付けるとフォーカスが移らない)。
+`data-misty` は入力要素自身に付けること (祖先に付けるとフォーカスが移らない)。
 
 registry全体でkeyboard/IME recipientは一つだけです。別sceneへfocusを移すと
 旧sceneのeditor値とscroll stateは保持されますが、blurred sceneはIME eventの
@@ -1560,7 +1560,7 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
   (丸め順の統一またはpublic geometry API)が必要です。同梱しているXDG role
   validation / ordered text-input focus patchはこのF5制限を修正しません
 - 排他ゾーンは内蔵グリッド (`compute_rust_grid`) の最大化/タイル配置にも反映される
-  (`Nexus.output().usable` と同値)
+  (`Misty.output().usable` と同値)
 - レイヤー面のポップアップ (メニュー等) も追従描画する
 - `capabilities()` に `layer-shell` が含まれる
 
@@ -1576,7 +1576,7 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
 | `ext_data_control_v1` | wlr-data-controlの後継。クリップボードマネージャ向け。primary選択も可 | `ext-data-control` |
 | `wp_tearing_control_v1` | ヒントを受理 (winitのため描画には未反映) | `tearing-control` |
 | `ext_session_lock_v1` | lock要求直後から通常描画/入力を停止。pendingはopaque blackのみ表示し、全出力のblack frame present後だけ`locked`を送出、その次frameからlock contentを表示。surface破棄時はblack fallback、denied objectはactive lockから隔離 | `session-lock` |
-| `zwlr_output_manager_v1` | 全headをちょうど一度ずつ設定するconfiguration状態機械。test/apply、stale serial、protocol error、apply後・hotplug時のmanager通知を実装。DRM hardware mode切替は opt-in (`NEXUS_DRM_HARDWARE_MODESET=1`)、physical output disableも opt-in (`NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1`)、monitor transform変更も opt-in (`NEXUS_DRM_HARDWARE_TRANSFORM=1`) | `output-management` |
+| `zwlr_output_manager_v1` | 全headをちょうど一度ずつ設定するconfiguration状態機械。test/apply、stale serial、protocol error、apply後・hotplug時のmanager通知を実装。DRM hardware mode切替は opt-in (`MISTY_DRM_HARDWARE_MODESET=1`)、physical output disableも opt-in (`MISTY_DRM_PHYSICAL_OUTPUT_DISABLE=1`)、monitor transform変更も opt-in (`MISTY_DRM_HARDWARE_TRANSFORM=1`) | `output-management` |
 | `zwlr_screencopy_manager_v1` | 出力を wl_shm バッファへコピー (grim等)。`capture_output`/`capture_output_region`、`copy`/`copy_with_damage` (ready前に全画面 `damage`)、`flags`(y-invert)/`ready`/`failed`。dmabuf コピーとカーソル除外は未対応 | `screencopy` |
 | `zwp_pointer_gestures_v1` | swipe/pinch/hold のグローバルを広告。疑似入力 (`/api/input` の `gesture-*`) で `PointerHandle` へ流せる (実入力はDRM後) | `pointer-gestures` |
 | `zxdg_exporter_v2` / `zxdg_importer_v2` | サーフェスを他クライアントへエクスポート/インポート (タブ共有等) | `xdg-foreign` |
@@ -1620,14 +1620,14 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
 - 全出力のopaque black frameが2秒以内にpresentできない場合、requestは
   `finished` で終了します。lock surfaceが未作成の出力やunderlying `wl_surface`
   の破棄、`ext_session_lock_surface_v1` resource単独の破棄は、locked中も
-  opaque black fallbackです。resource単独破棄はNexus側Dispatchのdestroy
+  opaque black fallbackです。resource単独破棄はMisty側Dispatchのdestroy
   callbackで検出します。
 - pending中のlock object destroyはrequestを破棄して通常状態へ戻し、同一接続で
   新しいlock object/output_surfaceを生成して再試行できます。pending中のclient切断も
   同じabort動作です。locked event送信後の切断ではprotocol仕様どおりsessionを
   unlockせず、opaque black fallbackのままlockedを維持します。
 - unlock時はlock前のkeyboard/pointer focusとclipboard focusを復元します。
-- session-lock権限は `NEXUS_SESSION_LOCK_CLIENTS` で許可します。各項目は
+- session-lock権限は `MISTY_SESSION_LOCK_CLIENTS` で許可します。各項目は
   PATH検索名または絶対pathとしてcanonical path + device/inode + size/mode/owner/ctimeを
   照合し、root/current user所有・group/other非書込・絶対PATH directoryを要求します。
   未設定または空文字なら **誰も許可しない** fail-closed動作です。項目ごとの
@@ -1647,8 +1647,8 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
   **compositor policy** として許可し、**takeover (引き継ぎ)** を実装しています。
 - **takeover 条件** (すべて満たす場合のみ):
   1. 现任 owner の client が死亡している (`owner_dead`)。
-  2. recovery client が **別 allowlist** `NEXUS_SESSION_LOCK_RECOVERY_CLIENTS`
-     に含まれる (`NEXUS_SESSION_LOCK_CLIENTS` とは別。画面を奪う操作のため
+  2. recovery client が **別 allowlist** `MISTY_SESSION_LOCK_RECOVERY_CLIENTS`
+     に含まれる (`MISTY_SESSION_LOCK_CLIENTS` とは別。画面を奪う操作のため
      独立に認可する)。
 - owner が生存中の二重 lock は `finished` で拒否します。allowlist 未設定は
   **空リスト＝誰も引き継げない** fail-closed 動作です。recovery client の
@@ -1673,8 +1673,8 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
 - **recovery UI は client 側** で描画します (lock surface へ SHM buffer)。
   compositor の overlay/DOM pipeline は lock 中 bypass されるため再利用できません。
   参照実装は `examples/fake-session-lock-recovery.rs` です。token 比較は
-  **定数時間比較** で行い、token は `NEXUS_RECOVERY_TOKEN` または
-  `NEXUS_RECOVERY_TOKEN_FILE` (既定 `~/.config/nexus/recovery.token`) から
+  **定数時間比較** で行い、token は `MISTY_RECOVERY_TOKEN` または
+  `MISTY_RECOVERY_TOKEN_FILE` (既定 `~/.config/misty/recovery.token`) から
   読みます。**PAM 等の OS 認証 backend 連携は production 側の課題** で、
   本実装には含まない (token 検証は client 責務)。
 - `unlock_and_destroy` の直後に client が exit する場合は、protocol 規定どおり
@@ -1736,7 +1736,7 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
 - live output setが変わるとserialを進め、removed headへ `finished`、added headを
   再広告して新しい `manager.done` を通知します。変更前に作られたconfigurationは
   `cancelled` になります。
-- **DRM hardware mode切替**は `NEXUS_DRM_HARDWARE_MODESET=1` のときだけ有効
+- **DRM hardware mode切替**は `MISTY_DRM_HARDWARE_MODESET=1` のときだけ有効
   (opt-in)。このとき `set_mode` で選んだmodeをconnectorが持つmodeへhardware
   modeset (kernelのatomic commit) し、実commitが完了してから `succeeded` を
   返します。-opt-in時はsoftware fallbackとして `failed` です。
@@ -1756,7 +1756,7 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
     timeoutとして `failed` です。
   - headless/winit は software 相当 (Space の unmap/map ＋ `wl_output` global の
     破棄/再生成) で常に成功します。
-  - DRM は **opt-in** (`NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1`) のときだけ connector を
+  - DRM は **opt-in** (`MISTY_DRM_PHYSICAL_OUTPUT_DISABLE=1`) のときだけ connector を
     atomic commit で物理停止します (connector の `CRTC_ID=None`、CRTC の
     `ACTIVE=false`/`MODE_ID=0`、対象 plane の `FB_ID=0`/`CRTC_ID=0`)。opt-in無し・
     commit失敗・atomic非対応はいずれも `failed` です (誤ったsuccessは返しません)。
@@ -1775,7 +1775,7 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
     超えても応答しない場合は timeoutとして `failed` です。
   - headless/winit は software 相当 (出力の transform state を書き換えるだけ) で
     常に成功します。
-  - DRM は **opt-in** (`NEXUS_DRM_HARDWARE_TRANSFORM=1`) のときだけ成功します。
+  - DRM は **opt-in** (`MISTY_DRM_HARDWARE_TRANSFORM=1`) のときだけ成功します。
     opt-in無し・commit失敗・atomic非対応はいずれも `failed` です (誤ったsuccessは
     返しません)。
   - transform変更と mode変更 / enable・disable の併用は `failed`
@@ -1801,7 +1801,7 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
 
 - `capabilities()` の `touch`: winitからのタッチイベントを座標下の面へ
   `wl_touch` として転送する (`down`/`motion`/`up`/`cancel`)。
-- `multi-output` / `output-focus`: `Nexus.outputs()` に全出力と
+- `multi-output` / `output-focus`: `Misty.outputs()` に全出力と
   `active` (ポインタ直下 > アクティブ窓 > 先頭) を公開する。内蔵グリッドも
   出力ごとに独立して配置する。`active_output` はポインタ位置で切り替わる。
   IME候補windowのparent originはxdg toplevel/popup、layer-shell root/popup、
@@ -1821,24 +1821,24 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
   output transformへ混ぜません。overlay sceneはtransform前のmode物理サイズを
   canonical viewportとし、90/270度回転時はDOM hit-testとIME cursor矩形を
   同じ逆変換/順変換で扱います。
-- `fractional-scale`: `NEXUS_SCALE` (0.5〜4.0) で出力scaleを設定し、winit入力の
-  物理座標を論理座標へ変換する。`Nexus.outputs()` の `scale` に現れる。窓が
+- `fractional-scale`: `MISTY_SCALE` (0.5〜4.0) で出力scaleを設定し、winit入力の
+  物理座標を論理座標へ変換する。`Misty.outputs()` の `scale` に現れる。窓が
   載る出力に応じて `wp_fractional_scale_v1` の preferred scale を通知する
-  (レイアウト更新時・オブジェクト生成時)。`Nexus.output()` は論理サイズを返す。
-- `session-restore`: `NEXUS_SESSION_RESTORE=1` で有効。窓の起動argv
+  (レイアウト更新時・オブジェクト生成時)。`Misty.output()` は論理サイズを返す。
+- `session-restore`: `MISTY_SESSION_RESTORE=1` で有効。窓の起動argv
   (`/proc/pid/cmdline`)・appId・フラグを保存し、次回起動時に再実行する。
   窓の増減/フラグ変更は約1秒デバウンスで自動保存し、終了時にも保存する。
   `capabilities()` に `session-restore` が現れる。
-- `xwayland`: `Xwayland` がPATHにあれば自動起動 (`NEXUS_NO_XWAYLAND=1` で無効)。
-  X11クライアントは通常の窓 (`x11: true`) として `Nexus.windows()` に現れ、
-  タイル/フォーカス/最小化/ワークスペース/`Nexus.close(id)` がそのまま使える。
-  `title` はX11の `_NET_WM_NAME`、`appId` はWM_CLASS。`Nexus.spawn`/
+- `xwayland`: `Xwayland` がPATHにあれば自動起動 (`MISTY_NO_XWAYLAND=1` で無効)。
+  X11クライアントは通常の窓 (`x11: true`) として `Misty.windows()` に現れ、
+  タイル/フォーカス/最小化/ワークスペース/`Misty.close(id)` がそのまま使える。
+  `title` はX11の `_NET_WM_NAME`、`appId` はWM_CLASS。`Misty.spawn`/
   `apps.launch` で起動した子プロセスには `DISPLAY`/`XAUTHORITY` が渡され、
   `/api/xwayland` から外部からも取得できる。クリップボード/Primaryは双方向:
   Wayland側の選択はX11クライアントから読め、X11クライアントの選択はWayland
   (data_device / primary / data-control) から読める。
 - `xwayland-hidpi`: X11 client space を **logical × scale** にする (mutter と同じ
-  Model B)。client scale は `ceil(max 出力scale)` (最低1)。`NEXUS_XWAYLAND_HIDPI`
+  Model B)。client scale は `ceil(max 出力scale)` (最低1)。`MISTY_XWAYLAND_HIDPI`
   で制御する:
   - `auto` (既定): 出力scaleが1より大きいときだけ有効。scale 1 では従来と
     完全に同じ挙動。
@@ -1854,22 +1854,22 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
   再 configure される。実効値は `/api/xwayland` の `hidpi` / `clientScale` /
   `dpi` で観測できる。
 - `backend-winit` / `backend-drm`: 使用バックエンド。DRMは `--features drm` +
-  `NEXUS_BACKEND=drm` で選択 (現状は足場)。
+  `MISTY_BACKEND=drm` で選択 (現状は足場)。
 
-## 汎用フック (`__nexus_hook`)
+## 汎用フック (`__misty_hook`)
 
-内部では `__nexus_on_<name>(...args)` を汎用に呼ぶ仕組み (`__nexus_hook`) を
-土台として使う。`__nexus_on_style` / `__nexus_on_input` /
-`__nexus_on_decoration` はこの経路で呼ばれる。
-`__nexus_on_layout` / `__nexus_on_transition` は従来の専用経路
-(`__nexus_request_*`) のまま。将来のフックは汎用経路 (`__nexus_hook`) に追加される。
+内部では `__misty_on_<name>(...args)` を汎用に呼ぶ仕組み (`__misty_hook`) を
+土台として使う。`__misty_on_style` / `__misty_on_input` /
+`__misty_on_decoration` はこの経路で呼ばれる。
+`__misty_on_layout` / `__misty_on_transition` は従来の専用経路
+(`__misty_request_*`) のまま。将来のフックは汎用経路 (`__misty_hook`) に追加される。
 
-## Nexus.configure({layout})
+## Misty.configure({layout})
 
 内蔵グリッド用の配置ポリシー (JS主導レイアウトは自前で解釈する)。
 
 ```js
-Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
+Misty.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 ```
 
 | キー | 既定 | 説明 |
@@ -1880,10 +1880,10 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 
 ## セッション復元
 
-`NEXUS_SESSION_RESTORE=1` のとき、終了時に窓の `appId`/`cmd`/WMフラグと
+`MISTY_SESSION_RESTORE=1` のとき、終了時に窓の `appId`/`cmd`/WMフラグと
 アクティブワークスペースをJSONへ保存し、次回起動時にコマンドを再起動して
-フラグを再適用する。保存先は `NEXUS_SESSION_FILE`、既定は
-`$XDG_STATE_HOME/nexus/session.json` (`~/.local/state/nexus/session.json`)。
+フラグを再適用する。保存先は `MISTY_SESSION_FILE`、既定は
+`$XDG_STATE_HOME/misty/session.json` (`~/.local/state/misty/session.json`)。
 
 - 条件は保存時の `appId` 完全一致。ユーザー設定のルールはセッションより後に
   適用されるため、設定側で上書きできる
@@ -1893,7 +1893,7 @@ Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
 - 起動順は保存順。クライアント側の自己保存機構との併用を想定
 - 既定は無効 (アプリの二重起動を避けるためオプトイン)
 
-## HTTPブリッジ (`http://127.0.0.1:3939/`, `$NEXUS_BRIDGE_PORT`で変更可)
+## HTTPブリッジ (`http://127.0.0.1:3939/`, `$MISTY_BRIDGE_PORT`で変更可)
 
 バージョニング・互換ポリシー・安定性ティア・認証の契約は
 [bridge-api.md](bridge-api.md) を参照。`api` は互換境界 (メジャー)、`apiVersion` は
@@ -1901,17 +1901,17 @@ semver で、クライアントは `api` だけで互換性を判定する。
 
 | メソッド | パス | 説明 |
 |---|---|---|
-| GET | `/api/windows` | `Nexus.windows()` と同内容 |
-| GET | `/api/output` | `Nexus.output()` と同内容 |
-| GET | `/api/outputs` | `Nexus.outputs()` と同内容 |
+| GET | `/api/windows` | `Misty.windows()` と同内容 |
+| GET | `/api/output` | `Misty.output()` と同内容 |
+| GET | `/api/outputs` | `Misty.outputs()` と同内容 |
 | GET | `/api/version` | `{api, apiVersion, compositor, deprecated}` (詳細は [bridge-api.md](bridge-api.md)) |
 | GET | `/api/state` | 状態スナップショット `{appliedSeq,js,configPath,configWatch,workspace,windows,hiddenWindows,keybinds,keyboard,activeWindow,uiScenes,decorations,overlaySources,overlayIme,theme}` |
 | GET | `/api/config` | 現在の設定スナップショット (`render/grid/layout/window/input/wm/keybinds/windowRules`。ルールは件数のみ) |
-| GET | `/api/xwayland` | XWayland状態 (`{running,display,displayString,xauthority,hidpi,clientScale,dpi}`)。外部ランチャーが `DISPLAY`/`XAUTHORITY` を再利用できる。`hidpi` は `NEXUS_XWAYLAND_HIDPI` の実効ポリシー (`auto`/`on`/`off`)、`clientScale` は X11 client space の倍率 (logical × scale)、`dpi` は X11 screen の DPI (96 × clientScale) |
+| GET | `/api/xwayland` | XWayland状態 (`{running,display,displayString,xauthority,hidpi,clientScale,dpi}`)。外部ランチャーが `DISPLAY`/`XAUTHORITY` を再利用できる。`hidpi` は `MISTY_XWAYLAND_HIDPI` の実効ポリシー (`auto`/`on`/`off`)、`clientScale` は X11 client space の倍率 (logical × scale)、`dpi` は X11 screen の DPI (96 × clientScale) |
 | GET | `/api/errors` | JS例外リングバッファ (`{errors:[{ts,message}],count,current:[{ts,message}]}`)。`current` は現在の設定エラー |
 | GET | `/api/capabilities` | 機能一覧 |
-| GET | `/api/apps` | `Nexus.apps.list()` と同内容 |
-| GET | `/api/theme` | `Nexus.theme.get()` と同内容 (`{global,perOutput}`) |
+| GET | `/api/apps` | `Misty.apps.list()` と同内容 |
+| GET | `/api/theme` | `Misty.theme.get()` と同内容 (`{global,perOutput}`) |
 | GET | `/api/tiles` | タイル定義一覧 `{items:[{id,output,html,rect,input,z}],count,maxTilesPerOutput}` |
 | GET | `/api/stats/cpu` | `{usage,total,idle}` |
 | GET | `/api/stats/memory` | `{totalKb,availKb}` |
@@ -1926,26 +1926,26 @@ semver で、クライアントは `api` だけで互換性を判定する。
 | POST | `/api/focus` `{"id"}` | フォーカス |
 | POST | `/api/close` `{}` / `{"id"}` | 操作対象 / 指定IDを閉じる |
 | POST | `/api/relayout` `{}` | 再レイアウト要求 |
-| POST | `/api/marks` `[...]` | `Nexus.setMarks` 相当 |
+| POST | `/api/marks` `[...]` | `Misty.setMarks` 相当 |
 | GET | `/api/marks` | 最後に適用したMarks表 (デバッグ用) |
 | POST | `/api/emit` `{"name"}` | キー疑似発火 (`emit:<name>`相当。e2e・デバッグ用) |
-| POST | `/api/configure` `{...}` | `Nexus.configure` 相当 |
+| POST | `/api/configure` `{...}` | `Misty.configure` 相当 |
 | POST | `/api/launch` `{"id"}` | アプリID指定起動 |
-| POST | `/api/keybinds` `[...]` | `Nexus.setKeybinds` 相当 |
-| POST | `/api/input` `{"type":...}` | 疑似入力 (`key`/`pointer-*`/`gesture-swipe-*`/`gesture-pinch-*`/`gesture-hold-*`)。`__nexus_on_input` と最小WM挙動、ジェスチャは `PointerHandle` へも配送。`pointer-motion` と `pointer-button` に `forward:true` を付けるとclientへ配送する実入力相当の経路を使う (`pointer-button` は現在のポインタ位置を focus として確定してから press/release を送出する。`x`/`y` を指定するとその位置・省略時は現在位置)。`forward` は「protocol client へも流すか」だけを制御し、compositor 内部の状態 (scene の hover、装飾の hovered フラグ) は forward 無しでも実入力と同じ条件で更新される。`relative:true` + `dx`/`dy` はrelative motion、既定の `x`/`y` はabsolute motionで、absolute入力由来deltaもrelative-pointer eventとして検証できる (テスト・自動化用) |
-| GET | `/api/accessibility` | Scene DOM の AccessKit semantics snapshot (read-only)。`{scenes:[{output,sceneId,layer,decoration,tile,focused,tree:{focus,nodes:[{id,role,label,description,disabled,hidden,children}]}}]}`。外部の AT-SPI bridge 等が参照する用途 (`configure.accessibility.highContrast` と CSS 変数 `--nexus-high-contrast` も参照) |
-| POST | `/api/hit-test` `{"x","y"}` | `Nexus.hitTest` 相当 |
-| POST | `/api/overlay` `{"html"}` | `Nexus.setOverlay` 相当 |
-| POST | `/api/overlay-for` `{"output","html"}` | `Nexus.setOverlayFor` 相当 (`html` 空文字で解除) |
-| POST | `/api/theme` `{...patch}` | `Nexus.setTheme` 相当 (bodyはpatch本体) |
-| POST | `/api/theme-for` `{"output","theme":{...}}` | `Nexus.setThemeFor` 相当 (`theme` 空オブジェクトで解除) |
-| POST | `/api/tile` `{"id","spec"}` | `Nexus.setTile` 相当 (`spec` null で削除) |
-| POST | `/api/tile-for` `{"output","id","spec"}` | `Nexus.setTileFor` 相当 (`spec` null で出力専用定義を解除) |
-| POST | `/api/window/flags` `{"id",...}` | `Nexus.setWindowFlags` 相当 |
-| POST | `/api/window/rules` `[...]` | `Nexus.setWindowRules` 相当 (不正は400) |
+| POST | `/api/keybinds` `[...]` | `Misty.setKeybinds` 相当 |
+| POST | `/api/input` `{"type":...}` | 疑似入力 (`key`/`pointer-*`/`gesture-swipe-*`/`gesture-pinch-*`/`gesture-hold-*`)。`__misty_on_input` と最小WM挙動、ジェスチャは `PointerHandle` へも配送。`pointer-motion` と `pointer-button` に `forward:true` を付けるとclientへ配送する実入力相当の経路を使う (`pointer-button` は現在のポインタ位置を focus として確定してから press/release を送出する。`x`/`y` を指定するとその位置・省略時は現在位置)。`forward` は「protocol client へも流すか」だけを制御し、compositor 内部の状態 (scene の hover、装飾の hovered フラグ) は forward 無しでも実入力と同じ条件で更新される。`relative:true` + `dx`/`dy` はrelative motion、既定の `x`/`y` はabsolute motionで、absolute入力由来deltaもrelative-pointer eventとして検証できる (テスト・自動化用) |
+| GET | `/api/accessibility` | Scene DOM の AccessKit semantics snapshot (read-only)。`{scenes:[{output,sceneId,layer,decoration,tile,focused,tree:{focus,nodes:[{id,role,label,description,disabled,hidden,children}]}}]}`。外部の AT-SPI bridge 等が参照する用途 (`configure.accessibility.highContrast` と CSS 変数 `--misty-high-contrast` も参照) |
+| POST | `/api/hit-test` `{"x","y"}` | `Misty.hitTest` 相当 |
+| POST | `/api/overlay` `{"html"}` | `Misty.setOverlay` 相当 |
+| POST | `/api/overlay-for` `{"output","html"}` | `Misty.setOverlayFor` 相当 (`html` 空文字で解除) |
+| POST | `/api/theme` `{...patch}` | `Misty.setTheme` 相当 (bodyはpatch本体) |
+| POST | `/api/theme-for` `{"output","theme":{...}}` | `Misty.setThemeFor` 相当 (`theme` 空オブジェクトで解除) |
+| POST | `/api/tile` `{"id","spec"}` | `Misty.setTile` 相当 (`spec` null で削除) |
+| POST | `/api/tile-for` `{"output","id","spec"}` | `Misty.setTileFor` 相当 (`spec` null で出力専用定義を解除) |
+| POST | `/api/window/flags` `{"id",...}` | `Misty.setWindowFlags` 相当 |
+| POST | `/api/window/rules` `[...]` | `Misty.setWindowRules` 相当 (不正は400) |
 | POST | `/api/rules` `{...}` / `[...]` | 外部ホスト由来の window rule を追記 (設定ルールは上書きしない。不正は400) |
 | DELETE | `/api/rules` `{}` | 外部ホスト由来の window rule を解除 |
-| POST | `/api/workspace` `{"index"}` | `Nexus.setWorkspace` 相当 |
+| POST | `/api/workspace` `{"index"}` | `Misty.setWorkspace` 相当 |
 | POST | `/api/errors/clear` `{}` | 例外リング (履歴と現在の設定エラー) を空にする |
 | POST | `/api/eval` `{"code"}` | JS式を評価して `{ok,result}` を返す (デバッグ用。下記参照) |
 | POST | `/api/config/validate` `{configure?,inputPolicy?,inputCapture?,keybinds?,windowRules?,windowFlags?,workspace?}` | 状態を変更せず設定の形を検査。`{ok,errors[]}` |
@@ -1989,7 +1989,7 @@ semver で、クライアントは `api` だけで互換性を判定する。
 - `uiScenes[].tile`: overlay / layer / 窓装飾 sceneなら `null`、タイル sceneなら
   対象タイルのid。
 - `decorations[]`: 解決済みの窓装飾定義 (`window`/`inset`/`input`/`htmlLength`)。
-  `__nexus_on_decoration` の戻り値をキャッシュした状態。窓が無くなれば
+  `__misty_on_decoration` の戻り値をキャッシュした状態。窓が無くなれば
   entryも消える。
 - `assetCache`: プロセス共有の画像アセットLRUキャッシュの統計。
   `entries`/`bytes`/`hits`/`misses`/`evictions`/`rejectedLarge`/`rejectedPixels`
@@ -2002,7 +2002,7 @@ unplugのcleanupをAPIから確認できます。
 も適用前に同じ規則で検証し、不正な入力は `400 {ok:false,errors[]}` を返す。`/api/close` は
 `id` 省略時のみアクティブ窓を閉じ、不正な `id` は400。
 
-`POST /api/configure` の body は `Nexus.configure(obj)` と同じ形
+`POST /api/configure` の body は `Misty.configure(obj)` と同じ形
 (`{"window":{"margin":8}}` など)。検証で受け付けられるキーは
 `cursor` / `overlay` / `animations` / `effects` / `layout` / `grid` / `window` /
 `keyboard` / `input` / `theme`。未知のキーは `400 {ok:false,errors[]}` になる
@@ -2022,7 +2022,7 @@ unplugのcleanupをAPIから確認できます。
 | | 未知キー | 型不正 |
 |---|---|---|
 | HTTP (`POST /api/configure` 等) | `400 {ok:false,errors[]}` | `400` |
-| JS (`Nexus.configure` 等) | 無視 (前方互換) ＋ **警告ログ** | 設定全体を適用せず無視 (警告ログ) |
+| JS (`Misty.configure` 等) | 無視 (前方互換) ＋ **警告ログ** | 設定全体を適用せず無視 (警告ログ) |
 
 - JS 経路でも未知キーはログに `configure: <ctx>.<key>: unknown key (ignored on the JS path)`
   と出ます。設定ファイルのタイポに気づけます。
@@ -2031,23 +2031,23 @@ unplugのcleanupをAPIから確認できます。
 
 
 127.0.0.1のみ。`/api/*` と `/events` は読み取りも含めてトークン必須
-(`X-Nexus-Token` / `Authorization: Bearer`。`?token=` は不可)。
-読み取り系GETと `/events` はCookie (`nexus_token`) も使える (EventSource用)。
+(`X-Misty-Token` / `Authorization: Bearer`。`?token=` は不可)。
+読み取り系GETと `/events` はCookie (`misty_token`) も使える (EventSource用)。
 `/ui/<path>` の静的配信はトークン不要。unix socketは親ディレクトリが本人専用
 (0700相当) ならファイル権限で認証しトークン省略可。トークンは起動時に
-`$XDG_RUNTIME_DIR/nexus-bridge-token` (0600) に書かれ、ブラウザにはURLフラグメント
-`#token=...` で渡す。`NEXUS_BRIDGE_INSECURE=1` は開発専用の認証無効化。
+`$XDG_RUNTIME_DIR/misty-bridge-token` (0600) に書かれ、ブラウザにはURLフラグメント
+`#token=...` で渡す。`MISTY_BRIDGE_INSECURE=1` は開発専用の認証無効化。
 ヘッダは各行8KiB・合計64KiB、本文は1MiBまで (超過413)。
 SSEは同時16接続まで (超過503)。乱数源異常でトークンを生成できない場合は
 TCPを起動しない (fail closed)。
 
-`/api/eval` はビルド種別に関わらず既定で無効。`NEXUS_ALLOW_EVAL=1` のときのみ
-有効。`Nexus.*` と同じ権限で動くため、本番では有効化しないこと。実行は2秒で
+`/api/eval` はビルド種別に関わらず既定で無効。`MISTY_ALLOW_EVAL=1` のときのみ
+有効。`Misty.*` と同じ権限で動くため、本番では有効化しないこと。実行は2秒で
 打ち切り、結果は1MiBまで。
 
 設定ファイルは既定で内容ハッシュを監視され、変更から約0.4〜0.8秒後に
 自動リロードされる (同一mtime・同サイズの編集も検出)。無効化は
-`NEXUS_CONFIG_WATCH=0`。
+`MISTY_CONFIG_WATCH=0`。
 
 ### damage (変化領域) について
 
@@ -2068,6 +2068,6 @@ screencopy も同じ理由で、ウィンドウサーフェスから直接読み
 ## 制約事項
 
 - DOMなし (`document` は存在しない。サンプルJSはガード付き)
-- `fetch`/`setTimeout`/`setInterval` なし (V8単体のdeno_core。`Nexus.sleep` / `Nexus.setInterval` を使う)
-- `Nexus.*` の操作系はPromise、参照系 (`windows()`/`output()`) は同期スナップショット
+- `fetch`/`setTimeout`/`setInterval` なし (V8単体のdeno_core。`Misty.sleep` / `Misty.setInterval` を使う)
+- `Misty.*` の操作系はPromise、参照系 (`windows()`/`output()`) は同期スナップショット
   (stale-while-revalidate)

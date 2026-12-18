@@ -13,7 +13,7 @@ use smithay::reexports::wayland_server::{
     GlobalDispatch, New, WEnum,
 };
 
-use crate::NexusState;
+use crate::MistyState;
 
 /// ティアリング制御オブジェクトのユーザーデータ。
 #[derive(Debug)]
@@ -34,7 +34,7 @@ pub struct TearingControlState {
 impl TearingControlState {
     /// グローバルを登録する。
     pub fn new(display: &DisplayHandle) -> Self {
-        let global = display.create_global::<NexusState, WpTearingControlManagerV1, _>(1, ());
+        let global = display.create_global::<MistyState, WpTearingControlManagerV1, _>(1, ());
         Self { global }
     }
 
@@ -45,7 +45,7 @@ impl TearingControlState {
     }
 }
 
-impl GlobalDispatch<WpTearingControlManagerV1, ()> for NexusState {
+impl GlobalDispatch<WpTearingControlManagerV1, ()> for MistyState {
     fn bind(
         _state: &mut Self,
         _dh: &DisplayHandle,
@@ -58,7 +58,7 @@ impl GlobalDispatch<WpTearingControlManagerV1, ()> for NexusState {
     }
 }
 
-impl Dispatch<WpTearingControlManagerV1, ()> for NexusState {
+impl Dispatch<WpTearingControlManagerV1, ()> for MistyState {
     fn request(
         _state: &mut Self,
         _client: &Client,
@@ -88,7 +88,7 @@ fn presentation_hint_is_async(hint: WEnum<wp_tearing_control_v1::PresentationHin
     )
 }
 
-impl Dispatch<WpTearingControlV1, TearingControlUserData> for NexusState {
+impl Dispatch<WpTearingControlV1, TearingControlUserData> for MistyState {
     fn request(
         _state: &mut Self,
         _client: &Client,

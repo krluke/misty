@@ -7,7 +7,7 @@
 //! 書き出すため、compositor の `/api/layers` と突き合わせて検証できる。
 //!
 //! 使い方:
-//!   WAYLAND_DISPLAY=wayland-nexus-0 \
+//!   WAYLAND_DISPLAY=wayland-misty-0 \
 //!   FAKE_LAYER_STATE=/tmp/fake-layer.state \
 //!   cargo run --example fake-layer-shell
 //!
@@ -233,7 +233,7 @@ impl State {
         let size = stride * height;
 
         let fd =
-            unsafe { libc::memfd_create(c"nexus-fake-layer-shell".as_ptr(), libc::MFD_CLOEXEC) };
+            unsafe { libc::memfd_create(c"misty-fake-layer-shell".as_ptr(), libc::MFD_CLOEXEC) };
         if fd < 0 {
             self.error = Some(io::Error::last_os_error().to_string());
             return None;

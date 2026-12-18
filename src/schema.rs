@@ -1,6 +1,6 @@
 //! JSON 入力スキーマの単一正本 (Q-6: JS/HTTP API の parity)。
 //!
-//! JS (`Nexus.configure` 等) と HTTP (`POST /api/configure` 等) は同じJSONを
+//! JS (`Misty.configure` 等) と HTTP (`POST /api/configure` 等) は同じJSONを
 //! 受理し、**同じキー**を受け付ける必要がある。かつ同じキーを拒否해야する。
 //! 従来は「実装側の受理キー (serde の構造体)」と「検証側の許可キー (手書きの
 //! リスト)」が別管理で、`layout.preset` や `keybinds[].when` のように

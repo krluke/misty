@@ -23,7 +23,7 @@
 
 ## Tier 1: 直接キーボード入力 (実装済み)
 
-- 使い方: `<input data-nexus="query">` を置く。クリックでフォーカスし、
+- 使い方: `<input data-misty="query">` を置く。クリックでフォーカスし、
   以降のキーはオーバーレイへ配送される (下のウィンドウへは流れない)。
 - 実装:
   - `UiEngine::wants_keyboard()` … **registry全体でglobal focusを持つsceneの、
@@ -44,7 +44,7 @@
 - 制限:
   - Latinate のみ (IME無し)。日本語等の変換入力は不可。
   - IME候補ウィンドウは出ない (Tier 2)。
-  - `data-nexus` は **入力要素自身** に付ける (祖先に付けるとフォーカスが
+  - `data-misty` は **入力要素自身** に付ける (祖先に付けるとフォーカスが
     その祖先になり `wants_keyboard` が false になる)。
 
 ## Tier 2: 外部IME連携 (実装済み)
@@ -64,7 +64,7 @@ text-input-v3 プロトコルリソースへ直接転送** する:
   に対してのみ動作し、コンポジタ内部の仮想 text-input を登録するAPIは無い。
 
 したがってupstreamの単純なfocus routingだけでは「IMEの変換結果」を取得できず、
-破棄されます。Nexusは下記のin-process text-input-v3 clientでこれを回避します。
+破棄されます。Mistyは下記のin-process text-input-v3 clientでこれを回避します。
 
 ### 採用方式: プロセス内 text-input-v3 クライアント
 
@@ -72,7 +72,7 @@ text-input-v3 プロトコルリソースへ直接転送** する:
 Displayへ接続し、`wayland-client`で `zwp_text_input_manager_v3` をbindする
 in-process client (「ダミー」surfaceも内部clientが所有) を使います。
 
-- 起動時に `NexusState::new` がsocketpairを作り、片端を
+- 起動時に `MistyState::new` がsocketpairを作り、片端を
   `DisplayHandle::insert_client`で自分自身へ接続、もう片端を
   `wayland_client::Connection::from_socket`でclient化します。
 - `wl_registry` → `wl_compositor` / `wl_seat` /
@@ -82,7 +82,7 @@ in-process client (「ダミー」surfaceも内部clientが所有) を使いま�
   非ブロッキング (poll(0) + `dispatch_pending`) で呼び、
   `commit_string` / `preedit_string` / `delete_surrounding_text` を
   `UiImeEvent`として扱い、受信時のtargetを付けて配送します。
-- `NexusState::sync_overlay_ime()` が、現在のglobal focusから
+- `MistyState::sync_overlay_ime()` が、現在のglobal focusから
   `(sceneId, generation)` targetを派生します。server-side text-input focusを
   internal clientへ切り替えた後、clientが実際の`enter`を受けた時にだけ
   `enable` + `set_cursor_rectangle` + `commit`を送ります。IME (fcitx5等) が
@@ -147,7 +147,7 @@ text-inputだけをrouteできます。
   server/clientのtext-input recipientも無効化します。overlay source/viewportの
   document差し替えでは、そのsceneがglobal focus所持中なら同様に解除します。
   global focus所持中のoutputをunplugした場合もglobal focusを解除します。
-- `Nexus.configure({overlay:false})`は全sceneのDOM focusを解除し、overlay IMEを
+- `Misty.configure({overlay:false})`は全sceneのDOM focusを解除し、overlay IMEを
   disableしてtransactionを破棄し、animation bookkeepingも停止します。
   `overlay:true`へ戻してもfocusは自動復元されません。
 
@@ -155,7 +155,7 @@ text-inputだけをrouteできます。
 
 fcitx5 は `zwp_input_method_manager_v2` だけでは input method を生成せず、
 `zwp_virtual_keyboard_manager_v1` も広告されていないと初期化を中止する
-(fcitx5 issue #260)。そのため `NexusState::new` では
+(fcitx5 issue #260)。そのため `MistyState::new` では
 `InputMethodManagerState` と `VirtualKeyboardManagerState` の両方を
 `ime_global_filter` 付きで初期化する (`delegate_virtual_keyboard_manager!` も必要)。
 この2つのglobalは、許可された実行fileのclientにだけ広告される。
@@ -169,7 +169,7 @@ input-method の keyboard grab による**キー入力の傍受**や virtual-key
 よる**任意キー注入**を許してしまう。そのため実行fileの許可リストで制限する。
 
 - 既定: `fcitx5,fcitx,ibus-daemon,ibus` をPATHから解決して許可。
-- 変更: 環境変数 `NEXUS_IME_CLIENTS` (カンマ区切り)。項目はPATH検索名または
+- 変更: 環境変数 `MISTY_IME_CLIENTS` (カンマ区切り)。項目はPATH検索名または
   絶対path。空文字で全拒否。
 - 起動時に各項目をcanonical path + device/inode + size/mode/owner/ctimeの
   metadata stampへ固定する。各項目は独立して解決され、1項目の失敗で他を
@@ -189,7 +189,7 @@ inherited fd/tokenを引き継ぐ方式を検討する。
 
 #### NixOS の C ラッパー (makeCWrapper) に注意
 
-`NEXUS_IME_CLIENTS` に指定するpathは、**実際に Wayland へ接続する process の
+`MISTY_IME_CLIENTS` に指定するpathは、**実際に Wayland へ接続する process の
 `/proc/<pid>/exe`** と一致する必要があります。Nix の `fcitx5-with-addons` の
 `bin/fcitx5` は `makeCWrapper` で作られた **C ラッパー**で、実行時に
 `FCITX_ADDON_DIRS` を設定してから別packageの実体binaryを `exec` します。
@@ -210,12 +210,12 @@ FCITX_WRAPPER=/nix/store/<hash>-fcitx5-with-addons-<ver>/bin/fcitx5
 # 実体 (allowlist に指定する。ラッパーが exec する先)
 readlink -f "$FCITX_WRAPPER/../.fcitx5-wrapped"
 # -> /nix/store/<hash>-fcitx5-<ver>/bin/fcitx5
-NEXUS_IME_CLIENTS="$(readlink -f "$FCITX_WRAPPER/../.fcitx5-wrapped")"
+MISTY_IME_CLIENTS="$(readlink -f "$FCITX_WRAPPER/../.fcitx5-wrapped")"
 ```
 
 判別方法: compositor 起動後に
 `readlink -f /proc/$(pgrep -f 'fcitx5' | head -1)/exe` と同じ path を
-`NEXUS_IME_CLIENTS` に指定します。
+`MISTY_IME_CLIENTS` に指定します。
 
 #### 起動順
 
@@ -225,22 +225,22 @@ identity 判定が `exec` 途中の process を参照し、誤って deny され
 起動し、ログに `ime global denied for client pid=<ime の pid>` が無いことを
 確認してください。残っていれば IME だけを再起動します。
 
-実機の起動例 (`/home/luke/run-nexus-release-e1b.sh` 相当):
+実機の起動例 (`/home/luke/run-misty-release-e1b.sh` 相当):
 
 ```sh
 # 1) compositor を起動 (許可リストを省略しない)
-NEXUS_IME_CLIENTS="$FCITX_REAL" \
-NEXUS_SESSION_LOCK_CLIENTS="$PWD/target/debug/examples/fake-session-lock" \
-  ./target/release/nexus-compositor &
+MISTY_IME_CLIENTS="$FCITX_REAL" \
+MISTY_SESSION_LOCK_CLIENTS="$PWD/target/debug/examples/fake-session-lock" \
+  ./target/release/misty-compositor &
 
 # 2) bridge が応答するのを待ってから IME を起動
-WAYLAND_DISPLAY=wayland-nexus-0 "$FCITX_WRAPPER" -D --replace &
+WAYLAND_DISPLAY=wayland-misty-0 "$FCITX_WRAPPER" -D --replace &
 
 # 3) 確認: denied が無いこと
-grep "ime global denied" /tmp/nexus-device-compositor.log
+grep "ime global denied" /tmp/misty-device-compositor.log
 ```
 
-`NEXUS_SESSION_LOCK_CLIENTS` を省略すると session-lock global が
+`MISTY_SESSION_LOCK_CLIENTS` を省略すると session-lock global が
 fail-closed で全面無効化されます (IME とは独立した許可リスト)。
 
 ### virtual-keyboard のキー配送
@@ -255,9 +255,9 @@ XKB keycode (`evdev + 8`)、解決済みkeysym、modifier state、press/release�
 `SeatHandler::handle_virtual_keyboard_key_with_timestamp`をdefault methodとして
 追加しています。timestamp付きhookのdefault実装は既存hookへ委譲するため、
 既存実装のsource compatibilityと「既存hookが引き続きイベントを受け取る」
-というbehaviourを維持します。Nexusはtimestamp付きhookを実装します。
+というbehaviourを維持します。Mistyはtimestamp付きhookを実装します。
 
-Nexusのroutingは次のcontractです。
+Mistyのroutingは次のcontractです。
 
 - route stateはraw evdev keycodeごとに、**進行中のlogical input** (press済み・
   release未) の配送先 (focused scene / application fallback) と、その
@@ -278,7 +278,7 @@ Nexusのroutingは次のcontractです。
   focused sceneがpressを処理しなかった場合にも、論理入力のpress/releaseは
   通常のapplication keyboard focusへ各1回だけfallbackします。
 - hookの戻り値が`false`なら、Smithayは通常のapplication `wl_keyboard`配送へ
-  進みます。Nexusはこのfallbackとsceneの排他routeを両立します。
+  進みます。Mistyはこのfallbackとsceneの排他routeを両立します。
 - input-methodのkeyboard grabが受け取ったphysical keyをvirtual keyboardへ
   返す経路は、keyboard grabへ同じkeyを再入力しません。virtual keyは別の
   resourceとして扱います。
@@ -291,7 +291,7 @@ fallback先を保つため、sceneのinputにfocusっている間もapplication 
 keyboard focusは保持します。scene focusはglobal keyboard/IME focusであり、
 applicationの`wl_keyboard` focusとは別軸です。
 
-- sceneの`data-nexus`要素 (interactive要素) へのpointer clickはdesktopの背景
+- sceneの`data-misty`要素 (interactive要素) へのpointer clickはdesktopの背景
   clickではありません。`blurOnBackgroundClick`が有効でもapplication windowを
   blurしないので、fallback先のkeyboard focusが残ります。
 - 実機の2画面構成では、windowが存在しない出力のoverlay clickがbackground
@@ -461,6 +461,6 @@ ICU4X の同梱辞書 (`compiled_data`) で日本語・中国語の単語分割/
   供給するkeyを対象とします。任意のclientによるkey injectionは未公開です。
 - 対象グローバルはcanonical path + device/inode + metadataの許可リストで
   制限している (上記注意)。許可リストに無いIMEを使う場合は
-  `NEXUS_IME_CLIENTS` で絶対pathを指定する。
+  `MISTY_IME_CLIENTS` で絶対pathを指定する。
 - 周辺テキスト (`set_surrounding_text`) はフォーカス中の入力値と
   カーソル/アンカー (バイト) を送る。変換中 (`composing`) は送らない。

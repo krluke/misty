@@ -1,5 +1,5 @@
-// Nexus Compositor組み込みJSの初期化スクリプト。
-// Rust側の ops (op_nexus_*) の上に Nexus API とイベント配送を載せる。
+// Misty Compositor組み込みJSの初期化スクリプト。
+// Rust側の ops (op_misty_*) の上に Misty API とイベント配送を載せる。
 //
 // 設計原則:
 // - 操作系はすべて非同期 (Promise)。スナップショット参照系は同期
@@ -8,7 +8,7 @@
   const handlers = {};
   // setInterval で登録したタイマ。リロード時に全て停止する。
   const timers = new Set();
-  // Nexus.onFrame で登録した毎フレームコールバック。リロード時に全解除する。
+  // Misty.onFrame で登録した毎フレームコールバック。リロード時に全解除する。
   const frameHandlers = new Set();
   // アニメーションtimelineの完了待ち (ID → resolve)。
   const timelineWaiters = new Map();
@@ -58,18 +58,18 @@
     return map[k] || map.linear;
   }
 
-  globalThis.Nexus = {
+  globalThis.Misty = {
     // -- 0. コア --
     version() {
-      return immediate(JSON.parse(ops.op_nexus_version()));
+      return immediate(JSON.parse(ops.op_misty_version()));
     },
     capabilities() {
-      return immediate(JSON.parse(ops.op_nexus_capabilities()));
+      return immediate(JSON.parse(ops.op_misty_capabilities()));
     },
     ready() {
       return Promise.resolve();
     },
-    // ログ出力。`Nexus.log("warn", "詳細")` のようにレベル+可変引数も受け付ける。
+    // ログ出力。`Misty.log("warn", "詳細")` のようにレベル+可変引数も受け付ける。
     // 第1引数が level でない場合はメッセージ本体として扱う (後方互換)。
     log(level, ...args) {
       const levels = ["error", "warn", "info", "debug"];
@@ -78,62 +78,62 @@
       const text = parts
         .map((v) => (typeof v === "string" ? v : JSON.stringify(v)))
         .join(" ");
-      ops.op_nexus_log(lv, text);
+      ops.op_misty_log(lv, text);
     },
     // 環境変数を読む (未設定は null)。設定スクリプトの挙動切替に使う。
     env(name) {
-      return ops.op_nexus_env(String(name ?? ""));
+      return ops.op_misty_env(String(name ?? ""));
     },
-    // 視差効果を減らす設定 (`NEXUS_REDUCE_MOTION=1`)。
+    // 視差効果を減らす設定 (`MISTY_REDUCE_MOTION=1`)。
     // テンプレートはアニメ/トランジションを抑制する判断に使う。
     reducedMotion() {
-      return ops.op_nexus_env("NEXUS_REDUCE_MOTION") === "1";
+      return ops.op_misty_env("MISTY_REDUCE_MOTION") === "1";
     },
     // Rust側が保持するアニメーション設定 (reduceMotion・easing・予算)。
     animationState() {
       try {
-        return JSON.parse(ops.op_nexus_animation_state());
+        return JSON.parse(ops.op_misty_animation_state());
       } catch (_) {
         return {};
       }
     },
     // -- 同期スナップショット --
     windows() {
-      return JSON.parse(ops.op_nexus_windows());
+      return JSON.parse(ops.op_misty_windows());
     },
     output() {
-      return JSON.parse(ops.op_nexus_output());
+      return JSON.parse(ops.op_misty_output());
     },
     outputs() {
-      return JSON.parse(ops.op_nexus_outputs());
+      return JSON.parse(ops.op_misty_outputs());
     },
     modifiers() {
-      return JSON.parse(ops.op_nexus_keyboard());
+      return JSON.parse(ops.op_misty_keyboard());
     },
     // -- 非同期操作 --
     spawn(cmd) {
-      return immediate(ops.op_nexus_spawn(String(cmd)));
+      return immediate(ops.op_misty_spawn(String(cmd)));
     },
     closeActive() {
-      return immediate(ops.op_nexus_close_active());
+      return immediate(ops.op_misty_close_active());
     },
     close(id) {
       if (id === undefined || id === null) {
-        return immediate(ops.op_nexus_close_active());
+        return immediate(ops.op_misty_close_active());
       }
-      return immediate(ops.op_nexus_close(Number(id) >>> 0));
+      return immediate(ops.op_misty_close(Number(id) >>> 0));
     },
     focus(id) {
-      return immediate(ops.op_nexus_focus(Number(id) >>> 0));
+      return immediate(ops.op_misty_focus(Number(id) >>> 0));
     },
     blur() {
-      return immediate(ops.op_nexus_blur());
+      return immediate(ops.op_misty_blur());
     },
     configure(obj) {
-      return immediate(ops.op_nexus_configure(JSON.stringify(obj ?? {})));
+      return immediate(ops.op_misty_configure(JSON.stringify(obj ?? {})));
     },
     sleep(ms) {
-      return ops.op_nexus_sleep(ms | 0);
+      return ops.op_misty_sleep(ms | 0);
     },
     // 定期実行。解除関数を返す。設定リロード時には全て自動停止する
     // (旧設定のループが残り続けるのを防ぐ)。0以下は無効。
@@ -146,12 +146,12 @@
       timers.add(h);
       (async () => {
         for (;;) {
-          await ops.op_nexus_sleep(period);
+          await ops.op_misty_sleep(period);
           if (h.cancelled) break;
           try {
             fn();
           } catch (err) {
-            Nexus.log("interval error: " + err);
+            Misty.log("interval error: " + err);
           }
         }
       })();
@@ -167,10 +167,10 @@
         throw new TypeError("callback must be a function");
       }
       frameHandlers.add(cb);
-      ops.op_nexus_set_frame_active(1);
+      ops.op_misty_set_frame_active(1);
       return () => {
         frameHandlers.delete(cb);
-        if (frameHandlers.size === 0) ops.op_nexus_set_frame_active(0);
+        if (frameHandlers.size === 0) ops.op_misty_set_frame_active(0);
       };
     },
     // イージング関数を返す (名前 or 関数をそのまま)。
@@ -186,19 +186,19 @@
       const f = Number(from) || 0;
       const t = Number(to) || 0;
       // reduceMotion: 補間せず最終値を即時返す。
-      if (globalThis.Nexus.reducedMotion() || globalThis.Nexus.animationState().reduceMotion) {
+      if (globalThis.Misty.reducedMotion() || globalThis.Misty.animationState().reduceMotion) {
         if (o.onUpdate) {
           try {
             o.onUpdate(t, 1, dur);
           } catch (err) {
-            globalThis.Nexus.log("tween error: " + err);
+            globalThis.Misty.log("tween error: " + err);
           }
         }
         if (o.onComplete) {
           try {
             o.onComplete(t);
           } catch (err) {
-            globalThis.Nexus.log("tween error: " + err);
+            globalThis.Misty.log("tween error: " + err);
           }
         }
         return Promise.resolve(t);
@@ -206,7 +206,7 @@
       return new Promise((resolve) => {
         let start = null;
         let last = null;
-        const off = globalThis.Nexus.onFrame((now) => {
+        const off = globalThis.Misty.onFrame((now) => {
           if (start === null) {
             start = now;
             last = now;
@@ -217,7 +217,7 @@
             try {
               o.onUpdate(v, p, now - last);
             } catch (err) {
-              globalThis.Nexus.log("tween error: " + err);
+              globalThis.Misty.log("tween error: " + err);
             }
           }
           last = now;
@@ -227,7 +227,7 @@
               try {
                 o.onComplete(v);
               } catch (err) {
-                globalThis.Nexus.log("tween error: " + err);
+                globalThis.Misty.log("tween error: " + err);
               }
             }
             resolve(v);
@@ -236,7 +236,7 @@
       });
     },
     setKeybinds(table) {
-      return immediate(ops.op_nexus_keybinds(JSON.stringify(table ?? [])));
+      return immediate(ops.op_misty_keybinds(JSON.stringify(table ?? [])));
     },
     // アニメーションtimeline。1つのtimelineで複数のscene (overlay / layer、
     // 異なる出力) を横断してCSS propertyを動かせる。
@@ -258,14 +258,14 @@
       const tracks = Array.isArray(s.tracks) ? s.tracks : [];
       return new Promise((resolve) => {
         timelineWaiters.set(id, resolve);
-        ops.op_nexus_timeline(JSON.stringify({ id, tracks }));
+        ops.op_misty_timeline(JSON.stringify({ id, tracks }));
       });
     },
     // timelineを中断する (最終値は適用しない)。
     cancelTimeline(id) {
       const key = String(id ?? "");
       timelineWaiters.delete(key);
-      return immediate(ops.op_nexus_cancel_timeline(key));
+      return immediate(ops.op_misty_cancel_timeline(key));
     },
     // DOM変更 (Blitzの文書を直接編集する)。セレクタは "#id"/".class" 等。
     // 戻り値は Promise<boolean>: true=適用, false=セレクタ不一致/変化なし。
@@ -273,7 +273,7 @@
     dom: {
       request(payload, output) {
         if (output !== undefined && output !== null) payload.output = String(output);
-        return ops.op_nexus_dom(JSON.stringify(payload));
+        return ops.op_misty_dom(JSON.stringify(payload));
       },
       setStyle(selector, prop, value, output) {
         return this.request(
@@ -316,24 +316,24 @@
       },
     },
     setOverlay(html) {
-      return immediate(ops.op_nexus_overlay_set(String(html ?? "")));
+      return immediate(ops.op_misty_overlay_set(String(html ?? "")));
     },
     // 出力名ごとの専用オーバーレイ (マルチモニタ)。
     setOverlayFor(output, html) {
-      return immediate(ops.op_nexus_overlay_set_for(String(output ?? ""), String(html ?? "")));
+      return immediate(ops.op_misty_overlay_set_for(String(output ?? ""), String(html ?? "")));
     },
     // 出力別layer (バー/パネル)。spec=null で削除。
     // spec: { html, anchor: "top"|"bottom"|"left"|"right", size, input, z }
     setLayer(id, spec) {
       const key = String(id ?? "");
       const body = spec === null || spec === undefined ? "null" : JSON.stringify(spec);
-      return immediate(ops.op_nexus_layer_set(key, body));
+      return immediate(ops.op_misty_layer_set(key, body));
     },
     // 出力名ごとの専用layer (マルチモニタ)。spec=null で専用定義を削除し global へ戻る。
     setLayerFor(output, id, spec) {
       const key = String(id ?? "");
       const body = spec === null || spec === undefined ? "null" : JSON.stringify(spec);
-      return immediate(ops.op_nexus_layer_set_for(String(output ?? ""), key, body));
+      return immediate(ops.op_misty_layer_set_for(String(output ?? ""), key, body));
     },
     // -- カスタムタイル (E-1c) --
     // spec: { html, rect: {x, y, w, h}, input, z }
@@ -342,64 +342,64 @@
     setTile(id, spec) {
       const key = String(id ?? "");
       const body = spec === null || spec === undefined ? "null" : JSON.stringify(spec);
-      return immediate(ops.op_nexus_tile_set(key, body));
+      return immediate(ops.op_misty_tile_set(key, body));
     },
     // 出力名ごとの専用タイル (マルチモニタ)。spec=null で専用定義を削除し global へ戻る。
     setTileFor(output, id, spec) {
       const key = String(id ?? "");
       const body = spec === null || spec === undefined ? "null" : JSON.stringify(spec);
-      return immediate(ops.op_nexus_tile_set_for(String(output ?? ""), key, body));
+      return immediate(ops.op_misty_tile_set_for(String(output ?? ""), key, body));
     },
     setInputPolicy(obj) {
-      return immediate(ops.op_nexus_input_policy(JSON.stringify(obj ?? {})));
+      return immediate(ops.op_misty_input_policy(JSON.stringify(obj ?? {})));
     },
-    // 共有テーマを更新する (差分)。scene は `var(--nexus-*)` で参照する。
+    // 共有テーマを更新する (差分)。scene は `var(--misty-*)` で参照する。
     setTheme(patch) {
-      return immediate(ops.op_nexus_theme_set(JSON.stringify(patch ?? {})));
+      return immediate(ops.op_misty_theme_set(JSON.stringify(patch ?? {})));
     },
     // 出力別テーマを更新する (global への相対差分)。
     setThemeFor(output, patch) {
       return immediate(
-        ops.op_nexus_theme_set_for(String(output ?? ""), JSON.stringify(patch ?? {})),
+        ops.op_misty_theme_set_for(String(output ?? ""), JSON.stringify(patch ?? {})),
       );
     },
     setInputCapture(obj) {
-      return immediate(ops.op_nexus_input_capture(JSON.stringify(obj ?? {})));
+      return immediate(ops.op_misty_input_capture(JSON.stringify(obj ?? {})));
     },
     setWindowRules(rules) {
-      return immediate(ops.op_nexus_window_rules(JSON.stringify(rules ?? [])));
+      return immediate(ops.op_misty_window_rules(JSON.stringify(rules ?? [])));
     },
     setWindowFlags(id, obj) {
       return immediate(
-        ops.op_nexus_window_flags(JSON.stringify({ ...(obj ?? {}), id: Number(id) >>> 0 })),
+        ops.op_misty_window_flags(JSON.stringify({ ...(obj ?? {}), id: Number(id) >>> 0 })),
       );
     },
     setWorkspace(index) {
-      return immediate(ops.op_nexus_set_workspace(Number(index) | 0));
+      return immediate(ops.op_misty_set_workspace(Number(index) | 0));
     },
     hitTest(x, y) {
-      return JSON.parse(ops.op_nexus_hit_test(Number(x) || 0, Number(y) || 0));
+      return JSON.parse(ops.op_misty_hit_test(Number(x) || 0, Number(y) || 0));
     },
     relayout() {
-      return immediate(ops.op_nexus_relayout());
+      return immediate(ops.op_misty_relayout());
     },
     setMarks(marks, opts) {
       const payload =
         opts && opts.camera
           ? { marks: marks ?? [], camera: opts.camera }
           : (marks ?? []);
-      return immediate(ops.op_nexus_marks(JSON.stringify(payload)));
+      return immediate(ops.op_misty_marks(JSON.stringify(payload)));
     },
     // 開発用インスペクタ HUD の表示切替 (テンプレートのデバッグ用)。
     setInspect(enabled) {
-      return immediate(ops.op_nexus_set_inspect(enabled ? 1 : 0));
+      return immediate(ops.op_misty_set_inspect(enabled ? 1 : 0));
     },
-    // テンプレート固有状態の永続化 (`$XDG_STATE_HOME/nexus/<template>.json`)。
+    // テンプレート固有状態の永続化 (`$XDG_STATE_HOME/misty/<template>.json`)。
     saveState(obj) {
-      return immediate(ops.op_nexus_state_save(JSON.stringify(obj ?? {})));
+      return immediate(ops.op_misty_state_save(JSON.stringify(obj ?? {})));
     },
     loadState() {
-      const s = ops.op_nexus_state_load();
+      const s = ops.op_misty_state_load();
       if (!s) return null;
       try {
         return JSON.parse(s);
@@ -407,9 +407,9 @@
         return null;
       }
     },
-    // -- 18. レイアウトヘルパ (`__nexus_on_layout` のボイラープレート削減) --
+    // -- 18. レイアウトヘルパ (`__misty_on_layout` のボイラープレート削減) --
     // 使い方:
-    //   globalThis.__nexus_on_layout = (w, out) => Nexus.layout.columns(w, out, { gap: 8 });
+    //   globalThis.__misty_on_layout = (w, out) => Misty.layout.columns(w, out, { gap: 8 });
     layout: {
       _p(w, x, y, ww, hh) {
         return {
@@ -443,7 +443,7 @@
         const out = [];
         for (let r = 0; r < rows; r++) {
           for (let c = 0; c < cols; c++) {
-            out.push({ col: c, row: r, ...Nexus.layout.cell(c, r, { ...opts, cols, rows }, output) });
+            out.push({ col: c, row: r, ...Misty.layout.cell(c, r, { ...opts, cols, rows }, output) });
           }
         }
         return out;
@@ -452,7 +452,7 @@
       fullscreen(windows, output, opts = {}) {
         const m = opts.margin ?? 0;
         return (windows || []).map((w) =>
-          Nexus.layout._p(w, m, m, output.w - 2 * m, output.h - 2 * m),
+          Misty.layout._p(w, m, m, output.w - 2 * m, output.h - 2 * m),
         );
       },
       // 縦に等分。
@@ -462,7 +462,7 @@
         const n = Math.max(1, (windows || []).length);
         const h = (output.h - 2 * m - gap * (n - 1)) / n;
         return (windows || []).map((w, i) =>
-          Nexus.layout._p(w, m, m + i * (h + gap), output.w - 2 * m, h),
+          Misty.layout._p(w, m, m + i * (h + gap), output.w - 2 * m, h),
         );
       },
       // 横に等分。
@@ -472,7 +472,7 @@
         const n = Math.max(1, (windows || []).length);
         const cw = (output.w - 2 * m - gap * (n - 1)) / n;
         return (windows || []).map((w, i) =>
-          Nexus.layout._p(w, m + i * (cw + gap), m, cw, output.h - 2 * m),
+          Misty.layout._p(w, m + i * (cw + gap), m, cw, output.h - 2 * m),
         );
       },
       // グリッド (既定 cols = ceil(sqrt(n)))。
@@ -488,7 +488,7 @@
         const cw = (output.w - 2 * m - gap * (cols - 1)) / cols;
         const ch = (output.h - 2 * m - gap * (rows - 1)) / rows;
         return list.map((w, i) =>
-          Nexus.layout._p(
+          Misty.layout._p(
             w,
             m + (i % cols) * (cw + gap),
             m + Math.floor(i / cols) * (ch + gap),
@@ -506,12 +506,12 @@
         const ratio = Math.min(0.9, Math.max(0.1, opts.ratio ?? 0.6));
         const mw = (output.w - 2 * m - gap) * ratio;
         const [first, ...rest] = list;
-        const out = [Nexus.layout._p(first, m, m, mw, output.h - 2 * m)];
+        const out = [Misty.layout._p(first, m, m, mw, output.h - 2 * m)];
         const n = Math.max(1, rest.length);
         const sh = (output.h - 2 * m - gap * (n - 1)) / n;
         rest.forEach((w, i) =>
           out.push(
-            Nexus.layout._p(
+            Misty.layout._p(
               w,
               m + mw + gap,
               m + i * (sh + gap),
@@ -526,11 +526,11 @@
     // -- 3. アプリ --
     apps: {
       list() {
-        return immediate(JSON.parse(ops.op_nexus_apps()));
+        return immediate(JSON.parse(ops.op_misty_apps()));
       },
       async search(query) {
         const q = String(query ?? "").trim().toLowerCase();
-        const all = await globalThis.Nexus.apps.list();
+        const all = await globalThis.Misty.apps.list();
         if (!q) return all;
         return all.filter(
           (a) =>
@@ -540,37 +540,37 @@
         );
       },
       launch(id) {
-        return immediate(ops.op_nexus_launch(String(id)));
+        return immediate(ops.op_misty_launch(String(id)));
       },
       async categories() {
-        const all = await globalThis.Nexus.apps.list();
+        const all = await globalThis.Misty.apps.list();
         return [...new Set(all.flatMap((a) => a.categories || []))].sort();
       },
     },
     // -- 17. テーマ (共有テーマ + 出力別テーマ + CSS custom property) --
     theme: {
       get() {
-        return immediate(JSON.parse(ops.op_nexus_theme()));
+        return immediate(JSON.parse(ops.op_misty_theme()));
       },
       // 共有テーマを更新する。patch は差分 (未指定の項目は現状維持)。
-      // 例: Nexus.theme.set({ accent: "#ff8a3d", dark: false })
+      // 例: Misty.theme.set({ accent: "#ff8a3d", dark: false })
       set(patch) {
-        return immediate(ops.op_nexus_theme_set(JSON.stringify(patch ?? {})));
+        return immediate(ops.op_misty_theme_set(JSON.stringify(patch ?? {})));
       },
       // 出力別テーマを更新する。global への相対差分なので、
       // global を変えても出力別の上書きは追従する。
-      // 例: Nexus.theme.setFor("HDMI-1", { accent: "#7af" })
+      // 例: Misty.theme.setFor("HDMI-1", { accent: "#7af" })
       setFor(output, patch) {
         return immediate(
-          ops.op_nexus_theme_set_for(String(output ?? ""), JSON.stringify(patch ?? {})),
+          ops.op_misty_theme_set_for(String(output ?? ""), JSON.stringify(patch ?? {})),
         );
       },
       on(type, cb) {
         if (typeof cb !== "function") throw new TypeError("callback must be a function");
         if (type === "changed") {
           // テーマ変更は compositor 側の `theme-changed` イベントで通知される。
-          // `Nexus.on("theme-changed", ...)` と同じ配線を共有する。
-          return Nexus.on("theme-changed", cb);
+          // `Misty.on("theme-changed", ...)` と同じ配線を共有する。
+          return Misty.on("theme-changed", cb);
         }
         ((handlers[`theme:${type}`] ||= []).push(cb));
         return () => {
@@ -583,16 +583,16 @@
     // -- 14. システム状態 --
     stats: {
       cpu() {
-        return immediate(JSON.parse(ops.op_nexus_stats_cpu()));
+        return immediate(JSON.parse(ops.op_misty_stats_cpu()));
       },
       memory() {
-        return immediate(JSON.parse(ops.op_nexus_stats_memory()));
+        return immediate(JSON.parse(ops.op_misty_stats_memory()));
       },
       battery() {
-        return immediate(JSON.parse(ops.op_nexus_stats_battery()));
+        return immediate(JSON.parse(ops.op_misty_stats_battery()));
       },
       network() {
-        return immediate(JSON.parse(ops.op_nexus_stats_network()));
+        return immediate(JSON.parse(ops.op_misty_stats_network()));
       },
     },
     on(type, cb) {
@@ -607,20 +607,20 @@
   };
 
   // Rust側からイベント配列を受けて配送する。Rustが必要時のみ呼ぶ。
-  globalThis.__nexus_dispatch = (events) => {
+  globalThis.__misty_dispatch = (events) => {
     for (const e of events) {
       const list = handlers[e.type] || [];
       for (const cb of list) {
         try {
           cb(e);
         } catch (err) {
-          Nexus.log("handler error: " + err);
+          Misty.log("handler error: " + err);
         }
       }
     }
   };
 
-  // timeline完了通知。Promiseの解決と `Nexus.on("timeline-done")` の両方に対応する。
+  // timeline完了通知。Promiseの解決と `Misty.on("timeline-done")` の両方に対応する。
   function timelineDoneHandler(e) {
     const id = String((e && e.id) ?? "");
     const resolve = timelineWaiters.get(id);
@@ -635,29 +635,29 @@
   handlers["timeline-done"] = [timelineDoneHandler];
 
   // Rust側から毎フレーム呼ばれる。登録済みの onFrame コールバックへ now(ms) を渡す。
-  globalThis.__nexus_frame = (now) => {
+  globalThis.__misty_frame = (now) => {
     for (const cb of [...frameHandlers]) {
       try {
         cb(now);
       } catch (err) {
-        Nexus.log("frame error: " + err);
+        Misty.log("frame error: " + err);
       }
     }
   };
 
   // 設定リロード時に購読を作り直すためのリセット
   // (設定ファイル側のon()登録はこの後に再実行される)
-  // フック関数 (`__nexus_on_*`) も削除し、旧設定の残留を防ぐ
+  // フック関数 (`__misty_on_*`) も削除し、旧設定の残留を防ぐ
   // (未定義時はRust既定にフォールバックする)
-  globalThis.__nexus_reset_handlers = () => {
+  globalThis.__misty_reset_handlers = () => {
     // setInterval のループを確実に停止する (旧設定のタイマ残りを防ぐ)。
     for (const h of timers) h.cancelled = true;
     timers.clear();
     frameHandlers.clear();
-    ops.op_nexus_set_frame_active(0);
+    ops.op_misty_set_frame_active(0);
     for (const k of Object.keys(handlers)) delete handlers[k];
     for (const k of Object.keys(globalThis)) {
-      if (k.startsWith("__nexus_on_")) {
+      if (k.startsWith("__misty_on_")) {
         try {
           delete globalThis[k];
         } catch (_) {
@@ -669,63 +669,63 @@
     handlers["timeline-done"] = [timelineDoneHandler];
   };
 
-  // 汎用フック呼び出し (Rust→JS)。`__nexus_on_<name>(...args)` があれば
-  // 呼び、戻りを `op_nexus_hook_result` で返す。未定義・例外時は何も返さない。
-  globalThis.__nexus_hook = (name, ...args) => {
-    const fn = globalThis["__nexus_on_" + name];
+  // 汎用フック呼び出し (Rust→JS)。`__misty_on_<name>(...args)` があれば
+  // 呼び、戻りを `op_misty_hook_result` で返す。未定義・例外時は何も返さない。
+  globalThis.__misty_hook = (name, ...args) => {
+    const fn = globalThis["__misty_on_" + name];
     if (typeof fn === "function") {
       try {
         const r = fn(...args);
-        Deno.core.ops.op_nexus_hook_result(name, JSON.stringify(r ?? null));
+        Deno.core.ops.op_misty_hook_result(name, JSON.stringify(r ?? null));
       } catch (err) {
-        Nexus.log(name + " hook error: " + err);
+        Misty.log(name + " hook error: " + err);
       }
     }
   };
 
-  // Rust側からのレイアウト要求を受け、設定の__nexus_on_layoutがあれば
+  // Rust側からのレイアウト要求を受け、設定の__misty_on_layoutがあれば
   // 結果をop経由で返す。なければ何も返さない (Rustが内蔵グリッドにフォールバック)。
   // 第3引数は出力一覧 (マルチ出力足場。単一時は1件)。
-  globalThis.__nexus_request_layout = (windows, output, outputs) => {
-    if (typeof globalThis.__nexus_on_layout === "function") {
+  globalThis.__misty_request_layout = (windows, output, outputs) => {
+    if (typeof globalThis.__misty_on_layout === "function") {
       try {
-        const r = globalThis.__nexus_on_layout(windows, output, outputs);
-        Deno.core.ops.op_nexus_layout_result(JSON.stringify(r ?? null));
+        const r = globalThis.__misty_on_layout(windows, output, outputs);
+        Deno.core.ops.op_misty_layout_result(JSON.stringify(r ?? null));
       } catch (err) {
-        Nexus.log("layout error: " + err);
+        Misty.log("layout error: " + err);
       }
     }
   };
 
   // Rust側からの個別トランジション問い合わせを受け、設定の
-  // __nexus_on_transition(kind, win)があれば結果をop経由で返す。
+  // __misty_on_transition(kind, win)があれば結果をop経由で返す。
   // kindは "open" | "move"。返値は {duration,easing,fade,slide} (省略可)。
   // 未定義・null時はRustが全体設定を使う。
-  globalThis.__nexus_request_transition = (kind, win) => {
-    if (typeof globalThis.__nexus_on_transition === "function") {
+  globalThis.__misty_request_transition = (kind, win) => {
+    if (typeof globalThis.__misty_on_transition === "function") {
       try {
-        const r = globalThis.__nexus_on_transition(kind, win);
-        Deno.core.ops.op_nexus_transition_result(JSON.stringify(r ?? null));
+        const r = globalThis.__misty_on_transition(kind, win);
+        Deno.core.ops.op_misty_transition_result(JSON.stringify(r ?? null));
       } catch (err) {
-        Nexus.log("transition error: " + err);
+        Misty.log("transition error: " + err);
       }
     }
   };
 
   globalThis.console = {
     log(...args) {
-      Nexus.log("info", args.map(String).join(" "));
+      Misty.log("info", args.map(String).join(" "));
     },
     error(...args) {
-      Nexus.log("error", args.map(String).join(" "));
+      Misty.log("error", args.map(String).join(" "));
     },
     warn(...args) {
-      Nexus.log("warn", args.map(String).join(" "));
+      Misty.log("warn", args.map(String).join(" "));
     },
     debug(...args) {
-      Nexus.log("debug", args.map(String).join(" "));
+      Misty.log("debug", args.map(String).join(" "));
     },
   };
 
-  console.log("[nexus:js] boot ok");
+  console.log("[misty:js] boot ok");
 })();

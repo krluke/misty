@@ -44,7 +44,7 @@ pub trait UiEngine {
 
     /// フォーカス中の非テキスト操作要素が Enter/Space の活性化キーを受け取るか。
     ///
-    /// キーボードだけで UI を操作するため、`data-nexus` を持つ focus 可能な
+    /// キーボードだけで UI を操作するため、`data-misty` を持つ focus 可能な
     /// コントロールにフォーカスがある間は活性化キーを文書へ渡す。
     fn wants_activation(&self) -> bool {
         false
@@ -154,7 +154,7 @@ pub struct UiHit {
     /// 要素ボックス内の相対座標。
     pub x: f32,
     pub y: f32,
-    /// `data-nexus` 属性を持つ = テンプレートが操作を希望している要素。
+    /// `data-misty` 属性を持つ = テンプレートが操作を希望している要素。
     pub interactive: bool,
 }
 
@@ -171,7 +171,7 @@ pub struct UiSemantics {
     pub disabled: bool,
 }
 
-/// オーバーレイ要素のイベント (`__nexus_on_element` へ渡す)。
+/// オーバーレイ要素のイベント (`__misty_on_element` へ渡す)。
 #[derive(Debug, Clone)]
 pub struct UiElementEvent {
     /// "click" / "enter" / "leave" / "focus" / "blur"
@@ -188,7 +188,7 @@ pub struct UiElementEvent {
 pub struct UiHover {
     /// ホバー状態が変化した (`:hover` の再描画が必要)。
     pub changed: bool,
-    /// `data-nexus` 要素の enter/leave イベント。
+    /// `data-misty` 要素の enter/leave イベント。
     pub events: Vec<UiElementEvent>,
 }
 

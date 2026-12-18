@@ -1,6 +1,6 @@
 // カスケード (ずらし重ね) の例。
-// NEXUS_CONFIG=examples/cascade.js cargo run
-globalThis.__nexus_on_layout = (windows, output) => {
+// MISTY_CONFIG=examples/cascade.js cargo run
+globalThis.__misty_on_layout = (windows, output) => {
   const STEP = 36;
   const W = 800;
   const H = 600;
@@ -13,4 +13,4 @@ globalThis.__nexus_on_layout = (windows, output) => {
   }));
 };
 
-Nexus.on("window-opened", (e) => console.log(`[cascade] opened id=${e.id}`));
+Misty.on("window-opened", (e) => console.log(`[cascade] opened id=${e.id}`));

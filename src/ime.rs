@@ -29,7 +29,7 @@ use smithay::{
     },
 };
 
-use crate::NexusState;
+use crate::MistyState;
 
 /// keyの挿入順を保持する小さなmap。
 struct OrderedEntries<K, V> {
@@ -149,7 +149,7 @@ fn xdg_popup_origin(
 }
 
 /// xdg toplevel root、そのpopup、subsurfaceのグローバルoriginを返す。
-fn xdg_surface_origin(state: &NexusState, surface: &WlSurface) -> Option<Point<i32, Logical>> {
+fn xdg_surface_origin(state: &MistyState, surface: &WlSurface) -> Option<Point<i32, Logical>> {
     for window in state.space.elements() {
         let Some(root) = window.toplevel().map(|toplevel| toplevel.wl_surface()) else {
             continue;
@@ -187,7 +187,7 @@ fn xdg_surface_origin(state: &NexusState, surface: &WlSurface) -> Option<Point<i
 }
 
 /// layer-shell root、そのpopup、subsurfaceのグローバルoriginを返す。
-fn layer_surface_origin(state: &NexusState, surface: &WlSurface) -> Option<Point<i32, Logical>> {
+fn layer_surface_origin(state: &MistyState, surface: &WlSurface) -> Option<Point<i32, Logical>> {
     crate::layer_shell::surface_geometry(state, surface).map(|(origin, _)| origin.to_i32_round())
 }
 
@@ -200,7 +200,7 @@ fn x11_associated_origin(
 }
 
 /// X11 windowへ関連付いたwl_surfaceのグローバルoriginを返す。
-fn x11_surface_origin(state: &NexusState, surface: &WlSurface) -> Option<Point<i32, Logical>> {
+fn x11_surface_origin(state: &MistyState, surface: &WlSurface) -> Option<Point<i32, Logical>> {
     for window in state.space.elements() {
         let Some(x11) = window.x11_surface() else {
             continue;
@@ -251,7 +251,7 @@ fn subsurface_root_and_offset(surface: &WlSurface) -> Option<(WlSurface, Point<i
 ///
 /// xdg toplevel root、xdg popup、layer-shell root/popup、subsurfaceの親鎖を
 /// 対象にする。unknown parentではprotocol callbackが保持したlocationをfallbackへ使う。
-fn parent_surface_origin(state: &NexusState, surface: &WlSurface) -> Option<Point<i32, Logical>> {
+fn parent_surface_origin(state: &MistyState, surface: &WlSurface) -> Option<Point<i32, Logical>> {
     if let Some(origin) = xdg_surface_origin(state, surface) {
         return Some(origin);
     }
@@ -269,7 +269,7 @@ fn parent_surface_origin(state: &NexusState, surface: &WlSurface) -> Option<Poin
 ///
 /// `PopupSurface::location()` は親 surface 原点からの相対位置なので、
 /// 親ウィンドウの `space` 上の位置を足して画面座標にする。
-fn popup_global_location(state: &NexusState, popup: &PopupSurface) -> Point<i32, Logical> {
+fn popup_global_location(state: &MistyState, popup: &PopupSurface) -> Point<i32, Logical> {
     let base = popup
         .get_parent()
         .map(|parent| parent_surface_origin(state, &parent.surface).unwrap_or(parent.location.loc))
@@ -293,7 +293,7 @@ fn physical_rectangles_intersect(
     first.intersection(second).is_some()
 }
 
-impl InputMethodHandler for NexusState {
+impl InputMethodHandler for MistyState {
     fn new_popup(&mut self, surface: PopupSurface) {
         tracing::debug!(
             "ime: popup added ({} active)",
@@ -330,11 +330,11 @@ impl InputMethodHandler for NexusState {
 /// ウィンドウの上・内蔵オーバーレイの上・カーソルの下に描く想定で、
 /// 呼び出し側が `cursor_elements` の先頭へ積む。
 pub fn render_popups(
-    state: &NexusState,
+    state: &MistyState,
     renderer: &mut GlesRenderer,
     scale: Scale<f64>,
     output: &smithay::output::Output,
-) -> Vec<crate::NexusRenderElement> {
+) -> Vec<crate::MistyRenderElement> {
     let mut out = Vec::new();
     let output_origin = crate::outputs::origin(state, output);
     for popup in state.protocols.input_popups.values() {
@@ -366,7 +366,7 @@ pub fn render_popups(
                 physical_rectangles_intersect(output, element.geometry(scale))
             });
             if intersects {
-                out.push(crate::NexusRenderElement::Surface(element));
+                out.push(crate::MistyRenderElement::Surface(element));
             }
         }
     }
@@ -374,7 +374,7 @@ pub fn render_popups(
 }
 
 /// `/api/ime` 用の状態。IMEの有無・グラブ・候補ウィンドウ数・フォーカス窓。
-pub fn status_json(state: &NexusState) -> serde_json::Value {
+pub fn status_json(state: &MistyState) -> serde_json::Value {
     let keyboard_grabbed = state.seat.input_method().keyboard_grabbed();
     let popups = state
         .protocols

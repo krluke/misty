@@ -1,10 +1,10 @@
-# NixOS module for the Nexus Compositor.
+# NixOS module for the Misty Compositor.
 #
-#   programs.nexus.enable = true;
+#   programs.misty.enable = true;
 #
 # 既定で tty1 上に systemd サービスとして起動し (autoStart)、クラッシュ時は
 # 自動再起動する。display-manager (Ly/greetd等) から使う場合は
-# `programs.nexus.autoStart = false;` にして sessionPackages 経由で起動する。
+# `programs.misty.autoStart = false;` にして sessionPackages 経由で起動する。
 self:
 {
   config,
@@ -17,31 +17,31 @@ self:
 with lib;
 
 let
-  cfg = config.programs.nexus;
+  cfg = config.programs.misty;
   system = pkgs.stdenv.hostPlatform.system;
-  unitName = "nexus-${cfg.tty}";
-  # UX テンプレートはコアへ同梱しない。外部配布 (nexus-ui 等) の
+  unitName = "misty-${cfg.tty}";
+  # UX テンプレートはコアへ同梱しない。外部配布 (misty-ui 等) の
   # `templates/` を `templateDir` で指定する。未指定なら雛形だけがある。
   templateDirValue =
     if cfg.templateDir != null then
       "${cfg.templateDir}"
     else
-      "${cfg.package}/share/nexus/templates";
+      "${cfg.package}/share/misty/templates";
 in
 {
-  options.programs.nexus = {
-    enable = mkEnableOption "the Nexus Wayland compositor";
+  options.programs.misty = {
+    enable = mkEnableOption "the Misty Wayland compositor";
 
     package = mkOption {
       type = types.package;
-      default = self.packages.${system}.nexus-compositor;
-      defaultText = literalExpression "nexus.packages.\${pkgs.stdenv.hostPlatform.system}.nexus-compositor";
-      description = "The nexus-compositor package to use.";
+      default = self.packages.${system}.misty-compositor;
+      defaultText = literalExpression "misty.packages.\${pkgs.stdenv.hostPlatform.system}.misty-compositor";
+      description = "The misty-compositor package to use.";
     };
 
     user = mkOption {
       type = types.str;
-      default = "nexus";
+      default = "misty";
       description = "User to run the compositor as. Must exist.";
     };
 
@@ -55,7 +55,7 @@ in
       type = types.bool;
       default = true;
       description = ''
-        Install a systemd service that starts Nexus on {option}`programs.nexus.tty`
+        Install a systemd service that starts Misty on {option}`programs.misty.tty`
         and restarts it on exit/crash. Disable when launching from a
         display-manager session instead.
       '';
@@ -76,7 +76,7 @@ in
     session = mkOption {
       type = types.bool;
       default = true;
-      description = "Expose Nexus as a Wayland session for display managers.";
+      description = "Expose Misty as a Wayland session for display managers.";
     };
 
     template = mkOption {
@@ -88,10 +88,10 @@ in
     templateDir = mkOption {
       type = types.nullOr types.path;
       default = null;
-      example = literalExpression "./nexus-ui/templates";
+      example = literalExpression "./misty-ui/templates";
       description = ''
         Directory containing UI templates (for example the `templates/`
-        directory of Nexus-Ecosystem/nexus-ui). The compositor no longer
+        directory of Misty-Ecosystem/misty-ui). The compositor no longer
         bundles UX templates; when null, only the package's `_template`
         scaffold is available.
       '';
@@ -102,7 +102,7 @@ in
       default = [ ];
       description = ''
         Templates exposed as individual Wayland sessions (visible on the
-        login screen). Names resolve under {option}`programs.nexus.templateDir`.
+        login screen). Names resolve under {option}`programs.misty.templateDir`.
         Empty by default because the core package ships no UX templates.
       '';
     };
@@ -111,23 +111,23 @@ in
       type = types.attrsOf types.str;
       default = { };
       example = {
-        NEXUS_SCALE = "1.5";
-        NEXUS_DPMS_TIMEOUT = "600";
+        MISTY_SCALE = "1.5";
+        MISTY_DPMS_TIMEOUT = "600";
       };
-      description = "Environment variables (typically `NEXUS_*`) passed to the compositor.";
+      description = "Environment variables (typically `MISTY_*`) passed to the compositor.";
     };
 
     configFile = mkOption {
       type = types.nullOr types.path;
       default = null;
-      example = literalExpression "./nexus.js";
-      description = "Path to the JS config, exported as `NEXUS_CONFIG`.";
+      example = literalExpression "./misty.js";
+      description = "Path to the JS config, exported as `MISTY_CONFIG`.";
     };
 
     extraArgs = mkOption {
       type = types.listOf types.str;
       default = [ ];
-      description = "Extra command line arguments passed to nexus-compositor.";
+      description = "Extra command line arguments passed to misty-compositor.";
     };
   };
 
@@ -135,7 +135,7 @@ in
     assertions = [
       {
         assertion = cfg.session -> cfg.package ? providedSessions;
-        message = "programs.nexus.package must provide wayland sessions.";
+        message = "programs.misty.package must provide wayland sessions.";
       }
     ];
 
@@ -145,19 +145,19 @@ in
     services.displayManager.sessionPackages = mkIf cfg.session (
       map (
         name:
-        (pkgs.runCommand "nexus-session-${name}" { } ''
+        (pkgs.runCommand "misty-session-${name}" { } ''
           mkdir -p $out/share/wayland-sessions
-          cat > $out/share/wayland-sessions/nexus-${name}.desktop <<EOF
+          cat > $out/share/wayland-sessions/misty-${name}.desktop <<EOF
           [Desktop Entry]
-          Name=Nexus (${name})
+          Name=Misty (${name})
           Comment=Web-Driven Wayland Compositor (${name})
-          Exec=env NEXUS_TEMPLATE_DIR=${templateDirValue} ${cfg.package}/bin/nexus-compositor --template ${name}
+          Exec=env MISTY_TEMPLATE_DIR=${templateDirValue} ${cfg.package}/bin/misty-compositor --template ${name}
           Type=Application
-          DesktopNames=nexus-${name}
+          DesktopNames=misty-${name}
           EOF
         '').overrideAttrs
           (_: {
-            passthru.providedSessions = [ "nexus-${name}" ];
+            passthru.providedSessions = [ "misty-${name}" ];
           })
       ) cfg.templates
     );
@@ -167,7 +167,7 @@ in
     security.polkit.enable = mkDefault true;
 
     systemd.services.${unitName} = mkIf cfg.autoStart {
-      description = "Nexus Wayland compositor (${cfg.tty})";
+      description = "Misty Wayland compositor (${cfg.tty})";
       after = [
         "systemd-user-sessions.service"
         "plymouth-start.service"
@@ -190,7 +190,7 @@ in
 
       serviceConfig = {
         Type = "simple";
-        ExecStart = "${cfg.package}/bin/nexus-compositor --template ${cfg.template} ${
+        ExecStart = "${cfg.package}/bin/misty-compositor --template ${cfg.template} ${
           escapeShellArgs cfg.extraArgs
         }";
         User = cfg.user;
@@ -211,20 +211,20 @@ in
         StandardError = "journal";
 
         # シート (DRM/input) へアクセスするためのログインセッション。
-        PAMName = "nexus";
+        PAMName = "misty";
 
         Restart = mkIf cfg.autoRestart "always";
         RestartSec = mkIf cfg.autoRestart "2s";
       };
 
       environment = cfg.settings // {
-        NEXUS_TEMPLATE_DIR = templateDirValue;
+        MISTY_TEMPLATE_DIR = templateDirValue;
       } // optionalAttrs (cfg.configFile != null) {
-        NEXUS_CONFIG = toString cfg.configFile;
+        MISTY_CONFIG = toString cfg.configFile;
       };
     };
 
-    security.pam.services.nexus = mkIf cfg.autoStart {
+    security.pam.services.misty = mkIf cfg.autoStart {
       useDefaultRules = false;
       rules = {
         auth = utils.pam.autoOrderRules [

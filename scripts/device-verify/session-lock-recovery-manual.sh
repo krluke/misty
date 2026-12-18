@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# nexus-device-session-lock-recovery-manual — session-lock secure recovery (D-4) を
+# misty-device-session-lock-recovery-manual — session-lock secure recovery (D-4) を
 # **目視** で確認する (recovery UI の描画 / token入力 / unlock復帰)。
 #
 #   bash scripts/device-verify/session-lock-recovery-manual.sh
 #
 #   # token ファイルの位置が違う場合
-#   NEXUS_RECOVERY_TOKEN_FILE=/path/to/token \
+#   MISTY_RECOVERY_TOKEN_FILE=/path/to/token \
 #     bash scripts/device-verify/session-lock-recovery-manual.sh
 #
 #   # 入力待ちの猶予を長くする (既定120秒)
-#   NEXUS_RECOVERY_TIMEOUT_SECONDS=300 \
+#   MISTY_RECOVERY_TIMEOUT_SECONDS=300 \
 #     bash scripts/device-verify/session-lock-recovery-manual.sh
 #
 #   # locked のまま残す (自分で解除する場合)
-#   NEXUS_SESSION_LOCK_MANUAL_KEEP_LOCKED=1 \
+#   MISTY_SESSION_LOCK_MANUAL_KEEP_LOCKED=1 \
 #     bash scripts/device-verify/session-lock-recovery-manual.sh
 #
 # 【このスクリプトが行うこと】 (3ステップ全部自動。ユーザーの操作は「token を打つ」だけ)
@@ -33,7 +33,7 @@
 # 【画面で見るべきこと】 (どれか1つでも違ったら bug として報告)
 #
 #   A) 手順2の後、**両出力** に recovery UI が出る。
-#      (暗い背景 + 中央のパネル + 見出し "NEXUS SESSION LOCKED" +
+#      (暗い背景 + 中央のパネル + 見出し "MISTY SESSION LOCKED" +
 #       入力欄 + 下部の "Enter: unlock    Esc: cancel")
 #      → 片出力だけ出る場合は要報告 (bug)
 #   B) 手順3で token を打つと、入力欄に **● (masked dot)** が1文字ずつ増える。
@@ -48,10 +48,10 @@
 #     `locked` event は physical present を要するため、DRM (vblank) でないと
 #     deadline で `finished` になる。
 #   - allowlist が設定済み:
-#       NEXUS_SESSION_LOCK_CLIENTS=<fake-session-lock>,<fake-session-lock-recovery>
-#       NEXUS_SESSION_LOCK_RECOVERY_CLIENTS=<fake-session-lock-recovery>
+#       MISTY_SESSION_LOCK_CLIENTS=<fake-session-lock>,<fake-session-lock-recovery>
+#       MISTY_SESSION_LOCK_RECOVERY_CLIENTS=<fake-session-lock-recovery>
 #     (未設定なら fail-closed で recovery client は一切引き継げない)
-#   - bridge token が有効 (NEXUS_TOKEN / NEXUS_BASE で上書きできる)
+#   - bridge token が有効 (MISTY_TOKEN / MISTY_BASE で上書きできる)
 #   - client binary が実機にある
 #     (`cargo build --release --features drm --example fake-session-lock
 #       --example fake-session-lock-recovery`)
@@ -63,23 +63,23 @@
 #     配送されます。terminal には入力が echoed されないので、入力できたかは
 #     **画面の ● の個数** で確認してください。
 #   - 最後に session を unlocked へ戻します (恒久的な状態変更を残さない)。
-#     locked のまま残したいときは NEXUS_SESSION_LOCK_MANUAL_KEEP_LOCKED=1。
+#     locked のまま残したいときは MISTY_SESSION_LOCK_MANUAL_KEEP_LOCKED=1。
 set -uo pipefail
 
-TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
-BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
-LOG="${NEXUS_COMPOSITOR_LOG:-/tmp/nexus-device-compositor.log}"
-WAYLAND_SOCKET="${WAYLAND_DISPLAY:-wayland-nexus-0}"
+TOKEN="${MISTY_TOKEN:-misty-ime-test-87efd17}"
+BASE="${MISTY_BASE:-http://127.0.0.1:3940}"
+LOG="${MISTY_COMPOSITOR_LOG:-/tmp/misty-device-compositor.log}"
+WAYLAND_SOCKET="${WAYLAND_DISPLAY:-wayland-misty-0}"
 # recovery client が token を読むのに使うファイル (既定
-# `~/.config/nexus/recovery.token`)。表示する token もここから読む。
-TOKEN_FILE="${NEXUS_RECOVERY_TOKEN_FILE:-$HOME/.config/nexus/recovery.token}"
+# `~/.config/misty/recovery.token`)。表示する token もここから読む。
+TOKEN_FILE="${MISTY_RECOVERY_TOKEN_FILE:-$HOME/.config/misty/recovery.token}"
 # 入力待ちの上限 (秒)。実キーボードで打つ時間を見込む。
-INPUT_TIMEOUT="${NEXUS_RECOVERY_TIMEOUT_SECONDS:-120}"
+INPUT_TIMEOUT="${MISTY_RECOVERY_TIMEOUT_SECONDS:-120}"
 
-PRIMARY_STATE="$(mktemp /tmp/nexus-device-session-primary-XXXXXX.state)"
-RECOVERY_STATE="$(mktemp /tmp/nexus-device-session-recovery-XXXXXX.state)"
-PRIMARY_LOG="$(mktemp /tmp/nexus-device-session-primary-XXXXXX.log)"
-RECOVERY_LOG="$(mktemp /tmp/nexus-device-session-recovery-XXXXXX.log)"
+PRIMARY_STATE="$(mktemp /tmp/misty-device-session-primary-XXXXXX.state)"
+RECOVERY_STATE="$(mktemp /tmp/misty-device-session-recovery-XXXXXX.state)"
+PRIMARY_LOG="$(mktemp /tmp/misty-device-session-primary-XXXXXX.log)"
+RECOVERY_LOG="$(mktemp /tmp/misty-device-session-recovery-XXXXXX.log)"
 
 FAILED=0
 ok() { echo "PASS: $1"; }
@@ -111,7 +111,7 @@ find_client() {
 
 # /api/stats/frame のスナップショット。
 stats() {
-    curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$BASE/api/stats/frame" 2>/dev/null
+    curl -sf --max-time 3 -H "X-Misty-Token: $TOKEN" "$BASE/api/stats/frame" 2>/dev/null
 }
 
 # snapshot を python で評価する。条件は引数の python 式。
@@ -161,24 +161,24 @@ echo
 if ! stats >/dev/null 2>&1; then
     ng "compositor が応答しません ($BASE/api/stats/frame)"
     echo "  まず DRM backend で compositor を起動してください:"
-    echo "    bash scripts/run-nexus-release.sh scripts/device-verify/config.js"
+    echo "    bash scripts/run-misty-release.sh scripts/device-verify/config.js"
     echo "  (recovery の allowlist が必要なら:"
-    echo "     NEXUS_SESSION_LOCK_CLIENTS=<fake-session-lock>,<fake-session-lock-recovery> \\"
-    echo "     NEXUS_SESSION_LOCK_RECOVERY_CLIENTS=<fake-session-lock-recovery> \\"
-    echo "     bash scripts/run-nexus-release.sh scripts/device-verify/config.js)"
+    echo "     MISTY_SESSION_LOCK_CLIENTS=<fake-session-lock>,<fake-session-lock-recovery> \\"
+    echo "     MISTY_SESSION_LOCK_RECOVERY_CLIENTS=<fake-session-lock-recovery> \\"
+    echo "     bash scripts/run-misty-release.sh scripts/device-verify/config.js)"
     echo "SOME FAILED"
     exit 1
 fi
 ok "compositor が応答している"
 
-LOCK_CLIENT="$(find_client fake-session-lock "${NEXUS_SESSION_LOCK_BIN:-}")" || {
+LOCK_CLIENT="$(find_client fake-session-lock "${MISTY_SESSION_LOCK_BIN:-}")" || {
     ng "fake-session-lock client binary がありません"
     echo "  build してください:"
     echo "    cargo build --release --features drm --example fake-session-lock"
     echo "SOME FAILED"
     exit 1
 }
-RECOVERY_CLIENT="$(find_client fake-session-lock-recovery "${NEXUS_SESSION_LOCK_RECOVERY_BIN:-}")" || {
+RECOVERY_CLIENT="$(find_client fake-session-lock-recovery "${MISTY_SESSION_LOCK_RECOVERY_BIN:-}")" || {
     ng "fake-session-lock-recovery client binary がありません"
     echo "  build してください:"
     echo "    cargo build --release --features drm --example fake-session-lock-recovery"
@@ -187,10 +187,10 @@ RECOVERY_CLIENT="$(find_client fake-session-lock-recovery "${NEXUS_SESSION_LOCK_
 }
 ok "client binary がある"
 
-if [ ! -r "$TOKEN_FILE" ] && [ -z "${NEXUS_RECOVERY_TOKEN:-}" ]; then
+if [ ! -r "$TOKEN_FILE" ] && [ -z "${MISTY_RECOVERY_TOKEN:-}" ]; then
     ng "token ファイルが読めません ($TOKEN_FILE)"
     echo "  作ってください (例):"
-    echo "    mkdir -p ~/.config/nexus && chmod 700 ~/.config/nexus"
+    echo "    mkdir -p ~/.config/misty && chmod 700 ~/.config/misty"
     echo "    printf '%s\\n' 'あなたのtoken' > $TOKEN_FILE"
     echo "    chmod 600 $TOKEN_FILE"
     echo "SOME FAILED"
@@ -203,8 +203,8 @@ if ! snapshot_matches "$SNAPSHOT" 'd.get("session_locked") is False'; then
     # から続ける (スクリプト自身が责任を持つので、恒久的な状態変更を残さない)。
     echo "session が locked なので、先に解除してから続けます ..."
     rm -f "$RECOVERY_STATE"
-    WAYLAND_DISPLAY="$WAYLAND_SOCKET" NEXUS_RECOVERY_STATE="$RECOVERY_STATE" \
-    NEXUS_RECOVERY_SCRIPT=unlock \
+    WAYLAND_DISPLAY="$WAYLAND_SOCKET" MISTY_RECOVERY_STATE="$RECOVERY_STATE" \
+    MISTY_RECOVERY_SCRIPT=unlock \
         "$RECOVERY_CLIENT" >"$RECOVERY_LOG" 2>&1
     wait_for_snapshot 'd.get("session_locked") is False' 10 >/dev/null
     SNAPSHOT="$(stats)"
@@ -214,7 +214,7 @@ if ! snapshot_matches "$SNAPSHOT" 'd.get("session_locked") is False'; then
         ng "session が locked のまま解除できません (引き継ぎ可能なownerがいない可能性があります) ($SNAPSHOT)"
         cat "$RECOVERY_LOG" 2>/dev/null || true
         echo "  手動で試すなら:"
-        echo "    NEXUS_RECOVERY_SCRIPT=unlock $RECOVERY_CLIENT"
+        echo "    MISTY_RECOVERY_SCRIPT=unlock $RECOVERY_CLIENT"
         echo "SOME FAILED"
         exit 1
     fi
@@ -257,8 +257,8 @@ fi
 echo
 echo "--- [2] recovery client を対話モードで起動する ---"
 rm -f "$RECOVERY_STATE"
-WAYLAND_DISPLAY="$WAYLAND_SOCKET" NEXUS_RECOVERY_STATE="$RECOVERY_STATE" \
-NEXUS_RECOVERY_TIMEOUT_SECONDS="$INPUT_TIMEOUT" \
+WAYLAND_DISPLAY="$WAYLAND_SOCKET" MISTY_RECOVERY_STATE="$RECOVERY_STATE" \
+MISTY_RECOVERY_TIMEOUT_SECONDS="$INPUT_TIMEOUT" \
     "$RECOVERY_CLIENT" >"$RECOVERY_LOG" 2>&1 &
 RECOVERY_PID=$!
 
@@ -323,8 +323,8 @@ fi
 
 # --- [3] ユーザー入力待ち ---------------------------------------------
 # token の文字数を求める (何文字打てば完了なのかが分かるようにするため)。
-if [ -n "${NEXUS_RECOVERY_TOKEN:-}" ]; then
-    EXPECTED_TOKEN="$NEXUS_RECOVERY_TOKEN"
+if [ -n "${MISTY_RECOVERY_TOKEN:-}" ]; then
+    EXPECTED_TOKEN="$MISTY_RECOVERY_TOKEN"
 else
     EXPECTED_TOKEN="$(cat "$TOKEN_FILE" 2>/dev/null | head -1)"
 fi
@@ -401,26 +401,26 @@ grep -a -E "session lock" "$LOG" 2>/dev/null | tail -8 | cut -c1-160
 # 入力の解釈履歴と状態を固定pathへ保存する。「Enter/Backspace が文字として
 # カウントされる」等の症状が出たときに、どの key がどう解釈されたかを
 # 後から追えるようにする。
-DIAG_DIR="${NEXUS_SESSION_LOCK_MANUAL_DIAG_DIR:-/tmp/nexus-session-recovery-manual}"
+DIAG_DIR="${MISTY_SESSION_LOCK_MANUAL_DIAG_DIR:-/tmp/misty-session-recovery-manual}"
 mkdir -p "$DIAG_DIR" 2>/dev/null || true
 cp "$RECOVERY_STATE" "$DIAG_DIR/recovery.state" 2>/dev/null || true
 cp "$RECOVERY_LOG" "$DIAG_DIR/recovery.log" 2>/dev/null || true
 echo " 診断情報を保存しました: $DIAG_DIR/recovery.state / recovery.log"
 
 # --- 後始末: session を unlocked へ戻す (恒久的な状態変更を残さない) -----
-if [ "${NEXUS_SESSION_LOCK_MANUAL_KEEP_LOCKED:-0}" = "1" ]; then
+if [ "${MISTY_SESSION_LOCK_MANUAL_KEEP_LOCKED:-0}" = "1" ]; then
     echo
-    echo "NEXUS_SESSION_LOCK_MANUAL_KEEP_LOCKED=1 なので locked のまま残します。"
+    echo "MISTY_SESSION_LOCK_MANUAL_KEEP_LOCKED=1 なので locked のまま残します。"
     echo " 手動で戻すには:"
-    echo "   NEXUS_RECOVERY_SCRIPT=unlock $RECOVERY_CLIENT"
+    echo "   MISTY_RECOVERY_SCRIPT=unlock $RECOVERY_CLIENT"
 else
     SNAPSHOT="$(stats)"
     if ! snapshot_matches "$SNAPSHOT" 'd.get("session_locked") is False'; then
         echo
         echo "--- 後始末: session を unlocked へ戻す ---"
         rm -f "$RECOVERY_STATE"
-        WAYLAND_DISPLAY="$WAYLAND_SOCKET" NEXUS_RECOVERY_STATE="$RECOVERY_STATE" \
-        NEXUS_RECOVERY_SCRIPT=unlock \
+        WAYLAND_DISPLAY="$WAYLAND_SOCKET" MISTY_RECOVERY_STATE="$RECOVERY_STATE" \
+        MISTY_RECOVERY_SCRIPT=unlock \
             "$RECOVERY_CLIENT" >"$RECOVERY_LOG" 2>&1
         wait_for_snapshot 'd.get("session_locked") is False' 10 >/dev/null
         SNAPSHOT="$(stats)"

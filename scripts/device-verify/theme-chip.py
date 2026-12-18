@@ -3,7 +3,7 @@
 
 実機計測 (scripts/device-verify/theme-check.sh) 用。chip は BAR の先頭
 (`.in` の padding 14px + 16px幅) にあり、背景色はテーマの
-`--nexus-accent` なので、テーマ変更の有無を客观に判定できる。
+`--misty-accent` なので、テーマ変更の有無を客观に判定できる。
 
   theme-chip.py <frame.ppm> [x y]
 """

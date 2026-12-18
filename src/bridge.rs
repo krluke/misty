@@ -25,23 +25,23 @@
 //! - `GET /ui/<path>` → アクティブなテンプレートの `ui/` と `_shared/` の静的配信
 //!
 //! ## セキュリティ (P0)
-//! - **unix socket** (`$XDG_RUNTIME_DIR/nexus-bridge.sock`, 0600) を既定で開く。
+//! - **unix socket** (`$XDG_RUNTIME_DIR/misty-bridge.sock`, 0600) を既定で開く。
 //!   親ディレクトリが本人専用 (0700相当) なら同一ユーザ接続をトークン省略で信頼する。
 //!   共有ディレクトリを指定した場合はトークン必須になる。
 //! - **TCP** (`127.0.0.1:3939`) も開くが、**`/api/*` と `/events` はトークン必須**
 //!   (読み取りも含む。他ユーザがloopbackから窓情報を読むのを防ぐ)。
-//!   トークンは `NEXUS_BRIDGE_TOKEN` か、無ければ起動時に自動生成し
-//!   `$XDG_RUNTIME_DIR/nexus-bridge-token` (0600) へ書く。
-//!   読み取り系GETはCookie (`nexus_token`) も許容する (SSEのEventSource用)。
+//!   トークンは `MISTY_BRIDGE_TOKEN` か、無ければ起動時に自動生成し
+//!   `$XDG_RUNTIME_DIR/misty-bridge-token` (0600) へ書く。
+//!   読み取り系GETはCookie (`misty_token`) も許容する (SSEのEventSource用)。
 //!   `/ui/<path>` の静的配信はトークン不要。
 //! - トークンを生成できない場合 (乱数源異常) はTCPを起動しない (fail closed)。
-//! - `NEXUS_BRIDGE_INSECURE=1` で従来通りトークン不要 (開発専用)。
+//! - `MISTY_BRIDGE_INSECURE=1` で従来通りトークン不要 (開発専用)。
 //! - Originは**完全一致** (scheme://loopback[:port]) のみ許可し、外部サイトからの
 //!   CSRF/DNSリバインドを拒否する。
 //! - 状態変更系は認証後にレート制限し、監査ログ (AUDIT) を残す。
 //!
 //! 依存なし (stdのみ)。compositorとはstaticブリッジ経由で疎通するため
-//! NexusStateを一切触らない。
+//! MistyStateを一切触らない。
 
 use std::{
     collections::HashMap,
@@ -116,7 +116,7 @@ impl BridgeIo for Box<dyn BridgeIo + Send> {
     }
 }
 
-/// 認証モード。`Insecure` は NEXUS_BRIDGE_INSECURE=1 の明示的な開発用。
+/// 認証モード。`Insecure` は MISTY_BRIDGE_INSECURE=1 の明示的な開発用。
 /// `Unavailable` はトークンを生成できなかった状態 (TCP/unixを起動しない)。
 enum AuthMode {
     Insecure,
@@ -221,7 +221,7 @@ pub fn start() {
     }
     if eval_allowed() {
         tracing::warn!(
-            "/api/eval is enabled (NEXUS_ALLOW_EVAL=1): arbitrary JS can run on the main loop"
+            "/api/eval is enabled (MISTY_ALLOW_EVAL=1): arbitrary JS can run on the main loop"
         );
     }
     let tcp_allowed = !matches!(auth, AuthMode::Unavailable);
@@ -278,7 +278,7 @@ pub fn start() {
         tracing::error!("bridge TCP disabled: failed to generate an auth token");
         return;
     }
-    let port: u16 = std::env::var("NEXUS_BRIDGE_PORT")
+    let port: u16 = std::env::var("MISTY_BRIDGE_PORT")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(DEFAULT_PORT);
@@ -399,7 +399,7 @@ fn unix_path_trusted(path: &std::path::Path) -> bool {
 }
 
 fn unix_socket_path() -> Option<std::path::PathBuf> {
-    if let Ok(p) = std::env::var("NEXUS_BRIDGE_SOCK") {
+    if let Ok(p) = std::env::var("MISTY_BRIDGE_SOCK") {
         if !p.is_empty() {
             return Some(std::path::PathBuf::from(p));
         }
@@ -408,7 +408,7 @@ fn unix_socket_path() -> Option<std::path::PathBuf> {
     if dir.is_empty() {
         return None;
     }
-    Some(std::path::Path::new(&dir).join("nexus-bridge.sock"))
+    Some(std::path::Path::new(&dir).join("misty-bridge.sock"))
 }
 
 /// staleなunix socketのみ除去してbindする。稼働中インスタンスのsocketや
@@ -440,21 +440,21 @@ fn bind_unix_listener(path: &std::path::Path) -> std::io::Result<UnixListener> {
 }
 
 /// トークンを解決する。優先順:
-/// 1. `NEXUS_BRIDGE_INSECURE=1` → Insecure (認証無効・開発用)
-/// 2. `NEXUS_BRIDGE_TOKEN` → その値
+/// 1. `MISTY_BRIDGE_INSECURE=1` → Insecure (認証無効・開発用)
+/// 2. `MISTY_BRIDGE_TOKEN` → その値
 /// 3. 自動生成した乱数トークン (ファイルへ書く)
 /// 4. 乱数源が使えなければ Unavailable (TCPを起動しない)
 fn resolve_token() -> AuthMode {
-    if std::env::var("NEXUS_BRIDGE_INSECURE")
+    if std::env::var("MISTY_BRIDGE_INSECURE")
         .map(|v| v == "1")
         .unwrap_or(false)
     {
-        tracing::warn!("bridge token auth DISABLED (NEXUS_BRIDGE_INSECURE=1)");
+        tracing::warn!("bridge token auth DISABLED (MISTY_BRIDGE_INSECURE=1)");
         return AuthMode::Insecure;
     }
-    if let Ok(t) = std::env::var("NEXUS_BRIDGE_TOKEN") {
+    if let Ok(t) = std::env::var("MISTY_BRIDGE_TOKEN") {
         if !t.is_empty() {
-            tracing::info!("bridge token auth enabled (NEXUS_BRIDGE_TOKEN)");
+            tracing::info!("bridge token auth enabled (MISTY_BRIDGE_TOKEN)");
             return AuthMode::Required(t);
         }
     }
@@ -466,7 +466,7 @@ fn resolve_token() -> AuthMode {
         .ok()
         .filter(|d| !d.is_empty())
     {
-        let path = std::path::Path::new(&dir).join("nexus-bridge-token");
+        let path = std::path::Path::new(&dir).join("misty-bridge-token");
         use std::os::unix::fs::OpenOptionsExt;
         match std::fs::OpenOptions::new()
             .write(true)
@@ -536,19 +536,19 @@ impl Request {
                 return Some(t.trim());
             }
         }
-        if let Some(v) = self.headers.get("x-nexus-token") {
+        if let Some(v) = self.headers.get("x-misty-token") {
             return Some(v.trim());
         }
         None
     }
 
-    /// Cookie `nexus_token=...` からトークンを取る。EventSourceはヘッダを
+    /// Cookie `misty_token=...` からトークンを取る。EventSourceはヘッダを
     /// 付けられないためSSE用に必要。トークンはhexなのでデコード不要。
     fn cookie_token(&self) -> Option<&str> {
         let cookies = self.headers.get("cookie")?;
         cookies.split(';').find_map(|part| {
             let (k, v) = part.split_once('=')?;
-            (k.trim() == "nexus_token").then(|| v.trim())
+            (k.trim() == "misty_token").then(|| v.trim())
         })
     }
 }
@@ -711,7 +711,7 @@ fn respond_with_cors<W: Write>(
     cors_origin: Option<&str>,
 ) {
     let mut header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-Nexus-Token\r\nVary: Origin\r\nConnection: close\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-Misty-Token\r\nVary: Origin\r\nConnection: close\r\n",
         body.len()
     );
     if let Some(o) = cors_origin {
@@ -764,12 +764,12 @@ fn too_many<W: Write>(stream: &mut W, cors: Option<&str>) {
     );
 }
 
-/// `/api/eval` の可否。明示的に `NEXUS_ALLOW_EVAL=1` のときのみ。
+/// `/api/eval` の可否。明示的に `MISTY_ALLOW_EVAL=1` のときのみ。
 ///
 /// 任意JSをメインループ上で実行できるため、ビルド種別に関わらず既定で無効。
-/// 開発時は `NEXUS_ALLOW_EVAL=1 cargo run` のように明示的に有効化する。
+/// 開発時は `MISTY_ALLOW_EVAL=1 cargo run` のように明示的に有効化する。
 pub(crate) fn eval_allowed() -> bool {
-    std::env::var("NEXUS_ALLOW_EVAL")
+    std::env::var("MISTY_ALLOW_EVAL")
         .map(|v| v == "1")
         .unwrap_or(false)
 }
@@ -1114,7 +1114,7 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
                     stream,
                     "403 Forbidden",
                     "application/json",
-                    br#"{"ok":false,"error":"eval disabled (set NEXUS_ALLOW_EVAL=1)"}"#,
+                    br#"{"ok":false,"error":"eval disabled (set MISTY_ALLOW_EVAL=1)"}"#,
                     cors,
                 );
             } else if !js::js_runtime_ok() {
@@ -1181,7 +1181,7 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
             }
         }
         ("POST", "/api/input") => {
-            // 疑似入力 (テスト・自動化用)。JSの `__nexus_on_input` と最小WM挙動へ流す。
+            // 疑似入力 (テスト・自動化用)。JSの `__misty_on_input` と最小WM挙動へ流す。
             let raw = String::from_utf8_lossy(&req.body).into_owned();
             if serde_json::from_str::<serde_json::Value>(&raw).is_ok() {
                 js::push_request(JsRequest::SyntheticInput(raw));
@@ -1238,7 +1238,7 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
             }
         }
         ("POST", "/api/overlay-for") => {
-            // 出力専用オーバーレイ (`Nexus.setOverlayFor` 相当)。
+            // 出力専用オーバーレイ (`Misty.setOverlayFor` 相当)。
             // html が空文字ならその出力の専用を解除する。
             let v = body_json(&req.body);
             match (
@@ -1253,7 +1253,7 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
             }
         }
         ("POST", "/api/theme") => {
-            // 共有テーマの patch (`Nexus.theme.set` 相当)。
+            // 共有テーマの patch (`Misty.theme.set` 相当)。
             // body は patch そのもの (オブジェクト)。
             match serde_json::from_slice::<serde_json::Value>(&req.body) {
                 Ok(v) if v.is_object() => {
@@ -1264,7 +1264,7 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
             }
         }
         ("POST", "/api/theme-for") => {
-            // 出力別テーマの patch (`Nexus.theme.setFor` 相当)。
+            // 出力別テーマの patch (`Misty.theme.setFor` 相当)。
             let v = body_json(&req.body);
             match (
                 v.get("output").and_then(|v| v.as_str()),
@@ -1278,7 +1278,7 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
             }
         }
         ("POST", "/api/tile") => {
-            // 共有タイルの定義 (`Nexus.setTile` 相当)。
+            // 共有タイルの定義 (`Misty.setTile` 相当)。
             // body は {id, spec}。spec は null で削除。
             let v = body_json(&req.body);
             match (
@@ -1293,7 +1293,7 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
             }
         }
         ("POST", "/api/tile-for") => {
-            // 出力専用タイルの定義 (`Nexus.setTileFor` 相当)。
+            // 出力専用タイルの定義 (`Misty.setTileFor` 相当)。
             let v = body_json(&req.body);
             match (
                 v.get("output").and_then(|v| v.as_str()),
@@ -1504,7 +1504,7 @@ mod tests {
             .insert("authorization".into(), "Bearer abc123".into());
         assert_eq!(r.presented_token(), Some("abc123"));
         let mut r = req_with_origin(None);
-        r.headers.insert("x-nexus-token".into(), "xyz".into());
+        r.headers.insert("x-misty-token".into(), "xyz".into());
         assert_eq!(r.presented_token(), Some("xyz"));
         let r = req_with_origin(None);
         assert_eq!(r.presented_token(), None);
@@ -1524,7 +1524,7 @@ mod tests {
     fn cookie_token_parsing() {
         let mut r = req_with_origin(None);
         r.headers
-            .insert("cookie".into(), "other=1; nexus_token=abc123; x=y".into());
+            .insert("cookie".into(), "other=1; misty_token=abc123; x=y".into());
         assert_eq!(r.cookie_token(), Some("abc123"));
         let r = req_with_origin(None);
         assert_eq!(r.cookie_token(), None);
@@ -1544,7 +1544,7 @@ mod tests {
         let mut r = req_with_origin(None);
         // TCP: トークン無しは拒否、正しいトークンは許可
         assert!(!ctx(required(), true).authorized(&r, false));
-        r.headers.insert("x-nexus-token".into(), "secret".into());
+        r.headers.insert("x-misty-token".into(), "secret".into());
         assert!(ctx(required(), true).authorized(&r, false));
         // unix: 信頼できるディレクトリならトークン不要
         assert!(ctx(required(), true).authorized(&r, true));

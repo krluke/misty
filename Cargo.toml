@@ -1,12 +1,12 @@
 [package]
-name = "nexus-compositor"
+name = "misty-compositor"
 version = "0.1.0"
 edition = "2021"
-description = "Nexus Compositor (仮称) - Web-Driven, Visual-Art Wayland Compositor"
+description = "Misty Compositor (仮称) - Web-Driven, Visual-Art Wayland Compositor"
 license = "MIT"
 
 [[bin]]
-name = "nexus-compositor"
+name = "misty-compositor"
 path = "src/main.rs"
 
 # 実機DRMのpropertyを列挙する診断ツール (D-3調査用)。

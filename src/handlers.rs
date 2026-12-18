@@ -47,12 +47,12 @@ fn has_concurrent_toplevel_role(registered_generation: bool, same_surface_live: 
     registered_generation || same_surface_live
 }
 
-impl ForeignToplevelListHandler for NexusState {
+impl ForeignToplevelListHandler for MistyState {
     fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {
         &mut self.protocols.foreign_toplevel_state
     }
 }
-impl IdleInhibitHandler for NexusState {
+impl IdleInhibitHandler for MistyState {
     fn inhibit(&mut self, surface: WlSurface) {
         tracing::info!("idle inhibited by a surface");
         self.inhibitors.insert(surface);
@@ -71,14 +71,14 @@ impl IdleInhibitHandler for NexusState {
         super::logind_set_idle_inhibited(self, inhibited);
     }
 }
-impl IdleNotifierHandler for NexusState {
+impl IdleNotifierHandler for MistyState {
     fn idle_notifier_state(&mut self) -> &mut IdleNotifierState<Self> {
         &mut self.protocols.idle_notifier_state
     }
 }
-impl XdgToplevelIconHandler for NexusState {}
-impl smithay::wayland::tablet_manager::TabletSeatHandler for NexusState {}
-impl XdgDialogHandler for NexusState {
+impl XdgToplevelIconHandler for MistyState {}
+impl smithay::wayland::tablet_manager::TabletSeatHandler for MistyState {}
+impl XdgDialogHandler for MistyState {
     fn modal_changed(&mut self, toplevel: ToplevelSurface, is_modal: bool) {
         tracing::info!("dialog modal changed: {is_modal}");
         if is_modal {
@@ -86,21 +86,21 @@ impl XdgDialogHandler for NexusState {
         }
     }
 }
-impl XdgSystemBellHandler for NexusState {
+impl XdgSystemBellHandler for MistyState {
     fn ring(&mut self, surface: Option<WlSurface>) {
         tracing::info!("system bell rang (surface present: {})", surface.is_some());
     }
 }
-impl XdgForeignHandler for NexusState {
+impl XdgForeignHandler for MistyState {
     fn xdg_foreign_state(&mut self) -> &mut XdgForeignState {
         &mut self.protocols.xdg_foreign_state
     }
 }
-impl SecurityContextHandler for NexusState {
+impl SecurityContextHandler for MistyState {
     fn context_created(&mut self, source: SecurityContextListenerSource, context: SecurityContext) {
         // サンドボックス内のクライアントは専用ソケット経由で接続する。
         let handle = self.loop_handle.clone();
-        if let Err(e) = handle.insert_source(source, move |stream, _, state: &mut NexusState| {
+        if let Err(e) = handle.insert_source(source, move |stream, _, state: &mut MistyState| {
             let client = Arc::new(ClientState {
                 compositor_state: CompositorClientState::default(),
                 security_context: Some(context.clone()),
@@ -113,7 +113,7 @@ impl SecurityContextHandler for NexusState {
         }
     }
 }
-impl XdgActivationHandler for NexusState {
+impl XdgActivationHandler for MistyState {
     fn activation_state(&mut self) -> &mut XdgActivationState {
         &mut self.protocols.activation_state
     }
@@ -148,16 +148,16 @@ impl XdgActivationHandler for NexusState {
         }
     }
 }
-impl ClientDndGrabHandler for NexusState {}
-impl ServerDndGrabHandler for NexusState {}
-impl OutputHandler for NexusState {}
+impl ClientDndGrabHandler for MistyState {}
+impl ServerDndGrabHandler for MistyState {}
+impl OutputHandler for MistyState {}
 
-impl DataDeviceHandler for NexusState {
+impl DataDeviceHandler for MistyState {
     fn data_device_state(&self) -> &DataDeviceState {
         &self.protocols.data_device_state
     }
 }
-impl SelectionHandler for NexusState {
+impl SelectionHandler for MistyState {
     // X11由来のコンポジタ提供選択では、どの選択かを保持してX11Wmから読む。
     type SelectionUserData = SelectionTarget;
 
@@ -194,22 +194,22 @@ impl SelectionHandler for NexusState {
         }
     }
 }
-impl PrimarySelectionHandler for NexusState {
+impl PrimarySelectionHandler for MistyState {
     fn primary_selection_state(&self) -> &PrimarySelectionState {
         &self.protocols.primary_selection_state
     }
 }
-impl DataControlHandler for NexusState {
+impl DataControlHandler for MistyState {
     fn data_control_state(&self) -> &DataControlState {
         &self.protocols.data_control_state
     }
 }
-impl ExtDataControlHandler for NexusState {
+impl ExtDataControlHandler for MistyState {
     fn data_control_state(&self) -> &ExtDataControlState {
         &self.protocols.ext_data_control_state
     }
 }
-impl KeyboardShortcutsInhibitHandler for NexusState {
+impl KeyboardShortcutsInhibitHandler for MistyState {
     fn keyboard_shortcuts_inhibit_state(&mut self) -> &mut KeyboardShortcutsInhibitState {
         &mut self.protocols.keyboard_shortcuts_inhibit_state
     }
@@ -220,7 +220,7 @@ impl KeyboardShortcutsInhibitHandler for NexusState {
     }
 }
 
-impl PointerConstraintsHandler for NexusState {
+impl PointerConstraintsHandler for MistyState {
     fn new_constraint(
         &mut self,
         surface: &WlSurface,
@@ -248,7 +248,7 @@ impl PointerConstraintsHandler for NexusState {
     }
 }
 
-impl FractionalScaleHandler for NexusState {
+impl FractionalScaleHandler for MistyState {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
         // オブジェクト生成時点の配置から推奨scaleを返す。
         let win = self
@@ -269,11 +269,11 @@ impl FractionalScaleHandler for NexusState {
     }
 }
 
-impl SeatHandler for NexusState {
+impl SeatHandler for MistyState {
     type KeyboardFocus = WlSurface;
     type PointerFocus = WlSurface;
     type TouchFocus = WlSurface;
-    fn seat_state(&mut self) -> &mut SeatState<NexusState> {
+    fn seat_state(&mut self) -> &mut SeatState<MistyState> {
         &mut self.protocols.seat_state
     }
     fn focus_changed(&mut self, _seat: &Seat<Self>, _focused: Option<&Self::KeyboardFocus>) {
@@ -295,11 +295,11 @@ impl SeatHandler for NexusState {
     }
 }
 
-impl BufferHandler for NexusState {
+impl BufferHandler for MistyState {
     fn buffer_destroyed(&mut self, _buffer: &WlBuffer) {}
 }
 
-impl DmabufHandler for NexusState {
+impl DmabufHandler for MistyState {
     fn dmabuf_state(&mut self) -> &mut DmabufState {
         &mut self.protocols.dmabuf_state
     }
@@ -318,19 +318,19 @@ impl DmabufHandler for NexusState {
             notifier.failed();
             return;
         }
-        if notifier.successful::<NexusState>().is_err() {
+        if notifier.successful::<MistyState>().is_err() {
             tracing::warn!("dmabuf import notify failed (client gone?)");
         }
     }
 }
 
-impl ShmHandler for NexusState {
+impl ShmHandler for MistyState {
     fn shm_state(&self) -> &ShmState {
         &self.protocols.shm_state
     }
 }
 
-impl CompositorHandler for NexusState {
+impl CompositorHandler for MistyState {
     fn compositor_state(&mut self) -> &mut CompositorState {
         &mut self.protocols.compositor_state
     }
@@ -381,7 +381,7 @@ impl CompositorHandler for NexusState {
         pointer::on_commit_before_buffer(self, surface);
         // 必須: バッファをRendererSurfaceStateに取り込まないと
         // render_elementsが表面を黙ってスキップし続ける (真っ暗の原因)。
-        smithay::backend::renderer::utils::on_commit_buffer_handler::<NexusState>(surface);
+        smithay::backend::renderer::utils::on_commit_buffer_handler::<MistyState>(surface);
         self.protocols.popups.commit(surface);
         // IME候補ウィンドウの再描画と、消えた候補の掃除。
         if self.protocols.input_popups.contains_key(surface) {
@@ -421,7 +421,7 @@ impl CompositorHandler for NexusState {
     }
 }
 
-impl XdgShellHandler for NexusState {
+impl XdgShellHandler for MistyState {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.protocols.xdg_shell_state
     }
@@ -502,7 +502,7 @@ impl XdgShellHandler for NexusState {
         let handle = self
             .protocols
             .foreign_toplevel_state
-            .new_toplevel::<NexusState>("", "");
+            .new_toplevel::<MistyState>("", "");
         self.protocols.foreign_handles.insert(wid, handle);
         self.style_dirty = true;
         self.decoration_dirty = true;
@@ -528,7 +528,7 @@ impl XdgShellHandler for NexusState {
             tracing::warn!("popup grab: no root surface");
             return;
         };
-        let Some(seat) = Seat::<NexusState>::from_resource(&seat) else {
+        let Some(seat) = Seat::<MistyState>::from_resource(&seat) else {
             tracing::warn!("popup grab: unknown seat");
             return;
         };
@@ -835,7 +835,7 @@ impl XdgShellHandler for NexusState {
 /// サーバ側装飾を常 時 ServerSide で应答する。
 /// 応答しないと winit 等が *クライアント側装飾* を自分で描き、白いタイトルバーと
 /// ✕ボタンが窓の上に被さる (Barが窓上にはみ出す原因)。
-impl XdgDecorationHandler for NexusState {
+impl XdgDecorationHandler for MistyState {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
         toplevel.with_pending_state(|state| {
             state.decoration_mode = Some(DecorationMode::ServerSide);
@@ -861,7 +861,7 @@ impl XdgDecorationHandler for NexusState {
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
 
 /// xdg-toplevel-tag の `XdgToplevel` に対応する窓IDを返す。
-fn window_id_for_toplevel(state: &NexusState, toplevel: &xdg_toplevel::XdgToplevel) -> Option<u32> {
+fn window_id_for_toplevel(state: &MistyState, toplevel: &xdg_toplevel::XdgToplevel) -> Option<u32> {
     state.space.elements().find_map(|w| {
         let t = w.toplevel()?;
         (t.xdg_toplevel().id() == toplevel.id())
@@ -869,7 +869,7 @@ fn window_id_for_toplevel(state: &NexusState, toplevel: &xdg_toplevel::XdgToplev
     })
 }
 
-impl XdgToplevelTagHandler for NexusState {
+impl XdgToplevelTagHandler for MistyState {
     fn set_tag(&mut self, toplevel: xdg_toplevel::XdgToplevel, tag: String) {
         tracing::debug!("toplevel tag set: {tag}");
         if let Some(id) = window_id_for_toplevel(self, &toplevel) {
@@ -885,7 +885,7 @@ impl XdgToplevelTagHandler for NexusState {
     }
 }
 
-impl XWaylandKeyboardGrabHandler for NexusState {
+impl XWaylandKeyboardGrabHandler for MistyState {
     fn keyboard_focus_for_xsurface(&self, surface: &WlSurface) -> Option<WlSurface> {
         // X11ウィンドウ面をそのままキーボードフォーカスに使う。
         Some(surface.clone())

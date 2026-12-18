@@ -41,15 +41,15 @@ use smithay::{
     },
 };
 
-use crate::NexusState;
+use crate::MistyState;
 
 // Smithay 0.7のmanager/global処理だけ委譲する。lock objectとlock surfaceの
-// request dispatchはNexus側で実装し、resource destroy通知とpending abortを
+// request dispatchはMisty側で実装し、resource destroy通知とpending abortを
 // compositor stateへ直接接続する。
-smithay::reexports::wayland_server::delegate_global_dispatch!(NexusState: [
+smithay::reexports::wayland_server::delegate_global_dispatch!(MistyState: [
     ExtSessionLockManagerV1: SessionLockManagerGlobalData
 ] => SessionLockManagerState);
-smithay::reexports::wayland_server::delegate_dispatch!(NexusState: [
+smithay::reexports::wayland_server::delegate_dispatch!(MistyState: [
     ExtSessionLockManagerV1: ()
 ] => SessionLockManagerState);
 
@@ -111,7 +111,7 @@ fn client_disconnect_action(phase: LockPhase) -> ClientDisconnectAction {
 /// `ext_session_lock_manager_v1.lock`はactive object以外へ`finished`を返す。
 /// そのdenied objectのdestroy/disconnect/get_lock_surfaceがactive sessionへ
 /// 影響してはならないため、requestごとにresource identityを照合する。
-fn is_active_lock(state: &NexusState, lock: &ExtSessionLockV1) -> bool {
+fn is_active_lock(state: &MistyState, lock: &ExtSessionLockV1) -> bool {
     state
         .session_lock
         .lock_resource
@@ -323,20 +323,20 @@ struct LockOutputConfig {
     scale: f64,
 }
 
-/// Nexusが保持するlock surface resource。
+/// Mistyが保持するlock surface resource。
 ///
 /// `alive()`はunderlying `wl_surface`だけでなく、protocol resource自身
 /// も生存することを要求する。`ext_session_lock_surface_v1.destroy`単独でも
 /// resourceがdeadになるため、protocol规定的solid-color fallbackへ移せる。
 #[derive(Clone, Debug)]
-pub(crate) struct NexusLockSurface {
+pub(crate) struct MistyLockSurface {
     resource: ExtSessionLockSurfaceV1,
     surface: WlSurface,
     /// resource単位のconfigure/ack履歴。
     configures: Arc<Mutex<LockSurfaceConfigureState>>,
 }
 
-impl NexusLockSurface {
+impl MistyLockSurface {
     fn alive(&self) -> bool {
         self.resource.is_alive() && self.surface.alive()
     }
@@ -367,7 +367,7 @@ struct OutputLockState {
     /// resource破棄後もassignedは残す。protocol上、同じ出力へ2個目の
     /// lock surfaceを作るのはduplicate_output protocol errorである。
     assigned: bool,
-    surface: Option<NexusLockSurface>,
+    surface: Option<MistyLockSurface>,
     /// compositorが次にconfigureへ送る寸法。
     desired_size: Option<Size<u32, Logical>>,
     /// 現在の出力設定。変更時はlocked frameのpresent世代をadvanceする。
@@ -673,7 +673,7 @@ fn effective_lock_surface_size(
 ///
 /// ext-session-lockは最初のack前にcommit forbidden、ackしたconfigureと
 /// 異なる寸法/null bufferをprotocol errorにする。
-fn validate_lock_surface_commit(state: &mut NexusState, surface: &WlSurface) {
+fn validate_lock_surface_commit(state: &mut MistyState, surface: &WlSurface) {
     let Some((resource, expected)) = state.session_lock.outputs.values().find_map(|entry| {
         let lock_surface = entry.surface.as_ref()?;
         (lock_surface.wl_surface() == surface).then(|| {
@@ -781,7 +781,7 @@ fn acknowledge_lock_surface(
 }
 
 /// 既存subsurface treeをlock root/outputへ登録する。
-fn register_existing_lock_descendants(state: &mut NexusState, parent: &WlSurface) {
+fn register_existing_lock_descendants(state: &mut MistyState, parent: &WlSurface) {
     for child in compositor::get_children(parent) {
         state
             .session_lock
@@ -792,7 +792,7 @@ fn register_existing_lock_descendants(state: &mut NexusState, parent: &WlSurface
 }
 
 /// lock surface rootと、作成済みsubsurface treeの所属を登録する。
-fn register_lock_surface_tree(state: &mut NexusState, root: &WlSurface, output: &Output) {
+fn register_lock_surface_tree(state: &mut MistyState, root: &WlSurface, output: &Output) {
     state
         .session_lock
         .surface_ownership
@@ -805,7 +805,7 @@ fn register_lock_surface_tree(state: &mut NexusState, root: &WlSurface, output: 
 /// Smithayの`new_subsurface` callbackはparent link設定後に呼ばれるため、
 /// 親surfaceの所属からroot/outputを引き継げる。
 pub(crate) fn on_subsurface_created(
-    state: &mut NexusState,
+    state: &mut MistyState,
     surface: &WlSurface,
     parent: &WlSurface,
 ) {
@@ -819,12 +819,12 @@ pub(crate) fn on_subsurface_created(
 
 /// `ext_session_lock_v1.get_lock_surface` を処理する。
 fn create_lock_surface(
-    state: &mut NexusState,
+    state: &mut MistyState,
     lock: &ExtSessionLockV1,
     id: smithay::reexports::wayland_server::New<ExtSessionLockSurfaceV1>,
     surface: WlSurface,
     output: WlOutput,
-    data_init: &mut DataInit<'_, NexusState>,
+    data_init: &mut DataInit<'_, MistyState>,
 ) {
     const LOCK_SURFACE_ROLE: &str = "ext_session_lock_surface_v1";
 
@@ -938,7 +938,7 @@ fn create_lock_surface(
             configures: configures.clone(),
         },
     );
-    let lock_surface = NexusLockSurface {
+    let lock_surface = MistyLockSurface {
         resource: resource.clone(),
         surface: surface.clone(),
         configures: configures.clone(),
@@ -953,7 +953,7 @@ fn create_lock_surface(
     state.session_lock.outputs.insert(output.clone(), entry);
     register_lock_surface_tree(state, &surface, &output);
 
-    compositor::add_pre_commit_hook::<NexusState, _>(&surface, |state, _, surface| {
+    compositor::add_pre_commit_hook::<MistyState, _>(&surface, |state, _, surface| {
         validate_lock_surface_commit(state, surface);
     });
 
@@ -970,7 +970,7 @@ fn create_lock_surface(
     state.redraw_dirty = true;
 }
 
-impl Dispatch<ExtSessionLockV1, SessionLockState> for NexusState {
+impl Dispatch<ExtSessionLockV1, SessionLockState> for MistyState {
     fn request(
         state: &mut Self,
         _client: &Client,
@@ -1062,7 +1062,7 @@ impl Dispatch<ExtSessionLockV1, SessionLockState> for NexusState {
     }
 }
 
-impl Dispatch<ExtSessionLockSurfaceV1, LockSurfaceUserData> for NexusState {
+impl Dispatch<ExtSessionLockSurfaceV1, LockSurfaceUserData> for MistyState {
     fn request(
         state: &mut Self,
         _client: &Client,
@@ -1099,9 +1099,9 @@ impl Dispatch<ExtSessionLockSurfaceV1, LockSurfaceUserData> for NexusState {
 
 /// 現在のlock surface某一出力のsurfaceを返す。
 pub(crate) fn surface_for_output<'a>(
-    state: &'a NexusState,
+    state: &'a MistyState,
     output: &Output,
-) -> Option<&'a NexusLockSurface> {
+) -> Option<&'a MistyLockSurface> {
     state
         .session_lock
         .outputs
@@ -1111,7 +1111,7 @@ pub(crate) fn surface_for_output<'a>(
 }
 
 /// solid-color fallbackを使う出力数。
-pub(crate) fn fallback_output_count(state: &NexusState) -> usize {
+pub(crate) fn fallback_output_count(state: &MistyState) -> usize {
     if !state.session_lock.locked {
         return 0;
     }
@@ -1124,7 +1124,7 @@ pub(crate) fn fallback_output_count(state: &NexusState) -> usize {
 
 /// 指定surfaceが現在のlock surfaceか。
 pub(crate) fn is_lock_surface(
-    state: &NexusState,
+    state: &MistyState,
     surface: Option<&smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
 ) -> bool {
     let Some(surface) = surface else {
@@ -1167,7 +1167,7 @@ fn lock_output_config(output: &Output) -> Option<LockOutputConfig> {
 }
 
 /// lock前のkeyboard/pointer/selection/cursor状態を保存する。
-fn save_input_state(state: &NexusState) -> SavedInputState {
+fn save_input_state(state: &MistyState) -> SavedInputState {
     let keyboard_focus = state
         .seat
         .get_keyboard()
@@ -1183,7 +1183,7 @@ fn save_input_state(state: &NexusState) -> SavedInputState {
 }
 
 /// pending/locked中のkeyboard focusをlock surfaceへ閉じ込める。
-fn isolate_input(state: &mut NexusState) {
+fn isolate_input(state: &mut MistyState) {
     let now = state.clock.now().as_millis();
     if let Some(keyboard) = state.seat.get_keyboard() {
         keyboard.unset_grab(state);
@@ -1228,7 +1228,7 @@ fn isolate_input(state: &mut NexusState) {
 }
 
 /// lockを解除して通常の入力・表示状態へ戻す。
-fn restore_input(state: &mut NexusState, saved: SavedInputState) {
+fn restore_input(state: &mut MistyState, saved: SavedInputState) {
     // phaseをIdleへ戻してから通常のfocus helperを使う。
     state.session_lock.phase = LockPhase::Idle;
     state.session_lock.locked = false;
@@ -1288,7 +1288,7 @@ fn restore_input(state: &mut NexusState, saved: SavedInputState) {
 }
 
 /// pending lockを破棄して通常状態へ戻す。
-fn abort_pending(state: &mut NexusState) {
+fn abort_pending(state: &mut MistyState) {
     if state.session_lock.phase != LockPhase::Pending {
         return;
     }
@@ -1306,7 +1306,7 @@ fn abort_pending(state: &mut NexusState) {
 /// clientが死亡したsessionをcompositorが勝手にunlockしてはならないため、
 /// 通常contentの復帰・入力focusの復元は行わない。black fallbackのまま
 /// 次のrecovery clientが引き継げる状態へ戻す。
-fn abort_recovery(state: &mut NexusState) {
+fn abort_recovery(state: &mut MistyState) {
     if state.session_lock.phase != LockPhase::RecoveryPending {
         return;
     }
@@ -1333,7 +1333,7 @@ fn abort_recovery(state: &mut NexusState) {
 /// pendingならrequestを破棄する。lockedならprotocol仕様によりunlockしてはならず、
 /// 死んだlock surfaceを落としたopaque black fallbackでsessionをlockedのまま
 /// 維持する。
-pub(crate) fn check_client_alive(state: &mut NexusState) {
+pub(crate) fn check_client_alive(state: &mut MistyState) {
     if !state.session_lock.active() {
         return;
     }
@@ -1404,9 +1404,9 @@ fn lock_admission(
 /// recovery clientとして認可されているか (D-4)。
 ///
 /// 引き継ぎは「画面を奪う」操作なので、lock global itself.allowlistとは別の
-/// allowlist (`NEXUS_SESSION_LOCK_RECOVERY_CLIENTS`) で認可する。
+/// allowlist (`MISTY_SESSION_LOCK_RECOVERY_CLIENTS`) で認可する。
 /// 未設定 (空リスト) なら誰も引き継げない (fail-closed)。
-fn recovery_client_allowed(state: &NexusState, locker: &SessionLocker) -> bool {
+fn recovery_client_allowed(state: &MistyState, locker: &SessionLocker) -> bool {
     let allowed = &state.session_lock_recovery_clients;
     if allowed.is_empty() {
         tracing::warn!("session lock recovery denied: no recovery client is allowlisted");
@@ -1430,7 +1430,7 @@ fn recovery_client_allowed(state: &NexusState, locker: &SessionLocker) -> bool {
     true
 }
 
-impl SessionLockHandler for NexusState {
+impl SessionLockHandler for MistyState {
     fn lock_state(&mut self) -> &mut SessionLockManagerState {
         &mut self.protocols.session_lock_state
     }
@@ -1481,14 +1481,14 @@ impl SessionLockHandler for NexusState {
     }
 
     fn new_surface(&mut self, _surface: LockSurface, _output: WlOutput) {
-        // lock surface requestはNexus側のDispatchで処理する。このcallbackは
+        // lock surface requestはMisty側のDispatchで処理する。このcallbackは
         // Smithayのlock request.dispatchを直接使う場合のみ呼ばれる。
         tracing::warn!("unexpected Smithay session lock surface callback");
     }
 }
 
 /// 出力の追加/削除とsize/transform変更をlock surfaceへ反映する。
-pub(crate) fn refresh_outputs(state: &mut NexusState) {
+pub(crate) fn refresh_outputs(state: &mut MistyState) {
     if !state.session_lock.active() {
         return;
     }
@@ -1573,7 +1573,7 @@ pub(crate) fn refresh_outputs(state: &mut NexusState) {
 ///
 /// commit/attach履歴はsurfaceがdestroyされるまで保持する。lock-surface
 /// protocol resourceだけのdestroyでは履歴を消さない。
-pub(crate) fn on_surface_destroyed(state: &mut NexusState, surface: &WlSurface) {
+pub(crate) fn on_surface_destroyed(state: &mut MistyState, surface: &WlSurface) {
     state.session_lock.committed_surfaces.remove(surface);
     if !state.session_lock.active() {
         return;
@@ -1610,7 +1610,7 @@ pub(crate) fn on_surface_destroyed(state: &mut NexusState, surface: &WlSurface) 
 ///
 /// affected出力のpresent記録を無効化し、opaque black fallbackをもう一度
 /// presentさせる。protocol resource単独のdestroyもserver callbackから通知される。
-pub(crate) fn on_lock_surface_resource_destroyed(state: &mut NexusState, surface: &WlSurface) {
+pub(crate) fn on_lock_surface_resource_destroyed(state: &mut MistyState, surface: &WlSurface) {
     if !state.session_lock.active() {
         return;
     }
@@ -1652,7 +1652,7 @@ pub(crate) fn on_lock_surface_resource_destroyed(state: &mut NexusState, surface
 }
 
 /// lock surface treeのcommitを反映する。
-pub(crate) fn on_commit(state: &mut NexusState, surface: &WlSurface) {
+pub(crate) fn on_commit(state: &mut MistyState, surface: &WlSurface) {
     // ext-session-lockは「bufferをattach済み、またはcommit済み」のsurfaceを
     // get_lock_surfaceへ渡してはならない。commit履歴はlock開始前から追う。
     state
@@ -1675,7 +1675,7 @@ pub(crate) fn on_commit(state: &mut NexusState, surface: &WlSurface) {
 }
 
 /// 某出力のlock frameがpresentされたことを記録する。
-pub(crate) fn record_presented(state: &mut NexusState, output: &Output, tag: PresentTag) {
+pub(crate) fn record_presented(state: &mut MistyState, output: &Output, tag: PresentTag) {
     if state.session_lock.epoch != tag.lock_epoch {
         return;
     }
@@ -1725,7 +1725,7 @@ pub(crate) fn record_presented(state: &mut NexusState, output: &Output, tag: Pre
 /// そのままblack fallbackとして扱い、全出力がblack frameをpresentした時点で
 /// 確定する。期限までに1出力でもpresentできなければ、安全性を保証できない
 /// ためrequestを`finished`で終端する。
-pub(crate) fn maybe_confirm_lock(state: &mut NexusState) {
+pub(crate) fn maybe_confirm_lock(state: &mut MistyState) {
     if !matches!(
         state.session_lock.phase,
         LockPhase::Pending | LockPhase::RecoveryPending
@@ -1804,7 +1804,7 @@ pub(crate) fn maybe_confirm_lock(state: &mut NexusState) {
 
 /// ロック面の描画要素 (出力全体)。その出力のsurfaceだけを (0,0) に描く。
 pub fn render_surfaces(
-    state: &NexusState,
+    state: &MistyState,
     renderer: &mut GlesRenderer,
     scale: Scale<f64>,
     output: &Output,
@@ -1829,7 +1829,7 @@ pub fn render_surfaces(
 }
 
 /// その出力のlock面へframeコールバックを送る。
-pub fn send_frames<T: Into<Duration>>(state: &NexusState, output: &Output, time: T) {
+pub fn send_frames<T: Into<Duration>>(state: &MistyState, output: &Output, time: T) {
     // pending中のblack frameはlock surfaceのcontentをpresentしていない。
     // frame callbackも現在のcontent世代が実際にpresentされるまで送らない。
     if state.session_lock.phase != LockPhase::Locked {
@@ -1878,7 +1878,7 @@ mod tests {
             PhysicalProperties {
                 size: (0, 0).into(),
                 subpixel: Subpixel::Unknown,
-                make: "Nexus".into(),
+                make: "Misty".into(),
                 model: "Test".into(),
             },
         );

@@ -1,4 +1,4 @@
-//! NexusState のメソッド実装。
+//! MistyState のメソッド実装。
 //!
 //! main.rs から分離した純粋な移動 (挙動は不変)。
 //! struct 定義は main.rs (crate root) に残す (フィールド可視性のため)。
@@ -7,19 +7,19 @@ use super::*;
 
 /// CSS injected for the accessibility high-contrast preference.
 ///
-/// It always exposes `--nexus-high-contrast` (0 or 1) so templates can react
+/// It always exposes `--misty-high-contrast` (0 or 1) so templates can react
 /// with CSS, and in high-contrast mode overrides the standard theme variables
 /// with maximum-contrast colors.
 pub(crate) fn accessibility_css(high_contrast: bool) -> &'static str {
     if high_contrast {
-        "<style>html{--nexus-high-contrast:1;--nexus-accent:#ffff00;--nexus-text:#ffffff;--nexus-muted:#ffffff;--nexus-background:#000000;--nexus-panel:#000000;--nexus-panel-alt:#000000;--nexus-border:#ffffff;}</style>"
+        "<style>html{--misty-high-contrast:1;--misty-accent:#ffff00;--misty-text:#ffffff;--misty-muted:#ffffff;--misty-background:#000000;--misty-panel:#000000;--misty-panel-alt:#000000;--misty-border:#ffffff;}</style>"
     } else {
-        "<style>html{--nexus-high-contrast:0;}</style>"
+        "<style>html{--misty-high-contrast:0;}</style>"
     }
 }
 
 /// window rule の `fullscreen` を適用する。既に同じ状態なら何もしない。
-fn apply_rule_fullscreen(state: &mut NexusState, id: u32, fullscreen: bool) {
+fn apply_rule_fullscreen(state: &mut MistyState, id: u32, fullscreen: bool) {
     let Some((window, _surface)) = crate::layout::window_by_id(state, id) else {
         return;
     };
@@ -61,7 +61,7 @@ fn apply_rule_fullscreen(state: &mut NexusState, id: u32, fullscreen: bool) {
     }
 }
 
-impl NexusState {
+impl MistyState {
     /// アニメーションtimelineを1フレーム進める。
     ///
     /// 1フレームの更新予算 (`anim_config.frame_budget_ms`) を超えた分は
@@ -237,7 +237,7 @@ impl NexusState {
         let handle = self
             .protocols
             .foreign_toplevel_state
-            .new_toplevel::<NexusState>(&title, &app_id);
+            .new_toplevel::<MistyState>(&title, &app_id);
         self.protocols.foreign_handles.insert(id, handle);
         js::emit_window_opened(id, &title, &app_id, pid, &cmd);
         self.session_dirty = true;
@@ -524,7 +524,7 @@ impl NexusState {
 
     pub(crate) fn new(
         mut display_handle: DisplayHandle,
-        loop_handle: LoopHandle<'static, NexusState>,
+        loop_handle: LoopHandle<'static, MistyState>,
     ) -> Self {
         // オーバーレイの外部IME連携用に、プロセス内 text-input-v3 クライアントを
         // 起動する (socketpair を自分自身の Display へ接続)。
@@ -552,7 +552,7 @@ impl NexusState {
 
         let mut seat_state = SeatState::new();
         // new_wl_seat = Seat作成 + wl_seatグローバル広告 (new_seatだけだとglobalが出ない)
-        let mut seat = seat_state.new_wl_seat(&display_handle, "nexus-seat-0");
+        let mut seat = seat_state.new_wl_seat(&display_handle, "misty-seat-0");
         // キーボード初期化失敗でもコンポジタを落とさない (入力のみ退化)
         let keyboard_config = KeyboardConfig::from_env();
         let _keyboard = match seat.add_keyboard(
@@ -578,13 +578,13 @@ impl NexusState {
         let data_control_state = DataControlState::new::<Self, _>(
             &display_handle,
             Some(&primary_selection_state),
-            allowlist_client_filter("NEXUS_DATA_CONTROL_CLIENTS", display_handle.clone()),
+            allowlist_client_filter("MISTY_DATA_CONTROL_CLIENTS", display_handle.clone()),
         );
         // ext-data-control-v1 (wlr-data-control-v1の後継)
         let ext_data_control_state = ExtDataControlState::new::<Self, _>(
             &display_handle,
             Some(&primary_selection_state),
-            allowlist_client_filter("NEXUS_DATA_CONTROL_CLIENTS", display_handle.clone()),
+            allowlist_client_filter("MISTY_DATA_CONTROL_CLIENTS", display_handle.clone()),
         );
 
         // 外部IMEを許すクライアントの許可リスト (input-method/virtual-keyboard)。
@@ -624,7 +624,7 @@ impl NexusState {
             // (未設定なら誰も使えない = fail-closed)。
             session_lock_state: SessionLockManagerState::new::<Self, _>(
                 &display_handle,
-                allowlist_client_filter("NEXUS_SESSION_LOCK_CLIENTS", display_handle.clone()),
+                allowlist_client_filter("MISTY_SESSION_LOCK_CLIENTS", display_handle.clone()),
             ),
             security_context_state: SecurityContextState::new::<Self, _>(
                 &display_handle,
@@ -683,7 +683,7 @@ impl NexusState {
             dmabuf_formats: FormatSet::default(),
             screencopy_frames: Vec::new(),
             session_lock: session_lock::LockState::default(),
-            session_lock_recovery_clients: client_allowlist("NEXUS_SESSION_LOCK_RECOVERY_CLIENTS"),
+            session_lock_recovery_clients: client_allowlist("MISTY_SESSION_LOCK_RECOVERY_CLIENTS"),
             inhibitors: std::collections::HashSet::new(),
             idle_inhibit_child: None,
             seat,
@@ -731,12 +731,12 @@ impl NexusState {
             theme: crate::theme::ThemeState::default(),
             redraw_dirty: true,
             // 開発用インスペクタ HUD (env で既定ON)。
-            inspect: crate::env_flag("NEXUS_INSPECT"),
+            inspect: crate::env_flag("MISTY_INSPECT"),
             anim: anim::AnimManager::new(),
             anim_config: anim::AnimConfig {
                 // 環境変数の reduceMotion は設定ファイルより先に効く
                 // (テンプレート/JSから設定する前でも安全側になる)。
-                reduced_motion: crate::env_flag("NEXUS_REDUCE_MOTION"),
+                reduced_motion: crate::env_flag("MISTY_REDUCE_MOTION"),
                 ..anim::AnimConfig::default()
             },
             mark_anim: anim::RectAnim::new(),
@@ -766,7 +766,7 @@ impl NexusState {
             style_dirty: true,
             decoration_dirty: true,
             hovered_window: None,
-            high_contrast: crate::env_flag("NEXUS_HIGH_CONTRAST"),
+            high_contrast: crate::env_flag("MISTY_HIGH_CONTRAST"),
             marks: Vec::new(),
             grid_config: GridConfig::default(),
             running: Arc::new(AtomicBool::new(true)),
@@ -1164,28 +1164,28 @@ impl NexusState {
 
 #[cfg(test)]
 mod tests {
-    use super::NexusState;
+    use super::MistyState;
 
     #[test]
     fn argv_falls_back_to_command_for_invalid_pid() {
         assert_eq!(
-            NexusState::argv_for_pid(0, "fallback"),
+            MistyState::argv_for_pid(0, "fallback"),
             vec!["fallback".to_string()]
         );
         assert_eq!(
-            NexusState::argv_for_pid(-1, "fallback"),
+            MistyState::argv_for_pid(-1, "fallback"),
             vec!["fallback".to_string()]
         );
-        assert!(NexusState::argv_for_pid(0, "").is_empty());
+        assert!(MistyState::argv_for_pid(0, "").is_empty());
     }
 
     #[test]
     fn current_process_metadata_is_readable() {
         let pid = std::process::id() as i32;
-        let argv = NexusState::argv_for_pid(pid, "fallback");
+        let argv = MistyState::argv_for_pid(pid, "fallback");
         assert!(!argv.is_empty());
         assert_ne!(argv, vec!["fallback".to_string()]);
-        assert!(!NexusState::cmd_for_pid(pid).is_empty());
-        assert!(NexusState::cmd_for_pid(0).is_empty());
+        assert!(!MistyState::cmd_for_pid(pid).is_empty());
+        assert!(MistyState::cmd_for_pid(0).is_empty());
     }
 }

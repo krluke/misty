@@ -1,6 +1,6 @@
-//! 窓ごとの decoration scene 解決 (`__nexus_on_decoration`)。
+//! 窓ごとの decoration scene 解決 (`__misty_on_decoration`)。
 //!
-//! JSフック `__nexus_on_decoration(win)` が窓ごとに返す
+//! JSフック `__misty_on_decoration(win)` が窓ごとに返す
 //! `{html, inset, input}` を解決し、[`crate::ui::scene::UiSceneRegistry`] の
 //! `SceneSlot::Decoration` scene へ反映する。
 //!
@@ -16,8 +16,8 @@ use std::collections::{HashMap, HashSet};
 
 use smithay::utils::{Logical, Physical, Point, Rectangle, Scale, Size};
 
-use super::NexusState;
-use crate::js::NexusJs;
+use super::MistyState;
+use crate::js::MistyJs;
 use crate::windows::{
     window_title_appid, window_toplevel_states, window_wl_surface, DecorationSpec,
 };
@@ -25,7 +25,7 @@ use crate::windows::{
 /// 装飾余白の上限 (logical px)。暴走した inset を防ぐ。
 pub(crate) const MAX_DECORATION_INSET: i32 = 256;
 
-/// `__nexus_on_decoration` の戻り値。
+/// `__misty_on_decoration` の戻り値。
 #[derive(Debug, Default, serde::Deserialize)]
 pub(crate) struct DecorationSpecJson {
     /// 装飾 HTML。
@@ -52,7 +52,7 @@ impl DecorationSpecJson {
 /// - `decoration_dirty` のときだけ JS フックを呼び、窓ごとの定義を更新する。
 /// - 出力ごとに装飾 scene の document / viewport を現在の窓矩形へ合わせる。
 /// - 装飾が無くなった窓の scene は破棄する。
-pub(crate) fn decoration_step(state: &mut NexusState, js: &mut NexusJs) {
+pub(crate) fn decoration_step(state: &mut MistyState, js: &mut MistyJs) {
     if state.decoration_dirty {
         state.decoration_dirty = false;
         resolve_decorations(state, js);
@@ -61,7 +61,7 @@ pub(crate) fn decoration_step(state: &mut NexusState, js: &mut NexusJs) {
 }
 
 /// JSフックへ窓ごとの装飾を問い合わせてキャッシュする。
-fn resolve_decorations(state: &mut NexusState, js: &mut NexusJs) {
+fn resolve_decorations(state: &mut MistyState, js: &mut MistyJs) {
     let active_surface = state.active_window.as_ref().and_then(window_wl_surface);
     let hovered = state.hovered_window;
     let mut decorations: HashMap<u32, DecorationSpec> = HashMap::new();
@@ -107,7 +107,7 @@ fn resolve_decorations(state: &mut NexusState, js: &mut NexusJs) {
 type DecorationWindow = (u32, Point<i32, Logical>, (i32, i32));
 
 /// 出力ごとに装飾 scene の document / viewport を窓矩形へ合わせる。
-fn sync_decoration_scenes(state: &mut NexusState) {
+fn sync_decoration_scenes(state: &mut MistyState) {
     let outputs: Vec<smithay::output::Output> = state.space.outputs().cloned().collect();
     for output in &outputs {
         let scale = crate::outputs::scale(output);

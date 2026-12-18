@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Nexus headless E2E harness — `nix develop` の中で実行すること。
+# Misty headless E2E harness — `nix develop` の中で実行すること。
 #
 #   ./tests/e2e.sh
 #
@@ -8,26 +8,26 @@
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="$ROOT/target/debug/nexus-compositor"
-LOG="$(mktemp /tmp/nexus-e2e.XXXXXX.log)"
+BIN="$ROOT/target/debug/misty-compositor"
+LOG="$(mktemp /tmp/misty-e2e.XXXXXX.log)"
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-SOCK="wayland-nexus-0"
+SOCK="wayland-misty-0"
 BASE="http://127.0.0.1:3939"
 # ブリッジの状態変更系APIはトークン必須 (P0-2)。e2eは明示トークンを渡す。
-export NEXUS_BRIDGE_TOKEN="e2e-token-$$-$RANDOM"
-TOKEN="$NEXUS_BRIDGE_TOKEN"
+export MISTY_BRIDGE_TOKEN="e2e-token-$$-$RANDOM"
+TOKEN="$MISTY_BRIDGE_TOKEN"
 # 開発環境のセッション設定がe2e起動へ漏れないようにする
-unset NEXUS_SESSION_RESTORE NEXUS_SESSION_FILE
+unset MISTY_SESSION_RESTORE MISTY_SESSION_FILE
 # /api/eval は既定で無効。e2eは明示的に有効化する。
-export NEXUS_ALLOW_EVAL=1
+export MISTY_ALLOW_EVAL=1
 PASS=0
 FAIL=0
-INVALID_XDG_ROLE_STATE="/tmp/nexus-invalid-xdg-role-$$-$RANDOM.state"
-INVALID_XDG_ROLE_LOG="/tmp/nexus-invalid-xdg-role-$$-$RANDOM.log"
+INVALID_XDG_ROLE_STATE="/tmp/misty-invalid-xdg-role-$$-$RANDOM.state"
+INVALID_XDG_ROLE_LOG="/tmp/misty-invalid-xdg-role-$$-$RANDOM.log"
 
 # /api/* と /events は読み取りも含めてトークン必須。e2eの全curlへトークンを付与し、
 # 認証無しの挙動を検証する箇所だけ `command curl` を直接使う。
-curl() { command curl -H "X-Nexus-Token: $TOKEN" "$@"; }
+curl() { command curl -H "X-Misty-Token: $TOKEN" "$@"; }
 
 pass() { PASS=$((PASS + 1)); echo "PASS: $1"; }
 fail() { FAIL=$((FAIL + 1)); echo "FAIL: $1"; }
@@ -111,7 +111,7 @@ wait_output_stable() {
 }
 # 認証付きPOST (状態変更系)
 post() { curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
-    -H "X-Nexus-Token: $TOKEN" "$@"; }
+    -H "X-Misty-Token: $TOKEN" "$@"; }
 # 認証なしPOST (拒否されることを検証する用)
 post_anon() { command curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST \
     -H 'Content-Type: text/plain' "$@" 2>/dev/null; }
@@ -212,8 +212,8 @@ cleanup() {
     if [ -n "${CLOSE_CLIENT_PID:-}" ]; then
         stop_pid "$CLOSE_CLIENT_PID"
     fi
-    if [ -n "${NEXUS_BRIDGE_SOCK:-}" ]; then
-        rm -f "$NEXUS_BRIDGE_SOCK"
+    if [ -n "${MISTY_BRIDGE_SOCK:-}" ]; then
+        rm -f "$MISTY_BRIDGE_SOCK"
     fi
     if [ -n "${XDG_STATE_HOME:-}" ]; then
         rm -rf "$XDG_STATE_HOME"
@@ -272,8 +272,8 @@ cleanup() {
     if [ -n "${P0_DEADLINE_SOCK:-}" ]; then
         rm -f "$RUNTIME_DIR/$P0_DEADLINE_SOCK" "$RUNTIME_DIR/$P0_DEADLINE_SOCK.lock"
     fi
-    if [ -n "${NEXUS_PID:-}" ]; then
-        stop_pid "$NEXUS_PID"
+    if [ -n "${MISTY_PID:-}" ]; then
+        stop_pid "$MISTY_PID"
     fi
     if [ -n "${SIG_PID:-}" ]; then
         stop_pid "$SIG_PID"
@@ -368,13 +368,13 @@ cleanup() {
     done
     # 失敗時はコンポジタのログを残す (CIの原因究明用)
     if [ "${FAIL:-0}" -gt 0 ] && [ -f "$LOG" ]; then
-        cp -f "$LOG" /tmp/nexus-e2e-last.log 2>/dev/null || true
-        echo "===== compositor log (tail, also at /tmp/nexus-e2e-last.log) ====="
+        cp -f "$LOG" /tmp/misty-e2e-last.log 2>/dev/null || true
+        echo "===== compositor log (tail, also at /tmp/misty-e2e-last.log) ====="
         tail -n 60 "$LOG" 2>/dev/null || true
         echo "===== end compositor log ====="
     fi
     if [ "${FAIL:-0}" -gt 0 ] && [ -f "${SCENE_LOG:-}" ]; then
-        cp -f "$SCENE_LOG" /tmp/nexus-e2e-scene-last.log 2>/dev/null || true
+        cp -f "$SCENE_LOG" /tmp/misty-e2e-scene-last.log 2>/dev/null || true
         echo "===== UiScene compositor log (tail) ====="
         tail -n 60 "$SCENE_LOG" 2>/dev/null || true
         echo "===== end UiScene compositor log ====="
@@ -385,7 +385,7 @@ cleanup() {
         echo "===== end UiScene IME log ====="
     fi
     if [ "${FAIL:-0}" -gt 0 ] && [ -f "${LIFECYCLE_LOG:-}" ]; then
-        cp -f "$LIFECYCLE_LOG" "/tmp/nexus-e2e-lifecycle-last-$$-$RANDOM.log" 2>/dev/null || true
+        cp -f "$LIFECYCLE_LOG" "/tmp/misty-e2e-lifecycle-last-$$-$RANDOM.log" 2>/dev/null || true
         echo "===== text-input lifecycle compositor log (tail) ====="
         tail -n 60 "$LIFECYCLE_LOG" 2>/dev/null || true
         echo "===== end text-input lifecycle compositor log ====="
@@ -411,7 +411,7 @@ cleanup() {
         echo "===== end text-input lifecycle IME log ====="
     fi
     if [ "${FAIL:-0}" -gt 0 ] && [ -f "${VK_LOG:-}" ]; then
-        cp -f "$VK_LOG" "/tmp/nexus-e2e-vk-last-$$-$RANDOM.log" 2>/dev/null || true
+        cp -f "$VK_LOG" "/tmp/misty-e2e-vk-last-$$-$RANDOM.log" 2>/dev/null || true
         echo "===== virtual-keyboard compositor log (tail) ====="
         tail -n 60 "$VK_LOG" 2>/dev/null || true
         echo "===== end virtual-keyboard compositor log ====="
@@ -440,36 +440,36 @@ need foot
 need python3
 
 # 並列実行できるよう、Waylandソケット/HTTPポート/bridge unix socketを分離する。
-# 明示指定 (NEXUS_E2E_*) があればそれを使う。
-if [ -n "${NEXUS_E2E_PORT:-}" ]; then
-    E2E_PORT="$NEXUS_E2E_PORT"
+# 明示指定 (MISTY_E2E_*) があればそれを使う。
+if [ -n "${MISTY_E2E_PORT:-}" ]; then
+    E2E_PORT="$MISTY_E2E_PORT"
 else
     E2E_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 fi
-SOCK="${NEXUS_E2E_SOCKET:-wayland-nexus-$$-$RANDOM}"
+SOCK="${MISTY_E2E_SOCKET:-wayland-misty-$$-$RANDOM}"
 BASE="http://127.0.0.1:$E2E_PORT"
-export NEXUS_SOCKET="$SOCK"
-export NEXUS_BRIDGE_PORT="$E2E_PORT"
-export NEXUS_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-$$-e2e.sock"
+export MISTY_SOCKET="$SOCK"
+export MISTY_BRIDGE_PORT="$E2E_PORT"
+export MISTY_BRIDGE_SOCK="$RUNTIME_DIR/misty-bridge-$$-e2e.sock"
 # テンプレート状態の永続化テストがホームを汚さないよう分離する。
-export XDG_STATE_HOME="$RUNTIME_DIR/nexus-e2e-state-$$"
+export XDG_STATE_HOME="$RUNTIME_DIR/misty-e2e-state-$$"
 
 # テンプレート機構の検証用フィクスチャ。UX テンプレート (standard / atlas /
-# _shared) は外部配布 (Nexus-Ecosystem/nexus-ui) へ移管したため、コアの
+# _shared) は外部配布 (Misty-Ecosystem/misty-ui) へ移管したため、コアの
 # e2e は探索・検証・一覧の機構だけをここで作ったフィクスチャで確かめる。
-E2E_TEMPLATE_ROOT="$(mktemp -d /tmp/nexus-e2e-templates.XXXXXX)"
+E2E_TEMPLATE_ROOT="$(mktemp -d /tmp/misty-e2e-templates.XXXXXX)"
 mkdir -p "$E2E_TEMPLATE_ROOT/alpha" "$E2E_TEMPLATE_ROOT/beta" "$E2E_TEMPLATE_ROOT/_shared"
-printf 'Nexus.log("info", "[alpha] ready");\n' > "$E2E_TEMPLATE_ROOT/alpha/config.js"
+printf 'Misty.log("info", "[alpha] ready");\n' > "$E2E_TEMPLATE_ROOT/alpha/config.js"
 printf '{"name":"alpha","displayName":"Alpha Fixture"}\n' > "$E2E_TEMPLATE_ROOT/alpha/template.json"
-printf 'Nexus.log("info", "[beta] ready");\n' > "$E2E_TEMPLATE_ROOT/beta/config.js"
-export NEXUS_TEMPLATE_DIR="$E2E_TEMPLATE_ROOT"
+printf 'Misty.log("info", "[beta] ready");\n' > "$E2E_TEMPLATE_ROOT/beta/config.js"
+export MISTY_TEMPLATE_DIR="$E2E_TEMPLATE_ROOT"
 # privileged globalsの許可リストは、起動時にcanonical path + device/inode
 # へ解決する。e2eで使うwayland-info (広告確認) とfake-ime (overlay IME検証)
 # は、build後に絶対パスで指定する。
 echo "e2e: socket=$SOCK port=$E2E_PORT"
 
 echo "== build =="
-cargo build --bin nexus-compositor --quiet || exit 2
+cargo build --bin misty-compositor --quiet || exit 2
 # オーバーレイIME検証用の最小IMEクライアント (zwp_input_method_v2)。
 cargo build --example fake-ime --quiet || exit 2
 # text-input-v3 focus lifecycle検証用クライアント。
@@ -514,17 +514,17 @@ FAKE_CLOSE_STACK_BIN="$ROOT/target/debug/examples/fake-close-stack"
 FAKE_INVALID_XDG_ROLE_BIN="$ROOT/target/debug/examples/fake-invalid-xdg-role"
 FAKE_SESSION_LOCK_BIN="$ROOT/target/debug/examples/fake-session-lock"
 FAKE_SESSION_LOCK_RECOVERY_BIN="$ROOT/target/debug/examples/fake-session-lock-recovery"
-WLOCK_STATE="/tmp/nexus-winit-session-lock-$$-$RANDOM.state"
-WLOCK_LOG="/tmp/nexus-winit-session-lock-$$-$RANDOM.log"
-export NEXUS_IME_CLIENTS="$FAKE_IME_BIN,$WAYLAND_INFO_BIN"
-export NEXUS_DATA_CONTROL_CLIENTS="$WAYLAND_INFO_BIN"
-export NEXUS_SESSION_LOCK_CLIENTS="$FAKE_SESSION_LOCK_BIN,$WAYLAND_INFO_BIN"
+WLOCK_STATE="/tmp/misty-winit-session-lock-$$-$RANDOM.state"
+WLOCK_LOG="/tmp/misty-winit-session-lock-$$-$RANDOM.log"
+export MISTY_IME_CLIENTS="$FAKE_IME_BIN,$WAYLAND_INFO_BIN"
+export MISTY_DATA_CONTROL_CLIENTS="$WAYLAND_INFO_BIN"
+export MISTY_SESSION_LOCK_CLIENTS="$FAKE_SESSION_LOCK_BIN,$WAYLAND_INFO_BIN"
 
 echo "== boot =="
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 # 第一段は内蔵グリッド検証のためgrid設定で起動 (UX テンプレートは標準で非同梱)
-NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >"$LOG" 2>&1 &
-NEXUS_PID=$!
+MISTY_CONFIG="$ROOT/examples/grid.js" "$BIN" >"$LOG" 2>&1 &
+MISTY_PID=$!
 booted=0
 for _ in $(seq 1 125); do
     if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then
@@ -532,7 +532,7 @@ for _ in $(seq 1 125); do
         break
     fi
     # コンポジタが即死していれば早期に打ち切ってログを出す
-    if [ -n "${NEXUS_PID:-}" ] && ! kill -0 "$NEXUS_PID" 2>/dev/null; then
+    if [ -n "${MISTY_PID:-}" ] && ! kill -0 "$MISTY_PID" 2>/dev/null; then
         break
     fi
     sleep 0.2
@@ -541,7 +541,7 @@ if [ "$booted" -eq 1 ]; then
     pass "boot (bridge up)"
 else
     fail "boot (bridge up)"
-    if [ -n "${NEXUS_PID:-}" ] && ! kill -0 "$NEXUS_PID" 2>/dev/null; then
+    if [ -n "${MISTY_PID:-}" ] && ! kill -0 "$MISTY_PID" 2>/dev/null; then
         echo "compositor exited early; log follows:"
     fi
     tail -n 60 "$LOG" 2>/dev/null || true
@@ -618,16 +618,16 @@ code=$(command curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$BASE/api/ve
 if [ "$code" = "403" ]; then pass "read without token rejected (403)"; else fail "read without token rejected (got $code)"; fi
 # トークン付きGETは許可
 if curl -sf --max-time 2 "$BASE/api/version" >/dev/null 2>&1; then pass "read with token allowed"; else fail "read with token allowed"; fi
-# 読み取り系GETはCookie (nexus_token) も許容 (EventSource用)
+# 読み取り系GETはCookie (misty_token) も許容 (EventSource用)
 code=$(command curl -s -o /dev/null -w '%{http_code}' --max-time 2 \
-    -H "Cookie: nexus_token=$TOKEN" "$BASE/api/version" 2>/dev/null)
+    -H "Cookie: misty_token=$TOKEN" "$BASE/api/version" 2>/dev/null)
 if [ "$code" = "200" ]; then pass "read via cookie allowed"; else fail "read via cookie allowed (got $code)"; fi
 # トークンはヘッダのみ。クエリ (?token=) は受け付けない (ログ漏えい対策)
 code=$(command curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST \
     "$BASE/api/close?token=$TOKEN" 2>/dev/null)
 if [ "$code" = "403" ]; then pass "query token rejected (403)"; else fail "query token rejected (got $code)"; fi
 # unix socketは0600で作られる (既定のローカル経路)
-SOCKPATH="$NEXUS_BRIDGE_SOCK"
+SOCKPATH="$MISTY_BRIDGE_SOCK"
 if [ -S "$SOCKPATH" ]; then
     perm=$(stat -c '%a' "$SOCKPATH" 2>/dev/null)
     if [ "$perm" = "600" ]; then pass "unix bridge socket 0600"; else fail "unix bridge socket 0600 (perm=$perm)"; fi
@@ -659,10 +659,10 @@ if [ "$booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_BIN" ]; then
         sleep 0.05
     done
     if command -v grim >/dev/null 2>&1; then
-        wlock_shot="/tmp/nexus-winit-session-lock-$$-$RANDOM.ppm"
+        wlock_shot="/tmp/misty-winit-session-lock-$$-$RANDOM.ppm"
         rm -f "$wlock_shot"
         if [ "$wlock_pending" -eq 1 ] && \
-            WAYLAND_DISPLAY="$SOCK" timeout 1 grim -o nexus-winit-0 -t ppm "$wlock_shot" >/dev/null 2>&1 && \
+            WAYLAND_DISPLAY="$SOCK" timeout 1 grim -o misty-winit-0 -t ppm "$wlock_shot" >/dev/null 2>&1 && \
             [ -s "$wlock_shot" ] && \
             GOT="$wlock_shot" python3 - <<'PYEOF' >/dev/null 2>&1
 import os
@@ -772,8 +772,8 @@ for _ in $(seq 1 40); do
     sleep 0.1
 done
 if [ "$preset" = "columns" ]; then pass "layout.preset applied (columns)"; else fail "layout.preset applied (got '$preset')"; fi
-# 同じキーを JS 経路 (`Nexus.configure`) でも指定できる (parity)。
-post -d '{"code":"Nexus.configure({layout:{preset:\"rows\"}}); \"ok\""}' "$BASE/api/eval" >/dev/null 2>&1
+# 同じキーを JS 経路 (`Misty.configure`) でも指定できる (parity)。
+post -d '{"code":"Misty.configure({layout:{preset:\"rows\"}}); \"ok\""}' "$BASE/api/eval" >/dev/null 2>&1
 preset=""
 for _ in $(seq 1 40); do
     preset=$(layout_preset)
@@ -788,7 +788,7 @@ if [ "$code" = "200" ]; then pass "api/keybinds accepts when"; else fail "api/ke
 code=$(post -o /dev/null -w '%{http_code}' -d '{"layout":{"presett":"columns"}}' "$BASE/api/configure" 2>/dev/null)
 if [ "$code" = "400" ]; then pass "api/configure rejects an unknown key (400)"; else fail "api/configure rejects an unknown key (got $code)"; fi
 # JS 経路は前方互換のため未知キーは無視するが、警告ログに出す (タイポ検出)。
-post -d '{"code":"Nexus.configure({layout:{presett:\"rows\"}}); \"ok\""}' "$BASE/api/eval" >/dev/null 2>&1
+post -d '{"code":"Misty.configure({layout:{presett:\"rows\"}}); \"ok\""}' "$BASE/api/eval" >/dev/null 2>&1
 if wait_log 'configure\.layout\.presett: unknown key'; then
     pass "JS configure warns about an unknown key"
 else
@@ -805,14 +805,14 @@ fi
 post -d '{"layout":{"gap":8,"margin":0,"preset":"grid"}}' "$BASE/api/configure" >/dev/null 2>&1
 # 不正なidはCloseActiveへフォールバックせず400
 code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST \
-    -H "X-Nexus-Token: $TOKEN" -d '{"id":"not-a-number"}' "$BASE/api/close" 2>/dev/null)
+    -H "X-Misty-Token: $TOKEN" -d '{"id":"not-a-number"}' "$BASE/api/close" 2>/dev/null)
 if [ "$code" = "400" ]; then pass "api/close invalid id (400)"; else fail "api/close invalid id (got $code)"; fi
 # apply系APIも保存前に入力を検証して400を返す
 code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST \
-    -H "X-Nexus-Token: $TOKEN" -d '{"grid":{"stepX":"bad"}}' "$BASE/api/configure" 2>/dev/null)
+    -H "X-Misty-Token: $TOKEN" -d '{"grid":{"stepX":"bad"}}' "$BASE/api/configure" 2>/dev/null)
 if [ "$code" = "400" ]; then pass "api/configure invalid payload (400)"; else fail "api/configure invalid payload (got $code)"; fi
 code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST \
-    -H "X-Nexus-Token: $TOKEN" -d '{"id":4294967296}' "$BASE/api/window/flags" 2>/dev/null)
+    -H "X-Misty-Token: $TOKEN" -d '{"id":4294967296}' "$BASE/api/window/flags" 2>/dev/null)
 if [ "$code" = "400" ]; then pass "api/window/flags out-of-range id (400)"; else fail "api/window/flags out-of-range id (got $code)"; fi
 e=$(post -d '{"code":"({sum: 1+2, ok: true})"}' "$BASE/api/eval" 2>/dev/null)
 if echo "$e" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("ok") is True and d.get("result",{}).get("sum") == 3 else 1)' 2>/dev/null; then pass "api/eval result"; else fail "api/eval result ($e)"; fi
@@ -820,11 +820,11 @@ code=$(post -o /dev/null -w '%{http_code}' -d '{"code":"throw new Error(\"boom\"
 if [ "$code" = "400" ]; then pass "api/eval exception (400)"; else fail "api/eval exception (got $code)"; fi
 tpl=$(curl -sf --max-time 2 "$BASE/api/templates" 2>/dev/null)
 if echo "$tpl" | python3 -c 'import json,sys; d=json.load(sys.stdin); t=d.get("templates",[]); items=d.get("items",[]); dn={i.get("name"):i.get("displayName") for i in items}; sys.exit(0 if "alpha" in t and "beta" in t and dn.get("alpha")=="Alpha Fixture" and dn.get("beta")=="Beta" and "_shared" not in t else 1)' 2>/dev/null; then pass "api/templates lists fixture templates (+displayName)"; else fail "api/templates ($tpl)"; fi
-# Nexus.onFrame: 毎フレーム配送され、解除できる
+# Misty.onFrame: 毎フレーム配送され、解除できる
 # CI はソフトウェアGL (llvmpipe) で描画が遅く、フレームレートが数fps 程度
 # しか出ない。「0.5秒で5回以上」という固定条件は環境依存で flaky になる。
 # 「複数回 (3回以上) 呼ばれる」ことだけを、タイムアウト付きポーリングで確認する。
-post -d '{"code":"globalThis.__f=0; globalThis.__off=Nexus.onFrame(()=>{globalThis.__f++;}); 1"}' "$BASE/api/eval" >/dev/null 2>&1
+post -d '{"code":"globalThis.__f=0; globalThis.__off=Misty.onFrame(()=>{globalThis.__f++;}); 1"}' "$BASE/api/eval" >/dev/null 2>&1
 fr=""
 ticks=0
 for _ in $(seq 1 60); do
@@ -836,19 +836,19 @@ for _ in $(seq 1 60); do
 done
 post -d '{"code":"if(globalThis.__off){globalThis.__off();} 1"}' "$BASE/api/eval" >/dev/null 2>&1
 if [ "$ticks" -ge 3 ] 2>/dev/null; then
-    pass "Nexus.onFrame ticks ($ticks)"
+    pass "Misty.onFrame ticks ($ticks)"
 else
-    fail "Nexus.onFrame ticks ($ticks, $fr)"
+    fail "Misty.onFrame ticks ($ticks, $fr)"
 fi
 # ease/tween API (同期で確認できる範囲)
-ea=$(post -d '{"code":"[typeof Nexus.tween, Nexus.ease(\"linear\")(0.25), Nexus.ease(\"cubicOut\")(1)]"}' "$BASE/api/eval" 2>/dev/null)
-if echo "$ea" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result"); sys.exit(0 if d.get("ok") and r and r[0]=="function" and abs(r[1]-0.25)<1e-6 and abs(r[2]-1)<1e-6 else 1)' 2>/dev/null; then pass "Nexus.ease/tween API"; else fail "Nexus.ease/tween API ($ea)"; fi
-# コアはテンプレート配布物側の UX (`Nexus.ui`) と通知 API を同梱しない。
-ux=$(post -d '{"code":"[typeof Nexus.ui, typeof Nexus.notify, typeof Nexus.dismissNotification, typeof Nexus.notifications, typeof Nexus.notificationZone]"}' "$BASE/api/eval" 2>/dev/null)
-if echo "$ux" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result"); sys.exit(0 if d.get("ok") and r==["undefined","undefined","undefined","undefined","undefined"] else 1)' 2>/dev/null; then pass "Nexus.ui and notification APIs are not bundled"; else fail "Nexus.ui and notification APIs are not bundled ($ux)"; fi
-post -d '{"code":"Nexus.saveState({probe:42})"}' "$BASE/api/eval" >/dev/null 2>&1
+ea=$(post -d '{"code":"[typeof Misty.tween, Misty.ease(\"linear\")(0.25), Misty.ease(\"cubicOut\")(1)]"}' "$BASE/api/eval" 2>/dev/null)
+if echo "$ea" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result"); sys.exit(0 if d.get("ok") and r and r[0]=="function" and abs(r[1]-0.25)<1e-6 and abs(r[2]-1)<1e-6 else 1)' 2>/dev/null; then pass "Misty.ease/tween API"; else fail "Misty.ease/tween API ($ea)"; fi
+# コアはテンプレート配布物側の UX (`Misty.ui`) と通知 API を同梱しない。
+ux=$(post -d '{"code":"[typeof Misty.ui, typeof Misty.notify, typeof Misty.dismissNotification, typeof Misty.notifications, typeof Misty.notificationZone]"}' "$BASE/api/eval" 2>/dev/null)
+if echo "$ux" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result"); sys.exit(0 if d.get("ok") and r==["undefined","undefined","undefined","undefined","undefined"] else 1)' 2>/dev/null; then pass "Misty.ui and notification APIs are not bundled"; else fail "Misty.ui and notification APIs are not bundled ($ux)"; fi
+post -d '{"code":"Misty.saveState({probe:42})"}' "$BASE/api/eval" >/dev/null 2>&1
 sleep 0.2
-st=$(post -d '{"code":"Nexus.loadState()"}' "$BASE/api/eval" 2>/dev/null)
+st=$(post -d '{"code":"Misty.loadState()"}' "$BASE/api/eval" 2>/dev/null)
 if echo "$st" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("result",{}).get("probe")==42 else 1)' 2>/dev/null; then pass "state persistence (save/load)"; else fail "state persistence ($st)"; fi
 errs=$(curl -sf --max-time 2 "$BASE/api/errors" 2>/dev/null)
 if echo "$errs" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("count",0) >= 1 and "boom" in str(d.get("errors")) else 1)' 2>/dev/null; then pass "api/errors captured"; else fail "api/errors captured ($errs)"; fi
@@ -985,26 +985,26 @@ echo "== wlr-layer-shell client (headless) =="
 # 入力処理を進められることを検証する。headless は描画しないが、client commit に
 # 対して frame callback を返し、forward:true の合成 pointer 入力が layer 面へ
 # 届く必要がある (mako の通知表示・クリック dismiss の回帰)。
-WLC_SOCK="wayland-nexus-wlc-$$-$RANDOM"
+WLC_SOCK="wayland-misty-wlc-$$-$RANDOM"
 WLC_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 WLC_BASE="http://127.0.0.1:$WLC_PORT"
-WLC_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-wlc-$$-$RANDOM.sock"
-WLC_LOG=$(mktemp /tmp/nexus-wlc-XXXXXX.log)
-WLC_STATE=$(mktemp /tmp/nexus-wlc-state-XXXXXX.json)
-WLC_STATE2=$(mktemp /tmp/nexus-wlc-state2-XXXXXX.json)
+WLC_BRIDGE_SOCK="$RUNTIME_DIR/misty-bridge-wlc-$$-$RANDOM.sock"
+WLC_LOG=$(mktemp /tmp/misty-wlc-XXXXXX.log)
+WLC_STATE=$(mktemp /tmp/misty-wlc-state-XXXXXX.json)
+WLC_STATE2=$(mktemp /tmp/misty-wlc-state2-XXXXXX.json)
 rm -f "$WLC_STATE" "$WLC_STATE2" "$RUNTIME_DIR/$WLC_SOCK" "$RUNTIME_DIR/$WLC_SOCK.lock" \
     "$WLC_BRIDGE_SOCK"
 wlclient_get() {
-    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+    command curl -sf --max-time 3 -H "X-Misty-Token: $TOKEN" "$1" 2>/dev/null
 }
 wlclient_post() {
     command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
-        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+        -H "X-Misty-Token: $TOKEN" "$@" 2>/dev/null
 }
-NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
-    NEXUS_CONFIG="$ROOT/examples/grid.js" \
-    NEXUS_SOCKET="$WLC_SOCK" NEXUS_BRIDGE_PORT="$WLC_PORT" \
-    NEXUS_BRIDGE_SOCK="$WLC_BRIDGE_SOCK" \
+MISTY_BACKEND=headless MISTY_HEADLESS_OUTPUTS=1 MISTY_HEADLESS_SIZE=800x600 MISTY_NO_XWAYLAND=1 \
+    MISTY_CONFIG="$ROOT/examples/grid.js" \
+    MISTY_SOCKET="$WLC_SOCK" MISTY_BRIDGE_PORT="$WLC_PORT" \
+    MISTY_BRIDGE_SOCK="$WLC_BRIDGE_SOCK" \
     "$BIN" >"$WLC_LOG" 2>&1 &
 WLC_PID=$!
 WLC_CLIENT_PID=""
@@ -1155,7 +1155,7 @@ WLC_CLIENT_PID=""
 stop_pid "$WLC_PID"
 WLC_PID=""
 if [ -s "$WLC_LOG" ]; then
-    cp "$WLC_LOG" /tmp/nexus-wlc-last.log
+    cp "$WLC_LOG" /tmp/misty-wlc-last.log
 fi
 rm -f "$RUNTIME_DIR/$WLC_SOCK" "$RUNTIME_DIR/$WLC_SOCK.lock" "$WLC_BRIDGE_SOCK" \
     "$WLC_LOG" "$WLC_STATE" "$WLC_STATE2" "$WLC_LOG.client1" "$WLC_LOG.client2"
@@ -1165,24 +1165,24 @@ echo "== XDG popup parent/child menu (headless) =="
 # IV-5: parent popup (menu) の上に child popup (submenu) を重ねたとき、
 # 子が親より前面で入力を受け、親だけの領域は親が受けること。root toplevel の
 # close で child → parent → toplevel の順に破棄されることを protocol 経由で検証する。
-XDP_SOCK="wayland-nexus-xdp-$$-$RANDOM"
+XDP_SOCK="wayland-misty-xdp-$$-$RANDOM"
 XDP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 XDP_BASE="http://127.0.0.1:$XDP_PORT"
-XDP_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-xdp-$$-$RANDOM.sock"
-XDP_LOG=$(mktemp /tmp/nexus-xdp-XXXXXX.log)
-XDP_STATE=$(mktemp /tmp/nexus-xdp-state-XXXXXX.json)
+XDP_BRIDGE_SOCK="$RUNTIME_DIR/misty-bridge-xdp-$$-$RANDOM.sock"
+XDP_LOG=$(mktemp /tmp/misty-xdp-XXXXXX.log)
+XDP_STATE=$(mktemp /tmp/misty-xdp-state-XXXXXX.json)
 rm -f "$XDP_STATE" "$RUNTIME_DIR/$XDP_SOCK" "$RUNTIME_DIR/$XDP_SOCK.lock" "$XDP_BRIDGE_SOCK"
 popup_get() {
-    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+    command curl -sf --max-time 3 -H "X-Misty-Token: $TOKEN" "$1" 2>/dev/null
 }
 popup_post() {
     command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
-        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+        -H "X-Misty-Token: $TOKEN" "$@" 2>/dev/null
 }
-NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
-    NEXUS_CONFIG="$ROOT/examples/grid.js" \
-    NEXUS_SOCKET="$XDP_SOCK" NEXUS_BRIDGE_PORT="$XDP_PORT" \
-    NEXUS_BRIDGE_SOCK="$XDP_BRIDGE_SOCK" \
+MISTY_BACKEND=headless MISTY_HEADLESS_OUTPUTS=1 MISTY_HEADLESS_SIZE=800x600 MISTY_NO_XWAYLAND=1 \
+    MISTY_CONFIG="$ROOT/examples/grid.js" \
+    MISTY_SOCKET="$XDP_SOCK" MISTY_BRIDGE_PORT="$XDP_PORT" \
+    MISTY_BRIDGE_SOCK="$XDP_BRIDGE_SOCK" \
     "$BIN" >"$XDP_LOG" 2>&1 &
 XDP_PID=$!
 XDP_CLIENT_PID=""
@@ -1317,7 +1317,7 @@ XDP_CLIENT_PID=""
 stop_pid "$XDP_PID"
 XDP_PID=""
 if [ -s "$XDP_LOG" ]; then
-    cp "$XDP_LOG" /tmp/nexus-xdp-last.log
+    cp "$XDP_LOG" /tmp/misty-xdp-last.log
 fi
 rm -f "$RUNTIME_DIR/$XDP_SOCK" "$RUNTIME_DIR/$XDP_SOCK.lock" "$XDP_BRIDGE_SOCK" \
     "$XDP_LOG" "$XDP_STATE" "$XDP_LOG.client"
@@ -1327,27 +1327,27 @@ echo "== wlr-layer-shell multi-output / transform (headless) =="
 # IV-6: 2出力 headless で、2番目の出力を指定した layer surface が anchor 通りに
 # 配置され、出力1の transform (90度) に追随して再配置され、入力座標も一致する
 # ことを検証する。headless の層は出力ローカル座標を /api/layers に返す。
-MLS_SOCK="wayland-nexus-mls-$$-$RANDOM"
+MLS_SOCK="wayland-misty-mls-$$-$RANDOM"
 MLS_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 MLS_BASE="http://127.0.0.1:$MLS_PORT"
-MLS_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-mls-$$-$RANDOM.sock"
-MLS_LOG=$(mktemp /tmp/nexus-mls-XXXXXX.log)
-MLS_STATE=$(mktemp /tmp/nexus-mls-state-XXXXXX.json)
-MLS_OMSTATE=$(mktemp /tmp/nexus-mls-om-XXXXXX.state)
-MLS_OMLOG=$(mktemp /tmp/nexus-mls-om-XXXXXX.log)
+MLS_BRIDGE_SOCK="$RUNTIME_DIR/misty-bridge-mls-$$-$RANDOM.sock"
+MLS_LOG=$(mktemp /tmp/misty-mls-XXXXXX.log)
+MLS_STATE=$(mktemp /tmp/misty-mls-state-XXXXXX.json)
+MLS_OMSTATE=$(mktemp /tmp/misty-mls-om-XXXXXX.state)
+MLS_OMLOG=$(mktemp /tmp/misty-mls-om-XXXXXX.log)
 rm -f "$MLS_STATE" "$MLS_OMSTATE" "$MLS_OMLOG" \
     "$RUNTIME_DIR/$MLS_SOCK" "$RUNTIME_DIR/$MLS_SOCK.lock" "$MLS_BRIDGE_SOCK"
 mls_get() {
-    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+    command curl -sf --max-time 3 -H "X-Misty-Token: $TOKEN" "$1" 2>/dev/null
 }
 mls_post() {
     command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
-        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+        -H "X-Misty-Token: $TOKEN" "$@" 2>/dev/null
 }
-NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=2 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
-    NEXUS_CONFIG="$ROOT/examples/grid.js" \
-    NEXUS_SOCKET="$MLS_SOCK" NEXUS_BRIDGE_PORT="$MLS_PORT" \
-    NEXUS_BRIDGE_SOCK="$MLS_BRIDGE_SOCK" \
+MISTY_BACKEND=headless MISTY_HEADLESS_OUTPUTS=2 MISTY_HEADLESS_SIZE=800x600 MISTY_NO_XWAYLAND=1 \
+    MISTY_CONFIG="$ROOT/examples/grid.js" \
+    MISTY_SOCKET="$MLS_SOCK" MISTY_BRIDGE_PORT="$MLS_PORT" \
+    MISTY_BRIDGE_SOCK="$MLS_BRIDGE_SOCK" \
     "$BIN" >"$MLS_LOG" 2>&1 &
 MLS_PID=$!
 MLS_CLIENT_PID=""
@@ -1385,12 +1385,12 @@ fi
 mls_layers=""
 for _ in $(seq 1 60); do
     mls_layers=$(mls_get "$MLS_BASE/api/layers")
-    if echo "$mls_layers" | python3 -c 'import json,sys; d=json.load(sys.stdin); x=d[0] if d else {}; a=x.get("anchor") or {}; ok=(len(d)==1 and x.get("output")=="nexus-headless-1" and x.get("namespace")=="multi-output-layer" and x.get("x")==400 and x.get("y")==0 and x.get("w")==400 and x.get("h")==100 and a.get("top") is True and a.get("right") is True); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    if echo "$mls_layers" | python3 -c 'import json,sys; d=json.load(sys.stdin); x=d[0] if d else {}; a=x.get("anchor") or {}; ok=(len(d)==1 and x.get("output")=="misty-headless-1" and x.get("namespace")=="multi-output-layer" and x.get("x")==400 and x.get("y")==0 and x.get("w")==400 and x.get("h")==100 and a.get("top") is True and a.get("right") is True); sys.exit(0 if ok else 1)' 2>/dev/null; then
         break
     fi
     sleep 0.1
 done
-if echo "$mls_layers" | python3 -c 'import json,sys; d=json.load(sys.stdin); x=d[0] if d else {}; a=x.get("anchor") or {}; ok=(len(d)==1 and x.get("output")=="nexus-headless-1" and x.get("namespace")=="multi-output-layer" and x.get("x")==400 and x.get("y")==0 and x.get("w")==400 and x.get("h")==100 and a.get("top") is True and a.get("right") is True); sys.exit(0 if ok else 1)' 2>/dev/null; then
+if echo "$mls_layers" | python3 -c 'import json,sys; d=json.load(sys.stdin); x=d[0] if d else {}; a=x.get("anchor") or {}; ok=(len(d)==1 and x.get("output")=="misty-headless-1" and x.get("namespace")=="multi-output-layer" and x.get("x")==400 and x.get("y")==0 and x.get("w")==400 and x.get("h")==100 and a.get("top") is True and a.get("right") is True); sys.exit(0 if ok else 1)' 2>/dev/null; then
     pass "layer-shell multi-output: layer is anchored on the second output"
 else
     fail "layer-shell multi-output: layer is anchored on the second output ($mls_layers)"
@@ -1420,7 +1420,7 @@ mls_layers_at_x() {
     local want="$1"
     for _ in $(seq 1 80); do
         mls_layers=$(mls_get "$MLS_BASE/api/layers")
-        if echo "$mls_layers" | python3 -c 'import json,sys; want=int(sys.argv[1]); d=json.load(sys.stdin); x=d[0] if d else {}; ok=(len(d)==1 and x.get("output")=="nexus-headless-1" and x.get("x")==want and x.get("y")==0 and x.get("w")==400 and x.get("h")==100); sys.exit(0 if ok else 1)' "$want" 2>/dev/null; then
+        if echo "$mls_layers" | python3 -c 'import json,sys; want=int(sys.argv[1]); d=json.load(sys.stdin); x=d[0] if d else {}; ok=(len(d)==1 and x.get("output")=="misty-headless-1" and x.get("x")==want and x.get("y")==0 and x.get("w")==400 and x.get("h")==100); sys.exit(0 if ok else 1)' "$want" 2>/dev/null; then
             return 0
         fi
         sleep 0.1
@@ -1491,12 +1491,12 @@ else
 fi
 for _ in $(seq 1 80); do
     mls_layers=$(mls_get "$MLS_BASE/api/layers")
-    if echo "$mls_layers" | python3 -c 'import json,sys; d=json.load(sys.stdin); x=d[0] if d else {}; ok=(len(d)==1 and x.get("output")=="nexus-headless-1" and x.get("x")==400 and x.get("y")==0 and x.get("w")==400 and x.get("h")==100); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    if echo "$mls_layers" | python3 -c 'import json,sys; d=json.load(sys.stdin); x=d[0] if d else {}; ok=(len(d)==1 and x.get("output")=="misty-headless-1" and x.get("x")==400 and x.get("y")==0 and x.get("w")==400 and x.get("h")==100); sys.exit(0 if ok else 1)' 2>/dev/null; then
         break
     fi
     sleep 0.1
 done
-if echo "$mls_layers" | python3 -c 'import json,sys; d=json.load(sys.stdin); x=d[0] if d else {}; ok=(len(d)==1 and x.get("output")=="nexus-headless-1" and x.get("x")==400 and x.get("y")==0 and x.get("w")==400 and x.get("h")==100); sys.exit(0 if ok else 1)' 2>/dev/null; then
+if echo "$mls_layers" | python3 -c 'import json,sys; d=json.load(sys.stdin); x=d[0] if d else {}; ok=(len(d)==1 and x.get("output")=="misty-headless-1" and x.get("x")==400 and x.get("y")==0 and x.get("w")==400 and x.get("h")==100); sys.exit(0 if ok else 1)' 2>/dev/null; then
     pass "layer-shell multi-output: transform restore re-arranges the layer"
 else
     fail "layer-shell multi-output: transform restore re-arranges the layer ($mls_layers)"
@@ -1506,7 +1506,7 @@ MLS_CLIENT_PID=""
 stop_pid "$MLS_PID"
 MLS_PID=""
 if [ -s "$MLS_LOG" ]; then
-    cp "$MLS_LOG" /tmp/nexus-mls-last.log
+    cp "$MLS_LOG" /tmp/misty-mls-last.log
 fi
 rm -f "$RUNTIME_DIR/$MLS_SOCK" "$RUNTIME_DIR/$MLS_SOCK.lock" "$MLS_BRIDGE_SOCK" \
     "$MLS_LOG" "$MLS_STATE" "$MLS_OMSTATE" "$MLS_OMLOG" "$MLS_LOG.client"
@@ -1514,42 +1514,42 @@ sleep 1
 
 echo "== keyboard activation of scene controls (E-8) =="
 # キーボードだけで UI を操作できること: text input へ focus した状態から
-# Tab で data-nexus コントロールへ移り、Enter/Space で click イベントが
-# __nexus_on_element へ届く。修飾キー付き Space は活性化しない。
-KA_CONFIG=$(mktemp /tmp/nexus-ka-config-XXXXXX.js)
-KA_SOCK="wayland-nexus-ka-$$-$RANDOM"
+# Tab で data-misty コントロールへ移り、Enter/Space で click イベントが
+# __misty_on_element へ届く。修飾キー付き Space は活性化しない。
+KA_CONFIG=$(mktemp /tmp/misty-ka-config-XXXXXX.js)
+KA_SOCK="wayland-misty-ka-$$-$RANDOM"
 KA_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 KA_BASE="http://127.0.0.1:$KA_PORT"
-KA_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-ka-$$-$RANDOM.sock"
-KA_LOG=$(mktemp /tmp/nexus-ka-XXXXXX.log)
+KA_BRIDGE_SOCK="$RUNTIME_DIR/misty-bridge-ka-$$-$RANDOM.sock"
+KA_LOG=$(mktemp /tmp/misty-ka-XXXXXX.log)
 cat >"$KA_CONFIG" <<'KA_JS'
 globalThis.__kaEvents = [];
-globalThis.__nexus_on_element = (ev) => {
+globalThis.__misty_on_element = (ev) => {
   // 初回クリックで input 自身にも click が届くため、button の活性化だけ数える。
   if (ev.kind === "click" && ev.id === "ka-btn") {
     globalThis.__kaEvents.push({id: ev.id, tag: ev.tag});
   }
   return { handled: true };
 };
-Nexus.setOverlay('<style>html,body{margin:0;width:100%;height:100%}#ka-input{position:absolute;left:10px;top:10px;width:180px;height:30px;font-size:16px}#ka-btn{position:absolute;left:10px;top:60px;width:120px;height:40px;font-size:16px}</style><input id="ka-input" data-nexus="ka-input" aria-label="Name field"><button id="ka-btn" data-nexus="ka-btn" aria-label="Action button">ACT</button>');
+Misty.setOverlay('<style>html,body{margin:0;width:100%;height:100%}#ka-input{position:absolute;left:10px;top:10px;width:180px;height:30px;font-size:16px}#ka-btn{position:absolute;left:10px;top:60px;width:120px;height:40px;font-size:16px}</style><input id="ka-input" data-misty="ka-input" aria-label="Name field"><button id="ka-btn" data-misty="ka-btn" aria-label="Action button">ACT</button>');
 KA_JS
 rm -f "$RUNTIME_DIR/$KA_SOCK" "$RUNTIME_DIR/$KA_SOCK.lock" "$KA_BRIDGE_SOCK"
 ka_get() {
-    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+    command curl -sf --max-time 3 -H "X-Misty-Token: $TOKEN" "$1" 2>/dev/null
 }
 ka_post() {
     command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
-        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+        -H "X-Misty-Token: $TOKEN" "$@" 2>/dev/null
 }
 ka_key() {
     local code="$1"
     ka_post -d "{\"type\":\"key\",\"code\":$code,\"pressed\":true,\"forward\":true}" "$KA_BASE/api/input" >/dev/null
     ka_post -d "{\"type\":\"key\",\"code\":$code,\"pressed\":false,\"forward\":true}" "$KA_BASE/api/input" >/dev/null
 }
-NEXUS_ALLOW_EVAL=1 NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
-    NEXUS_CONFIG="$KA_CONFIG" \
-    NEXUS_SOCKET="$KA_SOCK" NEXUS_BRIDGE_PORT="$KA_PORT" \
-    NEXUS_BRIDGE_SOCK="$KA_BRIDGE_SOCK" \
+MISTY_ALLOW_EVAL=1 MISTY_BACKEND=headless MISTY_HEADLESS_OUTPUTS=1 MISTY_HEADLESS_SIZE=800x600 MISTY_NO_XWAYLAND=1 \
+    MISTY_CONFIG="$KA_CONFIG" \
+    MISTY_SOCKET="$KA_SOCK" MISTY_BRIDGE_PORT="$KA_PORT" \
+    MISTY_BRIDGE_SOCK="$KA_BRIDGE_SOCK" \
     "$BIN" >"$KA_LOG" 2>&1 &
 KA_PID=$!
 ka_booted=0
@@ -1618,7 +1618,7 @@ sys.exit(0 if ok else 1)' 2>/dev/null; then
 else
     fail "accessibility: /api/accessibility exposes the focused text input tree ($ka_a11y)"
 fi
-# Tab (XKB 23) で data-nexus button へ focus が移る。
+# Tab (XKB 23) で data-misty button へ focus が移る。
 ka_key 23
 ka_tabbed=0
 for _ in $(seq 1 60); do
@@ -1750,7 +1750,7 @@ fi
 stop_pid "$KA_PID"
 KA_PID=""
 if [ -s "$KA_LOG" ]; then
-    cp "$KA_LOG" /tmp/nexus-ka-last.log
+    cp "$KA_LOG" /tmp/misty-ka-last.log
 fi
 rm -f "$RUNTIME_DIR/$KA_SOCK" "$RUNTIME_DIR/$KA_SOCK.lock" "$KA_BRIDGE_SOCK" \
     "$KA_LOG" "$KA_CONFIG"
@@ -1760,30 +1760,30 @@ echo "== fuzz corpus regression (bridge/config/scene) =="
 # Q-3: repo に置いた fuzz corpus (tests/fuzz-corpus) を、実際の bridge 経由で
 # config 検証/適用・疑似入力・scene HTML/CSS へ流し、panic せず compositor が
 # 生存し続けることを確認する。回帰 corpus は unit test でも同じファイルを読む。
-FUZZ_SOCK="wayland-nexus-fuzz-$$-$RANDOM"
+FUZZ_SOCK="wayland-misty-fuzz-$$-$RANDOM"
 FUZZ_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 FUZZ_BASE="http://127.0.0.1:$FUZZ_PORT"
-FUZZ_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-fuzz-$$-$RANDOM.sock"
-FUZZ_LOG=$(mktemp /tmp/nexus-fuzz-XXXXXX.log)
-FUZZ_RESP=$(mktemp /tmp/nexus-fuzz-resp-XXXXXX.json)
-FUZZ_PAYLOAD=$(mktemp /tmp/nexus-fuzz-payload-XXXXXX.json)
+FUZZ_BRIDGE_SOCK="$RUNTIME_DIR/misty-bridge-fuzz-$$-$RANDOM.sock"
+FUZZ_LOG=$(mktemp /tmp/misty-fuzz-XXXXXX.log)
+FUZZ_RESP=$(mktemp /tmp/misty-fuzz-resp-XXXXXX.json)
+FUZZ_PAYLOAD=$(mktemp /tmp/misty-fuzz-payload-XXXXXX.json)
 FUZZ_CORPUS="$ROOT/tests/fuzz-corpus"
 rm -f "$RUNTIME_DIR/$FUZZ_SOCK" "$RUNTIME_DIR/$FUZZ_SOCK.lock" "$FUZZ_BRIDGE_SOCK"
 fuzz_post_file() {
     local file="$1" url="$2"
     command curl -s --max-time 5 -o "$FUZZ_RESP" -w '%{http_code}' -X POST \
-        -H 'Content-Type: text/plain' -H "X-Nexus-Token: $TOKEN" \
+        -H 'Content-Type: text/plain' -H "X-Misty-Token: $TOKEN" \
         --data-binary @"$file" "$url" 2>/dev/null
 }
-NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
-    NEXUS_CONFIG="$ROOT/examples/grid.js" \
-    NEXUS_SOCKET="$FUZZ_SOCK" NEXUS_BRIDGE_PORT="$FUZZ_PORT" \
-    NEXUS_BRIDGE_SOCK="$FUZZ_BRIDGE_SOCK" \
+MISTY_BACKEND=headless MISTY_HEADLESS_OUTPUTS=1 MISTY_HEADLESS_SIZE=800x600 MISTY_NO_XWAYLAND=1 \
+    MISTY_CONFIG="$ROOT/examples/grid.js" \
+    MISTY_SOCKET="$FUZZ_SOCK" MISTY_BRIDGE_PORT="$FUZZ_PORT" \
+    MISTY_BRIDGE_SOCK="$FUZZ_BRIDGE_SOCK" \
     "$BIN" >"$FUZZ_LOG" 2>&1 &
 FUZZ_PID=$!
 fuzz_booted=0
 for _ in $(seq 1 100); do
-    if command curl -sf --max-time 1 -H "X-Nexus-Token: $TOKEN" \
+    if command curl -sf --max-time 1 -H "X-Misty-Token: $TOKEN" \
         "$FUZZ_BASE/api/version" >/dev/null 2>&1; then
         fuzz_booted=1
         break
@@ -1857,8 +1857,8 @@ fi
 
 fuzz_healthy=0
 if kill -0 "$FUZZ_PID" 2>/dev/null && \
-   command curl -sf --max-time 2 -H "X-Nexus-Token: $TOKEN" "$FUZZ_BASE/api/version" >/dev/null 2>&1 && \
-   command curl -sf --max-time 2 -H "X-Nexus-Token: $TOKEN" "$FUZZ_BASE/api/state" >/dev/null 2>&1 && \
+   command curl -sf --max-time 2 -H "X-Misty-Token: $TOKEN" "$FUZZ_BASE/api/version" >/dev/null 2>&1 && \
+   command curl -sf --max-time 2 -H "X-Misty-Token: $TOKEN" "$FUZZ_BASE/api/state" >/dev/null 2>&1 && \
    ! grep -aqE 'panicked|BAD_ALLOC|fatal' "$FUZZ_LOG" 2>/dev/null; then
     fuzz_healthy=1
 fi
@@ -1879,28 +1879,28 @@ echo "== IME popup position tracking (headless) =="
 # zwp_input_popup_surface_v2 popup surface and the compositor places the popup
 # at the focused window origin + cursor rectangle. Destroying the popup removes
 # it from /api/ime; disabling text input deactivates the IME and also removes it.
-IMP_SOCK="wayland-nexus-imp-$$-$RANDOM"
+IMP_SOCK="wayland-misty-imp-$$-$RANDOM"
 IMP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 IMP_BASE="http://127.0.0.1:$IMP_PORT"
-IMP_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-imp-$$-$RANDOM.sock"
-IMP_LOG=$(mktemp /tmp/nexus-imp-XXXXXX.log)
-IMP_STATE=$(mktemp /tmp/nexus-imp-state-XXXXXX.json)
-IMP_APP_CONTROL=$(mktemp /tmp/nexus-imp-app-control-XXXXXX.json)
-IMP_IME_CONTROL=$(mktemp /tmp/nexus-imp-ime-control-XXXXXX.json)
+IMP_BRIDGE_SOCK="$RUNTIME_DIR/misty-bridge-imp-$$-$RANDOM.sock"
+IMP_LOG=$(mktemp /tmp/misty-imp-XXXXXX.log)
+IMP_STATE=$(mktemp /tmp/misty-imp-state-XXXXXX.json)
+IMP_APP_CONTROL=$(mktemp /tmp/misty-imp-app-control-XXXXXX.json)
+IMP_IME_CONTROL=$(mktemp /tmp/misty-imp-ime-control-XXXXXX.json)
 rm -f "$IMP_STATE" "$IMP_APP_CONTROL" "$IMP_IME_CONTROL" \
     "$RUNTIME_DIR/$IMP_SOCK" "$RUNTIME_DIR/$IMP_SOCK.lock" "$IMP_BRIDGE_SOCK"
 imp_get() {
-    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+    command curl -sf --max-time 3 -H "X-Misty-Token: $TOKEN" "$1" 2>/dev/null
 }
 imp_post() {
     command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
-        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+        -H "X-Misty-Token: $TOKEN" "$@" 2>/dev/null
 }
-NEXUS_IME_CLIENTS="$FAKE_IME_POPUP_BIN" NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 \
-    NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
-    NEXUS_CONFIG="$ROOT/examples/grid.js" \
-    NEXUS_SOCKET="$IMP_SOCK" NEXUS_BRIDGE_PORT="$IMP_PORT" \
-    NEXUS_BRIDGE_SOCK="$IMP_BRIDGE_SOCK" \
+MISTY_IME_CLIENTS="$FAKE_IME_POPUP_BIN" MISTY_BACKEND=headless MISTY_HEADLESS_OUTPUTS=1 \
+    MISTY_HEADLESS_SIZE=800x600 MISTY_NO_XWAYLAND=1 \
+    MISTY_CONFIG="$ROOT/examples/grid.js" \
+    MISTY_SOCKET="$IMP_SOCK" MISTY_BRIDGE_PORT="$IMP_PORT" \
+    MISTY_BRIDGE_SOCK="$IMP_BRIDGE_SOCK" \
     "$BIN" >"$IMP_LOG" 2>&1 &
 IMP_PID=$!
 IMP_CLIENT_PID=""
@@ -2014,7 +2014,7 @@ stop_pid "$IMP_CLIENT_PID"
 IMP_CLIENT_PID=""
 stop_pid "$IMP_PID"
 IMP_PID=""
-if [ -s "$IMP_LOG" ]; then cp "$IMP_LOG" /tmp/nexus-imp-last.log; fi
+if [ -s "$IMP_LOG" ]; then cp "$IMP_LOG" /tmp/misty-imp-last.log; fi
 rm -f "$RUNTIME_DIR/$IMP_SOCK" "$RUNTIME_DIR/$IMP_SOCK.lock" "$IMP_BRIDGE_SOCK" \
     "$IMP_LOG" "$IMP_STATE" "$IMP_APP_CONTROL" "$IMP_IME_CONTROL" "$IMP_LOG.client"
 sleep 1
@@ -2024,24 +2024,24 @@ echo "== client drag-and-drop (IV-4) =="
 # click grab is active. Pointer motion to another client's window offers the
 # drag, the target accepts and negotiates a Copy action, and button release
 # delivers drop + finish (source dnd_finished) without deadlocking.
-DND_SOCK="wayland-nexus-dnd-$$-$RANDOM"
+DND_SOCK="wayland-misty-dnd-$$-$RANDOM"
 DND_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 DND_BASE="http://127.0.0.1:$DND_PORT"
-DND_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-dnd-$$-$RANDOM.sock"
-DND_LOG=$(mktemp /tmp/nexus-dnd-XXXXXX.log)
-DND_STATE=$(mktemp /tmp/nexus-dnd-state-XXXXXX.json)
+DND_BRIDGE_SOCK="$RUNTIME_DIR/misty-bridge-dnd-$$-$RANDOM.sock"
+DND_LOG=$(mktemp /tmp/misty-dnd-XXXXXX.log)
+DND_STATE=$(mktemp /tmp/misty-dnd-state-XXXXXX.json)
 rm -f "$DND_STATE" "$RUNTIME_DIR/$DND_SOCK" "$RUNTIME_DIR/$DND_SOCK.lock" "$DND_BRIDGE_SOCK"
 dnd_get() {
-    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+    command curl -sf --max-time 3 -H "X-Misty-Token: $TOKEN" "$1" 2>/dev/null
 }
 dnd_post() {
     command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
-        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+        -H "X-Misty-Token: $TOKEN" "$@" 2>/dev/null
 }
-NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
-    NEXUS_CONFIG="$ROOT/examples/grid.js" \
-    NEXUS_SOCKET="$DND_SOCK" NEXUS_BRIDGE_PORT="$DND_PORT" \
-    NEXUS_BRIDGE_SOCK="$DND_BRIDGE_SOCK" \
+MISTY_BACKEND=headless MISTY_HEADLESS_OUTPUTS=1 MISTY_HEADLESS_SIZE=800x600 MISTY_NO_XWAYLAND=1 \
+    MISTY_CONFIG="$ROOT/examples/grid.js" \
+    MISTY_SOCKET="$DND_SOCK" MISTY_BRIDGE_PORT="$DND_PORT" \
+    MISTY_BRIDGE_SOCK="$DND_BRIDGE_SOCK" \
     "$BIN" >"$DND_LOG" 2>&1 &
 DND_PID=$!
 DND_CLIENT_PID=""
@@ -2067,7 +2067,7 @@ for _ in $(seq 1 120); do
     sleep 0.1
 done
 dnd_win=$(dnd_get "$DND_BASE/api/windows")
-dnd_coords=$(W="$dnd_win" python3 -c 'import json,os,sys; ws=json.loads(os.environ["W"]); by={w.get("appId"):w for w in ws}; s=by.get("nexus.fake.dnd.source"); t=by.get("nexus.fake.dnd.target"); sys.exit(1) if s is None or t is None else print(s["x"]+s["w"]//2, s["y"]+s["h"]//2, t["x"]+t["w"]//2, t["y"]+t["h"]//2)' 2>/dev/null || true)
+dnd_coords=$(W="$dnd_win" python3 -c 'import json,os,sys; ws=json.loads(os.environ["W"]); by={w.get("appId"):w for w in ws}; s=by.get("misty.fake.dnd.source"); t=by.get("misty.fake.dnd.target"); sys.exit(1) if s is None or t is None else print(s["x"]+s["w"]//2, s["y"]+s["h"]//2, t["x"]+t["w"]//2, t["y"]+t["h"]//2)' 2>/dev/null || true)
 if [ -n "$dnd_coords" ]; then
     set -- $dnd_coords
     DND_SX=$1; DND_SY=$2; DND_TX=$3; DND_TY=$4
@@ -2123,15 +2123,15 @@ stop_pid "$DND_CLIENT_PID"
 DND_CLIENT_PID=""
 stop_pid "$DND_PID"
 DND_PID=""
-if [ -s "$DND_LOG" ]; then cp "$DND_LOG" /tmp/nexus-dnd-last.log; fi
+if [ -s "$DND_LOG" ]; then cp "$DND_LOG" /tmp/misty-dnd-last.log; fi
 rm -f "$RUNTIME_DIR/$DND_SOCK" "$RUNTIME_DIR/$DND_SOCK.lock" "$DND_BRIDGE_SOCK" \
     "$DND_LOG" "$DND_STATE" "$DND_LOG.client"
 sleep 1
 
 echo "== screencopy =="
 if command -v grim >/dev/null 2>&1; then
-    shot=$(mktemp /tmp/nexus-shot-XXXXXX.png)
-    if WAYLAND_DISPLAY="$SOCK" timeout 20 grim -o nexus-winit-0 "$shot" >/dev/null 2>&1 && [ -s "$shot" ]; then
+    shot=$(mktemp /tmp/misty-shot-XXXXXX.png)
+    if WAYLAND_DISPLAY="$SOCK" timeout 20 grim -o misty-winit-0 "$shot" >/dev/null 2>&1 && [ -s "$shot" ]; then
         pass "screencopy (grim) $(wc -c < "$shot") bytes"
     else
         fail "screencopy (grim)"
@@ -2283,11 +2283,11 @@ else
 fi
 
 echo "== per-window style + input policy =="
-stop_pid "$NEXUS_PID"
+stop_pid "$MISTY_PID"
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
-NEXUS_CONFIG="$ROOT/examples/style-input-example.js" "$BIN" >>"$LOG" 2>&1 &
-NEXUS_PID=$!
+MISTY_CONFIG="$ROOT/examples/style-input-example.js" "$BIN" >>"$LOG" 2>&1 &
+MISTY_PID=$!
 booted=0
 for _ in $(seq 1 50); do
     if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then
@@ -2323,7 +2323,7 @@ for _ in $(seq 1 75); do
     sleep 0.2
 done
 if [ "$count" = "1" ]; then pass "style window spawned"; else fail "style window spawned (count=$count)"; fi
-# __nexus_on_style が窓に対して呼ばれた (レイアウト後にキャッシュ解決)
+# __misty_on_style が窓に対して呼ばれた (レイアウト後にキャッシュ解決)
 styled=0
 for _ in $(seq 1 25); do
     if grep -a '\[style-example\] id=' "$LOG" >/dev/null 2>&1; then styled=1; break; fi
@@ -2337,11 +2337,11 @@ if [ "$act" = "False" ]; then pass "focusNewWindows=false (window inactive)"; el
 sleep 1
 
 echo "== raw input + hit-test =="
-stop_pid "$NEXUS_PID"
+stop_pid "$MISTY_PID"
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
-NEXUS_CONFIG="$ROOT/examples/input-example.js" "$BIN" >>"$LOG" 2>&1 &
-NEXUS_PID=$!
+MISTY_CONFIG="$ROOT/examples/input-example.js" "$BIN" >>"$LOG" 2>&1 &
+MISTY_PID=$!
 booted=0
 for _ in $(seq 1 50); do
     if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then
@@ -2435,15 +2435,15 @@ fi
 sleep 1
 
 echo "== window flags =="
-stop_pid "$NEXUS_PID"
+stop_pid "$MISTY_PID"
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
-NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
-NEXUS_PID=$!
+MISTY_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
+MISTY_PID=$!
 booted=0
 for _ in $(seq 1 60); do
     if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
-    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then break; fi
+    if ! kill -0 "$MISTY_PID" 2>/dev/null; then break; fi
     sleep 0.2
 done
 if [ "$booted" = "1" ]; then pass "wm: compositor boot"; else fail "wm: compositor boot"; fi
@@ -2571,21 +2571,21 @@ done
 if [ "$ok" = "True" ]; then pass "wm: clear floating returns to tile"; else fail "wm: clear floating returns to tile ($(wmget 'w'))"; fi
 
 echo "== window rules / layout v2 =="
-stop_pid "$NEXUS_PID"
+stop_pid "$MISTY_PID"
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
-NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
-NEXUS_PID=$!
+MISTY_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
+MISTY_PID=$!
 booted=0
 for _ in $(seq 1 60); do
     if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
-    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then break; fi
+    if ! kill -0 "$MISTY_PID" 2>/dev/null; then break; fi
     sleep 0.2
 done
 if [ "$booted" = "1" ]; then pass "rules: compositor boot"; else fail "rules: compositor boot"; fi
 # 不正キーはHTTP 400で拒否される
 code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST \
-    -H 'Content-Type: text/plain' -H "X-Nexus-Token: $TOKEN" \
+    -H 'Content-Type: text/plain' -H "X-Misty-Token: $TOKEN" \
     -d '[{"appId":"foot","bogus":1}]' "$BASE/api/window/rules" 2>/dev/null)
 if [ "$code" = "400" ]; then pass "rules: unknown key rejected (400)"; else fail "rules: unknown key rejected (got $code)"; fi
 # 有効なルールを登録して新規窓に適用される
@@ -2608,7 +2608,7 @@ done
 if [ "$ok" = "True" ]; then pass "rules: applies floating/alwaysOnTop"; else fail "rules: applies floating/alwaysOnTop ($(rget 'w'))"; fi
 # レイアウト契約v2: オブジェクト返値 ({placements, remove}) と min/max制約
 post -d '{"id":'"$rid"',"floating":null}' "$BASE/api/window/flags" >/dev/null 2>&1
-post -d '{"code":"delete globalThis.__nexus_on_layout; globalThis.__nexus_on_layout=(windows,output)=>({placements:windows.map(w=>({id:w.id,x:0,y:0,w:500,h:320,minW:700,minH:450})),remove:[]}); Nexus.relayout(); 1"}' "$BASE/api/eval" >/dev/null 2>&1
+post -d '{"code":"delete globalThis.__misty_on_layout; globalThis.__misty_on_layout=(windows,output)=>({placements:windows.map(w=>({id:w.id,x:0,y:0,w:500,h:320,minW:700,minH:450})),remove:[]}); Misty.relayout(); 1"}' "$BASE/api/eval" >/dev/null 2>&1
 ok=""
 for _ in $(seq 1 50); do
     ok=$(rget 'w["w"]>=700 and w["h"]>=450')
@@ -2616,7 +2616,7 @@ for _ in $(seq 1 50); do
     sleep 0.2
 done
 if [ "$ok" = "True" ]; then pass "layout v2: min constraints"; else fail "layout v2: min constraints ($(rget 'w'))"; fi
-post -d '{"code":"globalThis.__nexus_on_layout=(windows,output)=>({placements:windows.map(w=>({id:w.id,x:0,y:0,w:500,h:320,maxW:420,maxH:280})),remove:[]}); Nexus.relayout(); 1"}' "$BASE/api/eval" >/dev/null 2>&1
+post -d '{"code":"globalThis.__misty_on_layout=(windows,output)=>({placements:windows.map(w=>({id:w.id,x:0,y:0,w:500,h:320,maxW:420,maxH:280})),remove:[]}); Misty.relayout(); 1"}' "$BASE/api/eval" >/dev/null 2>&1
 ok=""
 for _ in $(seq 1 50); do
     ok=$(rget 'w["w"]==420 and w["h"]==280')
@@ -2624,7 +2624,7 @@ for _ in $(seq 1 50); do
     sleep 0.2
 done
 if [ "$ok" = "True" ]; then pass "layout v2: max constraints"; else fail "layout v2: max constraints ($(rget 'w'))"; fi
-post -d '{"code":"globalThis.__nexus_on_layout=(windows,output)=>({placements:[],remove:windows.map(w=>w.id)}); Nexus.relayout(); 1"}' "$BASE/api/eval" >/dev/null 2>&1
+post -d '{"code":"globalThis.__misty_on_layout=(windows,output)=>({placements:[],remove:windows.map(w=>w.id)}); Misty.relayout(); 1"}' "$BASE/api/eval" >/dev/null 2>&1
 ok=""
 for _ in $(seq 1 50); do
     ok=$(rget 'w.get("hidden") and w.get("hiddenBy")=="js"')
@@ -2635,15 +2635,15 @@ if [ "$ok" = "True" ]; then pass "layout v2: remove hides window"; else fail "la
 
 echo "== xwayland =="
 if command -v Xwayland >/dev/null 2>&1 && command -v xeyes >/dev/null 2>&1; then
-    stop_pid "$NEXUS_PID"
+    stop_pid "$MISTY_PID"
     sleep 1
     rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
-    NEXUS_NO_FULLSCREEN=1 NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
-    NEXUS_PID=$!
+    MISTY_NO_FULLSCREEN=1 MISTY_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
+    MISTY_PID=$!
     booted=0
     for _ in $(seq 1 60); do
         if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
-        if ! kill -0 "$NEXUS_PID" 2>/dev/null; then break; fi
+        if ! kill -0 "$MISTY_PID" 2>/dev/null; then break; fi
         sleep 0.2
     done
     if [ "$booted" = "1" ]; then pass "xwayland: compositor boot"; else fail "xwayland: compositor boot"; fi
@@ -2665,16 +2665,16 @@ if command -v Xwayland >/dev/null 2>&1 && command -v xeyes >/dev/null 2>&1; then
     if command -v wl-copy >/dev/null 2>&1 && command -v xclip >/dev/null 2>&1; then
         xdisp=$(echo "$xw" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("displayString",""))' 2>/dev/null)
         xauth=$(echo "$xw" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("xauthority") or "")' 2>/dev/null)
-        WAYLAND_DISPLAY="$SOCK" wl-copy -f "nexus-clip-e2e" &
+        WAYLAND_DISPLAY="$SOCK" wl-copy -f "misty-clip-e2e" &
         WLPID=$!
         got=""
         for _ in $(seq 1 25); do
             sleep 0.2
             got=$(DISPLAY="$xdisp" XAUTHORITY="$xauth" xclip -o -selection clipboard -target TEXT 2>/dev/null)
-            [ "$got" = "nexus-clip-e2e" ] && break
+            [ "$got" = "misty-clip-e2e" ] && break
         done
         stop_pid "$WLPID"
-        if [ "$got" = "nexus-clip-e2e" ]; then pass "xwayland: wayland->x clipboard"; else fail "xwayland: wayland->x clipboard (got='$got')"; fi
+        if [ "$got" = "misty-clip-e2e" ]; then pass "xwayland: wayland->x clipboard"; else fail "xwayland: wayland->x clipboard (got='$got')"; fi
     else
         echo "SKIP: wl-copy/xclip not installed"
     fi
@@ -2753,27 +2753,27 @@ hidpi_stop() {
 }
 
 # headless compositorを起動して X11 状態をプローブする準備をする。
-# 引数: <出力scale> <NEXUS_XWAYLAND_HIDPI値>
+# 引数: <出力scale> <MISTY_XWAYLAND_HIDPI値>
 hidpi_boot() {
     local scale="$1" mode="$2"
     hidpi_stop
-    HIDPI_SOCK="wayland-nexus-hidpi-$$-$RANDOM"
+    HIDPI_SOCK="wayland-misty-hidpi-$$-$RANDOM"
     HIDPI_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
-    HIDPI_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-hidpi-$$-$RANDOM.sock"
-    HIDPI_LOG=$(mktemp /tmp/nexus-hidpi-XXXXXX.log)
-    NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=1920x1080 \
-        NEXUS_SCALE="$scale" NEXUS_XWAYLAND_HIDPI="$mode" \
-        NEXUS_SOCKET="$HIDPI_SOCK" NEXUS_BRIDGE_PORT="$HIDPI_PORT" \
-        NEXUS_BRIDGE_SOCK="$HIDPI_BRIDGE_SOCK" \
+    HIDPI_BRIDGE_SOCK="$RUNTIME_DIR/misty-bridge-hidpi-$$-$RANDOM.sock"
+    HIDPI_LOG=$(mktemp /tmp/misty-hidpi-XXXXXX.log)
+    MISTY_BACKEND=headless MISTY_HEADLESS_OUTPUTS=1 MISTY_HEADLESS_SIZE=1920x1080 \
+        MISTY_SCALE="$scale" MISTY_XWAYLAND_HIDPI="$mode" \
+        MISTY_SOCKET="$HIDPI_SOCK" MISTY_BRIDGE_PORT="$HIDPI_PORT" \
+        MISTY_BRIDGE_SOCK="$HIDPI_BRIDGE_SOCK" \
         "$BIN" >"$HIDPI_LOG" 2>&1 &
     HIDPI_PID=$!
     for _ in $(seq 1 120); do
-        if command curl -sf --max-time 1 -H "X-Nexus-Token: $TOKEN" \
+        if command curl -sf --max-time 1 -H "X-Misty-Token: $TOKEN" \
             "http://127.0.0.1:$HIDPI_PORT/api/xwayland" >/dev/null 2>&1; then
             # Xwayland の Wayland 接続準備完了を待つ。
             local st=""
             for _ in $(seq 1 120); do
-                st=$(command curl -sf --max-time 1 -H "X-Nexus-Token: $TOKEN" \
+                st=$(command curl -sf --max-time 1 -H "X-Misty-Token: $TOKEN" \
                     "http://127.0.0.1:$HIDPI_PORT/api/xwayland" 2>/dev/null || true)
                 case "$st" in
                     *'"running":true'*) return 0 ;;
@@ -2795,7 +2795,7 @@ hidpi_boot() {
 hidpi_probe() {
     local st disp xauth out=""
     for _ in $(seq 1 40); do
-        st=$(command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" \
+        st=$(command curl -sf --max-time 3 -H "X-Misty-Token: $TOKEN" \
             "http://127.0.0.1:$HIDPI_PORT/api/xwayland" 2>/dev/null || true)
         disp=$(printf '%s' "$st" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("display") or 0)' 2>/dev/null)
         xauth=$(printf '%s' "$st" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("xauthority") or "")' 2>/dev/null)
@@ -2823,7 +2823,7 @@ if command -v Xwayland >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 && 
             fail "xwayland hidpi: scale=1 keeps 1920x1080 / DPI 96 ($hidpi_px)"
         fi
         # /api/xwayland も clientScale / dpi を公開する。
-        hidpi_api=$(command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" \
+        hidpi_api=$(command curl -sf --max-time 3 -H "X-Misty-Token: $TOKEN" \
             "http://127.0.0.1:$HIDPI_PORT/api/xwayland" 2>/dev/null || true)
         if printf '%s' "$hidpi_api" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("hidpi")=="auto" and d.get("clientScale")==1.0 and d.get("dpi")==96); sys.exit(0 if ok else 1)' 2>/dev/null; then
             pass "xwayland hidpi: api exposes clientScale / dpi"
@@ -2838,7 +2838,7 @@ if command -v Xwayland >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 && 
             if WAYLAND_DISPLAY="$HIDPI_SOCK" FAKE_OUTPUT_MGMT_SCENARIO=scale-change \
                 FAKE_OUTPUT_MGMT_SCALE_TARGET=2 FAKE_OUTPUT_MGMT_SCALE_EXPECT=succeeded \
                 FAKE_OUTPUT_MGMT_SCALE_RESTORE=0 \
-                "$FAKE_OUTPUT_MGMT_BIN" >/tmp/nexus-hidpi-scalechange-$$.log 2>&1; then
+                "$FAKE_OUTPUT_MGMT_BIN" >/tmp/misty-hidpi-scalechange-$$.log 2>&1; then
                 hidpi_after=""
                 for _ in $(seq 1 40); do
                     sleep 0.1
@@ -2854,7 +2854,7 @@ if command -v Xwayland >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 && 
                 fi
             else
                 fail "xwayland hidpi: runtime scale change request"
-                tail -20 /tmp/nexus-hidpi-scalechange-$$.log 2>/dev/null || true
+                tail -20 /tmp/misty-hidpi-scalechange-$$.log 2>/dev/null || true
             fi
         else
             echo "SKIP: fake-output-mgmt not built"
@@ -2883,7 +2883,7 @@ if command -v Xwayland >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 && 
         tail -20 "$HIDPI_LOG" 2>/dev/null || true
     fi
 
-    # --- NEXUS_XWAYLAND_HIDPI=off: scale=2 でも client scale は 1 のまま ---
+    # --- MISTY_XWAYLAND_HIDPI=off: scale=2 でも client scale は 1 のまま ---
     # off は「HiDPI scaling しない」= 従来の X11 client space (logical px) の
     # まま。出力scale=2 なら logical は 960x540 なので X screen も 960x540、
     # DPI は 96 のまま。
@@ -2894,7 +2894,7 @@ if command -v Xwayland >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 && 
         else
             fail "xwayland hidpi: off keeps client scale 1 ($hidpi_px)"
         fi
-        hidpi_api=$(command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" \
+        hidpi_api=$(command curl -sf --max-time 3 -H "X-Misty-Token: $TOKEN" \
             "http://127.0.0.1:$HIDPI_PORT/api/xwayland" 2>/dev/null || true)
         if printf '%s' "$hidpi_api" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("hidpi")=="off" and d.get("clientScale")==1.0 and d.get("dpi")==96); sys.exit(0 if ok else 1)' 2>/dev/null; then
             pass "xwayland hidpi: api reports off / clientScale 1"
@@ -2906,24 +2906,24 @@ if command -v Xwayland >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 && 
         tail -20 "$HIDPI_LOG" 2>/dev/null || true
     fi
     hidpi_stop
-    rm -f /tmp/nexus-hidpi-scalechange-$$.log
+    rm -f /tmp/misty-hidpi-scalechange-$$.log
 else
     echo "SKIP: Xwayland/python3 or x11-hidpi-probe.py missing"
 fi
 
 echo "== session restore =="
-stop_pid "$NEXUS_PID"
+stop_pid "$MISTY_PID"
 sleep 1
-SESSION_FILE="/tmp/nexus-e2e-session-$$.json"
-printf '%s\n' '{"activeWorkspace":2,"windows":[{"appId":"foot","title":"restored","cmd":"foot","argv":["foot","--title=nexus-argv-restored"],"floating":{"x":210,"y":130,"w":460,"h":300},"minimized":false,"alwaysOnTop":false,"workspace":2}]}' > "$SESSION_FILE"
+SESSION_FILE="/tmp/misty-e2e-session-$$.json"
+printf '%s\n' '{"activeWorkspace":2,"windows":[{"appId":"foot","title":"restored","cmd":"foot","argv":["foot","--title=misty-argv-restored"],"floating":{"x":210,"y":130,"w":460,"h":300},"minimized":false,"alwaysOnTop":false,"workspace":2}]}' > "$SESSION_FILE"
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
-NEXUS_SESSION_RESTORE=1 NEXUS_SESSION_FILE="$SESSION_FILE" \
-    NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
-NEXUS_PID=$!
+MISTY_SESSION_RESTORE=1 MISTY_SESSION_FILE="$SESSION_FILE" \
+    MISTY_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
+MISTY_PID=$!
 booted=0
 for _ in $(seq 1 60); do
     if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
-    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then break; fi
+    if ! kill -0 "$MISTY_PID" 2>/dev/null; then break; fi
     sleep 0.2
 done
 if [ "$booted" = "1" ]; then pass "session: compositor boot"; else fail "session: compositor boot"; fi
@@ -2952,28 +2952,28 @@ done
 wcmdline=""
 [ -r "/proc/$wpid/cmdline" ] && wcmdline=$(tr '\0' ' ' < "/proc/$wpid/cmdline")
 case "$wcmdline" in
-    *nexus-argv-restored*) pass "session: restores argv" ;;
+    *misty-argv-restored*) pass "session: restores argv" ;;
     *) fail "session: restores argv (pid=$wpid cmdline=$wcmdline)" ;;
 esac
 ws=$(curl -sf --max-time 2 "$BASE/api/state" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("workspace",-1))' 2>/dev/null)
 if [ "$ws" = "2" ]; then pass "session: restores active workspace"; else fail "session: restores active workspace (ws=$ws)"; fi
 rm -f "$SESSION_FILE"
-unset NEXUS_SESSION_RESTORE NEXUS_SESSION_FILE
+unset MISTY_SESSION_RESTORE MISTY_SESSION_FILE
 
 echo "== template check =="
 cli_ver=$("$BIN" --version 2>/dev/null)
-if echo "$cli_ver" | python3 -c 'import re,sys; sys.exit(0 if re.fullmatch(r"nexus-compositor \d+\.\d+\.\d+", sys.stdin.read().strip()) else 1)' 2>/dev/null; then
+if echo "$cli_ver" | python3 -c 'import re,sys; sys.exit(0 if re.fullmatch(r"misty-compositor \d+\.\d+\.\d+", sys.stdin.read().strip()) else 1)' 2>/dev/null; then
     pass "cli: --version"
 else
     fail "cli: --version ($cli_ver)"
 fi
-if "$BIN" --check-template alpha >/tmp/nexus-check.log 2>&1; then
+if "$BIN" --check-template alpha >/tmp/misty-check.log 2>&1; then
     pass "check-template fixture (search root)"
 else
-    fail "check-template fixture ($(cat /tmp/nexus-check.log 2>/dev/null | head -n 2 | tr '\n' ' '))"
+    fail "check-template fixture ($(cat /tmp/misty-check.log 2>/dev/null | head -n 2 | tr '\n' ' '))"
 fi
-badjs="$(mktemp /tmp/nexus-bad-XXXXXX.js)"
-printf 'Nexus.nopeApi();\n' >"$badjs"
+badjs="$(mktemp /tmp/misty-bad-XXXXXX.js)"
+printf 'Misty.nopeApi();\n' >"$badjs"
 if "$BIN" --check-template "$badjs" >/dev/null 2>&1; then
     fail "check-template rejects unknown API"
 else
@@ -2982,21 +2982,21 @@ fi
 rm -f "$badjs"
 
 echo "== ui pixel test =="
-stop_pid "$NEXUS_PID"
+stop_pid "$MISTY_PID"
 sleep 1
-rm -f /tmp/nexus-ui-test.png /tmp/nexus-ui-test-custom.png
+rm -f /tmp/misty-ui-test.png /tmp/misty-ui-test-custom.png
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
-NEXUS_UI_TEST=1 NEXUS_UI_TEST_HTML='<div style="width:64px;height:64px;background:#ff0000"></div>' "$BIN" >>"$LOG" 2>&1 &
-NEXUS_PID=$!
+MISTY_UI_TEST=1 MISTY_UI_TEST_HTML='<div style="width:64px;height:64px;background:#ff0000"></div>' "$BIN" >>"$LOG" 2>&1 &
+MISTY_PID=$!
 for _ in $(seq 1 60); do
-    [ -s /tmp/nexus-ui-test.png ] && [ -s /tmp/nexus-ui-test-custom.png ] && break
+    [ -s /tmp/misty-ui-test.png ] && [ -s /tmp/misty-ui-test-custom.png ] && break
     sleep 0.2
 done
-if [ -s /tmp/nexus-ui-test.png ]; then pass "ui pixel test (png written)"; else fail "ui pixel test (png written)"; fi
+if [ -s /tmp/misty-ui-test.png ]; then pass "ui pixel test (png written)"; else fail "ui pixel test (png written)"; fi
 pix=$(python3 - <<'PY' 2>/dev/null
 import struct, sys
 try:
-    d = open('/tmp/nexus-ui-test.png', 'rb').read()
+    d = open('/tmp/misty-ui-test.png', 'rb').read()
 except OSError:
     print('none'); sys.exit()
 if d[:8] != b'\x89PNG\r\n\x1a\n':
@@ -3006,26 +3006,26 @@ print(f'{w}x{h}:{len(d)}')
 PY
 )
 if echo "$pix" | grep -qE '^[0-9]+x[0-9]+:[0-9]{4,}$'; then pass "ui pixel test (png $pix)"; else fail "ui pixel test (png $pix)"; fi
-if [ -s /tmp/nexus-ui-test-custom.png ]; then pass "ui pixel test (custom png)"; else fail "ui pixel test (custom png)"; fi
+if [ -s /tmp/misty-ui-test-custom.png ]; then pass "ui pixel test (custom png)"; else fail "ui pixel test (custom png)"; fi
 
 echo "== overlay IME =="
 # オーバーレイの <input> に外部IME (input-method-v2) の確定文字列が
 # プロセス内 text-input-v3 クライアント経由で届くことを検証する。
-stop_pid "$NEXUS_PID"
+stop_pid "$MISTY_PID"
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
-IME_CONFIG="$(mktemp /tmp/nexus-ime-XXXXXX.js)"
+IME_CONFIG="$(mktemp /tmp/misty-ime-XXXXXX.js)"
 cat > "$IME_CONFIG" <<'JS'
-Nexus.setOverlay('<style>body{margin:0}#q{width:240px;height:40px;font-size:20px;background:#222;color:#fff}</style><input id="q" data-nexus="q" placeholder="type here">');
-globalThis.__nexus_on_element = () => ({ handled: true });
+Misty.setOverlay('<style>body{margin:0}#q{width:240px;height:40px;font-size:20px;background:#222;color:#fff}</style><input id="q" data-misty="q" placeholder="type here">');
+globalThis.__misty_on_element = () => ({ handled: true });
 JS
-RUST_LOG=nexus_compositor=debug NEXUS_CONFIG="$IME_CONFIG" "$BIN" >>"$LOG" 2>&1 &
-NEXUS_PID=$!
+RUST_LOG=misty_compositor=debug MISTY_CONFIG="$IME_CONFIG" "$BIN" >>"$LOG" 2>&1 &
+MISTY_PID=$!
 for _ in $(seq 1 50); do
     curl -sf --max-time 1 "$BASE/api/version" >/dev/null 2>&1 && break
     sleep 0.2
 done
-WAYLAND_DISPLAY="$SOCK" "$ROOT/target/debug/examples/fake-ime" >/tmp/nexus-fake-ime.log 2>&1 &
+WAYLAND_DISPLAY="$SOCK" "$ROOT/target/debug/examples/fake-ime" >/tmp/misty-fake-ime.log 2>&1 &
 IME_PID=$!
 sleep 0.7
 post -d '{"type":"pointer-motion","x":100,"y":20}' "$BASE/api/input" >/dev/null 2>&1
@@ -3049,17 +3049,17 @@ echo "== unavailable IME keyboard grab isolation =="
 # active IMEがkeyboard grabを保持した状態で、2つ目のIMEをunavailableにする。
 # inertな2つ目もgrab resourceを作れるが、そのreleaseはactive IMEのgrabを
 # 解除してはならない。release requestの後のroundtripをstateのbarrierにする。
-GRAB_SOCK="wayland-nexus-grab-$$-$RANDOM"
+GRAB_SOCK="wayland-misty-grab-$$-$RANDOM"
 GRAB_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
-GRAB_ACTIVE_STATE=$(mktemp /tmp/nexus-grab-active-XXXXXX.json)
-GRAB_SECOND_STATE=$(mktemp /tmp/nexus-grab-second-XXXXXX.json)
-GRAB_ACTIVE_LOG=$(mktemp /tmp/nexus-grab-active-XXXXXX.log)
-GRAB_SECOND_LOG=$(mktemp /tmp/nexus-grab-second-XXXXXX.log)
-GRAB_LOG=$(mktemp /tmp/nexus-grab-compositor-XXXXXX.log)
+GRAB_ACTIVE_STATE=$(mktemp /tmp/misty-grab-active-XXXXXX.json)
+GRAB_SECOND_STATE=$(mktemp /tmp/misty-grab-second-XXXXXX.json)
+GRAB_ACTIVE_LOG=$(mktemp /tmp/misty-grab-active-XXXXXX.log)
+GRAB_SECOND_LOG=$(mktemp /tmp/misty-grab-second-XXXXXX.log)
+GRAB_LOG=$(mktemp /tmp/misty-grab-compositor-XXXXXX.log)
 rm -f "$GRAB_ACTIVE_STATE" "$GRAB_SECOND_STATE"
-NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
-    NEXUS_IME_CLIENTS="$FAKE_IME_BIN" NEXUS_BRIDGE_INSECURE=1 \
-    NEXUS_SOCKET="$GRAB_SOCK" NEXUS_BRIDGE_PORT="$GRAB_PORT" \
+MISTY_BACKEND=headless MISTY_HEADLESS_OUTPUTS=1 MISTY_HEADLESS_SIZE=800x600 MISTY_NO_XWAYLAND=1 \
+    MISTY_IME_CLIENTS="$FAKE_IME_BIN" MISTY_BRIDGE_INSECURE=1 \
+    MISTY_SOCKET="$GRAB_SOCK" MISTY_BRIDGE_PORT="$GRAB_PORT" \
     "$BIN" >"$GRAB_LOG" 2>&1 &
 GRAB_PID=$!
 grab_booted=0
@@ -3135,31 +3135,31 @@ echo "== text-input focus lifecycle =="
 # 同一connectionの2 text-input objectと2 XDG toplevelを実clientで作り、
 # overlayへのtext-input route、application keyboard focus変更、overlay disable
 # を通した.enter/.leaveの対称性とleave前pending stateの破棄を検証する。
-LIFECYCLE_SOCK="wayland-nexus-lifecycle-$$-$RANDOM"
+LIFECYCLE_SOCK="wayland-misty-lifecycle-$$-$RANDOM"
 LIFECYCLE_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 LIFECYCLE_BASE="http://127.0.0.1:$LIFECYCLE_PORT"
-LIFECYCLE_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-lifecycle-$$-$RANDOM.sock"
-LIFECYCLE_CONFIG=$(mktemp /tmp/nexus-lifecycle-config-XXXXXX.js)
-LIFECYCLE_STATE=$(mktemp /tmp/nexus-lifecycle-state-XXXXXX.json)
-LIFECYCLE_IME_STATE=$(mktemp /tmp/nexus-lifecycle-ime-state-XXXXXX.json)
-LIFECYCLE_TEXT_CONTROL=$(mktemp /tmp/nexus-lifecycle-control-XXXXXX.txt)
-LIFECYCLE_CLIENT_LOG=$(mktemp /tmp/nexus-lifecycle-client-XXXXXX.log)
-LIFECYCLE_IME_LOG=$(mktemp /tmp/nexus-lifecycle-ime-XXXXXX.log)
-LIFECYCLE_LOG=$(mktemp /tmp/nexus-lifecycle-compositor-XXXXXX.log)
+LIFECYCLE_BRIDGE_SOCK="$RUNTIME_DIR/misty-bridge-lifecycle-$$-$RANDOM.sock"
+LIFECYCLE_CONFIG=$(mktemp /tmp/misty-lifecycle-config-XXXXXX.js)
+LIFECYCLE_STATE=$(mktemp /tmp/misty-lifecycle-state-XXXXXX.json)
+LIFECYCLE_IME_STATE=$(mktemp /tmp/misty-lifecycle-ime-state-XXXXXX.json)
+LIFECYCLE_TEXT_CONTROL=$(mktemp /tmp/misty-lifecycle-control-XXXXXX.txt)
+LIFECYCLE_CLIENT_LOG=$(mktemp /tmp/misty-lifecycle-client-XXXXXX.log)
+LIFECYCLE_IME_LOG=$(mktemp /tmp/misty-lifecycle-ime-XXXXXX.log)
+LIFECYCLE_LOG=$(mktemp /tmp/misty-lifecycle-compositor-XXXXXX.log)
 rm -f "$LIFECYCLE_STATE" "$LIFECYCLE_IME_STATE" "$LIFECYCLE_TEXT_CONTROL"
 cat >"$LIFECYCLE_CONFIG" <<'JS'
-Nexus.setOverlay('<style>html,body{margin:0;width:100%;height:100%}#q{position:absolute;left:10px;top:10px;width:180px;height:30px}</style><input id="q" data-nexus="q">');
+Misty.setOverlay('<style>html,body{margin:0;width:100%;height:100%}#q{position:absolute;left:10px;top:10px;width:180px;height:30px}</style><input id="q" data-misty="q">');
 JS
 lifecycle_get() {
-    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+    command curl -sf --max-time 3 -H "X-Misty-Token: $TOKEN" "$1" 2>/dev/null
 }
 lifecycle_post() {
     command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
-        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+        -H "X-Misty-Token: $TOKEN" "$@" 2>/dev/null
 }
-NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
-    NEXUS_CONFIG="$LIFECYCLE_CONFIG" NEXUS_SOCKET="$LIFECYCLE_SOCK" \
-    NEXUS_BRIDGE_PORT="$LIFECYCLE_PORT" NEXUS_BRIDGE_SOCK="$LIFECYCLE_BRIDGE_SOCK" \
+MISTY_BACKEND=headless MISTY_HEADLESS_OUTPUTS=1 MISTY_HEADLESS_SIZE=800x600 MISTY_NO_XWAYLAND=1 \
+    MISTY_CONFIG="$LIFECYCLE_CONFIG" MISTY_SOCKET="$LIFECYCLE_SOCK" \
+    MISTY_BRIDGE_PORT="$LIFECYCLE_PORT" MISTY_BRIDGE_SOCK="$LIFECYCLE_BRIDGE_SOCK" \
     "$BIN" >"$LIFECYCLE_LOG" 2>&1 &
 LIFECYCLE_PID=$!
 lifecycle_booted=0
@@ -3212,7 +3212,7 @@ if [ "$lifecycle_booted" -eq 1 ] && [ -x "$FAKE_TEXT_INPUT_LIFECYCLE_BIN" ]; the
 
     # overlay focusへrouteすると、旧clientの全text-input objectへleaveを送り、
     # internal clientだけ一个新的sessionを開始する。
-    lifecycle_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' '(async () => { globalThis.__lifecycleFocus = await Nexus.dom.focus("#q"); })()')
+    lifecycle_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' '(async () => { globalThis.__lifecycleFocus = await Misty.dom.focus("#q"); })()')
     lifecycle_post -d "$lifecycle_payload" "$LIFECYCLE_BASE/api/eval" >/dev/null
     for _ in $(seq 1 150); do
         lifecycle_state=$(cat "$LIFECYCLE_STATE" 2>/dev/null || true)
@@ -3241,8 +3241,8 @@ if [ "$lifecycle_booted" -eq 1 ] && [ -x "$FAKE_TEXT_INPUT_LIFECYCLE_BIN" ]; the
     # text-input sessionはenter/leaveが増えない。focus requestが実際に別windowへ
     # 反映されたこともAPI状態から確認する。
     lifecycle_windows=$(lifecycle_get "$LIFECYCLE_BASE/api/windows")
-    lifecycle_active_before=$(echo "$lifecycle_windows" | python3 -c 'import json,sys; w=json.load(sys.stdin); c=[x for x in w if str(x.get("appId","")).startswith("nexus.fake.text-input-lifecycle.")]; a=[x.get("id") for x in c if x.get("active")]; print(a[0] if len(a)==1 else -1)' 2>/dev/null)
-    lifecycle_window_id=$(echo "$lifecycle_windows" | python3 -c 'import json,sys; w=json.load(sys.stdin); c=[x for x in w if str(x.get("appId","")).startswith("nexus.fake.text-input-lifecycle.")]; x=next((x for x in c if not x.get("active")), None); print(x.get("id",0) if x else 0)' 2>/dev/null)
+    lifecycle_active_before=$(echo "$lifecycle_windows" | python3 -c 'import json,sys; w=json.load(sys.stdin); c=[x for x in w if str(x.get("appId","")).startswith("misty.fake.text-input-lifecycle.")]; a=[x.get("id") for x in c if x.get("active")]; print(a[0] if len(a)==1 else -1)' 2>/dev/null)
+    lifecycle_window_id=$(echo "$lifecycle_windows" | python3 -c 'import json,sys; w=json.load(sys.stdin); c=[x for x in w if str(x.get("appId","")).startswith("misty.fake.text-input-lifecycle.")]; x=next((x for x in c if not x.get("active")), None); print(x.get("id",0) if x else 0)' 2>/dev/null)
     lifecycle_focus_changed=0
     if [ "${lifecycle_window_id:-0}" -gt 0 ] 2>/dev/null; then
         lifecycle_focus_payload=$(python3 -c 'import json,sys; print(json.dumps({"id":int(sys.argv[1])}))' "$lifecycle_window_id")
@@ -3266,7 +3266,7 @@ if [ "$lifecycle_booted" -eq 1 ] && [ -x "$FAKE_TEXT_INPUT_LIFECYCLE_BIN" ]; the
 
     # overlay disableでapplication focusへ戻すと、全objectが再びenterへ
     # なる。leaveで破棄したpending surrounding textは新sessionへ継承しない。
-    lifecycle_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' 'Nexus.configure({overlay:false})')
+    lifecycle_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' 'Misty.configure({overlay:false})')
     lifecycle_post -d "$lifecycle_payload" "$LIFECYCLE_BASE/api/eval" >/dev/null
     for _ in $(seq 1 150); do
         lifecycle_state=$(cat "$LIFECYCLE_STATE" 2>/dev/null || true)
@@ -3333,38 +3333,38 @@ echo "== virtual keyboard routing =="
 # virtual-keyboardへ返す。focused sceneはvirtual keyを排他的に消費し、
 # application wl_keyboardへは配送しない。scene focusが無ければ同じvirtual keyを
 # application focusへfallbackさせ、press/releaseを各1回だけ配送する。
-VK_SOCK="wayland-nexus-vk-$$-$RANDOM"
+VK_SOCK="wayland-misty-vk-$$-$RANDOM"
 VK_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 VK_BASE="http://127.0.0.1:$VK_PORT"
-VK_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-vk-$$-$RANDOM.sock"
-VK_CONFIG=$(mktemp /tmp/nexus-vk-config-XXXXXX.js)
-VK_IME_STATE=$(mktemp /tmp/nexus-vk-ime-state-XXXXXX.json)
-VK_APP_STATE=$(mktemp /tmp/nexus-vk-app-state-XXXXXX.json)
-VK_CONTROL=$(mktemp /tmp/nexus-vk-control-XXXXXX.txt)
-VK_LOG=$(mktemp /tmp/nexus-vk-compositor-XXXXXX.log)
-VK_IME_LOG=$(mktemp /tmp/nexus-vk-ime-XXXXXX.log)
-VK_APP_LOG=$(mktemp /tmp/nexus-vk-app-XXXXXX.log)
+VK_BRIDGE_SOCK="$RUNTIME_DIR/misty-bridge-vk-$$-$RANDOM.sock"
+VK_CONFIG=$(mktemp /tmp/misty-vk-config-XXXXXX.js)
+VK_IME_STATE=$(mktemp /tmp/misty-vk-ime-state-XXXXXX.json)
+VK_APP_STATE=$(mktemp /tmp/misty-vk-app-state-XXXXXX.json)
+VK_CONTROL=$(mktemp /tmp/misty-vk-control-XXXXXX.txt)
+VK_LOG=$(mktemp /tmp/misty-vk-compositor-XXXXXX.log)
+VK_IME_LOG=$(mktemp /tmp/misty-vk-ime-XXXXXX.log)
+VK_APP_LOG=$(mktemp /tmp/misty-vk-app-XXXXXX.log)
 rm -f "$VK_IME_STATE" "$VK_APP_STATE"
 : >"$VK_CONTROL"
 cat >"$VK_CONFIG" <<'JS'
 (async () => {
-  await Nexus.configure({ overlay: true });
+  await Misty.configure({ overlay: true });
   // この節の検証窓は専用configで配置する (既定テンプレートの有無に依存しない)。
-  globalThis.__nexus_on_layout = (windows) => windows.map((w) => ({ id: w.id, x: 700, y: 500, w: 64, h: 64 }));
-  Nexus.on("window-opened", () => Nexus.relayout());
-  Nexus.setOverlay('<style>html,body{margin:0;width:100%;height:100%}#q{position:absolute;left:10px;top:10px;width:300px;height:50px}</style><input id="q" data-nexus="q">');
+  globalThis.__misty_on_layout = (windows) => windows.map((w) => ({ id: w.id, x: 700, y: 500, w: 64, h: 64 }));
+  Misty.on("window-opened", () => Misty.relayout());
+  Misty.setOverlay('<style>html,body{margin:0;width:100%;height:100%}#q{position:absolute;left:10px;top:10px;width:300px;height:50px}</style><input id="q" data-misty="q">');
 })();
 JS
 vk_get() {
-    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+    command curl -sf --max-time 3 -H "X-Misty-Token: $TOKEN" "$1" 2>/dev/null
 }
 vk_post() {
     command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
-        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+        -H "X-Misty-Token: $TOKEN" "$@" 2>/dev/null
 }
-NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
-    NEXUS_CONFIG="$VK_CONFIG" NEXUS_SOCKET="$VK_SOCK" NEXUS_BRIDGE_PORT="$VK_PORT" \
-    NEXUS_BRIDGE_SOCK="$VK_BRIDGE_SOCK" NEXUS_IME_CLIENTS="$FAKE_IME_BIN" \
+MISTY_BACKEND=headless MISTY_HEADLESS_OUTPUTS=1 MISTY_HEADLESS_SIZE=800x600 MISTY_NO_XWAYLAND=1 \
+    MISTY_CONFIG="$VK_CONFIG" MISTY_SOCKET="$VK_SOCK" MISTY_BRIDGE_PORT="$VK_PORT" \
+    MISTY_BRIDGE_SOCK="$VK_BRIDGE_SOCK" MISTY_IME_CLIENTS="$FAKE_IME_BIN" \
     "$BIN" >"$VK_LOG" 2>&1 &
 VK_PID=$!
 vk_booted=0
@@ -3419,7 +3419,7 @@ if [ "$vk_booted" -eq 1 ] && [ -x "$FAKE_KEYBOARD_LISTENER_BIN" ]; then
     fi
 
     # scene inputをfocusしても、application keyboard focusはlistener surfaceへ残す。
-    vk_focus_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' '(async()=>{await Nexus.dom.focus("#q")})()')
+    vk_focus_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' '(async()=>{await Misty.dom.focus("#q")})()')
     vk_post -d "$vk_focus_payload" "$VK_BASE/api/eval" >/dev/null
     vk_scene_focused=0
     for _ in $(seq 1 150); do
@@ -3587,7 +3587,7 @@ if [ "$vk_booted" -eq 1 ] && [ -x "$FAKE_KEYBOARD_LISTENER_BIN" ]; then
         if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("mode")=="english" else 1)' "$VK_IME_STATE" 2>/dev/null; then break; fi
         sleep 0.05
     done
-    vk_replace_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' 'Nexus.setOverlay("<div>fallback</div>")')
+    vk_replace_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' 'Misty.setOverlay("<div>fallback</div>")')
     vk_post -d "$vk_replace_payload" "$VK_BASE/api/eval" >/dev/null
     vk_unfocused=0
     for _ in $(seq 1 150); do
@@ -3627,10 +3627,10 @@ if [ "$vk_booted" -eq 1 ] && [ -x "$FAKE_KEYBOARD_LISTENER_BIN" ]; then
     # blurしない。実機の2画面構成では、windowのない出力のoverlay clickがこれに当たる。
     # 背景blurでfallback先を失うと、focus解除後のfallbackが成立しなくなる。
     vk_before_click_app=$(cat "$VK_APP_STATE" 2>/dev/null || true)
-    vk_restore_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' 'Nexus.setOverlay("<style>html,body{margin:0;width:100%;height:100%}#q{position:absolute;left:10px;top:10px;width:300px;height:50px}</style><input id=\"q\" data-nexus=\"q\">")')
+    vk_restore_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' 'Misty.setOverlay("<style>html,body{margin:0;width:100%;height:100%}#q{position:absolute;left:10px;top:10px;width:300px;height:50px}</style><input id=\"q\" data-misty=\"q\">")')
     vk_post -d "$vk_restore_payload" "$VK_BASE/api/eval" >/dev/null
     # input documentの存在を確定させてからclickする (click対象がinteractive要素である保証)。
-    vk_focus_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' '(async()=>{await Nexus.dom.focus("#q")})()')
+    vk_focus_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' '(async()=>{await Misty.dom.focus("#q")})()')
     vk_post -d "$vk_focus_payload" "$VK_BASE/api/eval" >/dev/null
     for _ in $(seq 1 150); do
         vk_state=$(vk_get "$VK_BASE/api/state")
@@ -3682,18 +3682,18 @@ stop_pid "${VK_PID:-}"
 VK_PID=""
 rm -f "$RUNTIME_DIR/$VK_SOCK" "$RUNTIME_DIR/$VK_SOCK.lock" "$VK_BRIDGE_SOCK"
 
-echo "== Nexus.dom / JS API =="
-# `Nexus.dom.*` は Promise<boolean> を返す:
+echo "== Misty.dom / JS API =="
+# `Misty.dom.*` は Promise<boolean> を返す:
 #   true  = セレクタ一致 かつ 変化あり
 #   false = セレクタ不一致 / 変化なし
 # 適用はメインループで行うため、結果は次のフレームで確定する。
-stop_pid "$NEXUS_PID"
+stop_pid "$MISTY_PID"
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
-DOM_CONFIG="$(mktemp /tmp/nexus-dom-XXXXXX.js)"
-DOM_PROBE="$(mktemp /tmp/nexus-dom-probe-XXXXXX.js)"
+DOM_CONFIG="$(mktemp /tmp/misty-dom-XXXXXX.js)"
+DOM_PROBE="$(mktemp /tmp/misty-dom-probe-XXXXXX.js)"
 cat > "$DOM_CONFIG" <<'JS'
-Nexus.setOverlay('<style>body{margin:0}#e2e-dom-test{width:120px;height:40px;background:#222;color:#fff}</style><div id="e2e-dom-test">hello</div>');
+Misty.setOverlay('<style>body{margin:0}#e2e-dom-test{width:120px;height:40px;background:#222;color:#fff}</style><div id="e2e-dom-test">hello</div>');
 JS
 # 結果はグローバルへ保存し、別のevalで読み出す (evalはPromiseをawaitできないため)。
 cat > "$DOM_PROBE" <<'JS'
@@ -3701,22 +3701,22 @@ cat > "$DOM_PROBE" <<'JS'
   let matched = false;
   // オーバーレイの描画待ち (初回フレームで文書が作られる)。
   for (let i = 0; i < 50; i++) {
-    matched = await Nexus.dom.setText("#e2e-dom-test", "changed");
+    matched = await Misty.dom.setText("#e2e-dom-test", "changed");
     if (matched) break;
-    await Nexus.sleep(100);
+    await Misty.sleep(100);
   }
   globalThis.__domprobe = {
     matched: matched,
-    missing: await Nexus.dom.setText("#e2e-missing", "x"),
-    add: await Nexus.dom.addClass("#e2e-dom-test", "c1"),
-    addAgain: await Nexus.dom.addClass("#e2e-dom-test", "c1"),
-    remove: await Nexus.dom.removeClass("#e2e-dom-test", "c1"),
-    style: await Nexus.dom.setStyle("#e2e-dom-test", "color", "#ff0000"),
+    missing: await Misty.dom.setText("#e2e-missing", "x"),
+    add: await Misty.dom.addClass("#e2e-dom-test", "c1"),
+    addAgain: await Misty.dom.addClass("#e2e-dom-test", "c1"),
+    remove: await Misty.dom.removeClass("#e2e-dom-test", "c1"),
+    style: await Misty.dom.setStyle("#e2e-dom-test", "color", "#ff0000"),
   };
 })()
 JS
-NEXUS_CONFIG="$DOM_CONFIG" "$BIN" >>"$LOG" 2>&1 &
-NEXUS_PID=$!
+MISTY_CONFIG="$DOM_CONFIG" "$BIN" >>"$LOG" 2>&1 &
+MISTY_PID=$!
 for _ in $(seq 1 50); do
     curl -sf --max-time 1 "$BASE/api/version" >/dev/null 2>&1 && break
     sleep 0.2
@@ -3730,23 +3730,23 @@ for _ in $(seq 1 40); do
     sleep 0.2
 done
 if echo "$probe" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result") or {}; ok=(r.get("matched") is True and r.get("missing") is False and r.get("add") is True and r.get("addAgain") is False and r.get("remove") is True and r.get("style") is True); sys.exit(0 if ok else 1)' 2>/dev/null; then
-    pass "Nexus.dom API (Promise<boolean>: match/change)"
+    pass "Misty.dom API (Promise<boolean>: match/change)"
 else
-    fail "Nexus.dom API (Promise<boolean>: match/change) ($probe)"
+    fail "Misty.dom API (Promise<boolean>: match/change) ($probe)"
 fi
-# `Nexus.env()` は未設定なら null (空文字ではない)。
-envres=$(post -d '{"code":"[Nexus.env(\"NEXUS_E2E_UNSET_VAR_12345\"), Nexus.env(\"NEXUS_SOCKET\")]"}' "$BASE/api/eval" 2>/dev/null)
+# `Misty.env()` は未設定なら null (空文字ではない)。
+envres=$(post -d '{"code":"[Misty.env(\"MISTY_E2E_UNSET_VAR_12345\"), Misty.env(\"MISTY_SOCKET\")]"}' "$BASE/api/eval" 2>/dev/null)
 if echo "$envres" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result"); sys.exit(0 if isinstance(r,list) and len(r)==2 and r[0] is None and isinstance(r[1],str) and r[1] else 1)' 2>/dev/null; then
-    pass "Nexus.env (unset=null, set=value)"
+    pass "Misty.env (unset=null, set=value)"
 else
-    fail "Nexus.env (unset=null, set=value) ($envres)"
+    fail "Misty.env (unset=null, set=value) ($envres)"
 fi
-# `Nexus.log(level, ...args)` はlevelを反映し、可変引数を連結する。
-post -d '{"code":"Nexus.log(\"warn\",\"e2e-log-level\",\"joined\")"}' "$BASE/api/eval" >/dev/null 2>&1
+# `Misty.log(level, ...args)` はlevelを反映し、可変引数を連結する。
+post -d '{"code":"Misty.log(\"warn\",\"e2e-log-level\",\"joined\")"}' "$BASE/api/eval" >/dev/null 2>&1
 if wait_log 'WARN.*e2e-log-level joined'; then
-    pass "Nexus.log (level + variadic args)"
+    pass "Misty.log (level + variadic args)"
 else
-    fail "Nexus.log (level + variadic args)"
+    fail "Misty.log (level + variadic args)"
 fi
 rm -f "$DOM_CONFIG" "$DOM_PROBE"
 unset DOM_CONFIG DOM_PROBE
@@ -3755,11 +3755,11 @@ echo "== frame pixel regression =="
 # 背景+方眼のみの決定的なシーンを grim で取得し golden と比較する。
 # UIテストのオーバーレイ等が残らないよう、素の設定で起動し直す。
 # golden 更新: UPDATE_GOLDEN=1 ./tests/e2e.sh
-stop_pid "$NEXUS_PID"
+stop_pid "$MISTY_PID"
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
 "$BIN" >>"$LOG" 2>&1 &
-NEXUS_PID=$!
+MISTY_PID=$!
 for _ in $(seq 1 50); do
     curl -sf --max-time 1 "$BASE/api/version" >/dev/null 2>&1 && break
     sleep 0.2
@@ -3771,13 +3771,13 @@ golden_frame="$ROOT/tests/golden/frame_grid_192x128.ppm"
 # グリッド線が実際に写るまでキャプチャを再試行する (反映タイミング揺れ対策)。
 # 描画途中のフレーム (partial render) を掴んでも flaky にならないよう、
 # golden と一致するフレームを撮れるまで再試行する。
-rm -f /tmp/nexus-frame.ppm
+rm -f /tmp/misty-frame.ppm
 frame_res=""
 for _ in $(seq 1 20); do
-    rm -f /tmp/nexus-frame.ppm
-    WAYLAND_DISPLAY="$SOCK" grim -g "128,128 192x128" -t ppm /tmp/nexus-frame.ppm >/dev/null 2>&1 || true
-    if [ -s /tmp/nexus-frame.ppm ]; then
-        frame_res=$(GOT=/tmp/nexus-frame.ppm WANT="$golden_frame" python3 - <<'PYEOF' 2>/dev/null
+    rm -f /tmp/misty-frame.ppm
+    WAYLAND_DISPLAY="$SOCK" grim -g "128,128 192x128" -t ppm /tmp/misty-frame.ppm >/dev/null 2>&1 || true
+    if [ -s /tmp/misty-frame.ppm ]; then
+        frame_res=$(GOT=/tmp/misty-frame.ppm WANT="$golden_frame" python3 - <<'PYEOF' 2>/dev/null
 import os, sys
 
 def read_ppm(path):
@@ -3834,8 +3834,8 @@ PYEOF
     sleep 0.25
 done
 if [ "${UPDATE_GOLDEN:-0}" = "1" ]; then
-    if [ -s /tmp/nexus-frame.ppm ]; then
-        cp -f /tmp/nexus-frame.ppm "$golden_frame"
+    if [ -s /tmp/misty-frame.ppm ]; then
+        cp -f /tmp/misty-frame.ppm "$golden_frame"
         pass "frame pixel regression (golden updated)"
     else
         fail "frame pixel regression (ppm missing, configure=$cfg)"
@@ -3847,35 +3847,35 @@ else
     esac
 fi
 
-stop_pid "$NEXUS_PID"
+stop_pid "$MISTY_PID"
 sleep 1
 
 echo "== surface tree draw order =="
 # XDG root + child subsurface + overlay subsurfaceを実ピクセルで描画し、
 # surface tree group内のbottom-to-top順 (root < child < overlay) を確認する。
 # 旧実装はrootを最後に描くため、child/overlayがrootへ隠される。
-ORDER_CONFIG="$(mktemp /tmp/nexus-surface-order.XXXXXX.js)"
-ORDER_STATE="/tmp/nexus-surface-order-$$-$RANDOM.state"
-ORDER_LOG="/tmp/nexus-surface-order-$$-$RANDOM.log"
-ORDER_PPM="/tmp/nexus-surface-order-$$-$RANDOM.ppm"
+ORDER_CONFIG="$(mktemp /tmp/misty-surface-order.XXXXXX.js)"
+ORDER_STATE="/tmp/misty-surface-order-$$-$RANDOM.state"
+ORDER_LOG="/tmp/misty-surface-order-$$-$RANDOM.log"
+ORDER_PPM="/tmp/misty-surface-order-$$-$RANDOM.ppm"
 ORDER_CLIENT_PID=""
 cat >"$ORDER_CONFIG" <<'ORDER_JS'
-Nexus.configure({overlay:false,cursor:false,effects:{enabled:false}});
-globalThis.__nexus_on_layout = (windows) => windows.map((w) => ({
+Misty.configure({overlay:false,cursor:false,effects:{enabled:false}});
+globalThis.__misty_on_layout = (windows) => windows.map((w) => ({
   id: w.id, x: 0, y: 0, w: 800, h: 600, z: 0
 }));
 ORDER_JS
 rm -f "$ORDER_STATE" "$ORDER_LOG" "$ORDER_PPM"
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
-NEXUS_CONFIG="$ORDER_CONFIG" "$BIN" >>"$LOG" 2>&1 &
-NEXUS_PID=$!
+MISTY_CONFIG="$ORDER_CONFIG" "$BIN" >>"$LOG" 2>&1 &
+MISTY_PID=$!
 order_booted=0
 for _ in $(seq 1 125); do
     if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then
         order_booted=1
         break
     fi
-    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then
+    if ! kill -0 "$MISTY_PID" 2>/dev/null; then
         break
     fi
     sleep 0.2
@@ -3983,35 +3983,35 @@ PYEOF
 else
     fail "surface tree pixel order (compositor/client unavailable)"
 fi
-stop_pid "$NEXUS_PID"
-NEXUS_PID=""
+stop_pid "$MISTY_PID"
+MISTY_PID=""
 sleep 1
 
 echo "== XDG popup draw order =="
 # parent popup (menu) の上に child popup (submenu) を重ね、実ピクセルで
 # child が parent より前面に描かれること (root < parent < child) を確認する。
-POPUP_ORDER_CONFIG="$(mktemp /tmp/nexus-popup-order.XXXXXX.js)"
-POPUP_ORDER_STATE="/tmp/nexus-popup-order-$$-$RANDOM.state"
-POPUP_ORDER_LOG="/tmp/nexus-popup-order-$$-$RANDOM.log"
-POPUP_ORDER_PPM="/tmp/nexus-popup-order-$$-$RANDOM.ppm"
+POPUP_ORDER_CONFIG="$(mktemp /tmp/misty-popup-order.XXXXXX.js)"
+POPUP_ORDER_STATE="/tmp/misty-popup-order-$$-$RANDOM.state"
+POPUP_ORDER_LOG="/tmp/misty-popup-order-$$-$RANDOM.log"
+POPUP_ORDER_PPM="/tmp/misty-popup-order-$$-$RANDOM.ppm"
 POPUP_ORDER_CLIENT_PID=""
 cat >"$POPUP_ORDER_CONFIG" <<'POPUP_JS'
-Nexus.configure({overlay:false,cursor:false,effects:{enabled:false}});
-globalThis.__nexus_on_layout = (windows) => windows.map((w) => ({
+Misty.configure({overlay:false,cursor:false,effects:{enabled:false}});
+globalThis.__misty_on_layout = (windows) => windows.map((w) => ({
   id: w.id, x: 0, y: 0, w: 800, h: 600, z: 0
 }));
 POPUP_JS
 rm -f "$POPUP_ORDER_STATE" "$POPUP_ORDER_LOG" "$POPUP_ORDER_PPM"
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
-NEXUS_CONFIG="$POPUP_ORDER_CONFIG" "$BIN" >>"$LOG" 2>&1 &
-NEXUS_PID=$!
+MISTY_CONFIG="$POPUP_ORDER_CONFIG" "$BIN" >>"$LOG" 2>&1 &
+MISTY_PID=$!
 popup_order_booted=0
 for _ in $(seq 1 125); do
     if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then
         popup_order_booted=1
         break
     fi
-    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then
+    if ! kill -0 "$MISTY_PID" 2>/dev/null; then
         break
     fi
     sleep 0.2
@@ -4120,8 +4120,8 @@ PYEOF
 else
     fail "XDG popup pixel order (compositor/client unavailable)"
 fi
-stop_pid "$NEXUS_PID"
-NEXUS_PID=""
+stop_pid "$MISTY_PID"
+MISTY_PID=""
 rm -f "$POPUP_ORDER_CONFIG" "$POPUP_ORDER_STATE" "$POPUP_ORDER_LOG" "$POPUP_ORDER_PPM"
 sleep 1
 
@@ -4131,30 +4131,30 @@ echo "== closing window stack slot =="
 # 検証する。BがAより前、Cより後であることと、Cで隠れないことを見る。
 # 出現アニメーション(2秒)が完了してからcloseし、closingが現在位置を継承する
 # 仕様と干渉させない。
-CLOSE_CONFIG="$(mktemp /tmp/nexus-close-stack.XXXXXX.js)"
-CLOSE_STATE="/tmp/nexus-close-stack-$$-$RANDOM.state"
-CLOSE_LOG="/tmp/nexus-close-stack-$$-$RANDOM.log"
-CLOSE_PPM_BASELINE="/tmp/nexus-close-stack-$$-$RANDOM.baseline.ppm"
-CLOSE_PPM_EARLY="/tmp/nexus-close-stack-$$-$RANDOM.early.ppm"
-CLOSE_PPM_LATE="/tmp/nexus-close-stack-$$-$RANDOM.late.ppm"
-CLOSE_PPM_FINAL="/tmp/nexus-close-stack-$$-$RANDOM.final.ppm"
-CLOSE_PPM_CANDIDATE="/tmp/nexus-close-stack-$$-$RANDOM.candidate.ppm"
-CLOSE_PPM_ACTIVE="/tmp/nexus-close-stack-$$-$RANDOM.active.ppm"
-CLOSE_WINDOWS_JSON="/tmp/nexus-close-stack-$$-$RANDOM.windows.json"
-CLOSE_STATE_JSON="/tmp/nexus-close-stack-$$-$RANDOM.state.json"
+CLOSE_CONFIG="$(mktemp /tmp/misty-close-stack.XXXXXX.js)"
+CLOSE_STATE="/tmp/misty-close-stack-$$-$RANDOM.state"
+CLOSE_LOG="/tmp/misty-close-stack-$$-$RANDOM.log"
+CLOSE_PPM_BASELINE="/tmp/misty-close-stack-$$-$RANDOM.baseline.ppm"
+CLOSE_PPM_EARLY="/tmp/misty-close-stack-$$-$RANDOM.early.ppm"
+CLOSE_PPM_LATE="/tmp/misty-close-stack-$$-$RANDOM.late.ppm"
+CLOSE_PPM_FINAL="/tmp/misty-close-stack-$$-$RANDOM.final.ppm"
+CLOSE_PPM_CANDIDATE="/tmp/misty-close-stack-$$-$RANDOM.candidate.ppm"
+CLOSE_PPM_ACTIVE="/tmp/misty-close-stack-$$-$RANDOM.active.ppm"
+CLOSE_WINDOWS_JSON="/tmp/misty-close-stack-$$-$RANDOM.windows.json"
+CLOSE_STATE_JSON="/tmp/misty-close-stack-$$-$RANDOM.state.json"
 CLOSE_CLIENT_PID=""
 cat >"$CLOSE_CONFIG" <<'CLOSE_JS'
-Nexus.configure({overlay:false,cursor:false,effects:{enabled:false},animations:{duration:2000}});
-globalThis.__nexus_on_layout = (windows) => {
+Misty.configure({overlay:false,cursor:false,effects:{enabled:false},animations:{duration:2000}});
+globalThis.__misty_on_layout = (windows) => {
   const specs = {
-    "nexus.fake.close.a": {x:0,y:0,w:800,h:600},
-    "nexus.fake.close.b": {x:100,y:100,w:600,h:400},
-    "nexus.fake.close.c": {x:300,y:200,w:200,h:200},
+    "misty.fake.close.a": {x:0,y:0,w:800,h:600},
+    "misty.fake.close.b": {x:100,y:100,w:600,h:400},
+    "misty.fake.close.c": {x:300,y:200,w:200,h:200},
   };
-  const order = ["nexus.fake.close.a","nexus.fake.close.b","nexus.fake.close.c"];
+  const order = ["misty.fake.close.a","misty.fake.close.b","misty.fake.close.c"];
   const ordered = windows.filter((w) => specs[w.appId]).sort(
     (a,b) => order.indexOf(a.appId) - order.indexOf(b.appId));
-  const hasMiddle = ordered.some((w) => w.appId === "nexus.fake.close.b");
+  const hasMiddle = ordered.some((w) => w.appId === "misty.fake.close.b");
   return {placements: ordered.map((w) => {
     const spec = specs[w.appId];
     const placement = {id:w.id,x:spec.x,y:spec.y,w:spec.w,h:spec.h};
@@ -4169,15 +4169,15 @@ rm -f "$CLOSE_STATE" "$CLOSE_STATE".*.tmp "$CLOSE_LOG" \
     "$CLOSE_PPM_FINAL" "$CLOSE_PPM_CANDIDATE" "$CLOSE_PPM_ACTIVE" \
     "$CLOSE_WINDOWS_JSON" "$CLOSE_STATE_JSON"
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
-NEXUS_CONFIG="$CLOSE_CONFIG" "$BIN" >>"$LOG" 2>&1 &
-NEXUS_PID=$!
+MISTY_CONFIG="$CLOSE_CONFIG" "$BIN" >>"$LOG" 2>&1 &
+MISTY_PID=$!
 close_booted=0
 for _ in $(seq 1 125); do
     if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then
         close_booted=1
         break
     fi
-    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then
+    if ! kill -0 "$MISTY_PID" 2>/dev/null; then
         break
     fi
     sleep 0.2
@@ -4231,11 +4231,11 @@ if [ "$close_booted" -eq 1 ] && [ -x "$FAKE_CLOSE_STACK_BIN" ]; then
     close_fade_started=0
     if [ "$close_destroyed" -eq 1 ]; then
         for _ in $(seq 1 160); do
-            if grep -q 'closing fade started (app_id=nexus.fake.close.b)' "$LOG"; then
+            if grep -q 'closing fade started (app_id=misty.fake.close.b)' "$LOG"; then
                 close_fade_started=1
                 break
             fi
-            if ! kill -0 "$NEXUS_PID" 2>/dev/null; then
+            if ! kill -0 "$MISTY_PID" 2>/dev/null; then
                 break
             fi
             sleep 0.025
@@ -4339,11 +4339,11 @@ with open(sys.argv[1], encoding="utf-8") as handle:
 with open(sys.argv[2], encoding="utf-8") as handle:
     state = json.load(handle)
 by_app = {window.get("appId"): window.get("id") for window in windows}
-if set(by_app) != {"nexus.fake.close.a", "nexus.fake.close.c"}:
+if set(by_app) != {"misty.fake.close.a", "misty.fake.close.c"}:
     raise SystemExit(1)
 if state.get("windows") != 2:
     raise SystemExit(1)
-if state.get("activeWindow") != by_app.get("nexus.fake.close.c"):
+if state.get("activeWindow") != by_app.get("misty.fake.close.c"):
     raise SystemExit(1)
 PYEOF
             then
@@ -4501,8 +4501,8 @@ PYEOF
 else
     fail "closing window stack slot (compositor/client unavailable)"
 fi
-stop_pid "$NEXUS_PID"
-NEXUS_PID=""
+stop_pid "$MISTY_PID"
+MISTY_PID=""
 sleep 1
 
 echo "== activation configure + closing active/topmost =="
@@ -4511,15 +4511,15 @@ echo "== activation configure + closing active/topmost =="
 # dead role activationでAへ戻らず、remaining topmost Cがactiveのままになる。
 rm -f "$CLOSE_STATE" "$CLOSE_STATE".*.tmp "$CLOSE_LOG" "$CLOSE_PPM_ACTIVE"
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"
-NEXUS_CONFIG="$CLOSE_CONFIG" "$BIN" >>"$LOG" 2>&1 &
-NEXUS_PID=$!
+MISTY_CONFIG="$CLOSE_CONFIG" "$BIN" >>"$LOG" 2>&1 &
+MISTY_PID=$!
 active_booted=0
 for _ in $(seq 1 125); do
     if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then
         active_booted=1
         break
     fi
-    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then
+    if ! kill -0 "$MISTY_PID" 2>/dev/null; then
         break
     fi
     sleep 0.2
@@ -4564,7 +4564,7 @@ PYEOF
         if curl -sf --max-time 2 "$BASE/api/windows" 2>/dev/null | python3 -c '
 import json,sys
 windows=json.load(sys.stdin)
-active=[w for w in windows if w.get("appId")=="nexus.fake.close.a" and w.get("active") is True]
+active=[w for w in windows if w.get("appId")=="misty.fake.close.a" and w.get("active") is True]
 raise SystemExit(0 if len(active)==1 else 1)
 ' >/dev/null 2>&1; then
             activation_active=1
@@ -4647,7 +4647,7 @@ PYEOF
     active_fade_started=0
     if [ "$active_destroyed" -eq 1 ]; then
         for _ in $(seq 1 120); do
-            if grep -q 'closing fade started (app_id=nexus.fake.close.a)' "$LOG"; then
+            if grep -q 'closing fade started (app_id=misty.fake.close.a)' "$LOG"; then
                 active_fade_started=1
                 break
             fi
@@ -4667,10 +4667,10 @@ with open(sys.argv[1], encoding="utf-8") as handle:
     windows=json.load(handle)
 with open(sys.argv[2], encoding="utf-8") as handle:
     state=json.load(handle)
-if {w.get("appId") for w in windows} != {"nexus.fake.close.b", "nexus.fake.close.c"}:
+if {w.get("appId") for w in windows} != {"misty.fake.close.b", "misty.fake.close.c"}:
     raise SystemExit(1)
 active=[w for w in windows if w.get("active") is True]
-if len(active)!=1 or active[0].get("appId")!="nexus.fake.close.c":
+if len(active)!=1 or active[0].get("appId")!="misty.fake.close.c":
     raise SystemExit(1)
 if state.get("windows")!=2:
     raise SystemExit(1)
@@ -4696,20 +4696,20 @@ PYEOF
 else
     fail "activation configure + closing active/topmost (compositor/client unavailable)"
 fi
-stop_pid "$NEXUS_PID"
-NEXUS_PID=""
+stop_pid "$MISTY_PID"
+MISTY_PID=""
 sleep 1
 
 echo "== config hot reload =="
-HOT_CONFIG="$(mktemp /tmp/nexus-hot.XXXXXX.js)"
-printf 'Nexus.configure({grid:{show:true,stepX:32,stepY:32}});\nconsole.log("[hotreload] v1");\n' > "$HOT_CONFIG"
+HOT_CONFIG="$(mktemp /tmp/misty-hot.XXXXXX.js)"
+printf 'Misty.configure({grid:{show:true,stepX:32,stepY:32}});\nconsole.log("[hotreload] v1");\n' > "$HOT_CONFIG"
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
-NEXUS_CONFIG="$HOT_CONFIG" "$BIN" >>"$LOG" 2>&1 &
-NEXUS_PID=$!
+MISTY_CONFIG="$HOT_CONFIG" "$BIN" >>"$LOG" 2>&1 &
+MISTY_PID=$!
 booted=0
 for _ in $(seq 1 60); do
     if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
-    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then break; fi
+    if ! kill -0 "$MISTY_PID" 2>/dev/null; then break; fi
     sleep 0.2
 done
 if [ "$booted" = "1" ]; then pass "hotreload: boot"; else fail "hotreload: boot"; fi
@@ -4720,7 +4720,7 @@ done
 if grep -aq '\[hotreload\] v1' "$LOG"; then pass "hotreload: initial config"; else fail "hotreload: initial config"; fi
 seq_before=$(curl -sf --max-time 2 "$BASE/api/state" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("appliedSeq",-1))' 2>/dev/null)
 # 内容ハッシュ監視なので、mtimeが同一秒でも即座に検出できる
-printf 'Nexus.configure({grid:{show:true,stepX:48,stepY:48}});\nconsole.log("[hotreload] v2");\n' > "$HOT_CONFIG"
+printf 'Misty.configure({grid:{show:true,stepX:48,stepY:48}});\nconsole.log("[hotreload] v2");\n' > "$HOT_CONFIG"
 reloaded=0
 for _ in $(seq 1 60); do
     if grep -aq '\[hotreload\] v2' "$LOG"; then reloaded=1; break; fi
@@ -4761,7 +4761,7 @@ else
     fail "hotreload: broken config becomes a current config error"
 fi
 # 設定を直すと現在エラーは解消し、履歴は失敗の記録として残る。
-printf 'Nexus.configure({grid:{show:true,stepX:56,stepY:56}});\nconsole.log("[hotreload] v3");\n' > "$HOT_CONFIG"
+printf 'Misty.configure({grid:{show:true,stepX:56,stepY:56}});\nconsole.log("[hotreload] v3");\n' > "$HOT_CONFIG"
 recovered=0
 for _ in $(seq 1 60); do
     grep -aq '\[hotreload\] v3' "$LOG" && recovered=1 && break
@@ -4781,21 +4781,21 @@ if [ "$recovered" = "1" ] && [ "$cleared_current" = "1" ]; then
 else
     fail "hotreload: successful reload clears current error and keeps history (recovered=$recovered cleared=$cleared_current)"
 fi
-stop_pid "$NEXUS_PID"
+stop_pid "$MISTY_PID"
 sleep 1
 
 echo "== config hot reload (import) =="
 # import されたライブラリだけを変更した場合もリロードされる。
-HOT_DIR="$(mktemp -d /tmp/nexus-hot-import.XXXXXX)"
+HOT_DIR="$(mktemp -d /tmp/misty-hot-import.XXXXXX)"
 printf 'console.log("[hotimport] lib v1");\n' > "$HOT_DIR/lib.js"
-printf '//@nexus-import "./lib.js"\nconsole.log("[hotimport] main");\n' > "$HOT_DIR/config.js"
+printf '//@misty-import "./lib.js"\nconsole.log("[hotimport] main");\n' > "$HOT_DIR/config.js"
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
-NEXUS_CONFIG="$HOT_DIR/config.js" "$BIN" >>"$LOG" 2>&1 &
-NEXUS_PID=$!
+MISTY_CONFIG="$HOT_DIR/config.js" "$BIN" >>"$LOG" 2>&1 &
+MISTY_PID=$!
 booted=0
 for _ in $(seq 1 60); do
     if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
-    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then break; fi
+    if ! kill -0 "$MISTY_PID" 2>/dev/null; then break; fi
     sleep 0.2
 done
 if [ "$booted" = "1" ]; then pass "hotimport: boot"; else fail "hotimport: boot"; fi
@@ -4803,7 +4803,7 @@ if wait_log '\[hotimport\] lib v1'; then pass "hotimport: initial lib loaded"; e
 # メインファイルは触らず、ライブラリだけ書き換える。
 printf 'console.log("[hotimport] lib v2");\n' > "$HOT_DIR/lib.js"
 if wait_log '\[hotimport\] lib v2'; then pass "hotimport: lib change reloaded"; else fail "hotimport: lib change reloaded"; fi
-stop_pid "$NEXUS_PID"
+stop_pid "$MISTY_PID"
 rm -rf "$HOT_DIR"
 sleep 1
 
@@ -4812,12 +4812,12 @@ echo "== overlay state (per output) =="
 # grid.js を使うのは「既定オーバーレイ (内蔵HTML)」が安定しているため
 # (Atlas テンプレートは時計入りで1秒ごとにHTMLが差替わる)。
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
-NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
-NEXUS_PID=$!
+MISTY_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
+MISTY_PID=$!
 booted=0
 for _ in $(seq 1 60); do
     if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
-    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then break; fi
+    if ! kill -0 "$MISTY_PID" 2>/dev/null; then break; fi
     sleep 0.2
 done
 if [ "$booted" = "1" ]; then pass "overlay state: boot"; else fail "overlay state: boot"; fi
@@ -4966,15 +4966,15 @@ else
 fi
 code=$(post -o /dev/null -w '%{http_code}' -d '{"html":"x"}' "$BASE/api/overlay-for" 2>/dev/null)
 if [ "$code" = "400" ]; then pass "api/overlay-for invalid payload (400)"; else fail "api/overlay-for invalid payload (got $code)"; fi
-stop_pid "$NEXUS_PID"
+stop_pid "$MISTY_PID"
 sleep 1
 
 echo "== layout helpers =="
-stop_pid "$NEXUS_PID"
+stop_pid "$MISTY_PID"
 sleep 1
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
-NEXUS_CONFIG="$ROOT/examples/layout-example.js" "$BIN" >>"$LOG" 2>&1 &
-NEXUS_PID=$!
+MISTY_CONFIG="$ROOT/examples/layout-example.js" "$BIN" >>"$LOG" 2>&1 &
+MISTY_PID=$!
 booted=0
 for _ in $(seq 1 50); do
     if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
@@ -5006,18 +5006,18 @@ print(w[0]["x"], w[0]["w"], w[1]["x"], w[1]["w"])' 2>/dev/null)
 done
 if [ "$lok" = "True" ]; then pass "layout: columns side by side"; else fail "layout: columns side by side (x=$gx1/$gx2 w=$gw1/$gw2)"; fi
 # 後続節が compositor を再起動できるよう停止しておく。
-stop_pid "$NEXUS_PID"
-NEXUS_PID=""
+stop_pid "$MISTY_PID"
+MISTY_PID=""
 
 echo "== multi-output (headless) =="
 # headless バックエンドで仮想出力を2つ作り、出力別 overlay/layout を検証する。
-MO_SOCK="wayland-nexus-mo-$$"
+MO_SOCK="wayland-misty-mo-$$"
 MO_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 rm -f "$RUNTIME_DIR/$MO_SOCK" "$RUNTIME_DIR/$MO_SOCK.lock"
 MO_MARK=$(wc -l < "$LOG")
-NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=2 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
-    NEXUS_SOCKET="$MO_SOCK" NEXUS_BRIDGE_PORT="$MO_PORT" NEXUS_BRIDGE_INSECURE=1 \
-    NEXUS_CONFIG="$ROOT/examples/multi-output-example.js" "$BIN" >>"$LOG" 2>&1 &
+MISTY_BACKEND=headless MISTY_HEADLESS_OUTPUTS=2 MISTY_HEADLESS_SIZE=800x600 MISTY_NO_XWAYLAND=1 \
+    MISTY_SOCKET="$MO_SOCK" MISTY_BRIDGE_PORT="$MO_PORT" MISTY_BRIDGE_INSECURE=1 \
+    MISTY_CONFIG="$ROOT/examples/multi-output-example.js" "$BIN" >>"$LOG" 2>&1 &
 MO_PID=$!
 moboot=0
 for _ in $(seq 1 60); do
@@ -5032,13 +5032,13 @@ if [ "$mon" = "2" ]; then pass "multi-output: 2 outputs"; else fail "multi-outpu
 mox2=$(echo "$moouts" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[1].get("x",-1) if len(d)>1 else -1)' 2>/dev/null)
 if [ "$mox2" = "800" ]; then pass "multi-output: second at x=800"; else fail "multi-output: second x ($mox2)"; fi
 if wait_log '\[multi-output-example\] ready'; then pass "multi-output: per-output overlay config"; else fail "multi-output: config"; fi
-# JS設定の起動時に `Nexus.outputs()` が空では無いこと。
+# JS設定の起動時に `Misty.outputs()` が空では無いこと。
 # (JS設定読込前に出力一覧が投入されていないと空配列になり、
 #  出力別オーバーレイが1つも設定されない。ログの
 #  "per-output overlay: <出力名>" 行が2件出ることで確認する)
 mo_ov0=0; mo_ov1=0
-if wait_log_new "$MO_MARK" 'per-output overlay: nexus-headless-0'; then mo_ov0=1; fi
-if wait_log_new "$MO_MARK" 'per-output overlay: nexus-headless-1'; then mo_ov1=1; fi
+if wait_log_new "$MO_MARK" 'per-output overlay: misty-headless-0'; then mo_ov0=1; fi
+if wait_log_new "$MO_MARK" 'per-output overlay: misty-headless-1'; then mo_ov1=1; fi
 if [ "$mo_ov0" = "1" ] && [ "$mo_ov1" = "1" ]; then
     pass "multi-output: per-output overlay applied to both outputs"
 else
@@ -5119,45 +5119,45 @@ rm -f "$RUNTIME_DIR/$MO_SOCK" "$RUNTIME_DIR/$MO_SOCK.lock"
 # 2出力でDOM isolation、global focus、IME target、source差し替え、
 # hotplug destroy/recreateを一つのscene lifecycleとして検証する。
 echo "== UiScene (headless, 2 outputs) =="
-SCENE_SOCK="wayland-nexus-scene-$$-$RANDOM"
+SCENE_SOCK="wayland-misty-scene-$$-$RANDOM"
 SCENE_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 SCENE_BASE="http://127.0.0.1:$SCENE_PORT"
-SCENE_CONTROL=$(mktemp /tmp/nexus-scene-hotplug-XXXXXX.control)
-SCENE_RESIZE_CONTROL=$(mktemp /tmp/nexus-scene-resize-XXXXXX.control)
-SCENE_CONFIG=$(mktemp /tmp/nexus-scene-config-XXXXXX.js)
-SCENE_PROBE=$(mktemp /tmp/nexus-scene-probe-XXXXXX.js)
-SCENE_LOG=$(mktemp /tmp/nexus-scene-XXXXXX.log)
-SCENE_IME_LOG=$(mktemp /tmp/nexus-scene-ime-XXXXXX.log)
-SCENE_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-scene-$$-$RANDOM.sock"
+SCENE_CONTROL=$(mktemp /tmp/misty-scene-hotplug-XXXXXX.control)
+SCENE_RESIZE_CONTROL=$(mktemp /tmp/misty-scene-resize-XXXXXX.control)
+SCENE_CONFIG=$(mktemp /tmp/misty-scene-config-XXXXXX.js)
+SCENE_PROBE=$(mktemp /tmp/misty-scene-probe-XXXXXX.js)
+SCENE_LOG=$(mktemp /tmp/misty-scene-XXXXXX.log)
+SCENE_IME_LOG=$(mktemp /tmp/misty-scene-ime-XXXXXX.log)
+SCENE_BRIDGE_SOCK="$RUNTIME_DIR/misty-bridge-scene-$$-$RANDOM.sock"
 printf '2\n' >"$SCENE_CONTROL"
 printf '800x600\n' >"$SCENE_RESIZE_CONTROL"
 cat >"$SCENE_CONFIG" <<'JS'
 globalThis.__sceneEvents = [];
 // Config評価時点で既にscene IDが割り当てられていることを確認する。
-globalThis.__sceneStartupOutputs = Nexus.outputs();
-globalThis.__nexus_on_element = (ev) => {
+globalThis.__sceneStartupOutputs = Misty.outputs();
+globalThis.__misty_on_element = (ev) => {
   globalThis.__sceneEvents.push(ev);
   return { handled: false };
 };
 const sceneStyle = '<style>html,body{margin:0;width:100%;height:100%}#only-a,#only-b{position:absolute;left:10px;top:10px;width:180px;height:30px}#q{position:absolute;left:10px;top:60px;width:180px;height:30px}</style>';
-Nexus.setOverlayFor("nexus-headless-0", sceneStyle + '<div id="only-a" data-nexus="a">A</div><div id="literal-host"><span id="literal">old</span></div><div id="field-host"><input id="q" data-nexus="q"></div>');
-Nexus.setOverlayFor("nexus-headless-1", sceneStyle + '<div id="only-b" data-nexus="b">B</div><div id="literal-host"><span id="literal">old</span></div><div id="field-host"><input id="q" data-nexus="q"></div>');
+Misty.setOverlayFor("misty-headless-0", sceneStyle + '<div id="only-a" data-misty="a">A</div><div id="literal-host"><span id="literal">old</span></div><div id="field-host"><input id="q" data-misty="q"></div>');
+Misty.setOverlayFor("misty-headless-1", sceneStyle + '<div id="only-b" data-misty="b">B</div><div id="literal-host"><span id="literal">old</span></div><div id="field-host"><input id="q" data-misty="q"></div>');
 // 未接続の出力名へ設定した専用overlayも、出力集合の変化で捨てない。
-// replugで出力 nexus-headless-2 が増えたとき、このsource reapplies される。
-Nexus.setOverlayFor("nexus-headless-2", sceneStyle + '<div id="only-c" data-nexus="c">C</div><div id="literal-host"><span id="literal">old</span></div><div id="field-host"><input id="q" data-nexus="q"></div>');
+// replugで出力 misty-headless-2 が増えたとき、このsource reapplies される。
+Misty.setOverlayFor("misty-headless-2", sceneStyle + '<div id="only-c" data-misty="c">C</div><div id="literal-host"><span id="literal">old</span></div><div id="field-host"><input id="q" data-misty="q"></div>');
 JS
 scene_get() {
-    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+    command curl -sf --max-time 3 -H "X-Misty-Token: $TOKEN" "$1" 2>/dev/null
 }
 scene_post() {
     command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
-        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+        -H "X-Misty-Token: $TOKEN" "$@" 2>/dev/null
 }
-NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=2 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
-    NEXUS_HEADLESS_HOTPLUG_CONTROL="$SCENE_CONTROL" NEXUS_HEADLESS_RESIZE_CONTROL="$SCENE_RESIZE_CONTROL" \
-    NEXUS_CONFIG="$SCENE_CONFIG" \
-    NEXUS_SOCKET="$SCENE_SOCK" NEXUS_BRIDGE_PORT="$SCENE_PORT" \
-    NEXUS_BRIDGE_SOCK="$SCENE_BRIDGE_SOCK" \
+MISTY_BACKEND=headless MISTY_HEADLESS_OUTPUTS=2 MISTY_HEADLESS_SIZE=800x600 MISTY_NO_XWAYLAND=1 \
+    MISTY_HEADLESS_HOTPLUG_CONTROL="$SCENE_CONTROL" MISTY_HEADLESS_RESIZE_CONTROL="$SCENE_RESIZE_CONTROL" \
+    MISTY_CONFIG="$SCENE_CONFIG" \
+    MISTY_SOCKET="$SCENE_SOCK" MISTY_BRIDGE_PORT="$SCENE_PORT" \
+    MISTY_BRIDGE_SOCK="$SCENE_BRIDGE_SOCK" \
     "$BIN" >"$SCENE_LOG" 2>&1 &
 SCENE_PID=$!
 scene_booted=0
@@ -5177,8 +5177,8 @@ if echo "$scene_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); 
 else
     fail "UiScene: outputs expose distinct scene IDs ($scene_outputs)"
 fi
-SCENE_ID0=$(echo "$scene_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); print(next((x.get("sceneId",0) for x in o if x.get("name")=="nexus-headless-0"),0))' 2>/dev/null)
-SCENE_ID1=$(echo "$scene_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); print(next((x.get("sceneId",0) for x in o if x.get("name")=="nexus-headless-1"),0))' 2>/dev/null)
+SCENE_ID0=$(echo "$scene_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); print(next((x.get("sceneId",0) for x in o if x.get("name")=="misty-headless-0"),0))' 2>/dev/null)
+SCENE_ID1=$(echo "$scene_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); print(next((x.get("sceneId",0) for x in o if x.get("name")=="misty-headless-1"),0))' 2>/dev/null)
 
 scene_startup=$(scene_post -d '{"code":"globalThis.__sceneStartupOutputs ?? null"}' "$SCENE_BASE/api/eval")
 if echo "$scene_startup" | python3 -c 'import json,sys; o=json.load(sys.stdin).get("result") or []; ids=[x.get("sceneId") for x in o]; sys.exit(0 if len(o)==2 and all(isinstance(i,int) and i>0 for i in ids) and len(set(ids))==2 else 1)' 2>/dev/null; then
@@ -5210,9 +5210,9 @@ fi
 cat >"$SCENE_PROBE" <<'JS'
 (async () => {
   globalThis.__sceneDom = {
-    a: await Nexus.dom.setText("#only-a", "A2", "nexus-headless-0"),
-    aWrong: await Nexus.dom.setText("#only-a", "wrong", "nexus-headless-1"),
-    b: await Nexus.dom.setText("#only-b", "B2", "nexus-headless-1"),
+    a: await Misty.dom.setText("#only-a", "A2", "misty-headless-0"),
+    aWrong: await Misty.dom.setText("#only-a", "wrong", "misty-headless-1"),
+    b: await Misty.dom.setText("#only-b", "B2", "misty-headless-1"),
   };
 })()
 JS
@@ -5225,22 +5225,22 @@ for _ in $(seq 1 60); do
     sleep 0.1
 done
 if echo "$scene_probe" | python3 -c 'import json,sys; r=(json.load(sys.stdin).get("result") or {}); sys.exit(0 if r.get("a") is True and r.get("aWrong") is False and r.get("b") is True else 1)' 2>/dev/null; then
-    pass "UiScene: Nexus.dom output context is isolated"
+    pass "UiScene: Misty.dom output context is isolated"
 else
-    fail "UiScene: Nexus.dom output context is isolated ($scene_probe)"
+    fail "UiScene: Misty.dom output context is isolated ($scene_probe)"
 fi
 
 # setTextはliteral text、setHtmlだけmarkupとして解釈する。生成されたinputの
 # focus可否でAPI levelから差異を観測する。
 cat >"$SCENE_PROBE" <<'JS'
 (async () => {
-  const made = '<input id="made" data-nexus="made">';
+  const made = '<input id="made" data-misty="made">';
   globalThis.__sceneMarkup = {
-    literal: await Nexus.dom.setText("#literal-host", made, "nexus-headless-1"),
-    literalFocus: await Nexus.dom.focus("#made", "nexus-headless-1"),
-    html: await Nexus.dom.setHtml("#literal-host", made, "nexus-headless-1"),
-    htmlFocus: await Nexus.dom.focus("#made", "nexus-headless-1"),
-    restore: await Nexus.dom.setHtml("#literal-host", '<span id="literal">old</span>', "nexus-headless-1"),
+    literal: await Misty.dom.setText("#literal-host", made, "misty-headless-1"),
+    literalFocus: await Misty.dom.focus("#made", "misty-headless-1"),
+    html: await Misty.dom.setHtml("#literal-host", made, "misty-headless-1"),
+    htmlFocus: await Misty.dom.focus("#made", "misty-headless-1"),
+    restore: await Misty.dom.setHtml("#literal-host", '<span id="literal">old</span>', "misty-headless-1"),
   };
 })()
 JS
@@ -5270,7 +5270,7 @@ done
 scene_post -d '{"type":"pointer-motion","x":30,"y":70}' "$SCENE_BASE/api/input" >/dev/null
 sleep 0.2
 scene_state=$(scene_get "$SCENE_BASE/api/state")
-if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if s.get("nexus-headless-0",{}).get("hovered") is True and s.get("nexus-headless-1",{}).get("hovered") is False else 1)' 2>/dev/null; then
+if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if s.get("misty-headless-0",{}).get("hovered") is True and s.get("misty-headless-1",{}).get("hovered") is False else 1)' 2>/dev/null; then
     pass "UiScene: pointer hover routes to output 0"
 else
     fail "UiScene: pointer hover routes to output 0 ($scene_state)"
@@ -5278,7 +5278,7 @@ fi
 scene_post -d '{"type":"pointer-motion","x":830,"y":70}' "$SCENE_BASE/api/input" >/dev/null
 sleep 0.2
 scene_state=$(scene_get "$SCENE_BASE/api/state")
-if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if s.get("nexus-headless-0",{}).get("hovered") is False and s.get("nexus-headless-1",{}).get("hovered") is True else 1)' 2>/dev/null; then
+if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if s.get("misty-headless-0",{}).get("hovered") is False and s.get("misty-headless-1",{}).get("hovered") is True else 1)' 2>/dev/null; then
     pass "UiScene: pointer hover crosses output boundary"
 else
     fail "UiScene: pointer hover crosses output boundary ($scene_state)"
@@ -5286,12 +5286,12 @@ fi
 scene_post -d '{"type":"pointer-button","button":272,"pressed":true,"x":830,"y":70}' "$SCENE_BASE/api/input" >/dev/null
 for _ in $(seq 1 60); do
     scene_state=$(scene_get "$SCENE_BASE/api/state")
-    if echo "$scene_state" | python3 -c 'import json,sys; a=json.load(sys.stdin).get("uiScenes") or []; s={x.get("output"):x for x in a}; f=[x for x in a if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="nexus-headless-1" and s.get("nexus-headless-1",{}).get("wantsKeyboard") is True and s.get("nexus-headless-0",{}).get("focused") is False); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    if echo "$scene_state" | python3 -c 'import json,sys; a=json.load(sys.stdin).get("uiScenes") or []; s={x.get("output"):x for x in a}; f=[x for x in a if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="misty-headless-1" and s.get("misty-headless-1",{}).get("wantsKeyboard") is True and s.get("misty-headless-0",{}).get("focused") is False); sys.exit(0 if ok else 1)' 2>/dev/null; then
         break
     fi
     sleep 0.1
 done
-if echo "$scene_state" | python3 -c 'import json,sys; a=json.load(sys.stdin).get("uiScenes") or []; s={x.get("output"):x for x in a}; f=[x for x in a if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="nexus-headless-1" and s.get("nexus-headless-1",{}).get("wantsKeyboard") is True and s.get("nexus-headless-0",{}).get("focused") is False); sys.exit(0 if ok else 1)' 2>/dev/null; then
+if echo "$scene_state" | python3 -c 'import json,sys; a=json.load(sys.stdin).get("uiScenes") or []; s={x.get("output"):x for x in a}; f=[x for x in a if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="misty-headless-1" and s.get("misty-headless-1",{}).get("wantsKeyboard") is True and s.get("misty-headless-0",{}).get("focused") is False); sys.exit(0 if ok else 1)' 2>/dev/null; then
     pass "UiScene: pointer focus selects exactly one scene"
 else
     fail "UiScene: pointer focus selects exactly one scene ($scene_state)"
@@ -5313,12 +5313,12 @@ fi
 scene_events=""
 for _ in $(seq 1 40); do
     scene_events=$(scene_post -d '{"code":"globalThis.__sceneEvents ?? []"}' "$SCENE_BASE/api/eval")
-    if echo "$scene_events" | python3 -c 'import json,sys; e=json.load(sys.stdin).get("result") or []; sys.exit(0 if any(x.get("kind")=="click" and x.get("output")=="nexus-headless-1" for x in e) else 1)' 2>/dev/null; then
+    if echo "$scene_events" | python3 -c 'import json,sys; e=json.load(sys.stdin).get("result") or []; sys.exit(0 if any(x.get("kind")=="click" and x.get("output")=="misty-headless-1" for x in e) else 1)' 2>/dev/null; then
         break
     fi
     sleep 0.1
 done
-if echo "$scene_events" | SCENE_ID1="$SCENE_ID1" python3 -c 'import json,os,sys; e=json.load(sys.stdin).get("result") or []; wanted=int(os.environ["SCENE_ID1"]); ok=any(x.get("kind")=="click" and x.get("output")=="nexus-headless-1" and x.get("sceneId")==wanted for x in e) and any(x.get("kind")=="focus" and x.get("output")=="nexus-headless-1" and x.get("sceneId")==wanted for x in e); sys.exit(0 if ok else 1)' 2>/dev/null; then
+if echo "$scene_events" | SCENE_ID1="$SCENE_ID1" python3 -c 'import json,os,sys; e=json.load(sys.stdin).get("result") or []; wanted=int(os.environ["SCENE_ID1"]); ok=any(x.get("kind")=="click" and x.get("output")=="misty-headless-1" and x.get("sceneId")==wanted for x in e) and any(x.get("kind")=="focus" and x.get("output")=="misty-headless-1" and x.get("sceneId")==wanted for x in e); sys.exit(0 if ok else 1)' 2>/dev/null; then
     pass "UiScene: element events carry output and scene ID"
 else
     fail "UiScene: element events carry output and scene ID ($scene_events)"
@@ -5327,12 +5327,12 @@ fi
 # IME commitと直接キー入力は、global focused scene以外へ漏らさない。
 for _ in $(seq 1 60); do
     scene_state=$(scene_get "$SCENE_BASE/api/state")
-    if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if (s.get("nexus-headless-1",{}).get("focusedTextLen") or 0)>0 else 1)' 2>/dev/null; then
+    if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if (s.get("misty-headless-1",{}).get("focusedTextLen") or 0)>0 else 1)' 2>/dev/null; then
         break
     fi
     sleep 0.1
 done
-scene_len1_before=$(echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; print(s.get("nexus-headless-1",{}).get("focusedTextLen") or 0)' 2>/dev/null)
+scene_len1_before=$(echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; print(s.get("misty-headless-1",{}).get("focusedTextLen") or 0)' 2>/dev/null)
 if [ "${scene_len1_before:-0}" -gt 0 ] 2>/dev/null; then
     pass "UiScene: IME commit reaches focused scene"
 else
@@ -5342,7 +5342,7 @@ scene_post -d '{"type":"key","code":30,"pressed":true,"forward":true}' "$SCENE_B
 scene_post -d '{"type":"key","code":30,"pressed":false,"forward":true}' "$SCENE_BASE/api/input" >/dev/null
 for _ in $(seq 1 40); do
     scene_state=$(scene_get "$SCENE_BASE/api/state")
-    scene_len1_after=$(echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; print(s.get("nexus-headless-1",{}).get("focusedTextLen") or 0)' 2>/dev/null)
+    scene_len1_after=$(echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; print(s.get("misty-headless-1",{}).get("focusedTextLen") or 0)' 2>/dev/null)
     [ "${scene_len1_after:-0}" -gt "${scene_len1_before:-0}" ] 2>/dev/null && break
     sleep 0.1
 done
@@ -5357,13 +5357,13 @@ scene_post -d '{"type":"pointer-motion","x":30,"y":70}' "$SCENE_BASE/api/input" 
 scene_post -d '{"type":"pointer-button","button":272,"pressed":true,"x":30,"y":70}' "$SCENE_BASE/api/input" >/dev/null
 for _ in $(seq 1 60); do
     scene_state=$(scene_get "$SCENE_BASE/api/state")
-    if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if s.get("nexus-headless-0",{}).get("focused") is True and (s.get("nexus-headless-0",{}).get("focusedTextLen") or 0)>0 else 1)' 2>/dev/null; then
+    if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if s.get("misty-headless-0",{}).get("focused") is True and (s.get("misty-headless-0",{}).get("focusedTextLen") or 0)>0 else 1)' 2>/dev/null; then
         break
     fi
     sleep 0.1
 done
-scene_len0=$(echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; print(s.get("nexus-headless-0",{}).get("focusedTextLen") or 0)' 2>/dev/null)
-scene_len1=$(echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; print(s.get("nexus-headless-1",{}).get("focusedTextLen") or 0)' 2>/dev/null)
+scene_len0=$(echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; print(s.get("misty-headless-0",{}).get("focusedTextLen") or 0)' 2>/dev/null)
+scene_len1=$(echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; print(s.get("misty-headless-1",{}).get("focusedTextLen") or 0)' 2>/dev/null)
 if [ "${scene_len0:-0}" -gt 0 ] 2>/dev/null && [ "${scene_len1:-0}" -eq 0 ] 2>/dev/null; then
     pass "UiScene: IME target switches with global focus"
 else
@@ -5373,8 +5373,8 @@ scene_post -d '{"type":"key","code":48,"pressed":true,"forward":true}' "$SCENE_B
 scene_post -d '{"type":"key","code":48,"pressed":false,"forward":true}' "$SCENE_BASE/api/input" >/dev/null
 for _ in $(seq 1 40); do
     scene_state=$(scene_get "$SCENE_BASE/api/state")
-    scene_len0_after=$(echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; print(s.get("nexus-headless-0",{}).get("focusedTextLen") or 0)' 2>/dev/null)
-    scene_len1_final=$(echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; print(s.get("nexus-headless-1",{}).get("focusedTextLen") or 0)' 2>/dev/null)
+    scene_len0_after=$(echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; print(s.get("misty-headless-0",{}).get("focusedTextLen") or 0)' 2>/dev/null)
+    scene_len1_final=$(echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; print(s.get("misty-headless-1",{}).get("focusedTextLen") or 0)' 2>/dev/null)
     [ "${scene_len0_after:-0}" -gt "${scene_len0:-0}" ] 2>/dev/null && break
     sleep 0.1
 done
@@ -5384,14 +5384,14 @@ else
     fail "UiScene: keyboard delivery stays on focused scene (out0=$scene_len0->$scene_len0_after out1=$scene_len1_after->$scene_len1_final)"
 fi
 
-# Nexus.dom.focusも出力contextで切り替えられる。未指定時はfocused sceneが対象。
+# Misty.dom.focusも出力contextで切り替えられる。未指定時はfocused sceneが対象。
 cat >"$SCENE_PROBE" <<'JS'
 (async () => {
   globalThis.__sceneFocus = {
-    bFirst: await Nexus.dom.focus("#q", "nexus-headless-1"),
-    a: await Nexus.dom.focus("#q", "nexus-headless-0"),
-    b: await Nexus.dom.focus("#q", "nexus-headless-1"),
-    bDefault: await Nexus.dom.setText("#only-b", "B3"),
+    bFirst: await Misty.dom.focus("#q", "misty-headless-1"),
+    a: await Misty.dom.focus("#q", "misty-headless-0"),
+    b: await Misty.dom.focus("#q", "misty-headless-1"),
+    bDefault: await Misty.dom.setText("#only-b", "B3"),
   };
 })()
 JS
@@ -5404,16 +5404,16 @@ for _ in $(seq 1 60); do
     sleep 0.1
 done
 if echo "$scene_probe" | python3 -c 'import json,sys; r=(json.load(sys.stdin).get("result") or {}); sys.exit(0 if r.get("bFirst") is True and r.get("a") is True and r.get("b") is True and r.get("bDefault") is True else 1)' 2>/dev/null; then
-    pass "UiScene: Nexus.dom focus/output context and default target"
+    pass "UiScene: Misty.dom focus/output context and default target"
 else
-    fail "UiScene: Nexus.dom focus/output context and default target ($scene_probe)"
+    fail "UiScene: Misty.dom focus/output context and default target ($scene_probe)"
 fi
 
 # blurしてもscene-local text inputは保持され、再focus時に復元される。
 for _ in $(seq 1 60); do
     scene_state=$(scene_get "$SCENE_BASE/api/state")
-    scene_len1_restored=$(echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; print(s.get("nexus-headless-1",{}).get("focusedTextLen") or 0)' 2>/dev/null)
-    if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if s.get("nexus-headless-1",{}).get("focused") is True else 1)' 2>/dev/null && [ "${scene_len1_restored:-0}" -ge "${scene_len1_after:-0}" ] 2>/dev/null; then
+    scene_len1_restored=$(echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; print(s.get("misty-headless-1",{}).get("focusedTextLen") or 0)' 2>/dev/null)
+    if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if s.get("misty-headless-1",{}).get("focused") is True else 1)' 2>/dev/null && [ "${scene_len1_restored:-0}" -ge "${scene_len1_after:-0}" ] 2>/dev/null; then
         break
     fi
     sleep 0.1
@@ -5428,7 +5428,7 @@ fi
 cat >"$SCENE_PROBE" <<'JS'
 (async () => {
   globalThis.__sceneRemove = {
-    removed: await Nexus.dom.setHtml("#field-host", "", "nexus-headless-1"),
+    removed: await Misty.dom.setHtml("#field-host", "", "misty-headless-1"),
   };
 })()
 JS
@@ -5436,12 +5436,12 @@ scene_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.
 scene_post -d "$scene_payload" "$SCENE_BASE/api/eval" >/dev/null
 for _ in $(seq 1 60); do
     scene_state=$(scene_get "$SCENE_BASE/api/state")
-    if echo "$scene_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s={x.get("output"):x for x in (d.get("uiScenes") or [])}; i=d.get("overlayIme") or {}; c=i.get("client") or {}; v=i.get("server") or {}; sys.exit(0 if s.get("nexus-headless-1",{}).get("focused") is False and s.get("nexus-headless-1",{}).get("wantsKeyboard") is False and i.get("active") is False and c.get("wantActive") is False and c.get("enabled") is False and v.get("activeTextInput")=="none" else 1)' 2>/dev/null; then
+    if echo "$scene_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s={x.get("output"):x for x in (d.get("uiScenes") or [])}; i=d.get("overlayIme") or {}; c=i.get("client") or {}; v=i.get("server") or {}; sys.exit(0 if s.get("misty-headless-1",{}).get("focused") is False and s.get("misty-headless-1",{}).get("wantsKeyboard") is False and i.get("active") is False and c.get("wantActive") is False and c.get("enabled") is False and v.get("activeTextInput")=="none" else 1)' 2>/dev/null; then
         break
     fi
     sleep 0.1
 done
-if echo "$scene_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s={x.get("output"):x for x in (d.get("uiScenes") or [])}; i=d.get("overlayIme") or {}; c=i.get("client") or {}; v=i.get("server") or {}; sys.exit(0 if s.get("nexus-headless-1",{}).get("focused") is False and s.get("nexus-headless-1",{}).get("wantsKeyboard") is False and i.get("active") is False and c.get("wantActive") is False and c.get("enabled") is False and v.get("activeTextInput")=="none" else 1)' 2>/dev/null; then
+if echo "$scene_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s={x.get("output"):x for x in (d.get("uiScenes") or [])}; i=d.get("overlayIme") or {}; c=i.get("client") or {}; v=i.get("server") or {}; sys.exit(0 if s.get("misty-headless-1",{}).get("focused") is False and s.get("misty-headless-1",{}).get("wantsKeyboard") is False and i.get("active") is False and c.get("wantActive") is False and c.get("enabled") is False and v.get("activeTextInput")=="none" else 1)' 2>/dev/null; then
     pass "UiScene: removing focused input clears global focus and IME"
 else
     fail "UiScene: removing focused input clears global focus and IME ($scene_state)"
@@ -5451,8 +5451,8 @@ fi
 cat >"$SCENE_PROBE" <<'JS'
 (async () => {
   globalThis.__sceneRestore = {
-    restored: await Nexus.dom.setHtml("#field-host", '<input id="q" data-nexus="q">', "nexus-headless-1"),
-    focused: await Nexus.dom.focus("#q", "nexus-headless-1"),
+    restored: await Misty.dom.setHtml("#field-host", '<input id="q" data-misty="q">', "misty-headless-1"),
+    focused: await Misty.dom.focus("#q", "misty-headless-1"),
   };
 })()
 JS
@@ -5460,7 +5460,7 @@ scene_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.
 scene_post -d "$scene_payload" "$SCENE_BASE/api/eval" >/dev/null
 for _ in $(seq 1 60); do
     scene_state=$(scene_get "$SCENE_BASE/api/state")
-    if echo "$scene_state" | python3 -c 'import json,sys; a=json.load(sys.stdin).get("uiScenes") or []; s={x.get("output"):x for x in a}; f=[x for x in a if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="nexus-headless-1" and s.get("nexus-headless-1",{}).get("wantsKeyboard") is True and s.get("nexus-headless-0",{}).get("focused") is False); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    if echo "$scene_state" | python3 -c 'import json,sys; a=json.load(sys.stdin).get("uiScenes") or []; s={x.get("output"):x for x in a}; f=[x for x in a if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="misty-headless-1" and s.get("misty-headless-1",{}).get("wantsKeyboard") is True and s.get("misty-headless-0",{}).get("focused") is False); sys.exit(0 if ok else 1)' 2>/dev/null; then
         break
     fi
     sleep 0.1
@@ -5468,7 +5468,7 @@ done
 cat >"$SCENE_PROBE" <<'JS'
 (async () => {
   globalThis.__sceneDisable = {
-    disabled: await Nexus.dom.setAttribute("#q", "disabled", "", "nexus-headless-1"),
+    disabled: await Misty.dom.setAttribute("#q", "disabled", "", "misty-headless-1"),
   };
 })()
 JS
@@ -5476,12 +5476,12 @@ scene_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.
 scene_post -d "$scene_payload" "$SCENE_BASE/api/eval" >/dev/null
 for _ in $(seq 1 60); do
     scene_state=$(scene_get "$SCENE_BASE/api/state")
-    if echo "$scene_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s={x.get("output"):x for x in (d.get("uiScenes") or [])}; i=d.get("overlayIme") or {}; c=i.get("client") or {}; v=i.get("server") or {}; sys.exit(0 if s.get("nexus-headless-1",{}).get("focused") is False and s.get("nexus-headless-1",{}).get("wantsKeyboard") is False and i.get("active") is False and c.get("enabled") is False and v.get("activeTextInput")=="none" else 1)' 2>/dev/null; then
+    if echo "$scene_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s={x.get("output"):x for x in (d.get("uiScenes") or [])}; i=d.get("overlayIme") or {}; c=i.get("client") or {}; v=i.get("server") or {}; sys.exit(0 if s.get("misty-headless-1",{}).get("focused") is False and s.get("misty-headless-1",{}).get("wantsKeyboard") is False and i.get("active") is False and c.get("enabled") is False and v.get("activeTextInput")=="none" else 1)' 2>/dev/null; then
         break
     fi
     sleep 0.1
 done
-if echo "$scene_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s={x.get("output"):x for x in (d.get("uiScenes") or [])}; i=d.get("overlayIme") or {}; c=i.get("client") or {}; v=i.get("server") or {}; sys.exit(0 if s.get("nexus-headless-1",{}).get("focused") is False and s.get("nexus-headless-1",{}).get("wantsKeyboard") is False and i.get("active") is False and c.get("enabled") is False and v.get("activeTextInput")=="none" else 1)' 2>/dev/null; then
+if echo "$scene_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s={x.get("output"):x for x in (d.get("uiScenes") or [])}; i=d.get("overlayIme") or {}; c=i.get("client") or {}; v=i.get("server") or {}; sys.exit(0 if s.get("misty-headless-1",{}).get("focused") is False and s.get("misty-headless-1",{}).get("wantsKeyboard") is False and i.get("active") is False and c.get("enabled") is False and v.get("activeTextInput")=="none" else 1)' 2>/dev/null; then
     pass "UiScene: disabling focused input clears global focus and IME"
 else
     fail "UiScene: disabling focused input clears global focus and IME ($scene_state)"
@@ -5490,9 +5490,9 @@ fi
 # overlay disable境界では、DOM focus/IME/animationを明示的に解除する。
 cat >"$SCENE_PROBE" <<'JS'
 (async () => {
-  await Nexus.dom.removeAttribute("#q", "disabled", "nexus-headless-1");
-  await Nexus.dom.focus("#q", "nexus-headless-1");
-  globalThis.__sceneOverlayDisabled = { disabled: Nexus.configure({ overlay: false }) };
+  await Misty.dom.removeAttribute("#q", "disabled", "misty-headless-1");
+  await Misty.dom.focus("#q", "misty-headless-1");
+  globalThis.__sceneOverlayDisabled = { disabled: Misty.configure({ overlay: false }) };
 })()
 JS
 scene_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.read()}))' <"$SCENE_PROBE")
@@ -5514,8 +5514,8 @@ else
 fi
 cat >"$SCENE_PROBE" <<'JS'
 (async () => {
-  Nexus.configure({ overlay: true });
-  await Nexus.dom.focus("#q", "nexus-headless-1");
+  Misty.configure({ overlay: true });
+  await Misty.dom.focus("#q", "misty-headless-1");
   globalThis.__sceneOverlayRestored = true;
 })()
 JS
@@ -5523,7 +5523,7 @@ scene_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.
 scene_post -d "$scene_payload" "$SCENE_BASE/api/eval" >/dev/null
 for _ in $(seq 1 60); do
     scene_state=$(scene_get "$SCENE_BASE/api/state")
-    if echo "$scene_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s={x.get("output"):x for x in (d.get("uiScenes") or [])}; i=d.get("overlayIme") or {}; c=i.get("client") or {}; sys.exit(0 if s.get("nexus-headless-1",{}).get("focused") is True and i.get("active") is True and c.get("enabled") is True else 1)' 2>/dev/null; then
+    if echo "$scene_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s={x.get("output"):x for x in (d.get("uiScenes") or [])}; i=d.get("overlayIme") or {}; c=i.get("client") or {}; sys.exit(0 if s.get("misty-headless-1",{}).get("focused") is True and i.get("active") is True and c.get("enabled") is True else 1)' 2>/dev/null; then
         break
     fi
     sleep 0.1
@@ -5532,23 +5532,23 @@ done
 # source差し替えでfocused documentを失うsceneは、global focusとIMEも解除する。
 cat >"$SCENE_PROBE" <<'JS'
 (async () => {
-  await Nexus.dom.focus("#q", "nexus-headless-0");
+  await Misty.dom.focus("#q", "misty-headless-0");
   globalThis.__sceneSourceFocus = true;
 })()
 JS
 scene_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.read()}))' <"$SCENE_PROBE")
 scene_post -d "$scene_payload" "$SCENE_BASE/api/eval" >/dev/null
 sleep 0.3
-scene_replacement=$(python3 -c 'import json; h="<style>html,body{margin:0;width:100%;height:100%}#only-a{position:absolute;left:10px;top:10px;width:180px;height:30px}#q{position:absolute;left:10px;top:60px;width:180px;height:30px}</style><div id=\"only-a\" data-nexus=\"a\" data-version=\"2\">A2</div><input id=\"q\" data-nexus=\"q\">"; print(json.dumps({"output":"nexus-headless-0","html":h}))')
+scene_replacement=$(python3 -c 'import json; h="<style>html,body{margin:0;width:100%;height:100%}#only-a{position:absolute;left:10px;top:10px;width:180px;height:30px}#q{position:absolute;left:10px;top:60px;width:180px;height:30px}</style><div id=\"only-a\" data-misty=\"a\" data-version=\"2\">A2</div><input id=\"q\" data-misty=\"q\">"; print(json.dumps({"output":"misty-headless-0","html":h}))')
 scene_post -d "$scene_replacement" "$SCENE_BASE/api/overlay-for" >/dev/null
 for _ in $(seq 1 60); do
     scene_state=$(scene_get "$SCENE_BASE/api/state")
-    if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if s.get("nexus-headless-0",{}).get("focused") is False and s.get("nexus-headless-0",{}).get("wantsKeyboard") is False else 1)' 2>/dev/null; then
+    if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if s.get("misty-headless-0",{}).get("focused") is False and s.get("misty-headless-0",{}).get("wantsKeyboard") is False else 1)' 2>/dev/null; then
         break
     fi
     sleep 0.1
 done
-if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if s.get("nexus-headless-0",{}).get("focused") is False and s.get("nexus-headless-0",{}).get("wantsKeyboard") is False and s.get("nexus-headless-0",{}).get("hasDocument") is True else 1)' 2>/dev/null; then
+if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; sys.exit(0 if s.get("misty-headless-0",{}).get("focused") is False and s.get("misty-headless-0",{}).get("wantsKeyboard") is False and s.get("misty-headless-0",{}).get("hasDocument") is True else 1)' 2>/dev/null; then
     pass "UiScene: source replacement clears focused scene and IME"
 else
     fail "UiScene: source replacement clears focused scene and IME ($scene_state)"
@@ -5578,14 +5578,14 @@ for _ in $(seq 1 80); do
     scene_outputs=$(scene_get "$SCENE_BASE/api/outputs")
     scene_state=$(scene_get "$SCENE_BASE/api/state")
     if echo "$scene_outputs" | python3 -c 'import json,sys; sys.exit(0 if len(json.load(sys.stdin))==1 else 1)' 2>/dev/null && \
-       echo "$scene_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; sys.exit(0 if len(s)==1 and not any(x.get("output")=="nexus-headless-1" for x in s) and not any(x.get("focused") for x in s) else 1)' 2>/dev/null; then
+       echo "$scene_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; sys.exit(0 if len(s)==1 and not any(x.get("output")=="misty-headless-1" for x in s) and not any(x.get("focused") for x in s) else 1)' 2>/dev/null; then
         break
     fi
     sleep 0.1
 done
 scene_events_after_unplug=$(scene_post -d '{"code":"globalThis.__sceneEvents ?? []"}' "$SCENE_BASE/api/eval")
 if echo "$scene_outputs" | python3 -c 'import json,sys; sys.exit(0 if len(json.load(sys.stdin))==1 else 1)' 2>/dev/null && \
-   echo "$scene_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; sys.exit(0 if len(s)==1 and not any(x.get("output")=="nexus-headless-1" for x in s) and not any(x.get("focused") for x in s) else 1)' 2>/dev/null && \
+   echo "$scene_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; sys.exit(0 if len(s)==1 and not any(x.get("output")=="misty-headless-1" for x in s) and not any(x.get("focused") for x in s) else 1)' 2>/dev/null && \
    echo "$scene_events_after_unplug" | SCENE_ID1="$SCENE_ID1" SCENE_EVENT_BASELINE="$scene_event_baseline" python3 -c 'import json,os,sys; e=json.load(sys.stdin).get("result") or []; base=int(os.environ["SCENE_EVENT_BASELINE"]); old=int(os.environ["SCENE_ID1"]); tail=e[base:]; kinds={"click","focus","enter","leave","blur"}; ok=(not any(x.get("sceneId")==old and x.get("kind") in kinds for x in tail)); sys.exit(0 if ok else 1)' 2>/dev/null; then
     pass "UiScene: unplug destroys output scene before stale input"
 else
@@ -5595,13 +5595,13 @@ printf '2\n' >"$SCENE_CONTROL"
 for _ in $(seq 1 80); do
     scene_outputs=$(scene_get "$SCENE_BASE/api/outputs")
     scene_state=$(scene_get "$SCENE_BASE/api/state")
-    if echo "$scene_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); sys.exit(0 if len(o)==2 and any(x.get("name")=="nexus-headless-2" and x.get("sceneId") for x in o) else 1)' 2>/dev/null && \
+    if echo "$scene_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); sys.exit(0 if len(o)==2 and any(x.get("name")=="misty-headless-2" and x.get("sceneId") for x in o) else 1)' 2>/dev/null && \
        echo "$scene_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; sys.exit(0 if len(s)==2 and all(x.get("hasDocument") for x in s) else 1)' 2>/dev/null; then
         break
     fi
     sleep 0.1
 done
-SCENE_NEW_ID=$(echo "$scene_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); print(next((x.get("sceneId",0) for x in o if x.get("name")=="nexus-headless-2"),0))' 2>/dev/null)
+SCENE_NEW_ID=$(echo "$scene_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); print(next((x.get("sceneId",0) for x in o if x.get("name")=="misty-headless-2"),0))' 2>/dev/null)
 if [ "${SCENE_NEW_ID:-0}" -gt 0 ] 2>/dev/null && [ "${SCENE_NEW_ID:-0}" != "${SCENE_ID1:-0}" ] 2>/dev/null; then
     pass "UiScene: replug creates a new scene ID"
 else
@@ -5613,8 +5613,8 @@ fi
 cat >"$SCENE_PROBE" <<'JS'
 (async () => {
   globalThis.__sceneReplugSource = {
-    c: await Nexus.dom.setText("#only-c", "C2", "nexus-headless-2"),
-    other: await Nexus.dom.setText("#only-c", "wrong", "nexus-headless-0"),
+    c: await Misty.dom.setText("#only-c", "C2", "misty-headless-2"),
+    other: await Misty.dom.setText("#only-c", "wrong", "misty-headless-0"),
   };
 })()
 JS
@@ -5632,13 +5632,13 @@ else
     fail "UiScene: replug applies the retained per-output source ($scene_probe)"
 fi
 
-# focused sceneがない場合のNexus.dom既定先はactive output。
+# focused sceneがない場合のMisty.dom既定先はactive output。
 scene_post -d '{"type":"pointer-motion","x":30,"y":300}' "$SCENE_BASE/api/input" >/dev/null
 sleep 0.2
 cat >"$SCENE_PROBE" <<'JS'
 (async () => {
   globalThis.__sceneDefault = {
-    active: await Nexus.dom.setText("#only-a", "active-output"),
+    active: await Misty.dom.setText("#only-a", "active-output"),
   };
 })()
 JS
@@ -5651,24 +5651,24 @@ for _ in $(seq 1 60); do
     sleep 0.1
 done
 if echo "$scene_probe" | python3 -c 'import json,sys; r=(json.load(sys.stdin).get("result") or {}); sys.exit(0 if r.get("active") is True else 1)' 2>/dev/null; then
-    pass "UiScene: Nexus.dom default falls back to active output"
+    pass "UiScene: Misty.dom default falls back to active output"
 else
-    fail "UiScene: Nexus.dom default falls back to active output ($scene_probe)"
+    fail "UiScene: Misty.dom default falls back to active output ($scene_probe)"
 fi
 
 # resizeはinput dispatch前にscene viewportへ反映する。旧viewport (800px)では
 # x=830のinput要素へ到達できないが、new viewport (1200px)では到達できる。
 # ここで保証するのは「resize変更の完了barrier後のinput」で、control file
 # 書き込みとHTTP requestの同一瞬時をatomicに扱う契約ではない。
-scene_far_html='<style>html,body{margin:0;width:100%;height:100%}#far{position:absolute;left:830px;top:10px;width:100px;height:30px}</style><div id="only-a" data-nexus="a">A</div><input id="far" data-nexus="far">'
-scene_replacement=$(python3 -c 'import json,sys; print(json.dumps({"output":"nexus-headless-0","html":sys.argv[1]}))' "$scene_far_html")
+scene_far_html='<style>html,body{margin:0;width:100%;height:100%}#far{position:absolute;left:830px;top:10px;width:100px;height:30px}</style><div id="only-a" data-misty="a">A</div><input id="far" data-misty="far">'
+scene_replacement=$(python3 -c 'import json,sys; print(json.dumps({"output":"misty-headless-0","html":sys.argv[1]}))' "$scene_far_html")
 scene_post -d "$scene_replacement" "$SCENE_BASE/api/overlay-for" >/dev/null
 printf '1200x600\n' >"$SCENE_RESIZE_CONTROL"
 for _ in $(seq 1 80); do
     scene_outputs=$(scene_get "$SCENE_BASE/api/outputs")
     scene_state=$(scene_get "$SCENE_BASE/api/state")
-    if echo "$scene_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); x=next((x for x in o if x.get("name")=="nexus-headless-0"),{}); sys.exit(0 if x.get("w")==1200 else 1)' 2>/dev/null && \
-       echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; v=(s.get("nexus-headless-0",{}).get("viewport") or {}); sys.exit(0 if v.get("width")==1200 else 1)' 2>/dev/null; then
+    if echo "$scene_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); x=next((x for x in o if x.get("name")=="misty-headless-0"),{}); sys.exit(0 if x.get("w")==1200 else 1)' 2>/dev/null && \
+       echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; v=(s.get("misty-headless-0",{}).get("viewport") or {}); sys.exit(0 if v.get("width")==1200 else 1)' 2>/dev/null; then
         break
     fi
     sleep 0.1
@@ -5677,12 +5677,12 @@ scene_post -d '{"type":"pointer-motion","x":830,"y":20}' "$SCENE_BASE/api/input"
 scene_post -d '{"type":"pointer-button","button":272,"pressed":true,"x":830,"y":20}' "$SCENE_BASE/api/input" >/dev/null
 for _ in $(seq 1 60); do
     scene_state=$(scene_get "$SCENE_BASE/api/state")
-    if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; v=(s.get("nexus-headless-0",{}).get("viewport") or {}); sys.exit(0 if v.get("width")==1200 and s.get("nexus-headless-0",{}).get("focused") is True and s.get("nexus-headless-0",{}).get("wantsKeyboard") is True else 1)' 2>/dev/null; then
+    if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; v=(s.get("misty-headless-0",{}).get("viewport") or {}); sys.exit(0 if v.get("width")==1200 and s.get("misty-headless-0",{}).get("focused") is True and s.get("misty-headless-0",{}).get("wantsKeyboard") is True else 1)' 2>/dev/null; then
         break
     fi
     sleep 0.1
 done
-if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; v=(s.get("nexus-headless-0",{}).get("viewport") or {}); sys.exit(0 if v.get("width")==1200 and s.get("nexus-headless-0",{}).get("focused") is True and s.get("nexus-headless-0",{}).get("wantsKeyboard") is True else 1)' 2>/dev/null; then
+if echo "$scene_state" | python3 -c 'import json,sys; s={x.get("output"):x for x in (json.load(sys.stdin).get("uiScenes") or [])}; v=(s.get("misty-headless-0",{}).get("viewport") or {}); sys.exit(0 if v.get("width")==1200 and s.get("misty-headless-0",{}).get("focused") is True and s.get("misty-headless-0",{}).get("wantsKeyboard") is True else 1)' 2>/dev/null; then
     pass "UiScene: resize updates viewport before post-barrier input"
 else
     fail "UiScene: resize updates viewport before post-barrier input ($scene_state)"
@@ -5695,8 +5695,8 @@ echo "== theme (E-3) =="
 # live出力名を実測する (hotplug試験で出力名が入れ替わっているため)。
 # scene_out_main = per-output patch の対象、scene_out_other = global のみ chaseする出力。
 scene_outputs=$(scene_get "$SCENE_BASE/api/outputs")
-scene_out_main=$(echo "$scene_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); print(next((x.get("name") for x in o if x.get("name")!="nexus-headless-0"), "nexus-headless-0"))' 2>/dev/null)
-scene_out_other="nexus-headless-0"
+scene_out_main=$(echo "$scene_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); print(next((x.get("name") for x in o if x.get("name")!="misty-headless-0"), "misty-headless-0"))' 2>/dev/null)
+scene_out_other="misty-headless-0"
 scene_theme=$(scene_get "$SCENE_BASE/api/theme")
 if echo "$scene_theme" | python3 -c 'import json,sys; d=json.load(sys.stdin); g=d.get("global") or {}; sys.exit(0 if g.get("accent") and "perOutput" in d else 1)' 2>/dev/null; then
     pass "theme: API exposes the global theme and per-output patches"
@@ -5705,7 +5705,7 @@ else
 fi
 
 # 共有テーマの変更は即座に公開へ反映される。
-scene_post -d '{"code":"Nexus.theme.set({accent: \"#ff0000\"})"}' "$SCENE_BASE/api/eval" >/dev/null
+scene_post -d '{"code":"Misty.theme.set({accent: \"#ff0000\"})"}' "$SCENE_BASE/api/eval" >/dev/null
 scene_theme=""
 for _ in $(seq 1 60); do
     scene_theme=$(scene_get "$SCENE_BASE/api/theme")
@@ -5722,7 +5722,7 @@ fi
 
 # 出力別テーマは global への相対差分として保存され、
 # 出力ごとの「有効テーマ」にだけ反映される。
-scene_post -d "{\"code\":\"Nexus.theme.setFor(\\\"$scene_out_main\\\", {accent: \\\"#00ff00\\\"})\"}" "$SCENE_BASE/api/eval" >/dev/null
+scene_post -d "{\"code\":\"Misty.theme.setFor(\\\"$scene_out_main\\\", {accent: \\\"#00ff00\\\"})\"}" "$SCENE_BASE/api/eval" >/dev/null
 scene_state=""
 for _ in $(seq 1 60); do
     scene_state=$(scene_get "$SCENE_BASE/api/state")
@@ -5738,7 +5738,7 @@ else
 fi
 
 # global を変えても出力別 patch は相対のまま追従する。
-scene_post -d '{"code":"Nexus.theme.set({accent: \"#0000ff\"})"}' "$SCENE_BASE/api/eval" >/dev/null
+scene_post -d '{"code":"Misty.theme.set({accent: \"#0000ff\"})"}' "$SCENE_BASE/api/eval" >/dev/null
 scene_state=""
 for _ in $(seq 1 60); do
     scene_state=$(scene_get "$SCENE_BASE/api/state")
@@ -5754,7 +5754,7 @@ else
 fi
 
 # 不正な色 (CSS injection attempt) は拒否され、テーマが壊れない。
-scene_post -d '{"code":"Nexus.theme.set({accent: \"red;} body{display:none}\"})"}' "$SCENE_BASE/api/eval" >/dev/null
+scene_post -d '{"code":"Misty.theme.set({accent: \"red;} body{display:none}\"})"}' "$SCENE_BASE/api/eval" >/dev/null
 sleep 0.5
 scene_theme=$(scene_get "$SCENE_BASE/api/theme")
 if echo "$scene_theme" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if (d.get("global") or {}).get("accent")=="#0000ff" else 1)' 2>/dev/null; then
@@ -5764,7 +5764,7 @@ else
 fi
 
 # テーマ変更は theme-changed イベントで通知される。
-scene_post -d '{"code":"globalThis.__themeEvents = []; Nexus.on(\"theme-changed\", (e) => { globalThis.__themeEvents.push(e); }); Nexus.theme.set({accent: \"#123456\"});"}' "$SCENE_BASE/api/eval" >/dev/null
+scene_post -d '{"code":"globalThis.__themeEvents = []; Misty.on(\"theme-changed\", (e) => { globalThis.__themeEvents.push(e); }); Misty.theme.set({accent: \"#123456\"});"}' "$SCENE_BASE/api/eval" >/dev/null
 scene_events=""
 for _ in $(seq 1 60); do
     scene_events=$(scene_post -d '{"code":"globalThis.__themeEvents ?? []"}' "$SCENE_BASE/api/eval")
@@ -5780,7 +5780,7 @@ else
 fi
 
 # 空 patch で出力別テーマを解除すると global へ戻る。
-scene_post -d "{\"code\":\"Nexus.theme.setFor(\\\"$scene_out_main\\\", {})\"}" "$SCENE_BASE/api/eval" >/dev/null
+scene_post -d "{\"code\":\"Misty.theme.setFor(\\\"$scene_out_main\\\", {})\"}" "$SCENE_BASE/api/eval" >/dev/null
 scene_theme=""
 for _ in $(seq 1 60); do
     scene_theme=$(scene_get "$SCENE_BASE/api/theme")
@@ -5801,11 +5801,11 @@ notif_code() {  # notif_code <method> <path> [body]
     local method="$1" path="$2" body="${3:-}"
     if [ -n "$body" ]; then
         command curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X "$method" \
-            -H 'Content-Type: text/plain' -H "X-Nexus-Token: $TOKEN" \
+            -H 'Content-Type: text/plain' -H "X-Misty-Token: $TOKEN" \
             -d "$body" "$SCENE_BASE$path" 2>/dev/null
     else
         command curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X "$method" \
-            -H "X-Nexus-Token: $TOKEN" "$SCENE_BASE$path" 2>/dev/null
+            -H "X-Misty-Token: $TOKEN" "$SCENE_BASE$path" 2>/dev/null
     fi
 }
 if [ "$(notif_code POST /api/notify '{"title":"x"}')" = "404" ]; then
@@ -5843,16 +5843,16 @@ else
     fail "notification: /api/state has no notification fields or scenes ($scene_notif_state)"
 fi
 
-notif_api=$(scene_post -d '{"code":"[typeof Nexus.notify, typeof Nexus.dismissNotification, typeof Nexus.notifications, typeof Nexus.notificationZone]"}' "$SCENE_BASE/api/eval" 2>/dev/null)
+notif_api=$(scene_post -d '{"code":"[typeof Misty.notify, typeof Misty.dismissNotification, typeof Misty.notifications, typeof Misty.notificationZone]"}' "$SCENE_BASE/api/eval" 2>/dev/null)
 if echo "$notif_api" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result"); sys.exit(0 if d.get("ok") and r==["undefined","undefined","undefined","undefined"] else 1)' 2>/dev/null; then
     pass "notification: JS notification APIs are undefined"
 else
     fail "notification: JS notification APIs are undefined ($notif_api)"
 fi
 
-notif_cfg_out=$(mktemp /tmp/nexus-notif-cfg-XXXXXX.json)
+notif_cfg_out=$(mktemp /tmp/misty-notif-cfg-XXXXXX.json)
 notif_cfg_code=$(command curl -s -o "$notif_cfg_out" -w '%{http_code}' --max-time 5 -X POST \
-    -H 'Content-Type: text/plain' -H "X-Nexus-Token: $TOKEN" \
+    -H 'Content-Type: text/plain' -H "X-Misty-Token: $TOKEN" \
     -d '{"notifications":{"zoneHint":false}}' "$SCENE_BASE/api/configure" 2>/dev/null)
 if [ "$notif_cfg_code" = "400" ] && python3 -c '
 import json,sys
@@ -5871,7 +5871,7 @@ SCENE_IME_PID=""
 stop_pid "$SCENE_PID"
 SCENE_PID=""
 if [ -s "$SCENE_LOG" ]; then
-    cp "$SCENE_LOG" /tmp/nexus-scene-last.log
+    cp "$SCENE_LOG" /tmp/misty-scene-last.log
 fi
 rm -f "$RUNTIME_DIR/$SCENE_SOCK" "$RUNTIME_DIR/$SCENE_SOCK.lock" "$SCENE_BRIDGE_SOCK"
 rm -f "$SCENE_CONTROL" "$SCENE_RESIZE_CONTROL" "$SCENE_CONFIG" "$SCENE_PROBE" "$SCENE_LOG" "$SCENE_IME_LOG"
@@ -5880,18 +5880,18 @@ rm -f "$SCENE_CONTROL" "$SCENE_RESIZE_CONTROL" "$SCENE_CONFIG" "$SCENE_PROBE" "$
 # 既定テンプレートはバイナリ同梱ではなく実行時読込。明示パスが無い場合は
 # 別テンプレートへフォールバックせず、Rustグリッド+内蔵キーバインドで起動する。
 echo "== missing JS config uses Rust fallback (headless) =="
-RUSTFB_SOCK="wayland-nexus-rustfb-$$-$RANDOM"
+RUSTFB_SOCK="wayland-misty-rustfb-$$-$RANDOM"
 RUSTFB_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 RUSTFB_BASE="http://127.0.0.1:$RUSTFB_PORT"
-RUSTFB_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-rustfb-$$-$RANDOM.sock"
-RUSTFB_CONFIG="/tmp/nexus-missing-config-$$-$RANDOM.js"
-RUSTFB_LOG=$(mktemp /tmp/nexus-rustfb-XXXXXX.log)
+RUSTFB_BRIDGE_SOCK="$RUNTIME_DIR/misty-bridge-rustfb-$$-$RANDOM.sock"
+RUSTFB_CONFIG="/tmp/misty-missing-config-$$-$RANDOM.js"
+RUSTFB_LOG=$(mktemp /tmp/misty-rustfb-XXXXXX.log)
 rm -f "$RUSTFB_CONFIG" "$RUNTIME_DIR/$RUSTFB_SOCK" "$RUNTIME_DIR/$RUSTFB_SOCK.lock" \
     "$RUSTFB_BRIDGE_SOCK"
-NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
-    NEXUS_CONFIG="$RUSTFB_CONFIG" \
-    NEXUS_SOCKET="$RUSTFB_SOCK" NEXUS_BRIDGE_PORT="$RUSTFB_PORT" \
-    NEXUS_BRIDGE_SOCK="$RUSTFB_BRIDGE_SOCK" \
+MISTY_BACKEND=headless MISTY_HEADLESS_OUTPUTS=1 MISTY_HEADLESS_SIZE=800x600 MISTY_NO_XWAYLAND=1 \
+    MISTY_CONFIG="$RUSTFB_CONFIG" \
+    MISTY_SOCKET="$RUSTFB_SOCK" MISTY_BRIDGE_PORT="$RUSTFB_PORT" \
+    MISTY_BRIDGE_SOCK="$RUSTFB_BRIDGE_SOCK" \
     "$BIN" >"$RUSTFB_LOG" 2>&1 &
 RUSTFB_PID=$!
 rustfb_booted=0
@@ -5926,7 +5926,7 @@ sys.exit(0 if ok else 1)
 else
     fail "rust fallback: bridge state has no notification fields ($rustfb_state)"
 fi
-rustfb_api=$(post -d '{"code":"({ui:typeof Nexus.ui,notify:typeof Nexus.notify,dismiss:typeof Nexus.dismissNotification,notifications:typeof Nexus.notifications,zone:typeof Nexus.notificationZone})"}' "$RUSTFB_BASE/api/eval" 2>/dev/null)
+rustfb_api=$(post -d '{"code":"({ui:typeof Misty.ui,notify:typeof Misty.notify,dismiss:typeof Misty.dismissNotification,notifications:typeof Misty.notifications,zone:typeof Misty.notificationZone})"}' "$RUSTFB_BASE/api/eval" 2>/dev/null)
 if echo "$rustfb_api" | python3 -c '
 import json,sys
 d = json.load(sys.stdin)
@@ -5934,13 +5934,13 @@ r = d.get("result") or {}
 want = {"ui":"undefined","notify":"undefined","dismiss":"undefined","notifications":"undefined","zone":"undefined"}
 sys.exit(0 if d.get("ok") and all(r.get(k) == v for k, v in want.items()) else 1)
 ' 2>/dev/null; then
-    pass "rust fallback: Nexus.ui and notification APIs are not bundled"
+    pass "rust fallback: Misty.ui and notification APIs are not bundled"
 else
-    fail "rust fallback: Nexus.ui and notification APIs are not bundled ($rustfb_api)"
+    fail "rust fallback: Misty.ui and notification APIs are not bundled ($rustfb_api)"
 fi
-rustfb_cfg_out=$(mktemp /tmp/nexus-rustfb-cfg-XXXXXX.json)
+rustfb_cfg_out=$(mktemp /tmp/misty-rustfb-cfg-XXXXXX.json)
 rustfb_cfg_code=$(command curl -s -o "$rustfb_cfg_out" -w '%{http_code}' --max-time 5 -X POST \
-    -H 'Content-Type: text/plain' -H "X-Nexus-Token: $TOKEN" \
+    -H 'Content-Type: text/plain' -H "X-Misty-Token: $TOKEN" \
     -d '{"notifications":{"zoneHint":false}}' "$RUSTFB_BASE/api/configure" 2>/dev/null)
 if [ "$rustfb_cfg_code" = "400" ] && python3 -c '
 import json,sys
@@ -5963,38 +5963,38 @@ sleep 1
 echo "== output layer scenes (headless) =="
 # 出力別layer (バー/パネル) の source policy・scene生成・入力 routing・
 # per-output分離・hotplug再適用を、headless 2出力で検証する。
-LAYER_SOCK="wayland-nexus-layer-$$-$RANDOM"
+LAYER_SOCK="wayland-misty-layer-$$-$RANDOM"
 LAYER_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 LAYER_BASE="http://127.0.0.1:$LAYER_PORT"
-LAYER_CONTROL=$(mktemp /tmp/nexus-layer-hotplug-XXXXXX.control)
-LAYER_CONFIG=$(mktemp /tmp/nexus-layer-config-XXXXXX.js)
-LAYER_PROBE=$(mktemp /tmp/nexus-layer-probe-XXXXXX.js)
-LAYER_LOG=$(mktemp /tmp/nexus-layer-XXXXXX.log)
-LAYER_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-layer-$$-$RANDOM.sock"
+LAYER_CONTROL=$(mktemp /tmp/misty-layer-hotplug-XXXXXX.control)
+LAYER_CONFIG=$(mktemp /tmp/misty-layer-config-XXXXXX.js)
+LAYER_PROBE=$(mktemp /tmp/misty-layer-probe-XXXXXX.js)
+LAYER_LOG=$(mktemp /tmp/misty-layer-XXXXXX.log)
+LAYER_BRIDGE_SOCK="$RUNTIME_DIR/misty-bridge-layer-$$-$RANDOM.sock"
 printf '2\n' >"$LAYER_CONTROL"
 cat >"$LAYER_CONFIG" <<'JS'
 globalThis.__layerEvents = [];
-globalThis.__nexus_on_element = (ev) => {
+globalThis.__misty_on_element = (ev) => {
   globalThis.__layerEvents.push(ev);
   return { handled: false };
 };
 // 既定overlayのclock barがlayerと重ならないよう、透明なoverlayへ差し替える。
 const blankOverlay = '<div style="width:100%;height:100%"></div>';
-Nexus.setOverlayFor("nexus-headless-0", blankOverlay);
-Nexus.setOverlayFor("nexus-headless-1", blankOverlay);
+Misty.setOverlayFor("misty-headless-0", blankOverlay);
+Misty.setOverlayFor("misty-headless-1", blankOverlay);
 const layerStyle = '<style>html,body{margin:0;width:100%;height:100%}button{position:absolute;left:10px;top:5px;width:180px;height:24px}input{position:absolute;left:220px;top:5px;width:180px;height:24px}</style>';
 // 全出力共通のlayer (上端バー)。
 globalThis.__layerSet = {
-  bar: Nexus.setLayer("bar", {
-    html: layerStyle + '<button id="bar-btn" data-nexus="bar-btn">BAR</button><input id="bar-field" data-nexus="bar-field">',
+  bar: Misty.setLayer("bar", {
+    html: layerStyle + '<button id="bar-btn" data-misty="bar-btn">BAR</button><input id="bar-field" data-misty="bar-field">',
     anchor: "top",
     size: 40,
     input: true,
     z: 0,
   }),
   // 出力1専用のlayer (下端ドック)。
-  dock: Nexus.setLayerFor("nexus-headless-1", "dock", {
-    html: layerStyle + '<button id="dock-btn" data-nexus="dock-btn">DOCK</button>',
+  dock: Misty.setLayerFor("misty-headless-1", "dock", {
+    html: layerStyle + '<button id="dock-btn" data-misty="dock-btn">DOCK</button>',
     anchor: "bottom",
     size: 40,
     input: true,
@@ -6003,17 +6003,17 @@ globalThis.__layerSet = {
 };
 JS
 layer_get() {
-    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+    command curl -sf --max-time 3 -H "X-Misty-Token: $TOKEN" "$1" 2>/dev/null
 }
 layer_post() {
     command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
-        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+        -H "X-Misty-Token: $TOKEN" "$@" 2>/dev/null
 }
-NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=2 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
-    NEXUS_HEADLESS_HOTPLUG_CONTROL="$LAYER_CONTROL" \
-    NEXUS_CONFIG="$LAYER_CONFIG" \
-    NEXUS_SOCKET="$LAYER_SOCK" NEXUS_BRIDGE_PORT="$LAYER_PORT" \
-    NEXUS_BRIDGE_SOCK="$LAYER_BRIDGE_SOCK" \
+MISTY_BACKEND=headless MISTY_HEADLESS_OUTPUTS=2 MISTY_HEADLESS_SIZE=800x600 MISTY_NO_XWAYLAND=1 \
+    MISTY_HEADLESS_HOTPLUG_CONTROL="$LAYER_CONTROL" \
+    MISTY_CONFIG="$LAYER_CONFIG" \
+    MISTY_SOCKET="$LAYER_SOCK" MISTY_BRIDGE_PORT="$LAYER_PORT" \
+    MISTY_BRIDGE_SOCK="$LAYER_BRIDGE_SOCK" \
     "$BIN" >"$LAYER_LOG" 2>&1 &
 LAYER_PID=$!
 layer_booted=0
@@ -6042,7 +6042,7 @@ else
     fail "layer: per-output layer scenes are created next to overlay scenes ($layer_state)"
 fi
 # global layer は全出力、per-output layer は専用出力だけ。
-if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; by={}; [by.setdefault(x.get("output"),set()).add(x.get("layer")) for x in s]; ok=(by.get("nexus-headless-0")=={"bar",None} and by.get("nexus-headless-1")=={"bar","dock",None}); sys.exit(0 if ok else 1)' 2>/dev/null; then
+if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; by={}; [by.setdefault(x.get("output"),set()).add(x.get("layer")) for x in s]; ok=(by.get("misty-headless-0")=={"bar",None} and by.get("misty-headless-1")=={"bar","dock",None}); sys.exit(0 if ok else 1)' 2>/dev/null; then
     pass "layer: global and per-output layers are separated"
 else
     fail "layer: global and per-output layers are separated ($layer_state)"
@@ -6054,7 +6054,7 @@ else
     fail "layer: layer viewport follows output width and thickness ($layer_state)"
 fi
 # source policy は /api/state から観測できる。
-if echo "$layer_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); p=d.get("layerSources") or {}; g=p.get("global") or []; po=p.get("perOutput") or {}; outs={x.get("output"):[l.get("id") for l in (x.get("layers") or [])] for x in (p.get("outputs") or [])}; ok=(g==["bar"] and po.get("nexus-headless-1")==["dock"] and outs.get("nexus-headless-0")==["bar"] and outs.get("nexus-headless-1")==["bar","dock"]); sys.exit(0 if ok else 1)' 2>/dev/null; then
+if echo "$layer_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); p=d.get("layerSources") or {}; g=p.get("global") or []; po=p.get("perOutput") or {}; outs={x.get("output"):[l.get("id") for l in (x.get("layers") or [])] for x in (p.get("outputs") or [])}; ok=(g==["bar"] and po.get("misty-headless-1")==["dock"] and outs.get("misty-headless-0")==["bar"] and outs.get("misty-headless-1")==["bar","dock"]); sys.exit(0 if ok else 1)' 2>/dev/null; then
     pass "layer: state exposes layer source policy"
 else
     fail "layer: state exposes layer source policy ($layer_state)"
@@ -6065,18 +6065,18 @@ layer_post -d '{"type":"pointer-motion","x":30,"y":20}' "$LAYER_BASE/api/input" 
 layer_post -d '{"type":"pointer-button","button":272,"pressed":true,"x":30,"y":20}' "$LAYER_BASE/api/input" >/dev/null
 for _ in $(seq 1 60); do
     layer_state=$(layer_get "$LAYER_BASE/api/state")
-    if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="nexus-headless-0" and f[0].get("layer")=="bar"); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="misty-headless-0" and f[0].get("layer")=="bar"); sys.exit(0 if ok else 1)' 2>/dev/null; then
         break
     fi
     sleep 0.1
 done
-if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="nexus-headless-0" and f[0].get("layer")=="bar"); sys.exit(0 if ok else 1)' 2>/dev/null; then
+if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="misty-headless-0" and f[0].get("layer")=="bar"); sys.exit(0 if ok else 1)' 2>/dev/null; then
     pass "layer: pointer focus moves into the layer scene"
 else
     fail "layer: pointer focus moves into the layer scene ($layer_state)"
 fi
 layer_events=$(layer_post -d '{"code":"globalThis.__layerEvents ?? []"}' "$LAYER_BASE/api/eval")
-if echo "$layer_events" | python3 -c 'import json,sys; e=json.load(sys.stdin).get("result") or []; ok=any(x.get("kind")=="click" and x.get("id")=="bar-btn" and x.get("output")=="nexus-headless-0" for x in e); sys.exit(0 if ok else 1)' 2>/dev/null; then
+if echo "$layer_events" | python3 -c 'import json,sys; e=json.load(sys.stdin).get("result") or []; ok=any(x.get("kind")=="click" and x.get("id")=="bar-btn" and x.get("output")=="misty-headless-0" for x in e); sys.exit(0 if ok else 1)' 2>/dev/null; then
     pass "layer: click events carry the layer element context"
 else
     fail "layer: click events carry the layer element context ($layer_events)"
@@ -6110,10 +6110,10 @@ else
     fail "layer: keyboard input reaches the focused layer scene ($layer_state)"
 fi
 
-# `Nexus.dom.request` の layer 指定: layer scene の DOM を直接操作できる。
+# `Misty.dom.request` の layer 指定: layer scene の DOM を直接操作できる。
 # layer 指定を無視すると overlay scene へ適用され、selector 不一致で
 # 変更が反映されない (BAR のラベルが更新されない不具合)。
-layer_post -d '{"code":"globalThis.__layerDom=`pending`; Nexus.dom.request({op:`setText`, selector:`#bar-btn`, text:`LAYER-SETTEXT`, layer:`bar`}).then(v=>{globalThis.__layerDom=v?`applied`:`not-applied`;}).catch(()=>{globalThis.__layerDom=`error`;})"}' "$LAYER_BASE/api/eval" >/dev/null
+layer_post -d '{"code":"globalThis.__layerDom=`pending`; Misty.dom.request({op:`setText`, selector:`#bar-btn`, text:`LAYER-SETTEXT`, layer:`bar`}).then(v=>{globalThis.__layerDom=v?`applied`:`not-applied`;}).catch(()=>{globalThis.__layerDom=`error`;})"}' "$LAYER_BASE/api/eval" >/dev/null
 layer_dom="pending"
 for _ in $(seq 1 60); do
     layer_dom=$(layer_post -d '{"code":"globalThis.__layerDom"}' "$LAYER_BASE/api/eval" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("result") or "")' 2>/dev/null)
@@ -6123,12 +6123,12 @@ for _ in $(seq 1 60); do
     sleep 0.1
 done
 if [ "$layer_dom" = "applied" ]; then
-    pass "layer: Nexus.dom request with layer targets the layer scene"
+    pass "layer: Misty.dom request with layer targets the layer scene"
 else
-    fail "layer: Nexus.dom request with layer targets the layer scene ($layer_dom)"
+    fail "layer: Misty.dom request with layer targets the layer scene ($layer_dom)"
 fi
 # 存在しないlayer id は no-op (false) を返す。
-layer_post -d '{"code":"globalThis.__layerDomMissing=`pending`; Nexus.dom.request({op:`setText`, selector:`#bar-btn`, text:`X`, layer:`no-such-layer`}).then(v=>{globalThis.__layerDomMissing=v?`applied`:`not-applied`;}).catch(()=>{globalThis.__layerDomMissing=`error`;})"}' "$LAYER_BASE/api/eval" >/dev/null
+layer_post -d '{"code":"globalThis.__layerDomMissing=`pending`; Misty.dom.request({op:`setText`, selector:`#bar-btn`, text:`X`, layer:`no-such-layer`}).then(v=>{globalThis.__layerDomMissing=v?`applied`:`not-applied`;}).catch(()=>{globalThis.__layerDomMissing=`error`;})"}' "$LAYER_BASE/api/eval" >/dev/null
 layer_dom_missing="pending"
 for _ in $(seq 1 60); do
     layer_dom_missing=$(layer_post -d '{"code":"globalThis.__layerDomMissing"}' "$LAYER_BASE/api/eval" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("result") or "")' 2>/dev/null)
@@ -6138,12 +6138,12 @@ for _ in $(seq 1 60); do
     sleep 0.1
 done
 if [ "$layer_dom_missing" = "not-applied" ]; then
-    pass "layer: Nexus.dom request with an unknown layer is a no-op"
+    pass "layer: Misty.dom request with an unknown layer is a no-op"
 else
-    fail "layer: Nexus.dom request with an unknown layer is a no-op ($layer_dom_missing)"
+    fail "layer: Misty.dom request with an unknown layer is a no-op ($layer_dom_missing)"
 fi
 # layer 指定の無い同一selectorは overlay scene 対象 (selector不一致で no-op)。
-layer_post -d '{"code":"globalThis.__layerDomOverlay=`pending`; Nexus.dom.request({op:`setText`, selector:`#bar-btn`, text:`OVERLAY-SETTEXT`}).then(v=>{globalThis.__layerDomOverlay=v?`applied`:`not-applied`;}).catch(()=>{globalThis.__layerDomOverlay=`error`;})"}' "$LAYER_BASE/api/eval" >/dev/null
+layer_post -d '{"code":"globalThis.__layerDomOverlay=`pending`; Misty.dom.request({op:`setText`, selector:`#bar-btn`, text:`OVERLAY-SETTEXT`}).then(v=>{globalThis.__layerDomOverlay=v?`applied`:`not-applied`;}).catch(()=>{globalThis.__layerDomOverlay=`error`;})"}' "$LAYER_BASE/api/eval" >/dev/null
 layer_dom_overlay="pending"
 for _ in $(seq 1 60); do
     layer_dom_overlay=$(layer_post -d '{"code":"globalThis.__layerDomOverlay"}' "$LAYER_BASE/api/eval" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("result") or "")' 2>/dev/null)
@@ -6163,12 +6163,12 @@ layer_post -d '{"type":"pointer-motion","x":830,"y":580}' "$LAYER_BASE/api/input
 layer_post -d '{"type":"pointer-button","button":272,"pressed":true,"x":830,"y":580}' "$LAYER_BASE/api/input" >/dev/null
 for _ in $(seq 1 60); do
     layer_state=$(layer_get "$LAYER_BASE/api/state")
-    if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="nexus-headless-1" and f[0].get("layer")=="dock"); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="misty-headless-1" and f[0].get("layer")=="dock"); sys.exit(0 if ok else 1)' 2>/dev/null; then
         break
     fi
     sleep 0.1
 done
-if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="nexus-headless-1" and f[0].get("layer")=="dock"); sys.exit(0 if ok else 1)' 2>/dev/null; then
+if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("focused") is True]; ok=(len(f)==1 and f[0].get("output")=="misty-headless-1" and f[0].get("layer")=="dock"); sys.exit(0 if ok else 1)' 2>/dev/null; then
     pass "layer: per-output layer receives input only on its output"
 else
     fail "layer: per-output layer receives input only on its output ($layer_state)"
@@ -6180,12 +6180,12 @@ layer_post -d '{"type":"pointer-motion","x":30,"y":580}' "$LAYER_BASE/api/input"
 layer_post -d '{"type":"pointer-button","button":272,"pressed":true,"x":30,"y":580}' "$LAYER_BASE/api/input" >/dev/null
 for _ in $(seq 1 40); do
     layer_state=$(layer_get "$LAYER_BASE/api/state")
-    if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("focused") is True]; ok=(not any(x.get("output")=="nexus-headless-0" for x in f)); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("focused") is True]; ok=(not any(x.get("output")=="misty-headless-0" for x in f)); sys.exit(0 if ok else 1)' 2>/dev/null; then
         break
     fi
     sleep 0.1
 done
-if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("focused") is True]; ok=(not any(x.get("output")=="nexus-headless-0" for x in f)); sys.exit(0 if ok else 1)' 2>/dev/null; then
+if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; f=[x for x in s if x.get("focused") is True]; ok=(not any(x.get("output")=="misty-headless-0" for x in f)); sys.exit(0 if ok else 1)' 2>/dev/null; then
     pass "layer: output without the per-output layer does not steal focus"
 else
     fail "layer: output without the per-output layer does not steal focus ($layer_state)"
@@ -6197,12 +6197,12 @@ for _ in $(seq 1 80); do
     layer_outputs=$(layer_get "$LAYER_BASE/api/outputs")
     layer_state=$(layer_get "$LAYER_BASE/api/state")
     if echo "$layer_outputs" | python3 -c 'import json,sys; sys.exit(0 if len(json.load(sys.stdin))==1 else 1)' 2>/dev/null && \
-       echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; sys.exit(0 if not any(x.get("output")=="nexus-headless-1" for x in s) else 1)' 2>/dev/null; then
+       echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; sys.exit(0 if not any(x.get("output")=="misty-headless-1" for x in s) else 1)' 2>/dev/null; then
         break
     fi
     sleep 0.1
 done
-if echo "$layer_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("uiScenes") or []; p=d.get("layerSources") or {}; ok=(not any(x.get("output")=="nexus-headless-1" for x in s) and (p.get("global") or [])==["bar"]); sys.exit(0 if ok else 1)' 2>/dev/null; then
+if echo "$layer_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("uiScenes") or []; p=d.get("layerSources") or {}; ok=(not any(x.get("output")=="misty-headless-1" for x in s) and (p.get("global") or [])==["bar"]); sys.exit(0 if ok else 1)' 2>/dev/null; then
     pass "layer: unplug destroys layer scenes but keeps the source policy"
 else
     fail "layer: unplug destroys layer scenes but keeps the source policy ($layer_state)"
@@ -6212,13 +6212,13 @@ printf '2\n' >"$LAYER_CONTROL"
 for _ in $(seq 1 80); do
     layer_outputs=$(layer_get "$LAYER_BASE/api/outputs")
     layer_state=$(layer_get "$LAYER_BASE/api/state")
-    if echo "$layer_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); sys.exit(0 if len(o)==2 and any(x.get("name")=="nexus-headless-2" for x in o) else 1)' 2>/dev/null && \
-       echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; by={}; [by.setdefault(x.get("output"),set()).add(x.get("layer")) for x in s]; ok=(by.get("nexus-headless-2")=={None,"bar"}); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    if echo "$layer_outputs" | python3 -c 'import json,sys; o=json.load(sys.stdin); sys.exit(0 if len(o)==2 and any(x.get("name")=="misty-headless-2" for x in o) else 1)' 2>/dev/null && \
+       echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; by={}; [by.setdefault(x.get("output"),set()).add(x.get("layer")) for x in s]; ok=(by.get("misty-headless-2")=={None,"bar"}); sys.exit(0 if ok else 1)' 2>/dev/null; then
         break
     fi
     sleep 0.1
 done
-if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; by={}; [by.setdefault(x.get("output"),set()).add(x.get("layer")) for x in s]; ok=(by.get("nexus-headless-2")=={None,"bar"}); sys.exit(0 if ok else 1)' 2>/dev/null; then
+if echo "$layer_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; by={}; [by.setdefault(x.get("output"),set()).add(x.get("layer")) for x in s]; ok=(by.get("misty-headless-2")=={None,"bar"}); sys.exit(0 if ok else 1)' 2>/dev/null; then
     pass "layer: replug reapplies the retained global layer policy"
 else
     fail "layer: replug reapplies the retained global layer policy ($layer_state)"
@@ -6227,7 +6227,7 @@ fi
 # global layerを削除するとlayer sceneも消える。
 cat >"$LAYER_PROBE" <<'JS'
 (async () => {
-  globalThis.__layerRemove = { removed: Nexus.setLayer("bar", null) };
+  globalThis.__layerRemove = { removed: Misty.setLayer("bar", null) };
 })()
 JS
 layer_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.read()}))' <"$LAYER_PROBE")
@@ -6248,7 +6248,7 @@ fi
 stop_pid "$LAYER_PID"
 LAYER_PID=""
 if [ -s "$LAYER_LOG" ]; then
-    cp "$LAYER_LOG" /tmp/nexus-layer-last.log
+    cp "$LAYER_LOG" /tmp/misty-layer-last.log
 fi
 rm -f "$RUNTIME_DIR/$LAYER_SOCK" "$RUNTIME_DIR/$LAYER_SOCK.lock" "$LAYER_BRIDGE_SOCK"
 rm -f "$LAYER_CONTROL" "$LAYER_CONFIG" "$LAYER_PROBE" "$LAYER_LOG"
@@ -6256,30 +6256,30 @@ rm -f "$LAYER_CONTROL" "$LAYER_CONFIG" "$LAYER_PROBE" "$LAYER_LOG"
 echo "== custom tile scenes (E-1c, headless) =="
 # カスタムタイル (E-1c) の source policy・scene生成・viewport・入力非奪取・
 # per-output分離・DOM指定・削除を、headless 2出力で検証する。
-TILE_SOCK="wayland-nexus-tile-$$-$RANDOM"
+TILE_SOCK="wayland-misty-tile-$$-$RANDOM"
 TILE_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 TILE_BASE="http://127.0.0.1:$TILE_PORT"
-TILE_CONTROL=$(mktemp /tmp/nexus-tile-hotplug-XXXXXX.control)
-TILE_CONFIG=$(mktemp /tmp/nexus-tile-config-XXXXXX.js)
-TILE_PROBE=$(mktemp /tmp/nexus-tile-probe-XXXXXX.js)
-TILE_LOG=$(mktemp /tmp/nexus-tile-XXXXXX.log)
-TILE_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-tile-$$-$RANDOM.sock"
+TILE_CONTROL=$(mktemp /tmp/misty-tile-hotplug-XXXXXX.control)
+TILE_CONFIG=$(mktemp /tmp/misty-tile-config-XXXXXX.js)
+TILE_PROBE=$(mktemp /tmp/misty-tile-probe-XXXXXX.js)
+TILE_LOG=$(mktemp /tmp/misty-tile-XXXXXX.log)
+TILE_BRIDGE_SOCK="$RUNTIME_DIR/misty-bridge-tile-$$-$RANDOM.sock"
 printf '2\n' >"$TILE_CONTROL"
 cat >"$TILE_CONFIG" <<'JS'
 // 既定overlayのclock barがタイルと重ならないよう、透明なoverlayへ差し替える。
 const blankOverlay = '<div style="width:100%;height:100%"></div>';
-Nexus.setOverlayFor("nexus-headless-0", blankOverlay);
-Nexus.setOverlayFor("nexus-headless-1", blankOverlay);
+Misty.setOverlayFor("misty-headless-0", blankOverlay);
+Misty.setOverlayFor("misty-headless-1", blankOverlay);
 const tileStyle = '<style>html,body{margin:0;width:100%;height:100%;background:transparent}.box{position:absolute;inset:0;background:#204080}#tile-label{position:absolute;left:4px;top:4px;color:#ffffff;font:12px sans-serif}</style>';
 // 全出力共通のタイル (100x60 の logical px)。
-globalThis.__tileGlobal = Nexus.setTile("tile:global", {
+globalThis.__tileGlobal = Misty.setTile("tile:global", {
   html: tileStyle + '<div class="box"></div><span id="tile-label">TILE</span>',
   rect: { x: 40, y: 50, w: 100, h: 60 },
   input: false,
   z: 0,
 });
 // 出力1専用のタイル。
-globalThis.__tileFor = Nexus.setTileFor("nexus-headless-1", "tile:dock", {
+globalThis.__tileFor = Misty.setTileFor("misty-headless-1", "tile:dock", {
   html: tileStyle + '<div class="box"></div><span id="tile-label">DOCK</span>',
   rect: { x: 200, y: 100, w: 120, h: 80 },
   input: false,
@@ -6287,17 +6287,17 @@ globalThis.__tileFor = Nexus.setTileFor("nexus-headless-1", "tile:dock", {
 });
 JS
 tile_get() {
-    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+    command curl -sf --max-time 3 -H "X-Misty-Token: $TOKEN" "$1" 2>/dev/null
 }
 tile_post() {
     command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
-        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+        -H "X-Misty-Token: $TOKEN" "$@" 2>/dev/null
 }
-NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=2 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
-    NEXUS_HEADLESS_HOTPLUG_CONTROL="$TILE_CONTROL" \
-    NEXUS_CONFIG="$TILE_CONFIG" \
-    NEXUS_SOCKET="$TILE_SOCK" NEXUS_BRIDGE_PORT="$TILE_PORT" \
-    NEXUS_BRIDGE_SOCK="$TILE_BRIDGE_SOCK" \
+MISTY_BACKEND=headless MISTY_HEADLESS_OUTPUTS=2 MISTY_HEADLESS_SIZE=800x600 MISTY_NO_XWAYLAND=1 \
+    MISTY_HEADLESS_HOTPLUG_CONTROL="$TILE_CONTROL" \
+    MISTY_CONFIG="$TILE_CONFIG" \
+    MISTY_SOCKET="$TILE_SOCK" MISTY_BRIDGE_PORT="$TILE_PORT" \
+    MISTY_BRIDGE_SOCK="$TILE_BRIDGE_SOCK" \
     "$BIN" >"$TILE_LOG" 2>&1 &
 TILE_PID=$!
 tile_booted=0
@@ -6320,7 +6320,7 @@ for _ in $(seq 1 80); do
     sleep 0.1
 done
 # global tile は全出力、per-output tile は専用出力だけに生成される。
-if echo "$tile_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; by={}; [by.setdefault(x.get("output"),set()).add(x.get("tile")) for x in s]; ok=(by.get("nexus-headless-0")=={"tile:global",None} and by.get("nexus-headless-1")=={"tile:global","tile:dock",None}); sys.exit(0 if ok else 1)' 2>/dev/null; then
+if echo "$tile_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; by={}; [by.setdefault(x.get("output"),set()).add(x.get("tile")) for x in s]; ok=(by.get("misty-headless-0")=={"tile:global",None} and by.get("misty-headless-1")=={"tile:global","tile:dock",None}); sys.exit(0 if ok else 1)' 2>/dev/null; then
     pass "tile: global and per-output tiles are separated per output"
 else
     fail "tile: global and per-output tiles are separated per output ($tile_state)"
@@ -6332,14 +6332,14 @@ else
     fail "tile: tile viewport follows the requested rectangle ($tile_state)"
 fi
 # source policy は /api/state から観測できる。
-if echo "$tile_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); p=d.get("tileSources") or {}; g=p.get("global") or []; po=p.get("perOutput") or {}; outs={x.get("output"):[t.get("id") for t in (x.get("tiles") or [])] for x in (p.get("outputs") or [])}; ok=(g==["tile:global"] and po.get("nexus-headless-1")==["tile:dock"] and outs.get("nexus-headless-0")==["tile:global"] and outs.get("nexus-headless-1")==["tile:global","tile:dock"]); sys.exit(0 if ok else 1)' 2>/dev/null; then
+if echo "$tile_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); p=d.get("tileSources") or {}; g=p.get("global") or []; po=p.get("perOutput") or {}; outs={x.get("output"):[t.get("id") for t in (x.get("tiles") or [])] for x in (p.get("outputs") or [])}; ok=(g==["tile:global"] and po.get("misty-headless-1")==["tile:dock"] and outs.get("misty-headless-0")==["tile:global"] and outs.get("misty-headless-1")==["tile:global","tile:dock"]); sys.exit(0 if ok else 1)' 2>/dev/null; then
     pass "tile: state exposes the tile source policy"
 else
     fail "tile: state exposes the tile source policy ($tile_state)"
 fi
 # /api/tiles にも定義が出る。
 tile_api=$(tile_get "$TILE_BASE/api/tiles")
-if echo "$tile_api" | python3 -c 'import json,sys; d=json.load(sys.stdin); items=d.get("items") or []; ids=sorted(x.get("id") or "" for x in items); ok=(ids==["tile:dock","tile:global"] and any(x.get("output")=="nexus-headless-1" for x in items)); sys.exit(0 if ok else 1)' 2>/dev/null; then
+if echo "$tile_api" | python3 -c 'import json,sys; d=json.load(sys.stdin); items=d.get("items") or []; ids=sorted(x.get("id") or "" for x in items); ok=(ids==["tile:dock","tile:global"] and any(x.get("output")=="misty-headless-1" for x in items)); sys.exit(0 if ok else 1)' 2>/dev/null; then
     pass "tile: /api/tiles lists the tile definitions"
 else
     fail "tile: /api/tiles lists the tile definitions ($tile_api)"
@@ -6359,8 +6359,8 @@ if echo "$tile_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get(
 else
     fail "tile: a tile without input does not steal pointer focus ($tile_state)"
 fi
-# `Nexus.dom.request` の tile 指定: tile scene の DOM を直接操作できる。
-tile_post -d '{"code":"globalThis.__tileDom=`pending`; Nexus.dom.request({op:`setText`, selector:`#tile-label`, text:`TILE-SETTEXT`, tile:`tile:global`}).then(v=>{globalThis.__tileDom=v?`applied`:`not-applied`;}).catch(()=>{globalThis.__tileDom=`error`;})"}' "$TILE_BASE/api/eval" >/dev/null
+# `Misty.dom.request` の tile 指定: tile scene の DOM を直接操作できる。
+tile_post -d '{"code":"globalThis.__tileDom=`pending`; Misty.dom.request({op:`setText`, selector:`#tile-label`, text:`TILE-SETTEXT`, tile:`tile:global`}).then(v=>{globalThis.__tileDom=v?`applied`:`not-applied`;}).catch(()=>{globalThis.__tileDom=`error`;})"}' "$TILE_BASE/api/eval" >/dev/null
 tile_dom="pending"
 for _ in $(seq 1 60); do
     tile_dom=$(tile_post -d '{"code":"globalThis.__tileDom"}' "$TILE_BASE/api/eval" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("result") or "")' 2>/dev/null)
@@ -6370,12 +6370,12 @@ for _ in $(seq 1 60); do
     sleep 0.1
 done
 if [ "$tile_dom" = "applied" ]; then
-    pass "tile: Nexus.dom request with tile targets the tile scene"
+    pass "tile: Misty.dom request with tile targets the tile scene"
 else
-    fail "tile: Nexus.dom request with tile targets the tile scene ($tile_dom)"
+    fail "tile: Misty.dom request with tile targets the tile scene ($tile_dom)"
 fi
 # 存在しないタイル id は no-op (false) を返す。
-tile_post -d '{"code":"globalThis.__tileDomMissing=`pending`; Nexus.dom.request({op:`setText`, selector:`#tile-label`, text:`X`, tile:`no-such-tile`}).then(v=>{globalThis.__tileDomMissing=v?`applied`:`not-applied`;}).catch(()=>{globalThis.__tileDomMissing=`error`;})"}' "$TILE_BASE/api/eval" >/dev/null
+tile_post -d '{"code":"globalThis.__tileDomMissing=`pending`; Misty.dom.request({op:`setText`, selector:`#tile-label`, text:`X`, tile:`no-such-tile`}).then(v=>{globalThis.__tileDomMissing=v?`applied`:`not-applied`;}).catch(()=>{globalThis.__tileDomMissing=`error`;})"}' "$TILE_BASE/api/eval" >/dev/null
 tile_dom_missing="pending"
 for _ in $(seq 1 60); do
     tile_dom_missing=$(tile_post -d '{"code":"globalThis.__tileDomMissing"}' "$TILE_BASE/api/eval" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("result") or "")' 2>/dev/null)
@@ -6385,14 +6385,14 @@ for _ in $(seq 1 60); do
     sleep 0.1
 done
 if [ "$tile_dom_missing" = "not-applied" ]; then
-    pass "tile: Nexus.dom request with an unknown tile is a no-op"
+    pass "tile: Misty.dom request with an unknown tile is a no-op"
 else
-    fail "tile: Nexus.dom request with an unknown tile is a no-op ($tile_dom_missing)"
+    fail "tile: Misty.dom request with an unknown tile is a no-op ($tile_dom_missing)"
 fi
 # タイルを削除すると scene も消える。
 cat >"$TILE_PROBE" <<'JS'
 (async () => {
-  globalThis.__tileRemove = { removed: Nexus.setTile("tile:global", null) };
+  globalThis.__tileRemove = { removed: Misty.setTile("tile:global", null) };
 })()
 JS
 tile_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.read()}))' <"$TILE_PROBE")
@@ -6413,24 +6413,24 @@ fi
 stop_pid "$TILE_PID"
 TILE_PID=""
 if [ -s "$TILE_LOG" ]; then
-    cp "$TILE_LOG" /tmp/nexus-tile-last.log
+    cp "$TILE_LOG" /tmp/misty-tile-last.log
 fi
 rm -f "$RUNTIME_DIR/$TILE_SOCK" "$RUNTIME_DIR/$TILE_SOCK.lock" "$TILE_BRIDGE_SOCK"
 rm -f "$TILE_CONTROL" "$TILE_CONFIG" "$TILE_PROBE" "$TILE_LOG"
 
 echo "== window decoration scenes (headless) =="
-# 窓ごとの decoration HTML (`__nexus_on_decoration`) の解決、scene生成、
+# 窓ごとの decoration HTML (`__misty_on_decoration`) の解決、scene生成、
 # focus/hover 連動、closure 時破棄を headless で検証する。
-DECOR_SOCK="wayland-nexus-decor-$$-$RANDOM"
+DECOR_SOCK="wayland-misty-decor-$$-$RANDOM"
 DECOR_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 DECOR_BASE="http://127.0.0.1:$DECOR_PORT"
-DECOR_CONFIG=$(mktemp /tmp/nexus-decor-config-XXXXXX.js)
-DECOR_LOG=$(mktemp /tmp/nexus-decor-XXXXXX.log)
-DECOR_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-decor-$$-$RANDOM.sock"
+DECOR_CONFIG=$(mktemp /tmp/misty-decor-config-XXXXXX.js)
+DECOR_LOG=$(mktemp /tmp/misty-decor-XXXXXX.log)
+DECOR_BRIDGE_SOCK="$RUNTIME_DIR/misty-bridge-decor-$$-$RANDOM.sock"
 cat >"$DECOR_CONFIG" <<'JS'
 globalThis.__decorCalls = [];
 globalThis.__decorTl = "pending";
-globalThis.__nexus_on_decoration = (win) => {
+globalThis.__misty_on_decoration = (win) => {
   globalThis.__decorCalls.push(win);
   const color = win.active ? "#ff8800" : "#4488ff";
   return {
@@ -6438,23 +6438,23 @@ globalThis.__nexus_on_decoration = (win) => {
       .frame{position:absolute;inset:0;border:6px solid ${color};border-radius:8px}
       input{position:absolute;left:0;top:0;width:60px;height:16px}</style>
       <div class="frame"></div>
-      <input id="decor-input" data-nexus="decor-input">`,
+      <input id="decor-input" data-misty="decor-input">`,
     inset: 6,
     input: true,
   };
 };
 JS
 decor_get() {
-    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+    command curl -sf --max-time 3 -H "X-Misty-Token: $TOKEN" "$1" 2>/dev/null
 }
 decor_post() {
     command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
-        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+        -H "X-Misty-Token: $TOKEN" "$@" 2>/dev/null
 }
-NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
-    NEXUS_CONFIG="$DECOR_CONFIG" \
-    NEXUS_SOCKET="$DECOR_SOCK" NEXUS_BRIDGE_PORT="$DECOR_PORT" \
-    NEXUS_BRIDGE_SOCK="$DECOR_BRIDGE_SOCK" \
+MISTY_BACKEND=headless MISTY_HEADLESS_OUTPUTS=1 MISTY_HEADLESS_SIZE=800x600 MISTY_NO_XWAYLAND=1 \
+    MISTY_CONFIG="$DECOR_CONFIG" \
+    MISTY_SOCKET="$DECOR_SOCK" MISTY_BRIDGE_PORT="$DECOR_PORT" \
+    MISTY_BRIDGE_SOCK="$DECOR_BRIDGE_SOCK" \
     "$BIN" >"$DECOR_LOG" 2>&1 &
 DECOR_PID=$!
 decor_booted=0
@@ -6544,7 +6544,7 @@ else
     fail "decoration: pointer hover re-resolves the decoration hook ($decor_calls)"
 fi
 
-# `hovered` はスナップショット (Nexus.windows() / /api/windows) からも読める。
+# `hovered` はスナップショット (Misty.windows() / /api/windows) からも読める。
 # 装飾 hook と同じ状態を外部から観測できるようにする。
 decor_hover_flag=""
 for _ in $(seq 1 60); do
@@ -6594,8 +6594,8 @@ else
     fail "decoration: synthetic pointer motion (no forward) sets the hovered flag ($decor_hover_flag)"
 fi
 
-# `Nexus.dom` の decoration 指定: 装飾 scene の DOM を直接操作できる。
-decor_post -d "{\"code\":\"Nexus.dom.request({op:'focus', selector:'#decor-input', decoration:$decor_wid})\"}" "$DECOR_BASE/api/eval" >/dev/null
+# `Misty.dom` の decoration 指定: 装飾 scene の DOM を直接操作できる。
+decor_post -d "{\"code\":\"Misty.dom.request({op:'focus', selector:'#decor-input', decoration:$decor_wid})\"}" "$DECOR_BASE/api/eval" >/dev/null
 decor_focused=0
 for _ in $(seq 1 60); do
     decor_state=$(decor_get "$DECOR_BASE/api/state")
@@ -6606,9 +6606,9 @@ for _ in $(seq 1 60); do
     sleep 0.1
 done
 if [ "$decor_focused" = 1 ]; then
-    pass "decoration: Nexus.dom focus targets the decoration scene"
+    pass "decoration: Misty.dom focus targets the decoration scene"
 else
-    fail "decoration: Nexus.dom focus targets the decoration scene ($decor_state)"
+    fail "decoration: Misty.dom focus targets the decoration scene ($decor_state)"
 fi
 # 装飾 scene が global focus を持つので keyboard input も届く。
 decor_post -d '{"type":"key","code":30,"pressed":true,"forward":true}' "$DECOR_BASE/api/input" >/dev/null
@@ -6626,7 +6626,7 @@ else
     fail "decoration: keyboard input reaches the focused decoration scene ($decor_state)"
 fi
 # timeline の decoration トラック: 窓装飾 scene へ style を適用して完走する。
-decor_post -d "{\"code\":\"globalThis.__decorTl='pending'; Nexus.timeline({id:'decor-tl', tracks:[{decoration:$decor_wid, selector:'#decor-input', prop:'opacity', from:0, to:1, duration:120}]}).then(()=>{globalThis.__decorTl='done';}).catch(()=>{globalThis.__decorTl='error';})\"}" "$DECOR_BASE/api/eval" >/dev/null
+decor_post -d "{\"code\":\"globalThis.__decorTl='pending'; Misty.timeline({id:'decor-tl', tracks:[{decoration:$decor_wid, selector:'#decor-input', prop:'opacity', from:0, to:1, duration:120}]}).then(()=>{globalThis.__decorTl='done';}).catch(()=>{globalThis.__decorTl='error';})\"}" "$DECOR_BASE/api/eval" >/dev/null
 decor_tl="pending"
 for _ in $(seq 1 80); do
     decor_tl=$(decor_post -d '{"code":"globalThis.__decorTl"}' "$DECOR_BASE/api/eval" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("result") or "")' 2>/dev/null)
@@ -6644,7 +6644,7 @@ fi
 # 差し替えが検知されないと古い装飾のまま描画され続ける。
 decor_state=$(decor_get "$DECOR_BASE/api/state")
 decor_len_before=$(echo "$decor_state" | python3 -c 'import json,sys; d=json.load(sys.stdin).get("decorations") or []; print(d[0].get("htmlLength") if d else 0)' 2>/dev/null)
-decor_post -d '{"code":"globalThis.__nexus_on_decoration = (win) => ({html:`<style>html,body{margin:0;background:transparent}.frame{position:absolute;inset:0;border:9px solid #00ff88}</style><div class=frame></div>`, inset: 6, input: true});"}' "$DECOR_BASE/api/eval" >/dev/null
+decor_post -d '{"code":"globalThis.__misty_on_decoration = (win) => ({html:`<style>html,body{margin:0;background:transparent}.frame{position:absolute;inset:0;border:9px solid #00ff88}</style><div class=frame></div>`, inset: 6, input: true});"}' "$DECOR_BASE/api/eval" >/dev/null
 # relayout で decoration hook を再解決させる。
 decor_post "$DECOR_BASE/api/relayout" >/dev/null
 decor_len_after=""
@@ -6679,7 +6679,7 @@ fi
 stop_pid "$DECOR_PID"
 DECOR_PID=""
 if [ -s "$DECOR_LOG" ]; then
-    cp "$DECOR_LOG" /tmp/nexus-decoration-last.log
+    cp "$DECOR_LOG" /tmp/misty-decoration-last.log
 fi
 rm -f "$RUNTIME_DIR/$DECOR_SOCK" "$RUNTIME_DIR/$DECOR_SOCK.lock" "$DECOR_BRIDGE_SOCK"
 rm -f "$DECOR_CONFIG" "$DECOR_LOG"
@@ -6690,9 +6690,9 @@ echo "== ui image assets (headless) =="
 #
 # 探索ルートは2つ使う:
 #   - `_shared/` (各テンプレート探索ルートの共有ディレクトリ)
-#   - `demo/ui/` (アクティブテンプレートの ui/。`NEXUS_CONFIG` で設定ファイルを
+#   - `demo/ui/` (アクティブテンプレートの ui/。`MISTY_CONFIG` で設定ファイルを
 #     明示した場合も解決されることを確認する)
-ASSET_ROOT=$(mktemp -d /tmp/nexus-assets-XXXXXX)
+ASSET_ROOT=$(mktemp -d /tmp/misty-assets-XXXXXX)
 mkdir -p "$ASSET_ROOT/_shared" "$ASSET_ROOT/demo/ui"
 cp "$ROOT/tests/assets/pixel_16x16.png" "$ASSET_ROOT/_shared/pixel_16x16.png"
 cp "$ROOT/tests/assets/pixel_16x16.png" "$ASSET_ROOT/demo/ui/pixel_16x16.png"
@@ -6700,17 +6700,17 @@ cp "$ROOT/tests/assets/pixel_16x16.png" "$ASSET_ROOT/demo/ui/pixel_16x16.png"
 # テンプレートの ui/ が探索ルートに入ることを単独で検証する。
 cp "$ROOT/tests/assets/pixel_16x16.png" "$ASSET_ROOT/demo/ui/template-only.png"
 printf '// demo template (asset root only)\n' >"$ASSET_ROOT/demo/config.js"
-ASSET_SOCK="wayland-nexus-asset-$$-$RANDOM"
+ASSET_SOCK="wayland-misty-asset-$$-$RANDOM"
 ASSET_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 ASSET_BASE="http://127.0.0.1:$ASSET_PORT"
-ASSET_CONFIG=$(mktemp /tmp/nexus-asset-config-XXXXXX.js)
-ASSET_PROBE=$(mktemp /tmp/nexus-asset-probe-XXXXXX.js)
-ASSET_LOG=$(mktemp /tmp/nexus-asset-XXXXXX.log)
-ASSET_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-asset-$$-$RANDOM.sock"
+ASSET_CONFIG=$(mktemp /tmp/misty-asset-config-XXXXXX.js)
+ASSET_PROBE=$(mktemp /tmp/misty-asset-probe-XXXXXX.js)
+ASSET_LOG=$(mktemp /tmp/misty-asset-XXXXXX.log)
+ASSET_BRIDGE_SOCK="$RUNTIME_DIR/misty-bridge-asset-$$-$RANDOM.sock"
 cat >"$ASSET_CONFIG" <<'JS'
 // 相対URL (base未設定 → /ui/ 名前空間) と絶対 `/ui/` URL の両方を試す。
 // background-image と、壊れた画像の混在もここに入れる。
-Nexus.setOverlay(
+Misty.setOverlay(
   '<style>html,body{margin:0}</style>' +
   '<img src="pixel_16x16.png" style="width:32px;height:32px">' +
   '<img src="/ui/pixel_16x16.png" style="width:32px;height:32px">' +
@@ -6721,17 +6721,17 @@ Nexus.setOverlay(
 );
 JS
 asset_get() {
-    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+    command curl -sf --max-time 3 -H "X-Misty-Token: $TOKEN" "$1" 2>/dev/null
 }
 asset_post() {
     command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
-        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+        -H "X-Misty-Token: $TOKEN" "$@" 2>/dev/null
 }
-NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
-    NEXUS_TEMPLATE_DIR="$ASSET_ROOT" NEXUS_TEMPLATE=demo \
-    NEXUS_CONFIG="$ASSET_CONFIG" \
-    NEXUS_SOCKET="$ASSET_SOCK" NEXUS_BRIDGE_PORT="$ASSET_PORT" \
-    NEXUS_BRIDGE_SOCK="$ASSET_BRIDGE_SOCK" \
+MISTY_BACKEND=headless MISTY_HEADLESS_OUTPUTS=1 MISTY_HEADLESS_SIZE=800x600 MISTY_NO_XWAYLAND=1 \
+    MISTY_TEMPLATE_DIR="$ASSET_ROOT" MISTY_TEMPLATE=demo \
+    MISTY_CONFIG="$ASSET_CONFIG" \
+    MISTY_SOCKET="$ASSET_SOCK" MISTY_BRIDGE_PORT="$ASSET_PORT" \
+    MISTY_BRIDGE_SOCK="$ASSET_BRIDGE_SOCK" \
     "$BIN" >"$ASSET_LOG" 2>&1 &
 ASSET_PID=$!
 asset_booted=0
@@ -6759,12 +6759,12 @@ if echo "$asset_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get
 else
     fail "asset: img and background-image are loaded from the /ui/ namespace ($asset_state)"
 fi
-# アクティブテンプレートの `ui/` は `$NEXUS_CONFIG` で設定ファイルを明示した
+# アクティブテンプレートの `ui/` は `$MISTY_CONFIG` で設定ファイルを明示した
 # 場合も探索ルートに入る (テンプレート解決が設定ファイル探索と独立である)。
 if echo "$asset_state" | python3 -c 'import json,sys; s=json.load(sys.stdin).get("uiScenes") or []; imgs=[i for x in s for i in (x.get("images") or [])]; ok=any(i.get("kind")=="raster" and "template-only.png" in (i.get("url") or "") for i in imgs); sys.exit(0 if ok else 1)' 2>/dev/null; then
-    pass "asset: the active template ui/ is an asset root even with NEXUS_CONFIG"
+    pass "asset: the active template ui/ is an asset root even with MISTY_CONFIG"
 else
-    fail "asset: the active template ui/ is an asset root even with NEXUS_CONFIG ($asset_state)"
+    fail "asset: the active template ui/ is an asset root even with MISTY_CONFIG ($asset_state)"
 fi
 # 壊れた画像 (img / background とも) は error として報告されるが、
 # scene 自体は生きている。
@@ -6786,7 +6786,7 @@ cat >"$ASSET_PROBE" <<'JS'
 (async () => {
   // HTMLを少し変えてdocumentを作り直し、同じ画像を読み直す。
   globalThis.__assetReload = {
-    ok: await Nexus.setOverlay(
+    ok: await Misty.setOverlay(
       '<style>html,body{margin:0}</style>' +
       '<img src="pixel_16x16.png" style="width:32px;height:32px">' +
       '<img src="/ui/pixel_16x16.png" style="width:32px;height:32px">' +
@@ -6830,7 +6830,7 @@ fi
 stop_pid "$ASSET_PID"
 ASSET_PID=""
 if [ -s "$ASSET_LOG" ]; then
-    cp "$ASSET_LOG" /tmp/nexus-asset-last.log
+    cp "$ASSET_LOG" /tmp/misty-asset-last.log
 fi
 rm -f "$RUNTIME_DIR/$ASSET_SOCK" "$RUNTIME_DIR/$ASSET_SOCK.lock" "$ASSET_BRIDGE_SOCK"
 rm -rf "$ASSET_ROOT"
@@ -6843,17 +6843,17 @@ echo "== animation timeline (headless) =="
 # 検証する契約:
 # - 1つのtimelineで overlay scene / layer scene / 異なる出力のsceneを横断できる
 # - 完了は `timeline-done` イベント + Promise解決で通知される
-# - `Nexus.cancelTimeline(id)` で中断できる (最終値は適用しない)
+# - `Misty.cancelTimeline(id)` で中断できる (最終値は適用しない)
 # - 1フレーム予算 (`animations.frameBudget`) を超えた分は次回フレームへ回され、
 #   `overruns` として観測できる (動的品質も reduced になる)
 # - reduceMotion 有効時は補間せず最終値を即時適用して完了扱いになる
-ANIM_SOCK="wayland-nexus-anim-$$-$RANDOM"
+ANIM_SOCK="wayland-misty-anim-$$-$RANDOM"
 ANIM_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 ANIM_BASE="http://127.0.0.1:$ANIM_PORT"
-ANIM_CONFIG=$(mktemp /tmp/nexus-anim-config-XXXXXX.js)
-ANIM_PROBE=$(mktemp /tmp/nexus-anim-probe-XXXXXX.js)
-ANIM_LOG=$(mktemp /tmp/nexus-anim-XXXXXX.log)
-ANIM_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-anim-$$-$RANDOM.sock"
+ANIM_CONFIG=$(mktemp /tmp/misty-anim-config-XXXXXX.js)
+ANIM_PROBE=$(mktemp /tmp/misty-anim-probe-XXXXXX.js)
+ANIM_LOG=$(mktemp /tmp/misty-anim-XXXXXX.log)
+ANIM_BRIDGE_SOCK="$RUNTIME_DIR/misty-bridge-anim-$$-$RANDOM.sock"
 cat >"$ANIM_CONFIG" <<'JS'
 // overlay scene (2出力) と global layer scene の3種を用意する。
 // timeline はこの3つ (overlay x2, layer) を横断できる。
@@ -6864,9 +6864,9 @@ let animBoxes = "";
 for (let i = 0; i < 120; i++) {
   animBoxes += `<div id="b${i}" style="width:4px;height:4px;background:#333"></div>`;
 }
-Nexus.setOverlayFor("nexus-headless-0", animStyle + '<div id="ov-box" style="width:40px;height:40px;background:#f00"></div>' + animBoxes);
-Nexus.setOverlayFor("nexus-headless-1", animStyle + '<div id="ov-box" style="width:40px;height:40px;background:#0f0"></div>');
-Nexus.setLayer("bar", {
+Misty.setOverlayFor("misty-headless-0", animStyle + '<div id="ov-box" style="width:40px;height:40px;background:#f00"></div>' + animBoxes);
+Misty.setOverlayFor("misty-headless-1", animStyle + '<div id="ov-box" style="width:40px;height:40px;background:#0f0"></div>');
+Misty.setLayer("bar", {
   html: animStyle + '<div id="layer-box" style="width:20px;height:20px;background:#00f"></div>',
   anchor: "top",
   size: 40,
@@ -6875,16 +6875,16 @@ Nexus.setLayer("bar", {
 });
 JS
 anim_get() {
-    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+    command curl -sf --max-time 3 -H "X-Misty-Token: $TOKEN" "$1" 2>/dev/null
 }
 anim_post() {
     command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
-        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+        -H "X-Misty-Token: $TOKEN" "$@" 2>/dev/null
 }
-NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=2 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
-    NEXUS_CONFIG="$ANIM_CONFIG" \
-    NEXUS_SOCKET="$ANIM_SOCK" NEXUS_BRIDGE_PORT="$ANIM_PORT" \
-    NEXUS_BRIDGE_SOCK="$ANIM_BRIDGE_SOCK" \
+MISTY_BACKEND=headless MISTY_HEADLESS_OUTPUTS=2 MISTY_HEADLESS_SIZE=800x600 MISTY_NO_XWAYLAND=1 \
+    MISTY_CONFIG="$ANIM_CONFIG" \
+    MISTY_SOCKET="$ANIM_SOCK" MISTY_BRIDGE_PORT="$ANIM_PORT" \
+    MISTY_BRIDGE_SOCK="$ANIM_BRIDGE_SOCK" \
     "$BIN" >"$ANIM_LOG" 2>&1 &
 ANIM_PID=$!
 anim_booted=0
@@ -6915,7 +6915,7 @@ else
 fi
 
 # 既定の easing / 予算 / reduceMotion が公開されている。
-anim_cfg=$(anim_post -d '{"code":"Nexus.animationState()"}' "$ANIM_BASE/api/eval")
+anim_cfg=$(anim_post -d '{"code":"Misty.animationState()"}' "$ANIM_BASE/api/eval")
 if echo "$anim_cfg" | python3 -c 'import json,sys; a=(json.load(sys.stdin).get("result") or {}); ok=(a.get("easing")=="cubic-out" and a.get("budgetMs")==8 and a.get("reduceMotion") is False); sys.exit(0 if ok else 1)' 2>/dev/null; then
     pass "anim: animationState exposes easing, frame budget and reduceMotion"
 else
@@ -6926,16 +6926,16 @@ fi
 cat >"$ANIM_PROBE" <<'JS'
 (async () => {
   globalThis.__anim = { started: false, done: false, resolvedId: null, events: [] };
-  const off = Nexus.on("timeline-done", (e) => {
+  const off = Misty.on("timeline-done", (e) => {
     globalThis.__anim.events.push({ type: e.type, id: e.id });
   });
   globalThis.__anim.started = true;
-  globalThis.__anim.resolvedId = await Nexus.timeline({
+  globalThis.__anim.resolvedId = await Misty.timeline({
     id: "cross-scene",
     tracks: [
-      { output: "nexus-headless-0", selector: "#ov-box", prop: "opacity", from: 0, to: 1, duration: 1200 },
-      { output: "nexus-headless-1", selector: "#ov-box", prop: "opacity", from: 0, to: 1, duration: 1200 },
-      { output: "nexus-headless-0", layer: "bar", selector: "#layer-box", prop: "opacity", from: 0, to: 1, duration: 1200 },
+      { output: "misty-headless-0", selector: "#ov-box", prop: "opacity", from: 0, to: 1, duration: 1200 },
+      { output: "misty-headless-1", selector: "#ov-box", prop: "opacity", from: 0, to: 1, duration: 1200 },
+      { output: "misty-headless-0", layer: "bar", selector: "#layer-box", prop: "opacity", from: 0, to: 1, duration: 1200 },
     ],
   });
   globalThis.__anim.done = true;
@@ -6983,7 +6983,7 @@ else
 fi
 
 # cancel: timelineを中断する (最終値は適用しない → completed には数えない)。
-anim_post -d '{"code":"(async()=>{globalThis.__cancel={};globalThis.__cancel.promise=Nexus.timeline({id:\"cancel-me\",tracks:[{output:\"nexus-headless-0\",selector:\"#ov-box\",prop:\"opacity\",from:0,to:1,duration:5000}]});})()"}' "$ANIM_BASE/api/eval" >/dev/null
+anim_post -d '{"code":"(async()=>{globalThis.__cancel={};globalThis.__cancel.promise=Misty.timeline({id:\"cancel-me\",tracks:[{output:\"misty-headless-0\",selector:\"#ov-box\",prop:\"opacity\",from:0,to:1,duration:5000}]});})()"}' "$ANIM_BASE/api/eval" >/dev/null
 # timeline が開始されるのを待ってから中断する。
 for _ in $(seq 1 60); do
     anim_state=$(anim_get "$ANIM_BASE/api/state")
@@ -6992,7 +6992,7 @@ for _ in $(seq 1 60); do
     fi
     sleep 0.05
 done
-anim_post -d '{"code":"(async()=>{globalThis.__cancel.cancelResult=await Nexus.cancelTimeline(\"cancel-me\");})()"}' "$ANIM_BASE/api/eval" >/dev/null
+anim_post -d '{"code":"(async()=>{globalThis.__cancel.cancelResult=await Misty.cancelTimeline(\"cancel-me\");})()"}' "$ANIM_BASE/api/eval" >/dev/null
 anim_cancel_state=""
 for _ in $(seq 1 80); do
     anim_cancel_state=$(anim_get "$ANIM_BASE/api/state")
@@ -7009,7 +7009,7 @@ fi
 
 # frame budget: 1msの予算で多数のトラックを動かすと超過分が回延期され、
 # `overruns` として観測できる (動的品質も reduced になる)。
-anim_post -d '{"code":"Nexus.configure({animations:{frameBudget:1}})"}' "$ANIM_BASE/api/eval" >/dev/null
+anim_post -d '{"code":"Misty.configure({animations:{frameBudget:1}})"}' "$ANIM_BASE/api/eval" >/dev/null
 anim_budget_cfg=""
 for _ in $(seq 1 60); do
     anim_budget_cfg=$(anim_get "$ANIM_BASE/api/state")
@@ -7030,7 +7030,7 @@ import sys
 
 tracks = [
     {
-        "output": "nexus-headless-0",
+        "output": "misty-headless-0",
         "selector": "#b%d" % i,
         "prop": "opacity",
         "from": 0,
@@ -7039,7 +7039,7 @@ tracks = [
     }
     for i in range(120)
 ]
-code = 'globalThis.__budget = Nexus.timeline({id: "budget", tracks: %s});' % json.dumps(tracks)
+code = 'globalThis.__budget = Misty.timeline({id: "budget", tracks: %s});' % json.dumps(tracks)
 with open(sys.argv[1], "w") as fh:
     fh.write(code)
 PY
@@ -7059,7 +7059,7 @@ else
     fail "anim: a frame budget overrun defers updates to the next frame ($anim_overrun_state)"
 fi
 # 予算超過でも最終的に完了する (回延期された分は次回フレームで適用される)。
-anim_post -d '{"code":"(async()=>{globalThis.__budgetDone=await Nexus.timeline({id:\"budget-finish\",tracks:[{output:\"nexus-headless-0\",selector:\"#ov-box\",prop:\"opacity\",from:0,to:1,duration:300}]});})()"}' "$ANIM_BASE/api/eval" >/dev/null
+anim_post -d '{"code":"(async()=>{globalThis.__budgetDone=await Misty.timeline({id:\"budget-finish\",tracks:[{output:\"misty-headless-0\",selector:\"#ov-box\",prop:\"opacity\",from:0,to:1,duration:300}]});})()"}' "$ANIM_BASE/api/eval" >/dev/null
 anim_budget_probe=""
 for _ in $(seq 1 120); do
     anim_budget_probe=$(anim_post -d '{"code":"globalThis.__budgetDone ?? null"}' "$ANIM_BASE/api/eval")
@@ -7073,10 +7073,10 @@ if echo "$anim_budget_probe" | python3 -c 'import json,sys; r=json.load(sys.stdi
 else
     fail "anim: a timeline still completes after a budget overrun ($anim_budget_probe)"
 fi
-anim_post -d '{"code":"Nexus.cancelTimeline(\"budget\")"}' "$ANIM_BASE/api/eval" >/dev/null
+anim_post -d '{"code":"Misty.cancelTimeline(\"budget\")"}' "$ANIM_BASE/api/eval" >/dev/null
 
 # easingの一括管理: 設定で切り替えるとRust側へ反映される。
-anim_post -d '{"code":"Nexus.configure({animations:{easing:\"linear\",frameBudget:8}})"}' "$ANIM_BASE/api/eval" >/dev/null
+anim_post -d '{"code":"Misty.configure({animations:{easing:\"linear\",frameBudget:8}})"}' "$ANIM_BASE/api/eval" >/dev/null
 anim_easing=""
 for _ in $(seq 1 60); do
     anim_easing=$(anim_get "$ANIM_BASE/api/state")
@@ -7091,7 +7091,7 @@ else
     fail "anim: animations.easing is managed in one place ($anim_easing)"
 fi
 # JS側のeasing関数は端点 (0/1) を満たす (back系も標準式に揃える)。
-anim_ease=$(anim_post -d '{"code":"[Nexus.ease(\"linear\")(0.5),Nexus.ease(\"cubic-out\")(1),Nexus.ease(\"back-in\")(0),Nexus.ease(\"back-in\")(1),Nexus.ease(\"back-out\")(0),Nexus.ease(\"back-out\")(1)]"}' "$ANIM_BASE/api/eval")
+anim_ease=$(anim_post -d '{"code":"[Misty.ease(\"linear\")(0.5),Misty.ease(\"cubic-out\")(1),Misty.ease(\"back-in\")(0),Misty.ease(\"back-in\")(1),Misty.ease(\"back-out\")(0),Misty.ease(\"back-out\")(1)]"}' "$ANIM_BASE/api/eval")
 if echo "$anim_ease" | python3 -c 'import json,sys; r=json.load(sys.stdin).get("result") or []; ok=(isinstance(r,list) and len(r)==6 and abs(r[0]-0.5)<1e-9 and abs(r[1]-1)<1e-9 and abs(r[2])<1e-9 and abs(r[3]-1)<1e-9 and abs(r[4])<1e-9 and abs(r[5]-1)<1e-9); sys.exit(0 if ok else 1)' 2>/dev/null; then
     pass "anim: the easing registry keeps the endpoints at 0 and 1"
 else
@@ -7101,35 +7101,35 @@ fi
 stop_pid "$ANIM_PID"
 ANIM_PID=""
 if [ -s "$ANIM_LOG" ]; then
-    cp "$ANIM_LOG" /tmp/nexus-anim-last.log
+    cp "$ANIM_LOG" /tmp/misty-anim-last.log
 fi
 rm -f "$RUNTIME_DIR/$ANIM_SOCK" "$RUNTIME_DIR/$ANIM_SOCK.lock" "$ANIM_BRIDGE_SOCK"
 rm -f "$ANIM_CONFIG" "$ANIM_PROBE" "$ANIM_LOG"
 
 echo "== animation reduceMotion (headless) =="
 # reduceMotion有効時は補間せず最終値を即時適用し、完了扱いにする。
-# 環境変数 `NEXUS_REDUCE_MOTION=1` は設定ファイルより優先する。
-RM_SOCK="wayland-nexus-animrm-$$-$RANDOM"
+# 環境変数 `MISTY_REDUCE_MOTION=1` は設定ファイルより優先する。
+RM_SOCK="wayland-misty-animrm-$$-$RANDOM"
 RM_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 RM_BASE="http://127.0.0.1:$RM_PORT"
-RM_CONFIG=$(mktemp /tmp/nexus-animrm-config-XXXXXX.js)
-RM_LOG=$(mktemp /tmp/nexus-animrm-XXXXXX.log)
-RM_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-animrm-$$-$RANDOM.sock"
+RM_CONFIG=$(mktemp /tmp/misty-animrm-config-XXXXXX.js)
+RM_LOG=$(mktemp /tmp/misty-animrm-XXXXXX.log)
+RM_BRIDGE_SOCK="$RUNTIME_DIR/misty-bridge-animrm-$$-$RANDOM.sock"
 cat >"$RM_CONFIG" <<'JS'
-Nexus.setOverlayFor("nexus-headless-0", '<style>html,body{margin:0;width:100%;height:100%}</style><div id="ov-box" style="width:40px;height:40px;background:#f00"></div>');
+Misty.setOverlayFor("misty-headless-0", '<style>html,body{margin:0;width:100%;height:100%}</style><div id="ov-box" style="width:40px;height:40px;background:#f00"></div>');
 JS
 rm_get() {
-    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+    command curl -sf --max-time 3 -H "X-Misty-Token: $TOKEN" "$1" 2>/dev/null
 }
 rm_post() {
     command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
-        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+        -H "X-Misty-Token: $TOKEN" "$@" 2>/dev/null
 }
-NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
-    NEXUS_REDUCE_MOTION=1 \
-    NEXUS_CONFIG="$RM_CONFIG" \
-    NEXUS_SOCKET="$RM_SOCK" NEXUS_BRIDGE_PORT="$RM_PORT" \
-    NEXUS_BRIDGE_SOCK="$RM_BRIDGE_SOCK" \
+MISTY_BACKEND=headless MISTY_HEADLESS_OUTPUTS=1 MISTY_HEADLESS_SIZE=800x600 MISTY_NO_XWAYLAND=1 \
+    MISTY_REDUCE_MOTION=1 \
+    MISTY_CONFIG="$RM_CONFIG" \
+    MISTY_SOCKET="$RM_SOCK" MISTY_BRIDGE_PORT="$RM_PORT" \
+    MISTY_BRIDGE_SOCK="$RM_BRIDGE_SOCK" \
     "$BIN" >"$RM_LOG" 2>&1 &
 RM_PID=$!
 rm_booted=0
@@ -7151,11 +7151,11 @@ for _ in $(seq 1 80); do
     sleep 0.1
 done
 if echo "$rm_state" | python3 -c 'import json,sys; a=json.load(sys.stdin).get("animation") or {}; ok=(a.get("reduceMotion") is True); sys.exit(0 if ok else 1)' 2>/dev/null; then
-    pass "anim: NEXUS_REDUCE_MOTION=1 is reported as reduceMotion"
+    pass "anim: MISTY_REDUCE_MOTION=1 is reported as reduceMotion"
 else
-    fail "anim: NEXUS_REDUCE_MOTION=1 is reported as reduceMotion ($rm_state)"
+    fail "anim: MISTY_REDUCE_MOTION=1 is reported as reduceMotion ($rm_state)"
 fi
-rm_post -d '{"code":"(async()=>{globalThis.__rm={done:false};globalThis.__rm.resolved=await Nexus.timeline({id:\"rm\",tracks:[{output:\"nexus-headless-0\",selector:\"#ov-box\",prop:\"opacity\",from:0,to:1,duration:5000}]});globalThis.__rm.done=true;})()"}' "$RM_BASE/api/eval" >/dev/null
+rm_post -d '{"code":"(async()=>{globalThis.__rm={done:false};globalThis.__rm.resolved=await Misty.timeline({id:\"rm\",tracks:[{output:\"misty-headless-0\",selector:\"#ov-box\",prop:\"opacity\",from:0,to:1,duration:5000}]});globalThis.__rm.done=true;})()"}' "$RM_BASE/api/eval" >/dev/null
 rm_probe=""
 for _ in $(seq 1 80); do
     rm_probe=$(rm_post -d '{"code":"globalThis.__rm ?? null"}' "$RM_BASE/api/eval")
@@ -7175,7 +7175,7 @@ fi
 stop_pid "$RM_PID"
 RM_PID=""
 if [ -s "$RM_LOG" ]; then
-    cp "$RM_LOG" /tmp/nexus-animrm-last.log
+    cp "$RM_LOG" /tmp/misty-animrm-last.log
 fi
 rm -f "$RUNTIME_DIR/$RM_SOCK" "$RUNTIME_DIR/$RM_SOCK.lock" "$RM_BRIDGE_SOCK"
 rm -f "$RM_CONFIG" "$RM_LOG"
@@ -7194,12 +7194,12 @@ else
     expect_h=960
 fi
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
-NEXUS_SCALE=1.25 "$BIN" >>"$LOG" 2>&1 &
-NEXUS_PID=$!
+MISTY_SCALE=1.25 "$BIN" >>"$LOG" 2>&1 &
+MISTY_PID=$!
 booted=0
 for _ in $(seq 1 60); do
     if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
-    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then break; fi
+    if ! kill -0 "$MISTY_PID" 2>/dev/null; then break; fi
     sleep 0.2
 done
 if [ "$booted" = "1" ]; then pass "scale: boot (1.25)"; else fail "scale: boot (1.25)"; fi
@@ -7220,9 +7220,9 @@ else
 fi
 out=$(curl -sf --max-time 2 "$BASE/api/output" 2>/dev/null)
 if echo "$out" | EXPECT_W="$expect_w" EXPECT_H="$expect_h" python3 -c 'import json,os,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("w")==int(os.environ["EXPECT_W"]) and d.get("h")==int(os.environ["EXPECT_H"]) else 1)' 2>/dev/null; then
-    pass "scale: Nexus.output logical size"
+    pass "scale: Misty.output logical size"
 else
-    fail "scale: Nexus.output logical size (expected ${expect_w}x${expect_h}; got $out)"
+    fail "scale: Misty.output logical size (expected ${expect_w}x${expect_h}; got $out)"
 fi
 # resize後にLayerMapの排他ゾーン (usable area) も出力全体へ追従すること。
 if echo "$outs" | python3 -c 'import json,sys; d=json.load(sys.stdin); o=d[0] if d else {}; sys.exit(0 if o.get("usableW")==o.get("w") and o.get("usableH")==o.get("h") else 1)' 2>/dev/null; then
@@ -7230,7 +7230,7 @@ if echo "$outs" | python3 -c 'import json,sys; d=json.load(sys.stdin); o=d[0] if
 else
     fail "scale: usable area follows resize ($outs)"
 fi
-stop_pid "$NEXUS_PID"
+stop_pid "$MISTY_PID"
 
 echo "== fractional scale: screencopy size =="
 # scale=1.5 のとき integer_scale() は 2 になる。screencopy が
@@ -7238,12 +7238,12 @@ echo "== fractional scale: screencopy size =="
 # 実バッファの2倍サイズを要求し、範囲外読み出しで出力の絵が欠ける
 # (実機では画面左下1/4だけが返っていた)。
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
-NEXUS_SCALE=1.5 "$BIN" >>"$LOG" 2>&1 &
-NEXUS_PID=$!
+MISTY_SCALE=1.5 "$BIN" >>"$LOG" 2>&1 &
+MISTY_PID=$!
 booted=0
 for _ in $(seq 1 60); do
     if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
-    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then break; fi
+    if ! kill -0 "$MISTY_PID" 2>/dev/null; then break; fi
     sleep 0.2
 done
 if [ "$booted" = "1" ]; then pass "scale 1.5: boot"; else fail "scale 1.5: boot"; fi
@@ -7259,7 +7259,7 @@ s=o.get("scale",1.0) or 1.0
 print("%d %d" % (round(o.get("w",0)*s), round(o.get("h",0)*s)))' 2>/dev/null
 }
 if command -v grim >/dev/null 2>&1; then
-    shot=$(mktemp /tmp/nexus-scale-shot-XXXXXX.png)
+    shot=$(mktemp /tmp/misty-scale-shot-XXXXXX.png)
     phys=""
     read -r phys_w phys_h <<< "$phys"
     cap_ok=0
@@ -7268,7 +7268,7 @@ if command -v grim >/dev/null 2>&1; then
     # 撮影直後に期待値を取り直し、ずれていれば撮り直す。
     for _ in $(seq 1 3); do
         rm -f "$shot"
-        if WAYLAND_DISPLAY="$SOCK" timeout 20 grim -o nexus-winit-0 "$shot" >/dev/null 2>&1 && [ -s "$shot" ]; then
+        if WAYLAND_DISPLAY="$SOCK" timeout 20 grim -o misty-winit-0 "$shot" >/dev/null 2>&1 && [ -s "$shot" ]; then
             cap_ok=1
             phys=$(phys_of)
             read -r phys_w phys_h <<< "$phys"
@@ -7295,62 +7295,62 @@ sys.exit(0 if abs(w-ew)<=2 and abs(h-eh)<=2 else 1)' "$shot" "$phys_w" "$phys_h"
 else
     echo "SKIP: grim not installed"
 fi
-stop_pid "$NEXUS_PID"
+stop_pid "$MISTY_PID"
 
 # P0 protocol lifecycleは、main E2Eの窓・lock状態を巻き込まないよう別の
 # headless compositorで検証する。debug buildと短い実protocol event列だけを
 # 使い、release buildは使用しない。
 echo "== P0 pointer-constraints / session-lock protocol lifecycle =="
-P0_SOCK="wayland-nexus-p0-$$-$RANDOM"
+P0_SOCK="wayland-misty-p0-$$-$RANDOM"
 P0_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 P0_BASE="http://127.0.0.1:$P0_PORT"
-P0_LOG=$(mktemp /tmp/nexus-p0-e2e.XXXXXX.log)
-P0_POINTER_STATE="/tmp/nexus-p0-pointer-$$-$RANDOM.state"
-P0_POINTER_CONFINED_STATE="/tmp/nexus-p0-pointer-confined-$$-$RANDOM.state"
-P0_POINTER_UNMAP_STATE="/tmp/nexus-p0-pointer-unmap-$$-$RANDOM.state"
-P0_POINTER_LEAF_STATE="/tmp/nexus-p0-pointer-leaf-$$-$RANDOM.state"
-P0_SESSION_STATE="/tmp/nexus-p0-session-$$-$RANDOM.state"
-P0_SESSION_RETRY_STATE="/tmp/nexus-p0-session-retry-$$-$RANDOM.state"
-P0_SESSION_DENIED_STATE="/tmp/nexus-p0-session-denied-$$-$RANDOM.state"
-P0_SESSION_DENIED_CLIENT_STATE="/tmp/nexus-p0-session-denied-client-$$-$RANDOM.state"
-P0_SESSION_COMMIT_STATE="/tmp/nexus-p0-session-commit-$$-$RANDOM.state"
-P0_SESSION_VIEWPORT_STATE="/tmp/nexus-p0-session-viewport-$$-$RANDOM.state"
-P0_SESSION_CONSTRUCTED_STATE="/tmp/nexus-p0-session-constructed-$$-$RANDOM.state"
-P0_SESSION_RECOVERY_STATE="/tmp/nexus-p0-session-recovery-$$-$RANDOM.state"
-P0_SESSION_RECOVERY_WRONG_STATE="/tmp/nexus-p0-session-recovery-wrong-$$-$RANDOM.state"
-P0_SESSION_RECOVERY_HOLD_STATE="/tmp/nexus-p0-session-recovery-hold-$$-$RANDOM.state"
-P0_SESSION_RECOVERY_KBD_STATE="/tmp/nexus-p0-session-recovery-kbd-$$-$RANDOM.state"
-P0_VK_IME_CONTROL="/tmp/nexus-p0-vk-ime-$$-$RANDOM.control"
-P0_VK_IME_STATE="/tmp/nexus-p0-vk-ime-$$-$RANDOM.state"
-P0_VK_IME_LOG="/tmp/nexus-p0-vk-ime-$$-$RANDOM.log"
-P0_DEADLINE_STATE="/tmp/nexus-p0-session-deadline-$$-$RANDOM.state"
-P0_OUTPUT_STATE="/tmp/nexus-p0-output-$$-$RANDOM.state"
-P0_POINTER_LOG="/tmp/nexus-p0-pointer-$$-$RANDOM.log"
-P0_POINTER_CONFINED_LOG="/tmp/nexus-p0-pointer-confined-$$-$RANDOM.log"
-P0_POINTER_UNMAP_LOG="/tmp/nexus-p0-pointer-unmap-$$-$RANDOM.log"
-P0_POINTER_LEAF_LOG="/tmp/nexus-p0-pointer-leaf-$$-$RANDOM.log"
-P0_SESSION_LOG="/tmp/nexus-p0-session-$$-$RANDOM.log"
-P0_SESSION_RETRY_LOG="/tmp/nexus-p0-session-retry-$$-$RANDOM.log"
-P0_SESSION_DENIED_LOG="/tmp/nexus-p0-session-denied-$$-$RANDOM.log"
-P0_SESSION_DENIED_CLIENT_LOG="/tmp/nexus-p0-session-denied-client-$$-$RANDOM.log"
-P0_SESSION_COMMIT_LOG="/tmp/nexus-p0-session-commit-$$-$RANDOM.log"
-P0_SESSION_VIEWPORT_LOG="/tmp/nexus-p0-session-viewport-$$-$RANDOM.log"
-P0_SESSION_CONSTRUCTED_LOG="/tmp/nexus-p0-session-constructed-$$-$RANDOM.log"
-P0_SESSION_RECOVERY_LOG="/tmp/nexus-p0-session-recovery-$$-$RANDOM.log"
-P0_SESSION_RECOVERY_WRONG_LOG="/tmp/nexus-p0-session-recovery-wrong-$$-$RANDOM.log"
-P0_SESSION_RECOVERY_HOLD_LOG="/tmp/nexus-p0-session-recovery-hold-$$-$RANDOM.log"
-P0_SESSION_RECOVERY_KBD_LOG="/tmp/nexus-p0-session-recovery-kbd-$$-$RANDOM.log"
-P0_DEADLINE_LOG="/tmp/nexus-p0-session-deadline-$$-$RANDOM.log"
-P0_OUTPUT_LOG="/tmp/nexus-p0-output-$$-$RANDOM.log"
-P0_OUTPUT_HOTPLUG_CONTROL="/tmp/nexus-p0-output-hotplug-$$-$RANDOM.control"
-P0_OUTPUT_RESIZE_CONTROL="/tmp/nexus-p0-output-resize-$$-$RANDOM.control"
-P0_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-$$-p0.sock"
-P0_DEADLINE_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-$$-p0-deadline.sock"
+P0_LOG=$(mktemp /tmp/misty-p0-e2e.XXXXXX.log)
+P0_POINTER_STATE="/tmp/misty-p0-pointer-$$-$RANDOM.state"
+P0_POINTER_CONFINED_STATE="/tmp/misty-p0-pointer-confined-$$-$RANDOM.state"
+P0_POINTER_UNMAP_STATE="/tmp/misty-p0-pointer-unmap-$$-$RANDOM.state"
+P0_POINTER_LEAF_STATE="/tmp/misty-p0-pointer-leaf-$$-$RANDOM.state"
+P0_SESSION_STATE="/tmp/misty-p0-session-$$-$RANDOM.state"
+P0_SESSION_RETRY_STATE="/tmp/misty-p0-session-retry-$$-$RANDOM.state"
+P0_SESSION_DENIED_STATE="/tmp/misty-p0-session-denied-$$-$RANDOM.state"
+P0_SESSION_DENIED_CLIENT_STATE="/tmp/misty-p0-session-denied-client-$$-$RANDOM.state"
+P0_SESSION_COMMIT_STATE="/tmp/misty-p0-session-commit-$$-$RANDOM.state"
+P0_SESSION_VIEWPORT_STATE="/tmp/misty-p0-session-viewport-$$-$RANDOM.state"
+P0_SESSION_CONSTRUCTED_STATE="/tmp/misty-p0-session-constructed-$$-$RANDOM.state"
+P0_SESSION_RECOVERY_STATE="/tmp/misty-p0-session-recovery-$$-$RANDOM.state"
+P0_SESSION_RECOVERY_WRONG_STATE="/tmp/misty-p0-session-recovery-wrong-$$-$RANDOM.state"
+P0_SESSION_RECOVERY_HOLD_STATE="/tmp/misty-p0-session-recovery-hold-$$-$RANDOM.state"
+P0_SESSION_RECOVERY_KBD_STATE="/tmp/misty-p0-session-recovery-kbd-$$-$RANDOM.state"
+P0_VK_IME_CONTROL="/tmp/misty-p0-vk-ime-$$-$RANDOM.control"
+P0_VK_IME_STATE="/tmp/misty-p0-vk-ime-$$-$RANDOM.state"
+P0_VK_IME_LOG="/tmp/misty-p0-vk-ime-$$-$RANDOM.log"
+P0_DEADLINE_STATE="/tmp/misty-p0-session-deadline-$$-$RANDOM.state"
+P0_OUTPUT_STATE="/tmp/misty-p0-output-$$-$RANDOM.state"
+P0_POINTER_LOG="/tmp/misty-p0-pointer-$$-$RANDOM.log"
+P0_POINTER_CONFINED_LOG="/tmp/misty-p0-pointer-confined-$$-$RANDOM.log"
+P0_POINTER_UNMAP_LOG="/tmp/misty-p0-pointer-unmap-$$-$RANDOM.log"
+P0_POINTER_LEAF_LOG="/tmp/misty-p0-pointer-leaf-$$-$RANDOM.log"
+P0_SESSION_LOG="/tmp/misty-p0-session-$$-$RANDOM.log"
+P0_SESSION_RETRY_LOG="/tmp/misty-p0-session-retry-$$-$RANDOM.log"
+P0_SESSION_DENIED_LOG="/tmp/misty-p0-session-denied-$$-$RANDOM.log"
+P0_SESSION_DENIED_CLIENT_LOG="/tmp/misty-p0-session-denied-client-$$-$RANDOM.log"
+P0_SESSION_COMMIT_LOG="/tmp/misty-p0-session-commit-$$-$RANDOM.log"
+P0_SESSION_VIEWPORT_LOG="/tmp/misty-p0-session-viewport-$$-$RANDOM.log"
+P0_SESSION_CONSTRUCTED_LOG="/tmp/misty-p0-session-constructed-$$-$RANDOM.log"
+P0_SESSION_RECOVERY_LOG="/tmp/misty-p0-session-recovery-$$-$RANDOM.log"
+P0_SESSION_RECOVERY_WRONG_LOG="/tmp/misty-p0-session-recovery-wrong-$$-$RANDOM.log"
+P0_SESSION_RECOVERY_HOLD_LOG="/tmp/misty-p0-session-recovery-hold-$$-$RANDOM.log"
+P0_SESSION_RECOVERY_KBD_LOG="/tmp/misty-p0-session-recovery-kbd-$$-$RANDOM.log"
+P0_DEADLINE_LOG="/tmp/misty-p0-session-deadline-$$-$RANDOM.log"
+P0_OUTPUT_LOG="/tmp/misty-p0-output-$$-$RANDOM.log"
+P0_OUTPUT_HOTPLUG_CONTROL="/tmp/misty-p0-output-hotplug-$$-$RANDOM.control"
+P0_OUTPUT_RESIZE_CONTROL="/tmp/misty-p0-output-resize-$$-$RANDOM.control"
+P0_BRIDGE_SOCK="$RUNTIME_DIR/misty-bridge-$$-p0.sock"
+P0_DEADLINE_BRIDGE_SOCK="$RUNTIME_DIR/misty-bridge-$$-p0-deadline.sock"
 # Protocol regressionは既定テンプレートのJS layoutへ依存しない。空configで通常窓を
 # compositor-nativeな配置のまま focus/constraint検証へ進める。
-P0_CONFIG="$RUNTIME_DIR/nexus-p0-empty-$$.js"
+P0_CONFIG="$RUNTIME_DIR/misty-p0-empty-$$.js"
 printf '%s\n' '// P0 protocol regression: intentionally empty JS config' >"$P0_CONFIG"
-P0_DEADLINE_SOCK="wayland-nexus-p0-deadline-$$-$RANDOM"
+P0_DEADLINE_SOCK="wayland-misty-p0-deadline-$$-$RANDOM"
 P0_DEADLINE_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 P0_DEADLINE_BASE="http://127.0.0.1:$P0_DEADLINE_PORT"
 rm -f "$P0_POINTER_STATE" "$P0_POINTER_CONFINED_STATE" "$P0_POINTER_UNMAP_STATE" \
@@ -7374,15 +7374,15 @@ rm -f "$P0_POINTER_STATE" "$P0_POINTER_CONFINED_STATE" "$P0_POINTER_UNMAP_STATE"
     "$RUNTIME_DIR/$P0_SOCK" "$RUNTIME_DIR/$P0_SOCK.lock" "$P0_BRIDGE_SOCK" \
     "$P0_DEADLINE_BRIDGE_SOCK" \
     "$RUNTIME_DIR/$P0_DEADLINE_SOCK" "$RUNTIME_DIR/$P0_DEADLINE_SOCK.lock"
-NEXUS_BACKEND=headless NEXUS_HEADLESS_SIZE=800x600 NEXUS_HEADLESS_OUTPUTS=2 NEXUS_NO_XWAYLAND=1 \
-NEXUS_CONFIG="$P0_CONFIG" \
-NEXUS_HEADLESS_HOTPLUG_CONTROL="$P0_OUTPUT_HOTPLUG_CONTROL" \
-NEXUS_HEADLESS_RESIZE_CONTROL="$P0_OUTPUT_RESIZE_CONTROL" \
-NEXUS_HEADLESS_SESSION_LOCK_SIMULATE_PRESENT=1 \
-NEXUS_SOCKET="$P0_SOCK" NEXUS_BRIDGE_PORT="$P0_PORT" NEXUS_BRIDGE_SOCK="$P0_BRIDGE_SOCK" \
-NEXUS_BRIDGE_INSECURE=1 \
-NEXUS_SESSION_LOCK_CLIENTS="$FAKE_SESSION_LOCK_BIN,$FAKE_SESSION_LOCK_RECOVERY_BIN" \
-NEXUS_SESSION_LOCK_RECOVERY_CLIENTS="$FAKE_SESSION_LOCK_RECOVERY_BIN" \
+MISTY_BACKEND=headless MISTY_HEADLESS_SIZE=800x600 MISTY_HEADLESS_OUTPUTS=2 MISTY_NO_XWAYLAND=1 \
+MISTY_CONFIG="$P0_CONFIG" \
+MISTY_HEADLESS_HOTPLUG_CONTROL="$P0_OUTPUT_HOTPLUG_CONTROL" \
+MISTY_HEADLESS_RESIZE_CONTROL="$P0_OUTPUT_RESIZE_CONTROL" \
+MISTY_HEADLESS_SESSION_LOCK_SIMULATE_PRESENT=1 \
+MISTY_SOCKET="$P0_SOCK" MISTY_BRIDGE_PORT="$P0_PORT" MISTY_BRIDGE_SOCK="$P0_BRIDGE_SOCK" \
+MISTY_BRIDGE_INSECURE=1 \
+MISTY_SESSION_LOCK_CLIENTS="$FAKE_SESSION_LOCK_BIN,$FAKE_SESSION_LOCK_RECOVERY_BIN" \
+MISTY_SESSION_LOCK_RECOVERY_CLIENTS="$FAKE_SESSION_LOCK_RECOVERY_BIN" \
     "$BIN" >"$P0_LOG" 2>&1 &
 P0_PID=$!
 p0_booted=0
@@ -7850,11 +7850,11 @@ if [ -x "$FAKE_SESSION_LOCK_BIN" ]; then
     # terminal deadlineでrequestがfinishedへ終端し、sessionがidleへ戻ることを
     # 実protocol eventで確認する。
     rm -f "$P0_DEADLINE_STATE"
-    NEXUS_BACKEND=headless NEXUS_HEADLESS_SIZE=800x600 NEXUS_HEADLESS_OUTPUTS=1 \
-    NEXUS_NO_XWAYLAND=1 NEXUS_HEADLESS_SESSION_LOCK_SIMULATE_PRESENT=0 \
-    NEXUS_SOCKET="$P0_DEADLINE_SOCK" NEXUS_BRIDGE_PORT="$P0_DEADLINE_PORT" \
-    NEXUS_BRIDGE_SOCK="$P0_DEADLINE_BRIDGE_SOCK" \
-    NEXUS_BRIDGE_INSECURE=1 NEXUS_SESSION_LOCK_CLIENTS="$FAKE_SESSION_LOCK_BIN" \
+    MISTY_BACKEND=headless MISTY_HEADLESS_SIZE=800x600 MISTY_HEADLESS_OUTPUTS=1 \
+    MISTY_NO_XWAYLAND=1 MISTY_HEADLESS_SESSION_LOCK_SIMULATE_PRESENT=0 \
+    MISTY_SOCKET="$P0_DEADLINE_SOCK" MISTY_BRIDGE_PORT="$P0_DEADLINE_PORT" \
+    MISTY_BRIDGE_SOCK="$P0_DEADLINE_BRIDGE_SOCK" \
+    MISTY_BRIDGE_INSECURE=1 MISTY_SESSION_LOCK_CLIENTS="$FAKE_SESSION_LOCK_BIN" \
         "$BIN" >"$P0_DEADLINE_LOG" 2>&1 &
     P0_DEADLINE_PID=$!
     p0_deadline_booted=0
@@ -7973,9 +7973,9 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_RECOVERY_BIN" ]; then
 
     # recovery clientを起動し、ownerの引き継ぎが成立する (owner=recovery,
     # さらにrecovery_available=false ＝ 现任ownerが生きている) まで待つ。
-    WAYLAND_DISPLAY="$P0_SOCK" NEXUS_RECOVERY_STATE="$P0_SESSION_RECOVERY_HOLD_STATE" \
-    NEXUS_RECOVERY_TOKEN="correct-recovery-token" NEXUS_RECOVERY_SCRIPT=hold \
-    NEXUS_RECOVERY_TIMEOUT_SECONDS=30 \
+    WAYLAND_DISPLAY="$P0_SOCK" MISTY_RECOVERY_STATE="$P0_SESSION_RECOVERY_HOLD_STATE" \
+    MISTY_RECOVERY_TOKEN="correct-recovery-token" MISTY_RECOVERY_SCRIPT=hold \
+    MISTY_RECOVERY_TIMEOUT_SECONDS=30 \
         "$FAKE_SESSION_LOCK_RECOVERY_BIN" >"$P0_SESSION_RECOVERY_HOLD_LOG" 2>&1 &
     p0_recovery_hold_pid=$!
     p0_recovery_taken_over=0
@@ -8016,8 +8016,8 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_RECOVERY_BIN" ]; then
         fail "P0 session-lock recovery: session was unlocked after recovery disconnect ($p0_stats)"
     fi
 
-    WAYLAND_DISPLAY="$P0_SOCK" NEXUS_RECOVERY_STATE="$P0_SESSION_RECOVERY_WRONG_STATE" \
-    NEXUS_RECOVERY_TOKEN="correct-recovery-token" NEXUS_RECOVERY_SCRIPT=wrong \
+    WAYLAND_DISPLAY="$P0_SOCK" MISTY_RECOVERY_STATE="$P0_SESSION_RECOVERY_WRONG_STATE" \
+    MISTY_RECOVERY_TOKEN="correct-recovery-token" MISTY_RECOVERY_SCRIPT=wrong \
         "$FAKE_SESSION_LOCK_RECOVERY_BIN" >"$P0_SESSION_RECOVERY_WRONG_LOG" 2>&1
     p0_recovery_wrong_rc=$?
     p0_stats=$(command curl -sf --max-time 2 "$P0_BASE/api/stats/frame" 2>/dev/null)
@@ -8045,8 +8045,8 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_RECOVERY_BIN" ]; then
         fail "P0 session-lock recovery: second takeover is not available ($p0_stats)"
     fi
 
-    WAYLAND_DISPLAY="$P0_SOCK" NEXUS_RECOVERY_STATE="$P0_SESSION_RECOVERY_STATE" \
-    NEXUS_RECOVERY_TOKEN="correct-recovery-token" NEXUS_RECOVERY_SCRIPT=unlock \
+    WAYLAND_DISPLAY="$P0_SOCK" MISTY_RECOVERY_STATE="$P0_SESSION_RECOVERY_STATE" \
+    MISTY_RECOVERY_TOKEN="correct-recovery-token" MISTY_RECOVERY_SCRIPT=unlock \
         "$FAKE_SESSION_LOCK_RECOVERY_BIN" >"$P0_SESSION_RECOVERY_LOG" 2>&1
     p0_recovery_rc=$?
     p0_recovery_unlocked=0
@@ -8096,8 +8096,8 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_RECOVERY_BIN" ]; then
         fi
         sleep 0.05
     done
-    WAYLAND_DISPLAY="$P0_SOCK" NEXUS_RECOVERY_STATE="$P0_SESSION_RECOVERY_KBD_STATE" \
-    NEXUS_RECOVERY_TOKEN="correct-recovery-token" NEXUS_RECOVERY_TIMEOUT_SECONDS=20 \
+    WAYLAND_DISPLAY="$P0_SOCK" MISTY_RECOVERY_STATE="$P0_SESSION_RECOVERY_KBD_STATE" \
+    MISTY_RECOVERY_TOKEN="correct-recovery-token" MISTY_RECOVERY_TIMEOUT_SECONDS=20 \
         "$FAKE_SESSION_LOCK_RECOVERY_BIN" >"$P0_SESSION_RECOVERY_KBD_LOG" 2>&1 &
     p0_kbd_recovery_pid=$!
     p0_kbd_keymap=0
@@ -8178,8 +8178,8 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_SESSION_LOCK_RECOVERY_BIN" ]; then
     # token は **大文字を含む** ものを使う。修飾キー (Shift) を保持する
     # 実装が壊れていると大文字が小文字のままになり、token が一致しない
     # (=この E2E が落ちる) ため。
-    WAYLAND_DISPLAY="$P0_SOCK" NEXUS_RECOVERY_STATE="$P0_SESSION_RECOVERY_KBD_STATE" \
-    NEXUS_RECOVERY_TOKEN="Correct-Recovery-Token" NEXUS_RECOVERY_TIMEOUT_SECONDS=30 \
+    WAYLAND_DISPLAY="$P0_SOCK" MISTY_RECOVERY_STATE="$P0_SESSION_RECOVERY_KBD_STATE" \
+    MISTY_RECOVERY_TOKEN="Correct-Recovery-Token" MISTY_RECOVERY_TIMEOUT_SECONDS=30 \
         "$FAKE_SESSION_LOCK_RECOVERY_BIN" >"$P0_SESSION_RECOVERY_KBD_LOG" 2>&1 &
     p0_vk_recovery_pid=$!
     p0_vk_owner=0
@@ -8273,7 +8273,7 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_OUTPUT_MGMT_BIN" ]; then
     # per-output overlay source policyは出力集合の変化で消さない。未接続の
     # 出力名へ設定した専用overlayも保持される (detach済み出力のsceneは
     # registryが破棄するが、source policyは残す)。
-    P0_FUTURE_OUTPUT="nexus-headless-future"
+    P0_FUTURE_OUTPUT="misty-headless-future"
     p0_overlay_payload=$(python3 -c 'import json,sys; print(json.dumps({"output":sys.argv[1],"html":"<div id=\"only-z\">Z</div>"}))' "$P0_FUTURE_OUTPUT")
     command curl -sf -X POST -H 'Content-Type: application/json' \
         -d "$p0_overlay_payload" "$P0_BASE/api/overlay-for" >/dev/null 2>&1
@@ -8599,13 +8599,13 @@ echo "== allowlist fail-closed =="
 # 環境変数が未設定なら **どのクライアントにも広告しない** (fail-closed)。
 # 許可リスト unset の状態で起動し直して検証する。
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
-env -u NEXUS_DATA_CONTROL_CLIENTS -u NEXUS_SESSION_LOCK_CLIENTS \
-    NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
-NEXUS_PID=$!
+env -u MISTY_DATA_CONTROL_CLIENTS -u MISTY_SESSION_LOCK_CLIENTS \
+    MISTY_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
+MISTY_PID=$!
 booted=0
 for _ in $(seq 1 60); do
     if curl -sf --max-time 1 "$BASE/api/output" >/dev/null 2>&1; then booted=1; break; fi
-    if ! kill -0 "$NEXUS_PID" 2>/dev/null; then break; fi
+    if ! kill -0 "$MISTY_PID" 2>/dev/null; then break; fi
     sleep 0.2
 done
 if [ "$booted" = "1" ]; then pass "allowlist fail-closed: boot"; else fail "allowlist fail-closed: boot"; fi
@@ -8623,7 +8623,7 @@ if command -v wayland-info >/dev/null 2>&1; then
 else
     echo "SKIP: wayland-info not installed"
 fi
-stop_pid "$NEXUS_PID"
+stop_pid "$MISTY_PID"
 
 echo "== SIGTERM stops the compositor =="
 # SIGTERMを受けたcompositorは有限時間内に必ず終了する。
@@ -8633,7 +8633,7 @@ echo "== SIGTERM stops the compositor =="
 # ここで「kill 後の wait」が永久に返らず、ジョブがタイムアウトしていた。
 # compositor側のwatchdog (猶予10秒で強制終了) の回帰。
 rm -f "$RUNTIME_DIR/$SOCK" "$RUNTIME_DIR/$SOCK.lock"; rm -rf "$XDG_STATE_HOME"
-NEXUS_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
+MISTY_CONFIG="$ROOT/examples/grid.js" "$BIN" >>"$LOG" 2>&1 &
 SIG_PID=$!
 sig_booted=0
 for _ in $(seq 1 60); do

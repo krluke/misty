@@ -55,7 +55,7 @@ pub struct BlitzEngine {
     render_ms: f64,
     /// 描画先 (vello_cpu)。サイズ変更時のみ作り直す (画像キャッシュを維持)。
     renderer: Option<(VelloCpuImageRenderer, u32, u32)>,
-    /// 最後に enter した `data-nexus` 要素 (enter/leave の差分検出用)。
+    /// 最後に enter した `data-misty` 要素 (enter/leave の差分検出用)。
     hover: Option<NodeId>,
     /// 現在フォーカス中の要素 (focus/blur の差分検出用)。
     focus: Option<NodeId>,
@@ -383,7 +383,7 @@ impl BlitzEngine {
         (x / s, y / s)
     }
 
-    /// `data-nexus` 要素のイベントを組み立てる。
+    /// `data-misty` 要素のイベントを組み立てる。
     fn element_event(
         &self,
         kind: &'static str,
@@ -404,13 +404,13 @@ impl BlitzEngine {
     }
 
     /// `(x, y)` (物理px) にある要素をヒットテストする。
-    /// `data-nexus` 要素の子を指した場合も、その祖先を interactive として返す。
+    /// `data-misty` 要素の子を指した場合も、その祖先を interactive として返す。
     pub fn hit(&self, x: f32, y: f32) -> Option<UiHit> {
         let doc = self.doc.as_ref()?;
         let (cx, cy) = self.css_coords(x, y);
         let hr = doc.hit(cx, cy)?;
-        let nexus = doc.closest(hr.node_id, "[data-nexus]").ok().flatten();
-        let target = nexus.unwrap_or(hr.node_id);
+        let misty = doc.closest(hr.node_id, "[data-misty]").ok().flatten();
+        let target = misty.unwrap_or(hr.node_id);
         let node = doc.get_node(target)?;
         let el = node.element_data();
         let (tag, id) = match el {
@@ -425,12 +425,12 @@ impl BlitzEngine {
             id,
             x: hr.x,
             y: hr.y,
-            interactive: nexus.is_some(),
+            interactive: misty.is_some(),
         })
     }
 
     /// ポインタ位置のホバーを更新する。`:hover` の CSS 反映と
-    /// `data-nexus` 要素の enter/leave イベントを行う。
+    /// `data-misty` 要素の enter/leave イベントを行う。
     pub fn hover_to(&mut self, px: f32, py: f32) -> UiHover {
         let mut out = UiHover::default();
         let (x, y) = self.css_coords(px, py);
@@ -441,7 +441,7 @@ impl BlitzEngine {
             let changed = doc.set_hover_to(x, y);
             let new = doc
                 .get_hover_node_id()
-                .and_then(|id| doc.closest(id, "[data-nexus]").ok().flatten());
+                .and_then(|id| doc.closest(id, "[data-misty]").ok().flatten());
             (self.hover, new, changed)
         };
         out.changed = changed;
@@ -458,7 +458,7 @@ impl BlitzEngine {
         out
     }
 
-    /// ポインタ位置の `data-nexus` 要素へフォーカスを移す (`:focus` を反映)。
+    /// ポインタ位置の `data-misty` 要素へフォーカスを移す (`:focus` を反映)。
     pub fn focus_at(&mut self, px: f32, py: f32) -> Vec<UiElementEvent> {
         let mut out = Vec::new();
         let (x, y) = self.css_coords(px, py);
@@ -469,7 +469,7 @@ impl BlitzEngine {
             let Some(hr) = doc.hit(x, y) else {
                 return out;
             };
-            let target = doc.closest(hr.node_id, "[data-nexus]").ok().flatten();
+            let target = doc.closest(hr.node_id, "[data-misty]").ok().flatten();
             let disabled = target
                 .and_then(|id| doc.get_node(id))
                 .and_then(|node| node.element_data())
@@ -550,7 +550,7 @@ impl BlitzEngine {
         }
     }
 
-    /// セレクタの要素をスクロールする (`Nexus.dom.scrollBy`)。
+    /// セレクタの要素をスクロールする (`Misty.dom.scrollBy`)。
     pub fn dom_scroll(&mut self, selector: &str, dx: f64, dy: f64) -> bool {
         let Some(doc) = self.doc.as_mut() else {
             return false;
@@ -562,7 +562,7 @@ impl BlitzEngine {
         true
     }
 
-    /// セレクタの要素へフォーカスする (`Nexus.dom.focus`)。
+    /// セレクタの要素へフォーカスする (`Misty.dom.focus`)。
     pub fn dom_focus(&mut self, selector: &str) -> bool {
         let (id, disabled) = {
             let Some(doc) = self.doc.as_ref() else {
@@ -639,7 +639,7 @@ impl BlitzEngine {
         changed
     }
 
-    /// 属性を設定する (`Nexus.dom.setAttribute`)。
+    /// 属性を設定する (`Misty.dom.setAttribute`)。
     pub fn dom_set_attribute(&mut self, selector: &str, name: &str, value: &str) -> bool {
         let Some(doc) = self.doc.as_mut() else {
             return false;
@@ -653,7 +653,7 @@ impl BlitzEngine {
         true
     }
 
-    /// 属性を削除する (`Nexus.dom.removeAttribute`)。
+    /// 属性を削除する (`Misty.dom.removeAttribute`)。
     pub fn dom_remove_attribute(&mut self, selector: &str, name: &str) -> bool {
         let Some(doc) = self.doc.as_mut() else {
             return false;
@@ -839,7 +839,7 @@ impl UiEngine for BlitzEngine {
         // document を作り直すので、前の読み込み失敗記録は引き継がない。
         self.failures.clear();
         // テーマの custom property 宣言を先頭に足す (scene は
-        // `var(--nexus-*)` で参照する)。document は出力ごとに独立なので、
+        // `var(--misty-*)` で参照する)。document は出力ごとに独立なので、
         // per-output テーマもそのまま効く。
         let source = if self.theme_css.is_empty() {
             html.to_string()
@@ -855,7 +855,7 @@ impl UiEngine for BlitzEngine {
                     .unwrap_or_else(|| FALLBACK_BASE_URL.to_string()),
             ),
             net_provider: Some(LocalNet::with_failures(roots, self.failures.clone())),
-            // `Nexus.dom.setHtml` / focused element removalはdocument mutatorの
+            // `Misty.dom.setHtml` / focused element removalはdocument mutatorの
             // innerHTML parserを使う。dummy providerではmutationが空振りする。
             html_parser_provider: Some(std::sync::Arc::new(HtmlProvider)),
             ..DocumentConfig::default()
@@ -1015,7 +1015,7 @@ impl UiEngine for BlitzEngine {
 
     fn handle_key(&mut self, key: &UiKey) -> bool {
         let is_tab = key.named == Some(UiNamedKey::Tab);
-        // Enter/Space は focus 中の非テキスト操作要素 (`data-nexus`) の
+        // Enter/Space は focus 中の非テキスト操作要素 (`data-misty`) の
         // 活性化キーとして click イベントを発火する。テキスト入力中は
         // 従来どおり Blitz の text input 編集へ流す。
         let is_activation = !key.mods.ctrl
@@ -1166,7 +1166,7 @@ impl UiEngine for BlitzEngine {
 
 /// Blitz のテキスト入力状態を参照するヘルパ。
 impl BlitzEngine {
-    /// フォーカス中の非テキスト操作要素 (`data-nexus` 祖先) を返す。
+    /// フォーカス中の非テキスト操作要素 (`data-misty` 祖先) を返す。
     ///
     /// disabled のコントロールとテキスト入力は活性化対象にしない。
     fn focused_activation_target(&self) -> Option<NodeId> {
@@ -1177,7 +1177,7 @@ impl BlitzEngine {
         if element.has_attr(LocalName::from("disabled")) || element.text_input_data().is_some() {
             return None;
         }
-        doc.closest(id, "[data-nexus]").ok().flatten()
+        doc.closest(id, "[data-misty]").ok().flatten()
     }
 
     /// フォーカス中の要素が `<input>`/`<textarea>` か。
@@ -1484,7 +1484,7 @@ mod tests {
     fn dom_text_update_is_idempotent_and_preserves_input_focus() {
         let mut eng = BlitzEngine::new();
         let html = r#"<style>body{margin:0}input{font-size:16px;width:60px;height:24px}</style>
-            <input id="i" data-nexus="field"><span id="clock">--:--</span>"#;
+            <input id="i" data-misty="field"><span id="clock">--:--</span>"#;
         eng.render_html(html, 128, 32, 1.0).expect("base");
         let events = eng.focus_at(8.0, 8.0);
         assert!(events.iter().any(|e| e.kind == "focus"), "{events:?}");
@@ -1541,7 +1541,7 @@ mod tests {
 
         assert!(eng.dom_set_inner_html(
             "#host",
-            "<button id=\"new\" data-nexus=\"new\">new</button>"
+            "<button id=\"new\" data-misty=\"new\">new</button>"
         ));
 
         // Blitz betaはsetInnerHtmlで旧childをdropする。resolve前にhit-testすると
@@ -1565,7 +1565,7 @@ mod tests {
     fn disabled_focused_input_rejects_keyboard_and_ime() {
         let mut eng = BlitzEngine::new();
         let html = r#"<style>body{margin:0}input{font-size:16px;width:60px;height:24px}</style>
-            <input id="i" data-nexus="field">"#;
+            <input id="i" data-misty="field">"#;
         eng.render_html(html, 64, 32, 1.0).expect("base");
         assert!(eng.focus_at(8.0, 8.0).iter().any(|e| e.kind == "focus"));
         assert!(eng.wants_keyboard());
@@ -1587,8 +1587,8 @@ mod tests {
     fn tab_navigation_continues_after_focus_leaves_text_input() {
         let mut eng = BlitzEngine::new();
         let html = r#"<style>body{margin:0}input,button{display:block;font-size:16px;width:60px;height:24px}</style>
-            <input id="i" data-nexus="field"><button id="b" data-nexus="button">B</button>
-            <input id="j" data-nexus="field2">"#;
+            <input id="i" data-misty="field"><button id="b" data-misty="button">B</button>
+            <input id="j" data-misty="field2">"#;
         eng.render_html(html, 80, 96, 1.0).expect("base");
         assert!(eng.focus_at(8.0, 8.0).iter().any(|e| e.kind == "focus"));
         assert!(eng.wants_keyboard());
@@ -1630,7 +1630,7 @@ mod tests {
     fn focused_control_activates_on_enter_and_space() {
         let mut eng = BlitzEngine::new();
         let html = r#"<style>body{margin:0}input,button{display:block;font-size:16px;width:60px;height:24px}</style>
-            <input id="i" data-nexus="field"><button id="b" data-nexus="button">B</button>"#;
+            <input id="i" data-misty="field"><button id="b" data-misty="button">B</button>"#;
         eng.render_html(html, 80, 96, 1.0).expect("base");
         assert!(eng.focus_at(8.0, 8.0).iter().any(|e| e.kind == "focus"));
         assert!(eng.wants_keyboard());
@@ -1694,8 +1694,8 @@ mod tests {
     fn focused_semantics_exposes_accesskit_role_and_label() {
         let mut eng = BlitzEngine::new();
         let html = r#"<style>body{margin:0}input,button{display:block;font-size:16px;width:80px;height:24px}</style>
-            <input id="i" data-nexus="field" aria-label="Name field">
-            <button id="b" data-nexus="button" aria-label="Save" aria-description="Writes changes">Save</button>"#;
+            <input id="i" data-misty="field" aria-label="Name field">
+            <button id="b" data-misty="button" aria-label="Save" aria-description="Writes changes">Save</button>"#;
         eng.render_html(html, 96, 96, 1.0).expect("base");
         assert!(eng.dom_focus("#i"));
         let input = eng.focused_semantics().expect("input semantics");
@@ -1727,7 +1727,7 @@ mod tests {
             #h{width:32px;height:32px;background:#ff0000}
             #h:hover{background:#0000ff}
             #h:focus{background:#00ff00}</style>
-            <div id="h" data-nexus="btn"></div>"#;
+            <div id="h" data-misty="btn"></div>"#;
         eng.render_html(html, 64, 64, 1.0).expect("base");
 
         let hovered = eng.hover_to(16.0, 16.0);
@@ -1751,7 +1751,7 @@ mod tests {
     fn keyboard_edits_focused_input() {
         let mut eng = BlitzEngine::new();
         let html = r#"<style>body{margin:0}input{font-size:16px;width:60px;height:24px}</style>
-            <input id="i" data-nexus="field">"#;
+            <input id="i" data-misty="field">"#;
         eng.render_html(html, 64, 32, 1.0).expect("base");
         assert!(!eng.wants_keyboard(), "no input focused yet");
 
@@ -1782,7 +1782,7 @@ mod tests {
     fn ime_commit_edits_focused_input() {
         let mut eng = BlitzEngine::new();
         let html = r#"<style>body{margin:0}input{font-size:16px;width:60px;height:24px}</style>
-            <input id="i" data-nexus="field">"#;
+            <input id="i" data-misty="field">"#;
         eng.render_html(html, 64, 32, 1.0).expect("base");
         let events = eng.focus_at(8.0, 8.0);
         assert!(events.iter().any(|e| e.kind == "focus"), "{events:?}");
@@ -1795,7 +1795,7 @@ mod tests {
     #[test]
     fn ime_transaction_clears_preedit_before_commit() {
         let mut eng = BlitzEngine::new();
-        let html = r#"<input id="i" data-nexus="field">"#;
+        let html = r#"<input id="i" data-misty="field">"#;
         eng.render_html(html, 128, 32, 1.0).expect("base");
         assert!(eng.focus_at(8.0, 8.0).iter().any(|e| e.kind == "focus"));
 
@@ -1816,7 +1816,7 @@ mod tests {
     #[test]
     fn delete_surrounding_removes_utf8_bytes_around_cursor() {
         let mut eng = BlitzEngine::new();
-        let html = r#"<input id="i" data-nexus="field">"#;
+        let html = r#"<input id="i" data-misty="field">"#;
         eng.render_html(html, 128, 32, 1.0).expect("base");
         assert!(eng.focus_at(8.0, 8.0).iter().any(|e| e.kind == "focus"));
         for text in ["日", "本"] {
@@ -1853,7 +1853,7 @@ mod tests {
     fn focus_change_clears_old_composition() {
         let mut eng = BlitzEngine::new();
         let html = r#"<style>body{margin:0}input{display:block;font-size:16px;width:80px;height:24px}</style>
-            <input id="a" data-nexus="a"><input id="b" data-nexus="b">"#;
+            <input id="a" data-misty="a"><input id="b" data-misty="b">"#;
         eng.render_html(html, 128, 64, 1.0).expect("base");
         assert!(eng.focus_at(8.0, 8.0).iter().any(|e| e.kind == "focus"));
         eng.handle_ime(UiImeEvent::Preedit {
@@ -1875,7 +1875,7 @@ mod tests {
     #[test]
     fn disabling_focused_input_clears_composition() {
         let mut eng = BlitzEngine::new();
-        let html = r#"<input id="i" data-nexus="field">"#;
+        let html = r#"<input id="i" data-misty="field">"#;
         eng.render_html(html, 128, 32, 1.0).expect("base");
         assert!(eng.focus_at(8.0, 8.0).iter().any(|e| e.kind == "focus"));
         eng.handle_ime(UiImeEvent::Preedit {
@@ -1904,7 +1904,7 @@ mod tests {
         let mut eng = BlitzEngine::new();
         let html = r#"<style>body{margin:0}
             input{font-size:16px;width:200px;height:24px;padding:0;border:0}</style>
-            <input id="i" data-nexus="f">"#;
+            <input id="i" data-misty="f">"#;
         eng.render_html(html, 200, 32, 1.0).expect("base");
         assert!(eng.caret_rect().is_none(), "no caret before focus");
 
@@ -1939,7 +1939,7 @@ mod tests {
     fn surrounding_text_reflects_input() {
         use crate::ui::UiEngine as _;
         let mut eng = BlitzEngine::new();
-        let html = r#"<input id="i" data-nexus="f">"#;
+        let html = r#"<input id="i" data-misty="f">"#;
         eng.render_html(html, 200, 32, 1.0).expect("base");
         assert!(
             eng.surrounding_text().is_none(),

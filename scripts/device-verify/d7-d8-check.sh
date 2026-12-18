@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# nexus-device-d7-d8-check — 実機で D-7 と D-8 を全自動確認する
+# misty-device-d7-d8-check — 実機で D-7 と D-8 を全自動確認する
 #
 #   cd ~/Compositor && nix develop --command bash scripts/device-verify/d7-d8-check.sh
 #
@@ -21,15 +21,15 @@
 #     6. systemd-inhibit プロセスの起動/終了 (自動判定)
 set -uo pipefail
 
-TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
-BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
-EDP="${NEXUS_EDP_OUTPUT:-nexus-drm-EmbeddedDisplayPort-1}"
-HDMI="${NEXUS_HDMI_OUTPUT:-nexus-drm-HDMIA-1}"
+TOKEN="${MISTY_TOKEN:-misty-ime-test-87efd17}"
+BASE="${MISTY_BASE:-http://127.0.0.1:3940}"
+EDP="${MISTY_EDP_OUTPUT:-misty-drm-EmbeddedDisplayPort-1}"
+HDMI="${MISTY_HDMI_OUTPUT:-misty-drm-HDMIA-1}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-OUT="$(mktemp -d /tmp/nexus-d7d8-XXXXXX)"
+OUT="$(mktemp -d /tmp/misty-d7d8-XXXXXX)"
 
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}"
-export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-nexus-0}"
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-misty-0}"
 
 # fake-idle-inhibit は wayland-client を dlopen するため libwayland-client が
 # 探索可能である必要がある (nix develop の LD_LIBRARY_PATH を取得して設定)。
@@ -63,18 +63,18 @@ skip(){ echo "SKIP: $1"; }
 
 ev() {
     python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' "$1" \
-      | curl -sf -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: text/plain' \
+      | curl -sf -X POST -H "X-Misty-Token: $TOKEN" -H 'Content-Type: text/plain' \
             --data-binary @- "$BASE/api/eval" >/dev/null 2>&1
 }
 
 # 全 foot 窓を閉じる
 close_all_foot() {
-    ev '(async()=>{const ws=await Nexus.windows();for(const w of ws){if((w.appId||"").toLowerCase().includes("foot")){Nexus.close(w.id);}}})()'
+    ev '(async()=>{const ws=await Misty.windows();for(const w of ws){if((w.appId||"").toLowerCase().includes("foot")){Misty.close(w.id);}}})()'
 }
 
 # 窓幾何を取得: "id:x,y,w,h id:..." 形式
 window_geoms() {
-    curl -sf --max-time 2 -H "X-Nexus-Token: $TOKEN" "$BASE/api/windows" 2>/dev/null \
+    curl -sf --max-time 2 -H "X-Misty-Token: $TOKEN" "$BASE/api/windows" 2>/dev/null \
       | python3 -c '
 import json,sys
 try:
@@ -88,7 +88,7 @@ for w in wins:
 
 # 指定出力名の窓 (windows JSON に output フィールドがある) の geometry
 window_geom_on_output() {  # $1 = output name
-    curl -sf --max-time 2 -H "X-Nexus-Token: $TOKEN" "$BASE/api/windows" 2>/dev/null \
+    curl -sf --max-time 2 -H "X-Misty-Token: $TOKEN" "$BASE/api/windows" 2>/dev/null \
       | python3 -c '
 import json,sys
 target = sys.argv[1]
@@ -105,7 +105,7 @@ for w in wins:
 
 # /api/state の idleInhibited
 idle_state() {
-    curl -sf --max-time 2 -H "X-Nexus-Token: $TOKEN" "$BASE/api/state" 2>/dev/null \
+    curl -sf --max-time 2 -H "X-Misty-Token: $TOKEN" "$BASE/api/state" 2>/dev/null \
       | python3 -c 'import json,sys; print(json.load(sys.stdin).get("idleInhibited"))' 2>/dev/null || echo "?"
 }
 
@@ -152,23 +152,23 @@ echo "============================================================"
 # コンポジタ起動
 # ------------------------------------------------------------
 ensure_compositor_running() {
-    if curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/xwayland" >/dev/null 2>&1; then
+    if curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/xwayland" >/dev/null 2>&1; then
         echo "OK: コンポジタが起動しています"
         return 0
     fi
     echo "コンポジタが起動していません。自動起動します..."
-    pkill -f "target/release/nexus-compositor" 2>/dev/null || true
+    pkill -f "target/release/misty-compositor" 2>/dev/null || true
     pkill -f "Xwayland :1" 2>/dev/null || true
     sleep 2
-    rm -f /run/user/1000/wayland-nexus-0
-    if [ -f /tmp/start-nexus-d4.sh ]; then
-        nohup /tmp/start-nexus-d4.sh > /tmp/nexus-device-compositor.log 2>&1 &
+    rm -f /run/user/1000/wayland-misty-0
+    if [ -f /tmp/start-misty-d4.sh ]; then
+        nohup /tmp/start-misty-d4.sh > /tmp/misty-device-compositor.log 2>&1 &
     else
-        echo "ERROR: /tmp/start-nexus-d4.sh が見つかりません"
+        echo "ERROR: /tmp/start-misty-d4.sh が見つかりません"
         return 1
     fi
     for i in $(seq 1 30); do
-        if curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/xwayland" >/dev/null 2>&1; then
+        if curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/xwayland" >/dev/null 2>&1; then
             echo "OK: コンポジタが起動しました"
             return 0
         fi
@@ -192,16 +192,16 @@ echo "--- D-7: 出力別窓装飾ポリシー ---"
 close_all_foot
 sleep 1
 echo "  per_output をリセット (前回テストの残留を排除)..."
-ev '(async()=>await Nexus.configure({window:{per_output:null}}))()' >/dev/null 2>&1
+ev '(async()=>await Misty.configure({window:{per_output:null}}))()' >/dev/null 2>&1
 sleep 2
 echo "  装飾を一時無効化 (titlebar が server-side で描かれるように)..."
-ev '(async()=>{globalThis.__nexus_d7_orig_deco=globalThis.__nexus_on_decoration;globalThis.__nexus_on_decoration=()=>null;Nexus.relayout();})()' >/dev/null 2>&1
+ev '(async()=>{globalThis.__misty_d7_orig_deco=globalThis.__misty_on_decoration;globalThis.__misty_on_decoration=()=>null;Misty.relayout();})()' >/dev/null 2>&1
 sleep 1
 
 # D-7-1: eDP に foot を出し、基準 geometry を記録
 echo ""
 echo "--- D-7-1: eDP に foot を起動して基準幾何を記録 ---"
-ev '(async()=>await Nexus.spawn("foot"))()' >/dev/null 2>&1
+ev '(async()=>await Misty.spawn("foot"))()' >/dev/null 2>&1
 sleep 3
 GEO_BEFORE=""
 for i in $(seq 1 10); do
@@ -211,7 +211,7 @@ for i in $(seq 1 10); do
 done
 if [ -z "$GEO_BEFORE" ]; then
     ng "eDP 上に foot 窓が現れませんでした"
-    ev '(async()=>{globalThis.__nexus_on_decoration=globalThis.__nexus_d7_orig_deco;Nexus.relayout();})()' >/dev/null 2>&1
+    ev '(async()=>{globalThis.__misty_on_decoration=globalThis.__misty_d7_orig_deco;Misty.relayout();})()' >/dev/null 2>&1
     exit 1
 fi
 read -r BX BY BW BH <<< "$(echo "$GEO_BEFORE" | tr ',' ' ')"
@@ -221,7 +221,7 @@ ok "eDP に foot を起動し基準幾何を取得"
 # D-7-2: eDP margin=32 → geometry 縮小を確認
 echo ""
 echo "--- D-7-2: eDP margin=32 → 窓が内側に縮むか (自動判定) ---"
-ev "(async()=>await Nexus.configure({window:{per_output:{\"$EDP\":{margin:32}}}}))()" >/dev/null 2>&1
+ev "(async()=>await Misty.configure({window:{per_output:{\"$EDP\":{margin:32}}}}))()" >/dev/null 2>&1
 sleep 3
 GEO_M32=""
 for i in $(seq 1 10); do
@@ -244,7 +244,7 @@ fi
 # D-7-3: eDP titlebar=true → 窓上部に #1a2138 の帯
 echo ""
 echo "--- D-7-3: eDP titlebar=true → 窓上部にタイトルバー帯 (自動ピクセル判定) ---"
-ev "(async()=>await Nexus.configure({window:{per_output:{\"$EDP\":{margin:32,titlebar:true}}}}))()" >/dev/null 2>&1
+ev "(async()=>await Misty.configure({window:{per_output:{\"$EDP\":{margin:32,titlebar:true}}}}))()" >/dev/null 2>&1
 sleep 3
 WAYLAND_DISPLAY="$WAYLAND_DISPLAY" grim -o "$EDP" -t ppm "$OUT/edp-titlebar.ppm" 2>/dev/null
 if [ -s "$OUT/edp-titlebar.ppm" ]; then
@@ -265,15 +265,15 @@ fi
 echo ""
 echo "--- D-7-4: HDMI margin=16/titlebar=true (HDMI 接続時のみ) ---"
 HDMI_CONNECTED=0
-if curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/outputs" 2>/dev/null \
+if curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/outputs" 2>/dev/null \
    | python3 -c 'import json,sys; names=[o.get("name","") for o in (json.load(sys.stdin) or [])]; sys.exit(0 if "'"'"$HDMI"'"'" in names else 1)' 2>/dev/null; then
     HDMI_CONNECTED=1
 fi
 if [ "$HDMI_CONNECTED" = "1" ]; then
     # レイアウトフックを一時差し替えて foot を HDMI へ配置
-    ev "(async()=>{globalThis.__nexus_d7_orig_layout=globalThis.__nexus_on_layout;globalThis.__nexus_on_layout=(wins,out)=>wins.map(w=>({id:w.id,x:50,y:50,w:Math.max(200,out.w-100),h:Math.max(150,out.h-100),output:\"$HDMI\"}));Nexus.spawn(\"foot\");})()" >/dev/null 2>&1
+    ev "(async()=>{globalThis.__misty_d7_orig_layout=globalThis.__misty_on_layout;globalThis.__misty_on_layout=(wins,out)=>wins.map(w=>({id:w.id,x:50,y:50,w:Math.max(200,out.w-100),h:Math.max(150,out.h-100),output:\"$HDMI\"}));Misty.spawn(\"foot\");})()" >/dev/null 2>&1
     sleep 3
-    ev "(async()=>await Nexus.configure({window:{per_output:{\"$EDP\":{margin:32,titlebar:true},\"$HDMI\":{margin:16,titlebar:true}}}}))()" >/dev/null 2>&1
+    ev "(async()=>await Misty.configure({window:{per_output:{\"$EDP\":{margin:32,titlebar:true},\"$HDMI\":{margin:16,titlebar:true}}}}))()" >/dev/null 2>&1
     sleep 3
     GEO_HDMI=$(window_geom_on_output "$HDMI")
     if [ -n "$GEO_HDMI" ]; then
@@ -303,9 +303,9 @@ fi
 # D-7-5: 復元 → geometry が元に戻る
 echo ""
 echo "--- D-7-5: 復元 → 窓幾何が元に戻るか (自動判定) ---"
-ev '(async()=>await Nexus.configure({window:{per_output:null}}))()' >/dev/null 2>&1
-ev "(async()=>{globalThis.__nexus_on_layout=globalThis.__nexus_d7_orig_layout;})()" >/dev/null 2>&1
-ev "(async()=>{globalThis.__nexus_on_decoration=globalThis.__nexus_d7_orig_deco;Nexus.relayout();})()" >/dev/null 2>&1
+ev '(async()=>await Misty.configure({window:{per_output:null}}))()' >/dev/null 2>&1
+ev "(async()=>{globalThis.__misty_on_layout=globalThis.__misty_d7_orig_layout;})()" >/dev/null 2>&1
+ev "(async()=>{globalThis.__misty_on_decoration=globalThis.__misty_d7_orig_deco;Misty.relayout();})()" >/dev/null 2>&1
 sleep 3
 GEO_AFTER=$(window_geom_on_output "$EDP")
 read -r AX AY AW AH <<< "$(echo "$GEO_AFTER" | tr ',' ' ')"

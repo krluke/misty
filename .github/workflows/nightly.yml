@@ -48,8 +48,8 @@ jobs:
       - name: upload default binary
         uses: actions/upload-artifact@v5
         with:
-          name: nexus-nightly-default
-          path: target/release/nexus-compositor
+          name: misty-nightly-default
+          path: target/release/misty-compositor
           retention-days: 7
           if-no-files-found: error
       - name: build release (drm feature)
@@ -57,7 +57,7 @@ jobs:
       - name: upload drm binary
         uses: actions/upload-artifact@v5
         with:
-          name: nexus-nightly-drm
-          path: target/release/nexus-compositor
+          name: misty-nightly-drm
+          path: target/release/misty-compositor
           retention-days: 7
           if-no-files-found: error

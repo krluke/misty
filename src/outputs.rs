@@ -6,7 +6,7 @@
 use super::*;
 
 /// 指定した論理座標を含む出力を返す。
-pub(crate) fn at(state: &NexusState, pos: Point<f64, Logical>) -> Option<Output> {
+pub(crate) fn at(state: &MistyState, pos: Point<f64, Logical>) -> Option<Output> {
     state
         .space
         .outputs()
@@ -24,7 +24,7 @@ pub(crate) fn at(state: &NexusState, pos: Point<f64, Logical>) -> Option<Output>
 ///
 /// `Space` が管理する出力位置を第一の基準にする。フォールバックは
 /// `wl_output` が保持する現在位置。
-pub(crate) fn origin(state: &NexusState, output: &Output) -> Point<f64, Logical> {
+pub(crate) fn origin(state: &MistyState, output: &Output) -> Point<f64, Logical> {
     state
         .space
         .output_geometry(output)
@@ -44,7 +44,7 @@ pub(crate) fn local_point(
 ///
 /// 隣接した出力は辺を共有するため、カーソルは境界を横断できる
 /// (矩形は **union** として扱う)。
-pub(crate) fn layout_rects(state: &NexusState) -> Vec<Rectangle<f64, Logical>> {
+pub(crate) fn layout_rects(state: &MistyState) -> Vec<Rectangle<f64, Logical>> {
     state
         .space
         .outputs()
@@ -93,12 +93,12 @@ pub(crate) fn confine_to_layout(
 /// ポインタを画面内 (出力layoutのunion) へ拘束する。
 ///
 /// 出力がないとき (未接続) は位置を変えない。
-pub(crate) fn confine_pointer(state: &NexusState, pos: Point<f64, Logical>) -> Point<f64, Logical> {
+pub(crate) fn confine_pointer(state: &MistyState, pos: Point<f64, Logical>) -> Point<f64, Logical> {
     confine_to_layout(&layout_rects(state), pos)
 }
 
 /// 排他ゾーンを除いた利用可能領域をグローバル論理座標で返す。
-pub(crate) fn usable_area(state: &NexusState, output: &Output) -> Rectangle<i32, Logical> {
+pub(crate) fn usable_area(state: &MistyState, output: &Output) -> Rectangle<i32, Logical> {
     global_usable_area(origin(state, output), layer_shell::usable_area(output))
 }
 
@@ -123,7 +123,7 @@ fn global_usable_area(
 /// 1. ポインタ直下の出力
 /// 2. アクティブウィンドウの出力
 /// 3. 最初の出力 (フォールバック)
-pub(crate) fn focused(state: &NexusState) -> Option<Output> {
+pub(crate) fn focused(state: &MistyState) -> Option<Output> {
     if let Some(output) = at(state, state.pointer_pos) {
         return Some(output);
     }
@@ -267,7 +267,7 @@ fn transform_overlay_rect(output: &Output, rect: (f32, f32, f32, f32)) -> Rectan
 /// dummy text-input surfaceはglobal origin (0,0)にあるため、出力originを加える。
 /// 90/270度回転時は矩形寸法も入れ替える。
 pub(crate) fn overlay_rect_to_global(
-    state: &NexusState,
+    state: &MistyState,
     output: &Output,
     rect: (f32, f32, f32, f32),
 ) -> (f32, f32, f32, f32) {
@@ -307,7 +307,7 @@ fn is_active_output(active: Option<&Output>, output: &Output) -> bool {
 }
 
 /// JS/HTTPブリッジ用の出力一覧を作る。`active` はフォーカス出力。
-pub(crate) fn infos(state: &NexusState) -> Vec<js::OutputInfo> {
+pub(crate) fn infos(state: &MistyState) -> Vec<js::OutputInfo> {
     let active = focused(state);
     state
         .space
@@ -350,7 +350,7 @@ mod tests {
             PhysicalProperties {
                 size: (0, 0).into(),
                 subpixel: Subpixel::Unknown,
-                make: "Nexus".into(),
+                make: "Misty".into(),
                 model: "Test".into(),
             },
         );
@@ -359,7 +359,7 @@ mod tests {
             PhysicalProperties {
                 size: (0, 0).into(),
                 subpixel: Subpixel::Unknown,
-                make: "Nexus".into(),
+                make: "Misty".into(),
                 model: "Test".into(),
             },
         );
@@ -504,7 +504,7 @@ mod tests {
             PhysicalProperties {
                 size: (0, 0).into(),
                 subpixel: Subpixel::Unknown,
-                make: "Nexus".into(),
+                make: "Misty".into(),
                 model: "Test".into(),
             },
         );
@@ -531,7 +531,7 @@ mod tests {
             PhysicalProperties {
                 size: (0, 0).into(),
                 subpixel: Subpixel::Unknown,
-                make: "Nexus".into(),
+                make: "Misty".into(),
                 model: "Test".into(),
             },
         );
@@ -561,7 +561,7 @@ mod tests {
             PhysicalProperties {
                 size: (0, 0).into(),
                 subpixel: Subpixel::Unknown,
-                make: "Nexus".into(),
+                make: "Misty".into(),
                 model: "Test".into(),
             },
         );
@@ -599,7 +599,7 @@ mod tests {
             PhysicalProperties {
                 size: (0, 0).into(),
                 subpixel: Subpixel::Unknown,
-                make: "Nexus".into(),
+                make: "Misty".into(),
                 model: "Test".into(),
             },
         );
@@ -633,7 +633,7 @@ mod tests {
             PhysicalProperties {
                 size: (0, 0).into(),
                 subpixel: Subpixel::Unknown,
-                make: "Nexus".into(),
+                make: "Misty".into(),
                 model: "Test".into(),
             },
         );

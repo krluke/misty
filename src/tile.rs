@@ -51,7 +51,7 @@ impl TileRect {
 /// タイル1つの定義。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TileSpec {
-    /// タイルの id (`Nexus.setTile(id, ...)` の id)。
+    /// タイルの id (`Misty.setTile(id, ...)` の id)。
     pub(crate) id: String,
     /// HTML source。空文字なら「その出力では描画しない」。
     pub(crate) html: String,

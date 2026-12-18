@@ -227,7 +227,7 @@ mod tests {
             .expect("clock before epoch")
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "nexus-privileged-{}-{unique}-{name}",
+            "misty-privileged-{}-{unique}-{name}",
             std::process::id()
         ));
         let mut file = fs::File::create(&path).expect("create temp executable");
@@ -324,7 +324,7 @@ mod tests {
         // 一方 Nix の C ラッパー (makeCWrapper) は symlink ではなく **別binaryを
         // exec** する。接続processの /proc/<pid>/exe は exec 後の実体になるため、
         // ラッパー側のpathを許可しても実体とは一致しない。
-        // (NEXUS_IME_CLIENTS には exec 後の実体を指定する必要がある)
+        // (MISTY_IME_CLIENTS には exec 後の実体を指定する必要がある)
         let wrapper = temp_executable("wrapper-binary");
         let wrapper_identity = identity_for_test(&wrapper).expect("wrapper identity");
         assert_ne!(real_identity, wrapper_identity);

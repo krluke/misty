@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# nexus-ime-verify.sh — 実機 external IME の自動検証 (release build)
+# misty-ime-verify.sh — 実機 external IME の自動検証 (release build)
 #
 #   ./scripts/ime-verify.sh
 #
@@ -11,22 +11,22 @@
 #
 # 前提:
 #   - compositorは **release build** で起動済み
-#     (`cargo build --locked --release --features drm` → target/release/nexus-compositor)
+#     (`cargo build --locked --release --features drm` → target/release/misty-compositor)
 #     debug buildではCPU scene renderの遅延でIME内部auto-repeatが誤発火し、
 #     routing不具合と誤診するため。
-#   - fcitx5 が `NEXUS_IME_CLIENTS` の許可リストで接続済み。
-#   - `NEXUS_CONFIG` の設定ファイルに `<input id="ime-left" data-nexus="ime-left">`
+#   - fcitx5 が `MISTY_IME_CLIENTS` の許可リストで接続済み。
+#   - `MISTY_CONFIG` の設定ファイルに `<input id="ime-left" data-misty="ime-left">`
 #     を持つ panel が載っていること (scripts 内で一時的に global focus を得る)。
 #
 # 環境変数:
-#   NEXUS_TOKEN  bridge token (既定 nexus-ime-test-87efd17)
-#   NEXUS_BASE   bridge base URL (既定 http://127.0.0.1:3940)
-#   NEXUS_CONFIG 設定ファイル path (既定 /tmp/nexus-ime-two-screen-test.js)
+#   MISTY_TOKEN  bridge token (既定 misty-ime-test-87efd17)
+#   MISTY_BASE   bridge base URL (既定 http://127.0.0.1:3940)
+#   MISTY_CONFIG 設定ファイル path (既定 /tmp/misty-ime-two-screen-test.js)
 set -u
 
-TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
-BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
-CFG="${NEXUS_CONFIG:-/tmp/nexus-ime-two-screen-test.js}"
+TOKEN="${MISTY_TOKEN:-misty-ime-test-87efd17}"
+BASE="${MISTY_BASE:-http://127.0.0.1:3940}"
+CFG="${MISTY_CONFIG:-/tmp/misty-ime-two-screen-test.js}"
 RC=0
 
 # key payload は事前に生成する。生成のたびに python を起動すると
@@ -38,9 +38,9 @@ PAY_RELEASE='{"type":"key","code":38,"pressed":false,"forward":true}'
 
 FOCUS_MARK='// --- automated IME verification: keep global focus on the first panel input ---'
 
-api_get() { curl -sf --max-time 5 -H "X-Nexus-Token: $TOKEN" "$BASE$1"; }
+api_get() { curl -sf --max-time 5 -H "X-Misty-Token: $TOKEN" "$BASE$1"; }
 api_post() {
-    curl -sf --max-time 5 -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: application/json' \
+    curl -sf --max-time 5 -H "X-Misty-Token: $TOKEN" -H 'Content-Type: application/json' \
         -d "$2" "$BASE$1" >/dev/null
 }
 
@@ -94,11 +94,11 @@ if mark in s:
 block = """
 %s
 (async () => {
-  const outputs = await Nexus.outputs();
+  const outputs = await Misty.outputs();
   if (!outputs || outputs.length === 0) return;
   const name = outputs[0].name;
-  Nexus.setInterval(() => {
-    try { Nexus.dom.focus("#ime-left", name); } catch (e) { /* ignore */ }
+  Misty.setInterval(() => {
+    try { Misty.dom.focus("#ime-left", name); } catch (e) { /* ignore */ }
   }, 250);
 })();
 """ % mark
@@ -126,7 +126,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "== nexus-ime-verify =="
+echo "== misty-ime-verify =="
 if ! api_get /api/state >/dev/null; then
     echo "FAIL: bridge unreachable ($BASE)"
     exit 1

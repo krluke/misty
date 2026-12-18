@@ -25,7 +25,7 @@ device 名・関連connector・absolute motion を実際に送ったdevice を�
 # 実機 (Compositor起動中)
 ./scripts/input-devices.sh
 # 既定 token/base を変えたい場合
-NEXUS_TOKEN=... NEXUS_BASE=http://127.0.0.1:3940 ./scripts/input-devices.sh
+MISTY_TOKEN=... MISTY_BASE=http://127.0.0.1:3940 ./scripts/input-devices.sh
 ```
 
 出力例:
@@ -46,15 +46,15 @@ absolute motion/touch を送った device: event7
 ### 0.2 出力側の確認
 
 ```bash
-curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3940/api/outputs | python3 -m json.tool
+curl -s -H "X-Misty-Token: $TOKEN" http://127.0.0.1:3940/api/outputs | python3 -m json.tool
 ```
 
-`name` (例 `nexus-drm-HDMIA-1`) と `connector`/座標/解像度を確認)。
+`name` (例 `misty-drm-HDMIA-1`) と `connector`/座標/解像度を確認)。
 connector 名は `journalctl -k | grep -i drm` の `cardN-HDMI-A-1` 形式に対応する。
 
 ### 0.3 ログ
 
-Compositor は `RUST_LOG=info` で起動し、`/tmp/nexus-input-verify.log` へ保存する。
+Compositor は `RUST_LOG=info` で起動し、`/tmp/misty-input-verify.log` へ保存する。
 device追加/削除・connector関連付けは debug レベルで記録されている。
 
 ---
@@ -212,8 +212,8 @@ headless protocol E2E と winit 実ピクセル E2E で自動化済み。
 2出力 (各 800x600, 2番目は x=800) の headless compositor を使い、以下を確認する。
 
 - `FAKE_LAYER_OUTPUT_INDEX=1` と `FAKE_LAYER_ANCHOR=top,right` (400x100) を指定した
-  layer-shell client が2番目の出力 `nexus-headless-1` に configure され、
-  `/api/layers` に output=`nexus-headless-1` / local x=400 / y=0 / w=400 / h=100 /
+  layer-shell client が2番目の出力 `misty-headless-1` に configure され、
+  `/api/layers` に output=`misty-headless-1` / local x=400 / y=0 / w=400 / h=100 /
   anchor top+right で現れる。
 - 2番目の出力上の global (1250,50) への `forward:true` pointer motion が
   layer-local (50,50) に届く。

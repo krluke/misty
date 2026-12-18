@@ -33,7 +33,7 @@ use smithay::{
     wayland::shm::with_buffer_contents_mut,
 };
 
-use crate::NexusState;
+use crate::MistyState;
 
 /// コピー待ちのフレーム。
 pub struct PendingFrame {
@@ -59,7 +59,7 @@ pub struct ScreencopyState {
 impl ScreencopyState {
     /// グローバルを登録する (version 3)。
     pub fn new(display: &DisplayHandle) -> Self {
-        let global = display.create_global::<NexusState, ZwlrScreencopyManagerV1, _>(3, ());
+        let global = display.create_global::<MistyState, ZwlrScreencopyManagerV1, _>(3, ());
         Self { global }
     }
 }
@@ -83,7 +83,7 @@ fn send_buffer_info(frame: &ZwlrScreencopyFrameV1, width: u32, height: u32) {
     }
 }
 
-impl GlobalDispatch<ZwlrScreencopyManagerV1, ()> for NexusState {
+impl GlobalDispatch<ZwlrScreencopyManagerV1, ()> for MistyState {
     fn bind(
         _state: &mut Self,
         _dh: &DisplayHandle,
@@ -96,7 +96,7 @@ impl GlobalDispatch<ZwlrScreencopyManagerV1, ()> for NexusState {
     }
 }
 
-impl Dispatch<ZwlrScreencopyManagerV1, ()> for NexusState {
+impl Dispatch<ZwlrScreencopyManagerV1, ()> for MistyState {
     fn request(
         state: &mut Self,
         _client: &Client,
@@ -194,7 +194,7 @@ fn clamp_region(
     Rectangle::new((x0, y0).into(), ((x1 - x0).max(0), (y1 - y0).max(0)).into())
 }
 
-impl Dispatch<ZwlrScreencopyFrameV1, ()> for NexusState {
+impl Dispatch<ZwlrScreencopyFrameV1, ()> for MistyState {
     fn request(
         state: &mut Self,
         _client: &Client,
@@ -252,7 +252,7 @@ fn output_matches(requested: &str, current: &str) -> bool {
 /// 返す (複数出力時、`-o` で指定した出力の絵が返る)。
 /// 戻り値は読み出し (copy_framebuffer) を実行したかどうか。
 pub fn capture_pending(
-    state: &mut NexusState,
+    state: &mut MistyState,
     renderer: &mut GlesRenderer,
     framebuffer: &GlesTarget<'_>,
     output_name: &str,
@@ -518,7 +518,7 @@ mod tests {
             PhysicalProperties {
                 size: (0, 0).into(),
                 subpixel: smithay::output::Subpixel::Unknown,
-                make: "Nexus".into(),
+                make: "Misty".into(),
                 model: "Test".into(),
             },
         );

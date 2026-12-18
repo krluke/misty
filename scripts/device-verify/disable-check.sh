@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# nexus-device-disable-check — 実機で physical output disable (D-2) を客観検証する
+# misty-device-disable-check — 実機で physical output disable (D-2) を客観検証する
 #
 #   bash scripts/device-verify/disable-check.sh
 #
 # 前提:
-#   - compositor が `NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1` 付きで DRM 起動済み
+#   - compositor が `MISTY_DRM_PHYSICAL_OUTPUT_DISABLE=1` 付きで DRM 起動済み
 #     (opt-in なしだと disable の Apply は `failed` になる = software fallback)
-#   - bridge token が有効 (NEXUS_TOKEN / NEXUS_BASE で上書きできる)
+#   - bridge token が有効 (MISTY_TOKEN / MISTY_BASE で上書きできる)
 #   - `python3` が使える (JSON の判定用)
 #   - `fake-output-mgmt` の client binary が実機にある
 #     (`cargo build --release --features drm --example fake-output-mgmt`)
-#     環境変数 NEXUS_OUTPUT_MGMT_BIN で上書きできる
+#     環境変数 MISTY_OUTPUT_MGMT_BIN で上書きできる
 #
 # 判定する項目 (物理ポインタ・目視不要):
 #   1. compositor が physical output disable を有効にしている (opt-in 済み)
@@ -21,17 +21,17 @@
 #   6. `wl_output` global と `GET /api/outputs` の出力が復活する
 set -uo pipefail
 
-TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
-BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
-LOG="${NEXUS_COMPOSITOR_LOG:-/tmp/nexus-device-compositor.log}"
-STATE="$(mktemp /tmp/nexus-device-disable-XXXXXX.state)"
-ENABLE_STATE="$(mktemp /tmp/nexus-device-disable-XXXXXX.enable.state)"
-CLIENT_LOG="$(mktemp /tmp/nexus-device-disable-XXXXXX.log)"
-ENABLE_LOG="$(mktemp /tmp/nexus-device-disable-XXXXXX.enable.log)"
-READBACK_LOG="$(mktemp /tmp/nexus-device-disable-XXXXXX.readback)"
-READBACK_STATE="$(mktemp /tmp/nexus-device-disable-XXXXXX.readback.state)"
+TOKEN="${MISTY_TOKEN:-misty-ime-test-87efd17}"
+BASE="${MISTY_BASE:-http://127.0.0.1:3940}"
+LOG="${MISTY_COMPOSITOR_LOG:-/tmp/misty-device-compositor.log}"
+STATE="$(mktemp /tmp/misty-device-disable-XXXXXX.state)"
+ENABLE_STATE="$(mktemp /tmp/misty-device-disable-XXXXXX.enable.state)"
+CLIENT_LOG="$(mktemp /tmp/misty-device-disable-XXXXXX.log)"
+ENABLE_LOG="$(mktemp /tmp/misty-device-disable-XXXXXX.enable.log)"
+READBACK_LOG="$(mktemp /tmp/misty-device-disable-XXXXXX.readback)"
+READBACK_STATE="$(mktemp /tmp/misty-device-disable-XXXXXX.readback.state)"
 # 対象のhead (active head の並びでの添字)。既定は先頭 (eDP)。
-HEAD_INDEX="${NEXUS_DISABLE_HEAD_INDEX:-0}"
+HEAD_INDEX="${MISTY_DISABLE_HEAD_INDEX:-0}"
 
 FAILED=0
 ok() { echo "PASS: $1"; }
@@ -43,8 +43,8 @@ skip() { echo "SKIP: $1"; }
 
 # client binary の探索 (release → debug)。
 find_client() {
-    if [ -n "${NEXUS_OUTPUT_MGMT_BIN:-}" ] && [ -x "$NEXUS_OUTPUT_MGMT_BIN" ]; then
-        echo "$NEXUS_OUTPUT_MGMT_BIN"
+    if [ -n "${MISTY_OUTPUT_MGMT_BIN:-}" ] && [ -x "$MISTY_OUTPUT_MGMT_BIN" ]; then
+        echo "$MISTY_OUTPUT_MGMT_BIN"
         return 0
     fi
     local root
@@ -62,7 +62,7 @@ find_client() {
 
 # /api/outputs にある出力名の一覧 (カンマ区切り)。
 output_names() {
-    curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/outputs" 2>/dev/null \
+    curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/outputs" 2>/dev/null \
         | python3 -c '
 import json, sys
 try:
@@ -102,12 +102,12 @@ echo "--- 1) the compositor enables the physical output disable opt-in ---"
 if [ -f "$LOG" ] && grep -aq 'physical output disable enabled' "$LOG"; then
     ok "the compositor logs the physical output disable opt-in"
 else
-    ng "the compositor enables NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE (log=$LOG)"
+    ng "the compositor enables MISTY_DRM_PHYSICAL_OUTPUT_DISABLE (log=$LOG)"
 fi
 
 # 対象のhead名を先に読む。
 echo "--- read the advertised heads ---"
-if WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-nexus-0}" \
+if WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-misty-0}" \
     FAKE_OUTPUT_MGMT_STATE="$READBACK_STATE" \
     FAKE_OUTPUT_MGMT_SCENARIO=readback \
     "$CLIENT" >"$READBACK_LOG" 2>&1; then
@@ -131,7 +131,7 @@ fi
 
 echo "--- 2/3/4) disable the output ---"
 rm -f "$STATE"
-if WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-nexus-0}" \
+if WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-misty-0}" \
     FAKE_OUTPUT_MGMT_STATE="$STATE" \
     FAKE_OUTPUT_MGMT_SCENARIO=disable \
     FAKE_OUTPUT_MGMT_DISABLE_PHASE=disable \
@@ -175,7 +175,7 @@ esac
 
 echo "--- 5/6) re-enable the output ---"
 rm -f "$ENABLE_STATE"
-if WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-nexus-0}" \
+if WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-misty-0}" \
     FAKE_OUTPUT_MGMT_STATE="$ENABLE_STATE" \
     FAKE_OUTPUT_MGMT_SCENARIO=disable \
     FAKE_OUTPUT_MGMT_DISABLE_PHASE=enable \

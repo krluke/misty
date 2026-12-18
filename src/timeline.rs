@@ -150,7 +150,7 @@ struct Timeline {
     start: Instant,
 }
 
-/// `Nexus.timeline({...})` のJSON形。
+/// `Misty.timeline({...})` のJSON形。
 #[derive(Debug, Default, serde::Deserialize)]
 pub struct TimelineSpec {
     #[serde(default)]

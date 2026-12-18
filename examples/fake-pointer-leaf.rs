@@ -140,7 +140,7 @@ impl State {
         let xdg = wm_base.get_xdg_surface(&root, qh, ());
         let toplevel = xdg.get_toplevel(qh, ());
         toplevel.set_title("fake pointer leaf".to_string());
-        toplevel.set_app_id("nexus.fake.pointer.leaf".to_string());
+        toplevel.set_app_id("misty.fake.pointer.leaf".to_string());
         root.commit();
         self.root_surface = Some(root);
         self.xdg_surface = Some(xdg);
@@ -202,7 +202,7 @@ impl State {
         let stride = width * 4;
         let size = stride * height;
         let fd =
-            unsafe { libc::memfd_create(c"nexus-fake-pointer-leaf".as_ptr(), libc::MFD_CLOEXEC) };
+            unsafe { libc::memfd_create(c"misty-fake-pointer-leaf".as_ptr(), libc::MFD_CLOEXEC) };
         if fd < 0 {
             self.error = Some(io::Error::last_os_error().to_string());
             return None;

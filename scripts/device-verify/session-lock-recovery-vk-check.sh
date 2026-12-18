@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# nexus-device-session-lock-recovery-vk-check — session-lock secure recovery (D-4) の
+# misty-device-session-lock-recovery-vk-check — session-lock secure recovery (D-4) の
 # **token 入力** を、virtual-keyboard 経路で **人手なし** に検証する。
 #
 #   bash scripts/device-verify/session-lock-recovery-vk-check.sh
 #
 # # 別の compositor / socket を使う場合
-#   NEXUS_BASE=http://127.0.0.1:3940 WAYLAND_DISPLAY=wayland-nexus-0 \
+#   MISTY_BASE=http://127.0.0.1:3940 WAYLAND_DISPLAY=wayland-misty-0 \
 #     bash scripts/device-verify/session-lock-recovery-vk-check.sh
 #
 # 【このスクリプトが行うこと】
@@ -30,10 +30,10 @@
 #
 #   - compositor が **DRM backend** で起動済み (--features drm の release build)。
 #   - allowlist が設定済み:
-#       NEXUS_SESSION_LOCK_CLIENTS=<fake-session-lock>,<fake-session-lock-recovery>
-#       NEXUS_SESSION_LOCK_RECOVERY_CLIENTS=<fake-session-lock-recovery>
+#       MISTY_SESSION_LOCK_CLIENTS=<fake-session-lock>,<fake-session-lock-recovery>
+#       MISTY_SESSION_LOCK_RECOVERY_CLIENTS=<fake-session-lock-recovery>
 #   - **virtual keyboard を使うため**、compositor の起動時に
-#       NEXUS_IME_CLIENTS=<fake-ime>
+#       MISTY_IME_CLIENTS=<fake-ime>
 #     が必要 (未設定だと `zwp_virtual_keyboard_manager_v1` が広告されない)。
 #   - client binary が実機にある:
 #       cargo build --release --features drm --example fake-session-lock \
@@ -47,21 +47,21 @@
 #   - 最後に session は unlocked へ戻る (恒久的な状態変更を残さない)。
 set -uo pipefail
 
-TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
-BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
-WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-nexus-0}"
+TOKEN="${MISTY_TOKEN:-misty-ime-test-87efd17}"
+BASE="${MISTY_BASE:-http://127.0.0.1:3940}"
+WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-misty-0}"
 export WAYLAND_DISPLAY
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 # 大文字を含む token (Shift の保持も検証する)。
-RECOVERY_TOKEN="${NEXUS_RECOVERY_TOKEN:-Device-Vk-Token-2026}"
+RECOVERY_TOKEN="${MISTY_RECOVERY_TOKEN:-Device-Vk-Token-2026}"
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-IME_CONTROL="$(mktemp /tmp/nexus-vk-ime-XXXXXX.control)"
-IME_STATE="$(mktemp /tmp/nexus-vk-ime-XXXXXX.state)"
-IME_LOG="$(mktemp /tmp/nexus-vk-ime-XXXXXX.log)"
-RECOVERY_STATE="$(mktemp /tmp/nexus-vk-recovery-XXXXXX.state)"
-RECOVERY_LOG="$(mktemp /tmp/nexus-vk-recovery-XXXXXX.log)"
-PRIMARY_LOG="$(mktemp /tmp/nexus-vk-primary-XXXXXX.log)"
+IME_CONTROL="$(mktemp /tmp/misty-vk-ime-XXXXXX.control)"
+IME_STATE="$(mktemp /tmp/misty-vk-ime-XXXXXX.state)"
+IME_LOG="$(mktemp /tmp/misty-vk-ime-XXXXXX.log)"
+RECOVERY_STATE="$(mktemp /tmp/misty-vk-recovery-XXXXXX.state)"
+RECOVERY_LOG="$(mktemp /tmp/misty-vk-recovery-XXXXXX.log)"
+PRIMARY_LOG="$(mktemp /tmp/misty-vk-primary-XXXXXX.log)"
 
 FAILED=0
 ok() { echo "PASS: $1"; }
@@ -87,7 +87,7 @@ find_client() {
 }
 
 stats() {
-    curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$BASE/api/stats/frame" 2>/dev/null
+    curl -sf --max-time 3 -H "X-Misty-Token: $TOKEN" "$BASE/api/stats/frame" 2>/dev/null
 }
 
 snapshot_matches() {
@@ -170,7 +170,7 @@ if [ "$vk_ready" -eq 1 ]; then
     ok "virtual keyboard クライアントが起動した"
 else
     ng "virtual keyboard クライアントが起動しません"
-    echo "  compositor の起動時に NEXUS_IME_CLIENTS=<fake-ime の絶対path> が"
+    echo "  compositor の起動時に MISTY_IME_CLIENTS=<fake-ime の絶対path> が"
     echo "  必要です (未設定だと zwp_virtual_keyboard_manager_v1 が"
     echo "  広告されない)。client を rebuild した後は compositor の"
     echo "  起動し直しも必要です (allowlist は path+inode で解決される)。"
@@ -204,8 +204,8 @@ else
 fi
 
 # --- 3) recovery client を対話モードで起動 ---------------------------
-NEXUS_RECOVERY_STATE="$RECOVERY_STATE" NEXUS_RECOVERY_TOKEN="$RECOVERY_TOKEN" \
-NEXUS_RECOVERY_TIMEOUT_SECONDS=60 \
+MISTY_RECOVERY_STATE="$RECOVERY_STATE" MISTY_RECOVERY_TOKEN="$RECOVERY_TOKEN" \
+MISTY_RECOVERY_TIMEOUT_SECONDS=60 \
     "$RECOVERY_BIN" >"$RECOVERY_LOG" 2>&1 &
 RECOVERY_PID=$!
 owner=0

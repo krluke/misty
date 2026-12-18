@@ -21,7 +21,7 @@ fn vt_for_key(code: u32) -> Option<i32> {
 }
 
 /// winitの物理座標を論理座標へ変換する係数 (フォーカス出力のscale)。
-fn winit_logical_scale(state: &NexusState) -> f64 {
+fn winit_logical_scale(state: &MistyState) -> f64 {
     active_output(state)
         .map(|o| crate::outputs::scale(&o))
         .unwrap_or(1.0)
@@ -168,8 +168,8 @@ fn local_pointer_delta(delta: Point<f64, Logical>, scale: (f64, f64)) -> Point<f
 /// リサイズ・touch・セッションロック入力を処理する。
 /// `context` はこのevent固有の座標空間とdevice別のabsolute履歴キーを保持する。
 pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
-    state: &mut NexusState,
-    js: &mut js::NexusJs,
+    state: &mut MistyState,
+    js: &mut js::MistyJs,
     event: smithay::backend::input::InputEvent<B>,
     context: InputEventContext,
 ) {
@@ -649,7 +649,7 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
                     return;
                 }
             }
-            // オーバーレイ要素イベント: `data-nexus` を持つ要素のクリックをJSへ渡し、
+            // オーバーレイ要素イベント: `data-misty` を持つ要素のクリックをJSへ渡し、
             // `{handled:true}` なら入力を消費する (テンプレートが明示した要素のみ)。
             let mut scene_ui_interactive = false;
             if pressed {
@@ -941,7 +941,7 @@ pub(crate) fn process_input_event<B: smithay::backend::input::InputBackend>(
 }
 
 /// winitのイベントを処理する (resize / クローズ要求 / 入力を汎用経路へ委譲)。
-pub(crate) fn process_winit_event(state: &mut NexusState, js: &mut js::NexusJs, event: WinitEvent) {
+pub(crate) fn process_winit_event(state: &mut MistyState, js: &mut js::MistyJs, event: WinitEvent) {
     state.redraw_dirty = true;
     match event {
         WinitEvent::Resized { size, .. } => {
@@ -1172,7 +1172,7 @@ impl VirtualKeyboardRouteState {
 /// 閉じた後のpressは新しいlogical input (auto-repeat) としてscene/application
 /// へ配送する。対応するpressが無いreleaseはapplicationへ漏らさない。
 pub(crate) fn route_virtual_keyboard_key(
-    state: &mut NexusState,
+    state: &mut MistyState,
     event: &VirtualKeyboardKeyEvent,
     timestamp: u32,
 ) -> bool {
@@ -1263,7 +1263,7 @@ pub(crate) fn route_virtual_keyboard_key(
 
 /// 出力sceneへ渡すphysical-local座標とscaleを返す。
 fn overlay_target(
-    state: &NexusState,
+    state: &MistyState,
     global: Point<f64, Logical>,
 ) -> Option<(Output, Point<f64, Logical>, f64)> {
     let output = crate::outputs::at(state, global)?;
@@ -1277,7 +1277,7 @@ fn overlay_target(
 }
 
 /// 指定出力のsceneでoverlay操作が有効か。
-fn overlay_active(state: &NexusState, output: &Output) -> bool {
+fn overlay_active(state: &MistyState, output: &Output) -> bool {
     state.render_flags.draw_overlay
         && (state
             .ui_scenes
@@ -1295,9 +1295,9 @@ fn overlay_physical(logical: Point<f64, Logical>, scale: f64) -> (f32, f32) {
     (p.x as f32, p.y as f32)
 }
 
-/// `__nexus_on_element` へscene context付き要素イベントを配送する。
+/// `__misty_on_element` へscene context付き要素イベントを配送する。
 pub(crate) fn dispatch_scene_events(
-    js: &mut js::NexusJs,
+    js: &mut js::MistyJs,
     events: Vec<crate::ui::scene::UiSceneEvent>,
 ) {
     for event in events {
@@ -1318,7 +1318,7 @@ pub(crate) fn dispatch_scene_events(
 }
 
 /// sceneのホバーを更新する (`:hover` 反映 + enter/leave 配送)。
-fn overlay_hover(state: &mut NexusState, js: &mut js::NexusJs, global: Point<f64, Logical>) {
+fn overlay_hover(state: &mut MistyState, js: &mut js::MistyJs, global: Point<f64, Logical>) {
     let target = overlay_target(state, global);
     let hovered = match target {
         Some((output, local, scale)) if overlay_active(state, &output) => {
@@ -1337,7 +1337,7 @@ fn overlay_hover(state: &mut NexusState, js: &mut js::NexusJs, global: Point<f64
 ///
 /// interactive要素へのクリックはdesktopの背景クリックではないため、
 /// application windowをblurしない判定に使う。
-fn overlay_interactive_hit(state: &NexusState, global: Point<f64, Logical>) -> bool {
+fn overlay_interactive_hit(state: &MistyState, global: Point<f64, Logical>) -> bool {
     let Some((output, local, scale)) = overlay_target(state, global) else {
         return false;
     };
@@ -1352,8 +1352,8 @@ fn overlay_interactive_hit(state: &NexusState, global: Point<f64, Logical>) -> b
         .unwrap_or(false)
 }
 
-/// sceneの `data-nexus` 要素へフォーカスを移す。
-fn overlay_focus(state: &mut NexusState, js: &mut js::NexusJs, global: Point<f64, Logical>) {
+/// sceneの `data-misty` 要素へフォーカスを移す。
+fn overlay_focus(state: &mut MistyState, js: &mut js::MistyJs, global: Point<f64, Logical>) {
     let target = overlay_target(state, global);
     let result = match target {
         Some((output, local, scale)) if overlay_active(state, &output) => {
@@ -1377,8 +1377,8 @@ fn overlay_focus(state: &mut NexusState, js: &mut js::NexusJs, global: Point<f64
 
 /// scene要素のクリックを JS へ渡す。`{handled:true}` なら true。
 fn overlay_click(
-    state: &mut NexusState,
-    js: &mut js::NexusJs,
+    state: &mut MistyState,
+    js: &mut js::MistyJs,
     global: Point<f64, Logical>,
 ) -> bool {
     let Some((output, local, scale)) = overlay_target(state, global) else {
@@ -1417,7 +1417,7 @@ fn overlay_click(
 }
 
 /// scene上の要素をスクロールする。変化があれば true (消費する)。
-fn overlay_scroll(state: &mut NexusState, global: Point<f64, Logical>, dx: f64, dy: f64) -> bool {
+fn overlay_scroll(state: &mut MistyState, global: Point<f64, Logical>, dx: f64, dy: f64) -> bool {
     let Some((output, local, scale)) = overlay_target(state, global) else {
         return false;
     };
@@ -1442,13 +1442,13 @@ fn overlay_scroll(state: &mut NexusState, global: Point<f64, Logical>, dx: f64, 
 
 /// カーソル下の窓 (hovered) を追跡する。
 ///
-/// 装飾 scene の hover 連動 (`__nexus_on_decoration` の `hovered`) と
-/// `Nexus.windows()` の `hovered` はこの値を参照する。
+/// 装飾 scene の hover 連動 (`__misty_on_decoration` の `hovered`) と
+/// `Misty.windows()` の `hovered` はこの値を参照する。
 ///
 /// 実入力 (`pointer_motion_at`) だけでなく **合成入力** (`/api/input`) からも
 /// 更新する。合成入力が実入力と hover 挙動を异的と、装飾の hover 連動を
 /// 自動検証できない (実測で ring が inactive-blue のままだった)。
-pub(crate) fn update_hovered_window(state: &mut NexusState, location: Point<f64, Logical>) {
+pub(crate) fn update_hovered_window(state: &mut MistyState, location: Point<f64, Logical>) {
     let hovered_window = pointer_target(state, location).and_then(|target| {
         let window = target.window()?;
         let surface = crate::windows::window_wl_surface(window)?;
@@ -1457,7 +1457,7 @@ pub(crate) fn update_hovered_window(state: &mut NexusState, location: Point<f64,
     if hovered_window != state.hovered_window {
         state.hovered_window = hovered_window;
         state.decoration_dirty = true;
-        // `hovered` はスナップショット (Nexus.windows() / /api/windows) の
+        // `hovered` はスナップショット (Misty.windows() / /api/windows) の
         // 一項目なので、スナップショットも作り直す。hover 変化は窓の境界を
         // 跨いだ時だけ起きるので、頻度とコストは許容範囲。
         crate::layout::refresh_snapshot(state);
@@ -1468,8 +1468,8 @@ pub(crate) fn update_hovered_window(state: &mut NexusState, location: Point<f64,
 /// リサイズ中・タイルドラッグ中はクライアントへ流さずネイティブに処理する。
 #[allow(clippy::too_many_arguments)]
 fn pointer_motion_at(
-    state: &mut NexusState,
-    js: &mut js::NexusJs,
+    state: &mut MistyState,
+    js: &mut js::MistyJs,
     location: Point<f64, Logical>,
     delta: Point<f64, Logical>,
     delta_unaccel: Point<f64, Logical>,
@@ -1592,7 +1592,7 @@ fn pointer_motion_at(
         pointer.frame(state);
         return;
     }
-    // オーバーレイの :hover / data-nexus の enter/leave を更新する。
+    // オーバーレイの :hover / data-misty の enter/leave を更新する。
     overlay_hover(state, js, location);
     // カーソル下のsurfaceにpointer enter/leaveを流す
     // (closing中・光学ズーム時の逆スケールはpointer_targetが処理)
@@ -1647,7 +1647,7 @@ fn pointer_motion_at(
 /// `/api/input` の疑似入力を処理する (テスト・自動化用)。
 /// 通常はJSフックへの配送と最小限のWM挙動だけを行う。`forward:true` の
 /// pointer motion/buttonは、検証用にclientへの実入力相当イベントを配送する。
-pub(crate) fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJs, raw: &str) {
+pub(crate) fn handle_synthetic_input(state: &mut MistyState, js: &mut js::MistyJs, raw: &str) {
     // lock中のsynthetic inputも通常client/bridgeを迂回できないようにする。
     if state.session_lock.active() {
         tracing::warn!("synthetic input ignored while session lock is active");
@@ -1883,7 +1883,7 @@ pub(crate) fn handle_synthetic_input(state: &mut NexusState, js: &mut js::NexusJ
 ///
 /// 外部の layer-shell クライアント (通知デーモン等) を合成入力で操作・検証する
 /// ために、focus を現在位置へ確定してから button を送出する。
-fn synthetic_forward_pointer_button(state: &mut NexusState, ev: &serde_json::Value) {
+fn synthetic_forward_pointer_button(state: &mut MistyState, ev: &serde_json::Value) {
     use smithay::backend::input::ButtonState;
     let Some(button) = ev["button"].as_u64() else {
         tracing::warn!("synthetic pointer-button: button required");
@@ -1935,7 +1935,7 @@ fn synthetic_forward_pointer_button(state: &mut NexusState, ev: &serde_json::Val
 /// オーバーレイのテキスト入力へ配送する。
 /// 合成キーでも compositor のキーバインドを発火させる (テスト・自動化用)。
 /// 実入力と同じ `resolve_hotkey`/`run_key_action` を通す。消費したら true。
-fn synthetic_hotkey(state: &mut NexusState, code: u32, pressed: bool) -> bool {
+fn synthetic_hotkey(state: &mut MistyState, code: u32, pressed: bool) -> bool {
     let mods = state
         .seat
         .get_keyboard()
@@ -1979,7 +1979,7 @@ fn synthetic_hotkey(state: &mut NexusState, code: u32, pressed: bool) -> bool {
     false
 }
 
-fn synthetic_key(state: &mut NexusState, js: &mut js::NexusJs, ev: &serde_json::Value) {
+fn synthetic_key(state: &mut MistyState, js: &mut js::MistyJs, ev: &serde_json::Value) {
     use smithay::backend::input::{KeyState, Keycode};
     let code = ev["code"].as_u64().unwrap_or(0) as u32;
     let pressed = ev["pressed"].as_bool().unwrap_or(true);

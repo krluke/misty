@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# nexus-device-transform-manual — monitor transform 変更 (D-3) を **目視** 確認する
+# misty-device-transform-manual — monitor transform 変更 (D-3) を **目視** 確認する
 #
 #   bash scripts/device-verify/transform-manual.sh
 #
 #   # 2枚目の出力 (HDMI) を対象にする / 保持時間を変える
-#   NEXUS_TRANSFORM_HEAD_INDEX=1 NEXUS_TRANSFORM_HOLD_SECS=30 \
+#   MISTY_TRANSFORM_HEAD_INDEX=1 MISTY_TRANSFORM_HOLD_SECS=30 \
 #     bash scripts/device-verify/transform-manual.sh
 #
 #   # 180度にする
-#   NEXUS_TRANSFORM_TARGET=180 bash scripts/device-verify/transform-manual.sh
+#   MISTY_TRANSFORM_TARGET=180 bash scripts/device-verify/transform-manual.sh
 #
 #   # 回転したまま止める (自分で戻す場合)
-#   NEXUS_TRANSFORM_KEEP_ROTATED=1 bash scripts/device-verify/transform-manual.sh
+#   MISTY_TRANSFORM_KEEP_ROTATED=1 bash scripts/device-verify/transform-manual.sh
 #
 # なぜ専用スクリプトがあるか:
 #   自動計測 (`transform-check.sh`) は transform変更→復元を短時間で往復する
@@ -20,28 +20,28 @@
 #   を目視できる。
 #
 # 前提:
-#   - compositor が `NEXUS_DRM_HARDWARE_TRANSFORM=1` 付きで DRM 起動済み
+#   - compositor が `MISTY_DRM_HARDWARE_TRANSFORM=1` 付きで DRM 起動済み
 #   - `fake-output-mgmt` の client binary が実機にある
 #     (`cargo build --release --features drm --example fake-output-mgmt`)
-#   - bridge token が有効 (NEXUS_TOKEN / NEXUS_BASE で上書きできる)
+#   - bridge token が有効 (MISTY_TOKEN / MISTY_BASE で上書きできる)
 set -uo pipefail
 
-TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
-BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
-LOG="${NEXUS_COMPOSITOR_LOG:-/tmp/nexus-device-compositor.log}"
-STATE="$(mktemp /tmp/nexus-device-transform-manual-XXXXXX.state)"
-CLIENT_LOG="$(mktemp /tmp/nexus-device-transform-manual-XXXXXX.log)"
-READBACK_LOG="$(mktemp /tmp/nexus-device-transform-manual-XXXXXX.readback)"
-READBACK_STATE="$(mktemp /tmp/nexus-device-transform-manual-XXXXXX.readback.state)"
+TOKEN="${MISTY_TOKEN:-misty-ime-test-87efd17}"
+BASE="${MISTY_BASE:-http://127.0.0.1:3940}"
+LOG="${MISTY_COMPOSITOR_LOG:-/tmp/misty-device-compositor.log}"
+STATE="$(mktemp /tmp/misty-device-transform-manual-XXXXXX.state)"
+CLIENT_LOG="$(mktemp /tmp/misty-device-transform-manual-XXXXXX.log)"
+READBACK_LOG="$(mktemp /tmp/misty-device-transform-manual-XXXXXX.readback)"
+READBACK_STATE="$(mktemp /tmp/misty-device-transform-manual-XXXXXX.readback.state)"
 # 対象のhead (active head の並びでの添字)。既定は先頭 (eDP)。
-HEAD_INDEX="${NEXUS_TRANSFORM_HEAD_INDEX:-0}"
+HEAD_INDEX="${MISTY_TRANSFORM_HEAD_INDEX:-0}"
 # 回転状態を保持する秒数。
-HOLD_SECS="${NEXUS_TRANSFORM_HOLD_SECS:-20}"
+HOLD_SECS="${MISTY_TRANSFORM_HOLD_SECS:-20}"
 # 目標transform (90 / 180 / 270)。
-TARGET_TRANSFORM="${NEXUS_TRANSFORM_TARGET:-90}"
+TARGET_TRANSFORM="${MISTY_TRANSFORM_TARGET:-90}"
 # 1のとき最後に復元しない (回転状態のまま残す)。
-KEEP_ROTATED="${NEXUS_TRANSFORM_KEEP_ROTATED:-0}"
-WAYLAND_SOCKET="${WAYLAND_DISPLAY:-wayland-nexus-0}"
+KEEP_ROTATED="${MISTY_TRANSFORM_KEEP_ROTATED:-0}"
+WAYLAND_SOCKET="${WAYLAND_DISPLAY:-wayland-misty-0}"
 
 FAILED=0
 ok() { echo "PASS: $1"; }
@@ -51,8 +51,8 @@ ng() {
 }
 
 find_client() {
-    if [ -n "${NEXUS_OUTPUT_MGMT_BIN:-}" ] && [ -x "$NEXUS_OUTPUT_MGMT_BIN" ]; then
-        echo "$NEXUS_OUTPUT_MGMT_BIN"
+    if [ -n "${MISTY_OUTPUT_MGMT_BIN:-}" ] && [ -x "$MISTY_OUTPUT_MGMT_BIN" ]; then
+        echo "$MISTY_OUTPUT_MGMT_BIN"
         return 0
     fi
     local root
@@ -70,7 +70,7 @@ find_client() {
 
 # /api/outputs にある出力名の一覧 (カンマ区切り)。
 output_names() {
-    curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/outputs" 2>/dev/null \
+    curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/outputs" 2>/dev/null \
         | python3 -c '
 import json, sys
 try:
@@ -84,7 +84,7 @@ print(",".join(str(o.get("name", "")) for o in outs))
 # 指定出力の logical size ("WxH")。
 output_size() {
     local name="${1:-}"
-    curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/outputs" 2>/dev/null \
+    curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/outputs" 2>/dev/null \
         | python3 -c '
 import json, sys
 name = sys.argv[1]
@@ -211,7 +211,7 @@ done
 printf "\n\n"
 
 if [ "$KEEP_ROTATED" = "1" ]; then
-    echo "NEXUS_TRANSFORM_KEEP_ROTATED=1 なので復元しません。"
+    echo "MISTY_TRANSFORM_KEEP_ROTATED=1 なので復元しません。"
     echo " 手動で戻すには:"
     echo "   WAYLAND_DISPLAY=$WAYLAND_SOCKET \\"
     echo "     FAKE_OUTPUT_MGMT_SCENARIO=transform FAKE_OUTPUT_MGMT_TRANSFORM_EXPECT=succeeded \\"

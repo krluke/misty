@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# nexus-device-notification-check — 実機で通知 / OSD (E-5) を客観検証する [obsolete]
+# misty-device-notification-check — 実機で通知 / OSD (E-5) を客観検証する [obsolete]
 #
 #   bash scripts/device-verify/notification-check.sh
 #

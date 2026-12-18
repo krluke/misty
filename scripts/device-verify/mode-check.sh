@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# nexus-device-mode-check — 実機で DRM hardware mode set (D-1) を客観検証する
+# misty-device-mode-check — 実機で DRM hardware mode set (D-1) を客観検証する
 #
 #   bash scripts/device-verify/mode-check.sh
 #
 # 前提:
-#   - compositor が `NEXUS_DRM_HARDWARE_MODESET=1` 付きで DRM 起動済み
+#   - compositor が `MISTY_DRM_HARDWARE_MODESET=1` 付きで DRM 起動済み
 #     (opt-in なしだと mode 変更は `failed` になる = software fallback)
-#   - bridge token が有効 (NEXUS_TOKEN / NEXUS_BASE で上書きできる)
+#   - bridge token が有効 (MISTY_TOKEN / MISTY_BASE で上書きできる)
 #   - `python3` が使える (JSON の判定用)
 #   - `fake-output-mgmt` の client binary が実機にある
 #     (`cargo build --release --features drm --example fake-output-mgmt`)
-#     環境変数 NEXUS_OUTPUT_MGMT_BIN で上書きできる
+#     環境変数 MISTY_OUTPUT_MGMT_BIN で上書きできる
 #
 # 判定する項目 (物理ポインタ・目視不要):
 #   1. compositor が hardware mode set を有効にしている (opt-in 済み)
@@ -24,22 +24,22 @@
 #   6. 元のmodeへ戻せる (revert可能。恒久的な状態変更を残さない)
 set -uo pipefail
 
-TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
-BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
-LOG="${NEXUS_COMPOSITOR_LOG:-/tmp/nexus-device-compositor.log}"
-STATE="$(mktemp /tmp/nexus-device-mode-XXXXXX.state)"
-CLIENT_LOG="$(mktemp /tmp/nexus-device-mode-XXXXXX.log)"
-READBACK_LOG="$(mktemp /tmp/nexus-device-mode-XXXXXX.readback)"
-READBACK_STATE="$(mktemp /tmp/nexus-device-mode-XXXXXX.readback.state)"
-OBSERVED="$(mktemp /tmp/nexus-device-mode-XXXXXX.observed)"
-STOP_FILE="$(mktemp /tmp/nexus-device-mode-XXXXXX.stop)"
+TOKEN="${MISTY_TOKEN:-misty-ime-test-87efd17}"
+BASE="${MISTY_BASE:-http://127.0.0.1:3940}"
+LOG="${MISTY_COMPOSITOR_LOG:-/tmp/misty-device-compositor.log}"
+STATE="$(mktemp /tmp/misty-device-mode-XXXXXX.state)"
+CLIENT_LOG="$(mktemp /tmp/misty-device-mode-XXXXXX.log)"
+READBACK_LOG="$(mktemp /tmp/misty-device-mode-XXXXXX.readback)"
+READBACK_STATE="$(mktemp /tmp/misty-device-mode-XXXXXX.readback.state)"
+OBSERVED="$(mktemp /tmp/misty-device-mode-XXXXXX.observed)"
+STOP_FILE="$(mktemp /tmp/misty-device-mode-XXXXXX.stop)"
 # 目標modeのサイズ (connector が持つmodeに存在すること)。
 # 空なら「現在以外の最初の広告mode」を使う。
-TARGET_MODE="${NEXUS_MODE_TARGET:-}"
+TARGET_MODE="${MISTY_MODE_TARGET:-}"
 # 対象のhead (active head の並びでの添字)。既定は先頭 (eDP)。
-HEAD_INDEX="${NEXUS_MODE_HEAD_INDEX:-0}"
+HEAD_INDEX="${MISTY_MODE_HEAD_INDEX:-0}"
 # 適用後・復元前の保持秒数 (この間だけ新しいmodeで出力される)。
-HOLD_SECS="${NEXUS_MODE_HOLD_SECS:-4}"
+HOLD_SECS="${MISTY_MODE_HOLD_SECS:-4}"
 
 FAILED=0
 ok() { echo "PASS: $1"; }
@@ -51,8 +51,8 @@ skip() { echo "SKIP: $1"; }
 
 # client binary の探索 (release → debug)。
 find_client() {
-    if [ -n "${NEXUS_OUTPUT_MGMT_BIN:-}" ] && [ -x "$NEXUS_OUTPUT_MGMT_BIN" ]; then
-        echo "$NEXUS_OUTPUT_MGMT_BIN"
+    if [ -n "${MISTY_OUTPUT_MGMT_BIN:-}" ] && [ -x "$MISTY_OUTPUT_MGMT_BIN" ]; then
+        echo "$MISTY_OUTPUT_MGMT_BIN"
         return 0
     fi
     local root
@@ -72,7 +72,7 @@ find_client() {
 # 見つからない場合は空文字。
 output_size() {
     local name="${1:-}"
-    curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/outputs" 2>/dev/null \
+    curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/outputs" 2>/dev/null \
         | python3 -c '
 import json, sys
 name = sys.argv[1]
@@ -133,12 +133,12 @@ echo "--- 1) the compositor enables the hardware mode set opt-in ---"
 if [ -f "$LOG" ] && grep -aq 'hardware mode set enabled' "$LOG"; then
     ok "the compositor logs the hardware mode set opt-in"
 else
-    ng "the compositor enables NEXUS_DRM_HARDWARE_MODESET (log=$LOG)"
+    ng "the compositor enables MISTY_DRM_HARDWARE_MODESET (log=$LOG)"
 fi
 
 # 広告されているmodeを先に読む (対象のalternate modeを確定する)。
 echo "--- read the advertised modes ---"
-if WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-nexus-0}" \
+if WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-misty-0}" \
     FAKE_OUTPUT_MGMT_STATE="$READBACK_STATE" \
     FAKE_OUTPUT_MGMT_SCENARIO=readback \
     "$CLIENT" >"$READBACK_LOG" 2>&1; then
@@ -180,7 +180,7 @@ fi
 ) >/dev/null 2>&1 &
 POLLER=$!
 
-if WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-nexus-0}" \
+if WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-misty-0}" \
     FAKE_OUTPUT_MGMT_STATE="$STATE" \
     FAKE_OUTPUT_MGMT_SCENARIO=mode-change \
     FAKE_OUTPUT_MGMT_MODE_EXPECT=succeeded \

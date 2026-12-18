@@ -658,7 +658,7 @@ impl UiSceneRegistry {
     /// layer id を持つ scene の出力一覧 (重複排除)。
     ///
     /// global layer は全出力に生成されるため、複数出力が返ることがある。
-    /// `Nexus.dom.*` の `layer` 指定は、この出力一覧すべてへ適用する。
+    /// `Misty.dom.*` の `layer` 指定は、この出力一覧すべてへ適用する。
     pub(crate) fn outputs_for_layer(&self, layer_id: &str) -> Vec<Output> {
         let mut seen: HashSet<WeakOutput> = HashSet::new();
         let mut outputs: Vec<Output> = self
@@ -676,7 +676,7 @@ impl UiSceneRegistry {
     /// タイル id を持つ scene の出力一覧 (重複排除)。
     ///
     /// global タイルは全出力に生成されるため、複数出力が返ることがある。
-    /// `Nexus.dom.*` の `tile` 指定は、この出力一覧すべてへ適用する。
+    /// `Misty.dom.*` の `tile` 指定は、この出力一覧すべてへ適用する。
     pub(crate) fn outputs_for_tile(&self, tile_id: &str) -> Vec<Output> {
         let mut seen: HashSet<WeakOutput> = HashSet::new();
         let mut outputs: Vec<Output> = self
@@ -1062,7 +1062,7 @@ impl UiSceneRegistry {
         events
     }
 
-    /// `Nexus.dom.focus()` を overlay / layer / 窓装飾のいずれへ適用する。
+    /// `Misty.dom.focus()` を overlay / layer / 窓装飾のいずれへ適用する。
     pub(crate) fn dom_focus_target(
         &mut self,
         output: &Output,
@@ -2009,7 +2009,7 @@ mod tests {
             PhysicalProperties {
                 size: (0, 0).into(),
                 subpixel: Subpixel::Unknown,
-                make: "Nexus".into(),
+                make: "Misty".into(),
                 model: "Test".into(),
             },
         )
@@ -2018,7 +2018,7 @@ mod tests {
     fn input_html(id: &str) -> String {
         format!(
             r#"<style>body{{margin:0}}input{{font-size:16px;width:80px;height:24px}}</style>
-               <input id="{id}" data-nexus="field-{id}">"#
+               <input id="{id}" data-misty="field-{id}">"#
         )
     }
 
@@ -2079,8 +2079,8 @@ mod tests {
         scenes.ensure_document(&a, &input_html("a"), 100, 40, 1.0);
         scenes.ensure_document(&b, &input_html("b"), 100, 40, 1.0);
 
-        let per_output = "<style>html{--nexus-accent:#00ff00;}</style>";
-        let global = "<style>html{--nexus-accent:#ff0000;}</style>";
+        let per_output = "<style>html{--misty-accent:#00ff00;}</style>";
+        let global = "<style>html{--misty-accent:#ff0000;}</style>";
         let mut by_output = std::collections::BTreeMap::new();
         by_output.insert("A".to_string(), per_output.to_string());
         by_output.insert("B".to_string(), global.to_string());
@@ -2089,7 +2089,7 @@ mod tests {
         assert_eq!(scenes.scene_for_test(&b).engine.theme_css(), global);
 
         // global を差し替えても per-output 側は上書きされない。
-        let global2 = "<style>html{--nexus-accent:#0000ff;}</style>";
+        let global2 = "<style>html{--misty-accent:#0000ff;}</style>";
         let mut by_output2 = std::collections::BTreeMap::new();
         by_output2.insert("A".to_string(), per_output.to_string());
         by_output2.insert("B".to_string(), global2.to_string());
@@ -2109,7 +2109,7 @@ mod tests {
         scenes.ensure_document(&a, &input_html("a"), 100, 40, 1.0);
         scenes.ensure_document(&b, &input_html("b"), 100, 40, 1.0);
 
-        let css = "<style>html{--nexus-accent:#00ff00;}</style>";
+        let css = "<style>html{--misty-accent:#00ff00;}</style>";
         assert!(scenes.set_theme_css_for_output_name("A", css));
         assert_eq!(scenes.scene_for_test(&a).engine.theme_css(), css);
         assert_eq!(scenes.scene_for_test(&b).engine.theme_css(), "");
@@ -2187,7 +2187,7 @@ mod tests {
         let mut scenes = UiSceneRegistry::default();
         scenes.attach(&a);
         scenes.attach(&b);
-        let html = r#"<div style="width:40px;height:40px" data-nexus="button"></div>"#;
+        let html = r#"<div style="width:40px;height:40px" data-misty="button"></div>"#;
         scenes.ensure_document(&a, html, 50, 50, 1.0);
         scenes.ensure_document(&b, html, 50, 50, 1.0);
 
@@ -2212,7 +2212,7 @@ mod tests {
         scenes.attach(&b);
         let html = r#"<style>body{margin:0}#c{width:40px;height:40px;overflow:auto}
             #a{width:40px;height:80px;background:#f00}#b{width:40px;height:80px;background:#00f}</style>
-            <div id="c" data-nexus="scroll"><div id="a"></div><div id="b"></div></div>"#;
+            <div id="c" data-misty="scroll"><div id="a"></div><div id="b"></div></div>"#;
         scenes.ensure_document(&a, html, 50, 50, 1.0);
         scenes.ensure_document(&b, html, 50, 50, 1.0);
 
@@ -2362,7 +2362,7 @@ mod tests {
                 #hover{width:40px;height:40px}
                 #scroll{position:absolute;left:50px;top:0px;width:40px;height:20px;overflow:auto}
                 #inside{width:40px;height:80px}</style>
-                <input id="a" data-nexus="field-a"><div id="hover" data-nexus="hover"></div>
+                <input id="a" data-misty="field-a"><div id="hover" data-misty="hover"></div>
                 <div id="scroll"><div id="inside"></div></div>"#,
             100,
             80,
@@ -2407,7 +2407,7 @@ mod tests {
         scenes.ensure_document(
             &a,
             r#"<style>body{margin:0}input{font-size:16px;width:80px;height:24px}</style>
-                <input id="a" data-nexus="field-a"><input id="b" data-nexus="field-b">"#,
+                <input id="a" data-misty="field-a"><input id="b" data-misty="field-b">"#,
             100,
             60,
             1.0,
@@ -2456,7 +2456,7 @@ mod tests {
         scenes.ensure_document(
             &a,
             r#"<style>body{margin:0}input{font-size:16px;width:80px;height:24px}</style>
-                <div id="host"><input id="a" data-nexus="field-a"></div>"#,
+                <div id="host"><input id="a" data-misty="field-a"></div>"#,
             100,
             40,
             1.0,
@@ -2618,10 +2618,10 @@ mod tests {
     }
 
     const LAYER_BUTTON: &str = r#"<style>body{margin:0}button{width:40px;height:20px}</style>
-           <button id="layer-button" data-nexus="layer-button"></button>"#;
+           <button id="layer-button" data-misty="layer-button"></button>"#;
 
     const TILE_BUTTON: &str = r#"<style>body{margin:0}button{width:40px;height:20px}</style>
-           <button id="tile-button" data-nexus="tile-button"></button>"#;
+           <button id="tile-button" data-misty="tile-button"></button>"#;
 
     #[test]
     fn layer_scene_is_separate_from_overlay_scene() {
@@ -2679,7 +2679,7 @@ mod tests {
         let mut scenes = UiSceneRegistry::default();
         scenes.attach(&out);
         let overlay_html = r#"<style>body{margin:0}button{width:40px;height:20px}</style>
-               <button id="overlay-button" data-nexus="overlay-button"></button>"#;
+               <button id="overlay-button" data-misty="overlay-button"></button>"#;
         scenes.ensure_document(&out, overlay_html, 200, 100, 1.0);
         scenes.ensure_layer_document(
             &out,
@@ -2723,7 +2723,7 @@ mod tests {
         // overlay の input は画面下部に置き、layer と位置が重ならないようにする。
         let overlay_html = r#"<style>body{margin:0}
             input{font-size:16px;width:80px;height:24px;position:absolute;top:70px;left:0}
-            </style><input id="overlay-field" data-nexus="field-overlay">"#;
+            </style><input id="overlay-field" data-misty="field-overlay">"#;
         scenes.ensure_document(&out, overlay_html, 200, 100, 1.0);
         scenes.ensure_layer_document(
             &out,
@@ -2833,7 +2833,7 @@ mod tests {
 
     #[test]
     fn outputs_for_layer_lists_every_output_that_has_the_layer() {
-        // global layer は全出力に生成される。`Nexus.dom.request({layer:...})`
+        // global layer は全出力に生成される。`Misty.dom.request({layer:...})`
         // はこの出力一覧すべてへ適用する (片方だけ更新されるのを避ける)。
         let out_a = output("A");
         let out_b = output("B");
@@ -2866,7 +2866,7 @@ mod tests {
 
     #[test]
     fn dom_mutation_targets_the_layer_scene_not_the_overlay() {
-        // `Nexus.dom.request({layer:...})` は layer scene の document へ
+        // `Misty.dom.request({layer:...})` は layer scene の document へ
         // 適用される。overlay scene へ誤って適用すると selector 不一致で
         // 変更が反映されない。
         let out = output("A");
@@ -2903,7 +2903,7 @@ mod tests {
     }
 
     const DECORATION_BUTTON: &str = r#"<style>body{margin:0}button{width:40px;height:20px}</style>
-           <button id="decoration-button" data-nexus="decoration-button"></button>"#;
+           <button id="decoration-button" data-misty="decoration-button"></button>"#;
 
     #[test]
     fn decoration_scene_is_separate_from_overlay_and_layer() {

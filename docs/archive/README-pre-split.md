@@ -1,4 +1,4 @@
-# Nexus Compositor (仮称) — 分割方針決定前の詳細リファレンス
+# Misty Compositor (仮称) — 分割方針決定前の詳細リファレンス
 
 > **アーカイブ**: この文書は「コアをタイル配置＋タイル内容のカスタマイズに純化し、
 > バー・通知・外部ブラウザを外部プロジェクトへ移行する」方針を決める**前**の
@@ -28,69 +28,69 @@ JS単一言語で配置・アニメ・装飾・UIを即時リロードし、失�
 # 開発環境 (Rust / Wayland / Mesa / weston・foot・alacritty・swaybg等)
 nix develop
 
-# 起動 (親Wayland上に実画面大で開く。ソケット: wayland-nexus-0)
+# 起動 (親Wayland上に実画面大で開く。ソケット: wayland-misty-0)
 # 既定テンプレートは Atlas (templates/atlas/README.md)。設定が無くても内蔵。
 cargo run
 
 # テンプレート/サンプルの指定
-NEXUS_TEMPLATE=standard cargo run            # 最小タイリング + 外部ランチャー
-nexus-compositor --template atlas            # CLI でも指定可
-NEXUS_CONFIG=examples/grid.js cargo run      # 単発の機能サンプル
+MISTY_TEMPLATE=standard cargo run            # 最小タイリング + 外部ランチャー
+misty-compositor --template atlas            # CLI でも指定可
+MISTY_CONFIG=examples/grid.js cargo run      # 単発の機能サンプル
 
 # 別ターミナルでクライアントを出す
-WAYLAND_DISPLAY=wayland-nexus-0 foot
-WAYLAND_DISPLAY=wayland-nexus-0 swaybg -c 202830   # layer-shell背景
+WAYLAND_DISPLAY=wayland-misty-0 foot
+WAYLAND_DISPLAY=wayland-misty-0 swaybg -c 202830   # layer-shell背景
 ```
 
-ネスト実行時は親コンポジタがSuper系を横取りするため、Nexusウィンドウに
+ネスト実行時は親コンポジタがSuper系を横取りするため、Mistyウィンドウに
 フォーカスを当てて **Ctrl+Alt+?** を使う。実機直起動 (Phase 5) ではSuper系が使える。
 
 ### 環境変数
 
 | 変数 | 用途 |
 |---|---|
-| `NEXUS_CONFIG` | JS設定ファイルのパス (既定の解決順より優先) |
-| `NEXUS_TEMPLATE` | 使用テンプレート名 (既定 `atlas`)。`--template` でも指定可 |
-| `NEXUS_TEMPLATE_DIR` | テンプレート探索ディレクトリ (コロン区切りで複数可) |
-| `NEXUS_CONFIG_WATCH` | `1` で設定ファイルを自動リロード (既定 `1`) |
-| `NEXUS_SOCKET` | Waylandソケット名 (既定 `wayland-nexus-0`。e2eの並列実行用) |
-| `NEXUS_BRIDGE_PORT` | HTTPブリッジのポート (既定3939) |
-| `NEXUS_BRIDGE_SOCK` | HTTPブリッジのunix socket (既定 `$XDG_RUNTIME_DIR/nexus-bridge.sock`) |
-| `NEXUS_BRIDGE_TOKEN` | 設定時は **全 `/api/*` と `/events`** に `X-Nexus-Token` / `Authorization: Bearer` 必須 (未設定なら自動生成) |
-| `NEXUS_BRIDGE_INSECURE` | `1` で認証を無効化 (テスト専用) |
-| `NEXUS_NO_FULLSCREEN` | `1` で起動時フルスクリーン要求を無効化 |
-| `NEXUS_NO_XWAYLAND` | `1` でXWayland起動を無効化 (既定は `Xwayland` がPATHにあれば有効) |
-| `NEXUS_XWAYLAND_HIDPI` | XWayland HiDPI scaling のポリシー: `auto` (既定) / `on` / `off`。`auto`/`on` は X11 client space を logical × scale (mutter と同じ Model B、client scale = `ceil(max 出力scale)`) にし、scale 1 では従来と不変。`off` は常に無効 |
-| `NEXUS_SCALE` | 出力のフラクショナルスケール (既定 `1.0`、0.5〜4.0)。入力座標も自動変換 |
-| `NEXUS_OUTPUT` | DRM: 使用する出力 (カンマ区切りの名前/コネクタid/接続順index)。未設定で全出力 |
-| `NEXUS_REFRESH` | winit: 出力リフレッシュレートHz (既定 `60`)。DRM: 優先するモードのHz |
-| `NEXUS_BACKEND` | `winit` / `drm` / `headless` / `auto` (既定 `auto`)。`auto`は親ディスプレイ無し+`/dev/dri/card*`と`/dev/dri/renderD*`の両方があればDRM |
-| `NEXUS_HEADLESS_SIZE` | `headless`: 仮想出力サイズ `WxH` (既定 `1280x800`)。描画は行わない |
-| `NEXUS_HEADLESS_OUTPUTS` | `headless`: 仮想出力の個数 (既定1、最大8)。マルチ出力検証用 |
-| `NEXUS_HEADLESS_HOTPLUG_CONTROL` | `headless` 専用: ファイルへ仮想出力数 (0〜8) を書き、runtime hotplugを再現する回帰用hook。未設定なら無効 |
-| `NEXUS_HEADLESS_RESIZE_CONTROL` | `headless` 専用: ファイルへ `WxH` を書き、output-management外のresize通知を再現する回帰用hook。未設定なら無効 |
-| `NEXUS_HEADLESS_SESSION_LOCK_SIMULATE_PRESENT` | `headless` 専用・回帰test opt-in: `1`でsession-lockのvirtual presentをsimulate。physical presentの証拠ではなく、既定は無効 |
-| `NEXUS_DRM_DEVICE` | DRMバックエンドで使う `/dev/dri/cardN` を明示 (既定: udevのprimary GPU) |
-| `NEXUS_SEAT` | DRM: seat名 (既定 `seat0`)。`NEXUS_DRM_NO_SEAT=1` 時の直接openでも seat garture に使う |
-| `NEXUS_DRM_NO_SEAT` | `1` で seat 無しでも `/dev/dri/*` を直接 open する (SSH起動用。VT切替/pause通知は使えない) |
-| `NEXUS_DRM_HARDWARE_MODESET` | `1` で `wlr-output-management-v1` の mode変更を **DRM hardware modeset** (kernel atomic commit) する。既定は無効で、その場合のmode変更は `failed` (software fallback)。失敗・timeout時は旧modeへ戻す |
-| `NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE` | `1` で `wlr-output-management-v1` の output disable を **connector の物理停止** (kernel atomic commit) する。既定は無効で、その場合のdisable/enableの `Apply` は `failed` (誤ったsuccessを返さない)。headless/winitは常にsoftware相当で成功 |
-| `NEXUS_DRM_HARDWARE_TRANSFORM` | `1` で `wlr-output-management-v1` の monitor transform変更を **実出力へ適用** する (180度はprimary planeの `rotation` property、90/270度はrenderer側の回転。primary planeが `rotation` property を持たない場合は180度もrenderer側へ落ちる)。既定は無効で、その場合のtransform変更の `Apply` は `failed` (誤ったsuccessを返さない)。headless/winitは常にsoftware相当で成功 |
-| `NEXUS_DPMS_TIMEOUT` | DRM: 無操作で画面を消すまでの秒数 (既定 `300`、`0`で無効)。入力で復帰 |
-| `NEXUS_XKB_LAYOUT` / `_VARIANT` / `_OPTIONS` / `_MODEL` / `_RULES` | 起動時のXKB設定。未設定は `XKB_DEFAULT_*` に委ねる |
-| `NEXUS_KEY_REPEAT_DELAY` / `_RATE` | キーリピートの開始ms (既定200) と周波数Hz (既定25) |
-| `NEXUS_ALLOW_EVAL` | `1` で `/api/eval` を許可 (既定は無効。任意JS実行のため本番では有効化しない) |
-| `NEXUS_INSPECT` | `1` でテンプレート開発用インスペクタ HUD を表示 (窓/marks/エラー等) |
-| `NEXUS_REDUCE_MOTION` | `1` で `Nexus.reducedMotion()` が true (テンプレートがアニメを抑制) |
-| `NEXUS_IME_CLIENTS` | 外部IMEとして許可する実行ファイル (カンマ区切り。項目はPATH上の名前 or 絶対パス)。既定 `fcitx5,fcitx,ibus-daemon,ibus`。canonical path + device/inode + metadataを起動時に固定。空でIME無効 |
-| `NEXUS_DATA_CONTROL_CLIENTS` | data-control (クリップボード非フォーカス読取) を許可する実行ファイル (カンマ区切り。PATH上の名前 or 絶対パス)。canonical path + device/inode + metadataを起動時に固定。**未設定なら誰も使えない** (fail-closed) |
-| `NEXUS_SESSION_LOCK_CLIENTS` | session-lock を許可する実行ファイル (カンマ区切り。PATH検索名 or 絶対path。`./foo`等の相対path不可)。canonical path + device/inode + metadata (size/mode/owner/ctime) を照合。**未設定なら誰も使えない** (fail-closed) |
-| `NEXUS_SESSION_LOCK_RECOVERY_CLIENTS` | 死亡したsession-lock ownerを **引き継ぐ (takeover)** ことを許可する実行ファイル (カンマ区切り。形式は `NEXUS_SESSION_LOCK_CLIENTS` と同じ)。`NEXUS_SESSION_LOCK_CLIENTS` とは別allowlist (画面を奪う操作のため独立に認可)。**未設定なら誰も引き継げない** (fail-closed) |
-| `NEXUS_TRUST_CWD` | `1` で作業ディレクトリ相対の設定 (`./nexus.js` 等) を無条件に読込 (既定は自分所有or root所有かつgroup/other書込不可なら読込、他は無視) |
-| `NEXUS_JS_TEST` | `1` でJS→foot起動の非同期往復テスト |
-| `NEXUS_SESSION_RESTORE` | `1` でセッション復元を有効化 (起動argv/フラグを自動保存、次回起動時に再実行) |
-| `NEXUS_SESSION_FILE` | セッションJSONの保存先 (既定 `$XDG_STATE_HOME/nexus/session.json`) |
-| `NEXUS_UI_TEST` / `NEXUS_UI_TEST_HTML` | 内蔵HTMLレンダラのPNG出力テスト |
+| `MISTY_CONFIG` | JS設定ファイルのパス (既定の解決順より優先) |
+| `MISTY_TEMPLATE` | 使用テンプレート名 (既定 `atlas`)。`--template` でも指定可 |
+| `MISTY_TEMPLATE_DIR` | テンプレート探索ディレクトリ (コロン区切りで複数可) |
+| `MISTY_CONFIG_WATCH` | `1` で設定ファイルを自動リロード (既定 `1`) |
+| `MISTY_SOCKET` | Waylandソケット名 (既定 `wayland-misty-0`。e2eの並列実行用) |
+| `MISTY_BRIDGE_PORT` | HTTPブリッジのポート (既定3939) |
+| `MISTY_BRIDGE_SOCK` | HTTPブリッジのunix socket (既定 `$XDG_RUNTIME_DIR/misty-bridge.sock`) |
+| `MISTY_BRIDGE_TOKEN` | 設定時は **全 `/api/*` と `/events`** に `X-Misty-Token` / `Authorization: Bearer` 必須 (未設定なら自動生成) |
+| `MISTY_BRIDGE_INSECURE` | `1` で認証を無効化 (テスト専用) |
+| `MISTY_NO_FULLSCREEN` | `1` で起動時フルスクリーン要求を無効化 |
+| `MISTY_NO_XWAYLAND` | `1` でXWayland起動を無効化 (既定は `Xwayland` がPATHにあれば有効) |
+| `MISTY_XWAYLAND_HIDPI` | XWayland HiDPI scaling のポリシー: `auto` (既定) / `on` / `off`。`auto`/`on` は X11 client space を logical × scale (mutter と同じ Model B、client scale = `ceil(max 出力scale)`) にし、scale 1 では従来と不変。`off` は常に無効 |
+| `MISTY_SCALE` | 出力のフラクショナルスケール (既定 `1.0`、0.5〜4.0)。入力座標も自動変換 |
+| `MISTY_OUTPUT` | DRM: 使用する出力 (カンマ区切りの名前/コネクタid/接続順index)。未設定で全出力 |
+| `MISTY_REFRESH` | winit: 出力リフレッシュレートHz (既定 `60`)。DRM: 優先するモードのHz |
+| `MISTY_BACKEND` | `winit` / `drm` / `headless` / `auto` (既定 `auto`)。`auto`は親ディスプレイ無し+`/dev/dri/card*`と`/dev/dri/renderD*`の両方があればDRM |
+| `MISTY_HEADLESS_SIZE` | `headless`: 仮想出力サイズ `WxH` (既定 `1280x800`)。描画は行わない |
+| `MISTY_HEADLESS_OUTPUTS` | `headless`: 仮想出力の個数 (既定1、最大8)。マルチ出力検証用 |
+| `MISTY_HEADLESS_HOTPLUG_CONTROL` | `headless` 専用: ファイルへ仮想出力数 (0〜8) を書き、runtime hotplugを再現する回帰用hook。未設定なら無効 |
+| `MISTY_HEADLESS_RESIZE_CONTROL` | `headless` 専用: ファイルへ `WxH` を書き、output-management外のresize通知を再現する回帰用hook。未設定なら無効 |
+| `MISTY_HEADLESS_SESSION_LOCK_SIMULATE_PRESENT` | `headless` 専用・回帰test opt-in: `1`でsession-lockのvirtual presentをsimulate。physical presentの証拠ではなく、既定は無効 |
+| `MISTY_DRM_DEVICE` | DRMバックエンドで使う `/dev/dri/cardN` を明示 (既定: udevのprimary GPU) |
+| `MISTY_SEAT` | DRM: seat名 (既定 `seat0`)。`MISTY_DRM_NO_SEAT=1` 時の直接openでも seat garture に使う |
+| `MISTY_DRM_NO_SEAT` | `1` で seat 無しでも `/dev/dri/*` を直接 open する (SSH起動用。VT切替/pause通知は使えない) |
+| `MISTY_DRM_HARDWARE_MODESET` | `1` で `wlr-output-management-v1` の mode変更を **DRM hardware modeset** (kernel atomic commit) する。既定は無効で、その場合のmode変更は `failed` (software fallback)。失敗・timeout時は旧modeへ戻す |
+| `MISTY_DRM_PHYSICAL_OUTPUT_DISABLE` | `1` で `wlr-output-management-v1` の output disable を **connector の物理停止** (kernel atomic commit) する。既定は無効で、その場合のdisable/enableの `Apply` は `failed` (誤ったsuccessを返さない)。headless/winitは常にsoftware相当で成功 |
+| `MISTY_DRM_HARDWARE_TRANSFORM` | `1` で `wlr-output-management-v1` の monitor transform変更を **実出力へ適用** する (180度はprimary planeの `rotation` property、90/270度はrenderer側の回転。primary planeが `rotation` property を持たない場合は180度もrenderer側へ落ちる)。既定は無効で、その場合のtransform変更の `Apply` は `failed` (誤ったsuccessを返さない)。headless/winitは常にsoftware相当で成功 |
+| `MISTY_DPMS_TIMEOUT` | DRM: 無操作で画面を消すまでの秒数 (既定 `300`、`0`で無効)。入力で復帰 |
+| `MISTY_XKB_LAYOUT` / `_VARIANT` / `_OPTIONS` / `_MODEL` / `_RULES` | 起動時のXKB設定。未設定は `XKB_DEFAULT_*` に委ねる |
+| `MISTY_KEY_REPEAT_DELAY` / `_RATE` | キーリピートの開始ms (既定200) と周波数Hz (既定25) |
+| `MISTY_ALLOW_EVAL` | `1` で `/api/eval` を許可 (既定は無効。任意JS実行のため本番では有効化しない) |
+| `MISTY_INSPECT` | `1` でテンプレート開発用インスペクタ HUD を表示 (窓/marks/エラー等) |
+| `MISTY_REDUCE_MOTION` | `1` で `Misty.reducedMotion()` が true (テンプレートがアニメを抑制) |
+| `MISTY_IME_CLIENTS` | 外部IMEとして許可する実行ファイル (カンマ区切り。項目はPATH上の名前 or 絶対パス)。既定 `fcitx5,fcitx,ibus-daemon,ibus`。canonical path + device/inode + metadataを起動時に固定。空でIME無効 |
+| `MISTY_DATA_CONTROL_CLIENTS` | data-control (クリップボード非フォーカス読取) を許可する実行ファイル (カンマ区切り。PATH上の名前 or 絶対パス)。canonical path + device/inode + metadataを起動時に固定。**未設定なら誰も使えない** (fail-closed) |
+| `MISTY_SESSION_LOCK_CLIENTS` | session-lock を許可する実行ファイル (カンマ区切り。PATH検索名 or 絶対path。`./foo`等の相対path不可)。canonical path + device/inode + metadata (size/mode/owner/ctime) を照合。**未設定なら誰も使えない** (fail-closed) |
+| `MISTY_SESSION_LOCK_RECOVERY_CLIENTS` | 死亡したsession-lock ownerを **引き継ぐ (takeover)** ことを許可する実行ファイル (カンマ区切り。形式は `MISTY_SESSION_LOCK_CLIENTS` と同じ)。`MISTY_SESSION_LOCK_CLIENTS` とは別allowlist (画面を奪う操作のため独立に認可)。**未設定なら誰も引き継げない** (fail-closed) |
+| `MISTY_TRUST_CWD` | `1` で作業ディレクトリ相対の設定 (`./misty.js` 等) を無条件に読込 (既定は自分所有or root所有かつgroup/other書込不可なら読込、他は無視) |
+| `MISTY_JS_TEST` | `1` でJS→foot起動の非同期往復テスト |
+| `MISTY_SESSION_RESTORE` | `1` でセッション復元を有効化 (起動argv/フラグを自動保存、次回起動時に再実行) |
+| `MISTY_SESSION_FILE` | セッションJSONの保存先 (既定 `$XDG_STATE_HOME/misty/session.json`) |
+| `MISTY_UI_TEST` / `MISTY_UI_TEST_HTML` | 内蔵HTMLレンダラのPNG出力テスト |
 | `RUST_LOG` | ログレベル (例: `RUST_LOG=warn cargo run`) |
 | `XCURSOR_THEME` / `XCURSOR_SIZE` | 名前付きカーソルのテーマ・サイズ |
 
@@ -125,8 +125,8 @@ Wayland core・描画・運用を5観点で監査し、優先度付きのP0修�
 
 | 優先度 | 項目 | 実装内容 | 回帰確認 | 残課題 |
 |---|---|---|---|---|
-| P0 | session-lock | `Idle → Pending → RecoveryPending → Locked` 状態機械。通常描画・通常入力はpending中から停止し、pending中はlock surfaceではなくopaque blackだけを表示。全出力のlock-only frameがpresent境界を越えた後だけ`locked` eventを送り、その次frameからlock surfaceを表示。DRMはvblankだけをphysical present境界として使う。Winitはscan-out通知がないため期限で`finished`、headlessは明示opt-inのprotocol simulatorでありphysical evidenceではない。全出力のblack frameが2秒以内にpresentできなければrequestは`finished`で終了。lock surface未作成やunderlying `wl_surface`破棄、`ext_session_lock_surface_v1` resource単独破棄はopaque black fallback。subsurface descendantの所属とcontent epochを保持し、古いcontentのframe callbackを進めない。source-only viewport寸法とsurface resource単位のconfigure/ackを検証し、denied lock objectのsurface/destroy/disconnectをactive sessionから隔離。pending中のlock destroy/切断はrequestを破棄して再試行可能。locked中の切断はprotocol仕様どおりunlockせずblack fallbackでlocked維持。lock中のscreencopy requestはunlockまで保留せず現在のlock frameを即時返す。DRMはlock scene textureから直接copyし、Winitはlock frameをoffscreen textureへ描画してcopy後、同じtextureをwindowへblitする。**secure recovery (D-4)**: `ext-session-lock-v1` に`authenticate` requestは無い (wayland-protocols 0.32) なので認証はclient責務・成功の合図は`unlock_and_destroy`のみ。Compositorは「死亡したownerを別allowlist `NEXUS_SESSION_LOCK_RECOVERY_CLIENTS` のrecovery clientへ引き継ぐ (takeover)」policyを実装。owner生存中の二重lockは`finished`で拒否、allowlist未設定はfail-closed。引き継ぎ失敗 (deadline超過・切断) はsessionを **lockedのまま** 維持しunlockしない。`lock_resource` identity照合で現owner以外の`unlock_and_destroy`は`invalid_unlock`。`/api/stats/frame`に`session_lock_owner`/`session_lock_owner_generation`/`session_lock_recovery_available`を公開 | 状態/scale/90度回転/descendant/content epoch/source viewport/configure-ackの単体テスト、2出力protocol client e2e、pending再試行/denied object/resource destroy/frame callback/unlock/切断e2e、pending中black frameのWinit E2E、実DRM全出力lock capture、recovery takeoverの単体テスト5件＋example unit 4件 (keymap fdのoffset共有＋evdev→xkbの+8変換＋修飾キー保持)＋headless E2E 7項目 (死亡ownerの引き継ぎ可/owner=recovery/切断後もlocked維持/誤tokenでlocked維持/正tokenでunlock/対話モードのkeymap受信/**virtual keyboardでtokenを入力してunlock**)＋実機 DRM 客观計測 (`scripts/device-verify/session-lock-recovery-check.sh` の判定6項目) ＋実機目視確認スクリプト (`scripts/device-verify/session-lock-recovery-manual.sh`、1コマンドで3ステップ自動進行) | 実2画面のlock画面・page-flip視認はPASS。実機の takeover 6項目も客観計測済み (2026-12-07, 2画面 DRM)。hotplugとrecovery UIの実機目視確認は残。PAM等のOS認証backend連携は未実装 (production側の課題) |
-| P0 | output-management | 全headをちょうど一度ずつenable/disableするconfiguration state machineを実装。duplicate/omitted head、test/apply後のrequest、property重複、foreign-head modeをprotocol error化。古いserialは`cancelled`、未接続/未対応hardware modeは`failed`にして誤ったsuccessを返さない。apply成功後はhead変更・layer-shell再配置と新しい`manager.done`を通知。live output set変更時はremoved headへ`finished`、added headを再広告してserialを進め、古いconfigurationを`cancelled`にする。custom modeは寸法positive/refresh非負、`refresh=0` (unspecified)を許容。共通scale範囲は0.5〜4.0、0/負数は`invalid_scale`、未対応の正のscaleはconfiguration `failed`。切断callbackでmanager recordを回収し、1clientあたり8件・全体64件へ制限。manager上限超過や`manager.stop`ではmanagerへ`finished`を送ってserver resourceを無効化するが、`manager.stop`はmonitorのunplugを意味せず、残存head/modeへ`finished`は送らない。**DRM hardware mode切替は opt-in** (`NEXUS_DRM_HARDWARE_MODESET=1`): connectorの全modeを広告し、apply時はkernelのatomic commit (modeset) 完了まで応答を保留して` succeeded`を返す。opt-in無し・connectorに無いmode・custom mode・commit失敗・5秒timeoutはいずれも`failed`で、旧modeへrevertする。**physical output disable (D-2) も実装**: disable/enable要求はbackend固有処理が必要なためqueue経由でbackendが実行する。`Test`は適用可否の検査のみで`succeeded`、`Apply`はbackendが物理切替完了まで保留し、成功で`succeeded`、失敗/timeout (5秒) で`failed`。headless/winitはsoftware相当 (Space unmap/map ＋ `wl_output` globalの破棄/再生成)、DRMは **opt-in** (`NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1`) のときだけconnectorをatomic commitで物理停止 (connectorの`CRTC_ID=None`、CRTCの`ACTIVE=false`/`MODE_ID=0`、planeの`FB_ID=0`/`CRTC_ID=0`)。opt-in無し・commit失敗・atomic非対応は`failed`。disable済み出力はheadをretireせず`enabled(0)`で広告継続し、再enableできる。再enable時は出力の並びもdisable前へ戻す。**monitor transform変更 (D-3) も実装**: transform変更要求もbackend固有処理が必要なためqueue経由でbackendが実行する。`Test`は適用可否の検査のみで`succeeded`、`Apply`はbackendが適用完了まで保留し、成功で`succeeded`、失敗/timeout (5秒) で`failed`。headless/winitはsoftware相当 (出力のtransform stateを書き換えるだけ)、DRMは **opt-in** (`NEXUS_DRM_HARDWARE_TRANSFORM=1`) のときだけ成功し、opt-in無しは`failed` (誤ったsuccessは返さない)。transform変更とmode変更 / enable・disable の併用は`failed` (kernel commitの境界が衝突するため)。座標系は`wl_output.transform`=monitor transform、Wayland logical space=post-transform、scene (窓・layer・cursor)=display space、overlay DOM=source space (mode.size) のまま焼く | custom mode/transform/scale/`refresh=0`/manager上限の単体テスト、terminal event・protocol error・切断再bind・hotplug・manager stop/capacityのE2E、mode変更が`failed`で出力サイズ不変であるE2E、disable/enableのtoggle要求・mode変更併用拒否・known outputs・出力並びの単体テスト9件、disableでWaylandと`/api/outputs`から消え再enableで復帰するE2E 6件、transform変更のbackend委譲・opt-in無し拒否・mode/toggle併用拒否・disabled出力拒否の単体テスト7件、display sizeの90/270入れ替えとtexture destの90度入れ替えの単体テスト、transform変更でheadのtransformと出力サイズが更新されるE2E 2件 | DRM hardware mode切替は実機 (2画面 DRM) で客観計測済み (mode identity 変化・出力サイズの変化・元modeへの復元・opt-in無しのfailed)。physical output disableも実機 (2画面 DRM) で客観計測済み (connector停止・`wl_output`消滅・`/api/outputs`からの消滅・再enableで復活・出力集合の復元・opt-in無しのfailed)。eDP/HDMI の両出力で目視確認も済み (対象画面が消灯し、再enableで復帰)。monitor transform変更も実機 (2画面 DRM) で客観計測済み (eDP/HDMI × 90/180/270度 の全6組み合わせで Test/Apply が `succeeded`・headのtransform更新・post-transformのlogical size・元transformへの復元・opt-in無しの `failed`)。目視確認も eDP/HDMI の両出力で完了 (画面全体の回転・BAR/DOCK/窓・overlay が画面外へ出ない・ポインタの向きが反転しない・IMEキャレットが入力位置と一致・復元後に元へ戻る) |
+| P0 | session-lock | `Idle → Pending → RecoveryPending → Locked` 状態機械。通常描画・通常入力はpending中から停止し、pending中はlock surfaceではなくopaque blackだけを表示。全出力のlock-only frameがpresent境界を越えた後だけ`locked` eventを送り、その次frameからlock surfaceを表示。DRMはvblankだけをphysical present境界として使う。Winitはscan-out通知がないため期限で`finished`、headlessは明示opt-inのprotocol simulatorでありphysical evidenceではない。全出力のblack frameが2秒以内にpresentできなければrequestは`finished`で終了。lock surface未作成やunderlying `wl_surface`破棄、`ext_session_lock_surface_v1` resource単独破棄はopaque black fallback。subsurface descendantの所属とcontent epochを保持し、古いcontentのframe callbackを進めない。source-only viewport寸法とsurface resource単位のconfigure/ackを検証し、denied lock objectのsurface/destroy/disconnectをactive sessionから隔離。pending中のlock destroy/切断はrequestを破棄して再試行可能。locked中の切断はprotocol仕様どおりunlockせずblack fallbackでlocked維持。lock中のscreencopy requestはunlockまで保留せず現在のlock frameを即時返す。DRMはlock scene textureから直接copyし、Winitはlock frameをoffscreen textureへ描画してcopy後、同じtextureをwindowへblitする。**secure recovery (D-4)**: `ext-session-lock-v1` に`authenticate` requestは無い (wayland-protocols 0.32) なので認証はclient責務・成功の合図は`unlock_and_destroy`のみ。Compositorは「死亡したownerを別allowlist `MISTY_SESSION_LOCK_RECOVERY_CLIENTS` のrecovery clientへ引き継ぐ (takeover)」policyを実装。owner生存中の二重lockは`finished`で拒否、allowlist未設定はfail-closed。引き継ぎ失敗 (deadline超過・切断) はsessionを **lockedのまま** 維持しunlockしない。`lock_resource` identity照合で現owner以外の`unlock_and_destroy`は`invalid_unlock`。`/api/stats/frame`に`session_lock_owner`/`session_lock_owner_generation`/`session_lock_recovery_available`を公開 | 状態/scale/90度回転/descendant/content epoch/source viewport/configure-ackの単体テスト、2出力protocol client e2e、pending再試行/denied object/resource destroy/frame callback/unlock/切断e2e、pending中black frameのWinit E2E、実DRM全出力lock capture、recovery takeoverの単体テスト5件＋example unit 4件 (keymap fdのoffset共有＋evdev→xkbの+8変換＋修飾キー保持)＋headless E2E 7項目 (死亡ownerの引き継ぎ可/owner=recovery/切断後もlocked維持/誤tokenでlocked維持/正tokenでunlock/対話モードのkeymap受信/**virtual keyboardでtokenを入力してunlock**)＋実機 DRM 客观計測 (`scripts/device-verify/session-lock-recovery-check.sh` の判定6項目) ＋実機目視確認スクリプト (`scripts/device-verify/session-lock-recovery-manual.sh`、1コマンドで3ステップ自動進行) | 実2画面のlock画面・page-flip視認はPASS。実機の takeover 6項目も客観計測済み (2026-12-07, 2画面 DRM)。hotplugとrecovery UIの実機目視確認は残。PAM等のOS認証backend連携は未実装 (production側の課題) |
+| P0 | output-management | 全headをちょうど一度ずつenable/disableするconfiguration state machineを実装。duplicate/omitted head、test/apply後のrequest、property重複、foreign-head modeをprotocol error化。古いserialは`cancelled`、未接続/未対応hardware modeは`failed`にして誤ったsuccessを返さない。apply成功後はhead変更・layer-shell再配置と新しい`manager.done`を通知。live output set変更時はremoved headへ`finished`、added headを再広告してserialを進め、古いconfigurationを`cancelled`にする。custom modeは寸法positive/refresh非負、`refresh=0` (unspecified)を許容。共通scale範囲は0.5〜4.0、0/負数は`invalid_scale`、未対応の正のscaleはconfiguration `failed`。切断callbackでmanager recordを回収し、1clientあたり8件・全体64件へ制限。manager上限超過や`manager.stop`ではmanagerへ`finished`を送ってserver resourceを無効化するが、`manager.stop`はmonitorのunplugを意味せず、残存head/modeへ`finished`は送らない。**DRM hardware mode切替は opt-in** (`MISTY_DRM_HARDWARE_MODESET=1`): connectorの全modeを広告し、apply時はkernelのatomic commit (modeset) 完了まで応答を保留して` succeeded`を返す。opt-in無し・connectorに無いmode・custom mode・commit失敗・5秒timeoutはいずれも`failed`で、旧modeへrevertする。**physical output disable (D-2) も実装**: disable/enable要求はbackend固有処理が必要なためqueue経由でbackendが実行する。`Test`は適用可否の検査のみで`succeeded`、`Apply`はbackendが物理切替完了まで保留し、成功で`succeeded`、失敗/timeout (5秒) で`failed`。headless/winitはsoftware相当 (Space unmap/map ＋ `wl_output` globalの破棄/再生成)、DRMは **opt-in** (`MISTY_DRM_PHYSICAL_OUTPUT_DISABLE=1`) のときだけconnectorをatomic commitで物理停止 (connectorの`CRTC_ID=None`、CRTCの`ACTIVE=false`/`MODE_ID=0`、planeの`FB_ID=0`/`CRTC_ID=0`)。opt-in無し・commit失敗・atomic非対応は`failed`。disable済み出力はheadをretireせず`enabled(0)`で広告継続し、再enableできる。再enable時は出力の並びもdisable前へ戻す。**monitor transform変更 (D-3) も実装**: transform変更要求もbackend固有処理が必要なためqueue経由でbackendが実行する。`Test`は適用可否の検査のみで`succeeded`、`Apply`はbackendが適用完了まで保留し、成功で`succeeded`、失敗/timeout (5秒) で`failed`。headless/winitはsoftware相当 (出力のtransform stateを書き換えるだけ)、DRMは **opt-in** (`MISTY_DRM_HARDWARE_TRANSFORM=1`) のときだけ成功し、opt-in無しは`failed` (誤ったsuccessは返さない)。transform変更とmode変更 / enable・disable の併用は`failed` (kernel commitの境界が衝突するため)。座標系は`wl_output.transform`=monitor transform、Wayland logical space=post-transform、scene (窓・layer・cursor)=display space、overlay DOM=source space (mode.size) のまま焼く | custom mode/transform/scale/`refresh=0`/manager上限の単体テスト、terminal event・protocol error・切断再bind・hotplug・manager stop/capacityのE2E、mode変更が`failed`で出力サイズ不変であるE2E、disable/enableのtoggle要求・mode変更併用拒否・known outputs・出力並びの単体テスト9件、disableでWaylandと`/api/outputs`から消え再enableで復帰するE2E 6件、transform変更のbackend委譲・opt-in無し拒否・mode/toggle併用拒否・disabled出力拒否の単体テスト7件、display sizeの90/270入れ替えとtexture destの90度入れ替えの単体テスト、transform変更でheadのtransformと出力サイズが更新されるE2E 2件 | DRM hardware mode切替は実機 (2画面 DRM) で客観計測済み (mode identity 変化・出力サイズの変化・元modeへの復元・opt-in無しのfailed)。physical output disableも実機 (2画面 DRM) で客観計測済み (connector停止・`wl_output`消滅・`/api/outputs`からの消滅・再enableで復活・出力集合の復元・opt-in無しのfailed)。eDP/HDMI の両出力で目視確認も済み (対象画面が消灯し、再enableで復帰)。monitor transform変更も実機 (2画面 DRM) で客観計測済み (eDP/HDMI × 90/180/270度 の全6組み合わせで Test/Apply が `succeeded`・headのtransform更新・post-transformのlogical size・元transformへの復元・opt-in無しの `failed`)。目視確認も eDP/HDMI の両出力で完了 (画面全体の回転・BAR/DOCK/窓・overlay が画面外へ出ない・ポインタの向きが反転しない・IMEキャレットが入力位置と一致・復元後に元へ戻る) |
 | P0 | pointer-constraints | 要求直後の即時activeを廃止。現在のpointer focusとcommitted underlying `wl_surface` bounds/input region/constraint regionの交差条件成立後にactive化。XDG window geometryのsurface-local offsetは光学ズーム倍率でscaleせず、global→surface-local変換へ正しく戻す。focus/hit-testはXDG subsurface/popupの実際のleaf surfaceを対象とし、constraintもleaf-localのcommitted bounds/input region/constraint regionで判定する。lockedはabsolute motionを抑止し、absolute入力から算出したdeltaもrelative-pointer eventとして維持する。confinedも領域外ではabsolute位置を保持してmotionを抑止するが、clipping前のrelative motionはdropせず、別surfaceのhit targetでbypassしない。target破棄/unmap時に解除 | activation/motion policy/座標変換の単体テスト、XDG geometry offset＋非1倍光学ズームの回帰テスト、subsurface leaf focus/leaf-local motion、locked/confinedのabsolute→relative保持を含むprotocol client e2e | 実機mouseのconstraint motion停止と解除後の復帰はPASS。absolute deviceとclick grab併用は未検証。tablet-tool pen eventsは対象外 |
 | P0 | privileged allowlist | basename照合を廃止。許可項目をcanonical path + device/inode + size/mode/owner/ctimeへ固定し、global bind clientの`/proc/<pid>/exe`と全項目を照合。root/current user所有とgroup/other非書込を要求し、PATH検索名（PATH directoryは絶対directoryのみ）または絶対pathのみ許可。allowlist未設定はfail-closed | identity/metadata更新検知/owner/書込権限/相対path/basename衝突の単体テスト、許可済みsession-lock clientと未設定fail-closedのE2E | pathname/device/inode方式は`LD_PRELOAD`や起動前のsame-user改変を認証できない。security境界にはcompositor-launched helperのinherited fd/token等が必要 |
 | P0 | multi-output座標 | window/Marks/cursor/IME/layer-shell hit-testをglobal↔output-localへ統一。IME候補windowのparent originはxdg toplevel/popup、layer-shell root/popup、X11関連surface、subsurface親鎖から解決。scene cacheも出力名別に分離し、frame callback/present対象を出力限定。出力の論理サイズはtransform→scale→ceilで計算し、headless出力位置も論理幅で連結 | output-local変換/layer hit-test/IME popup origin/cache origin keyの単体テスト、headless 2出力e2e | 実画面の通常窓・cursor境界移動とlock画面はPASS。layer-shell/IME popupの実操作とfractional-scaleの最大1px差は残課題 |
@@ -145,7 +145,7 @@ coverage** を分けて記録します。X11のgroup反転はX11-shaped fixture�
 | ID | 判定 | 根拠commit | 修正・調査結果 | 回帰確認 | 残課題 |
 |---|---|---|---|---|---|
 | F1 | 修正済み | `2ed5350` | DRM/libinputのabsolute pointer/touch deviceをkernel connector (`eDP-1`, `HDMI-A-1`等)単位の出力へ関連付け。`Device::output_name()`の一致を優先し、未指定・不一致時は先頭mapped outputへfallback。関連付けはDeviceRemovedまで変更せず、device sampleはtransform→scale→ceilのlogical寸法とSpace originからglobal座標へ変換 | output別origin/transform/logical寸法のunit test、DRM device関連付けとdevice別履歴のunit test | 実機には対象外のtablet-tool pen以外にabsolute pointer/touch deviceがなく、実absolute入力は未検証。relative mouse/touchpadの境界移動はPASS |
-| F2 | 修正済み | `e4685d9`（初回）<br>`280e071`（拡張） | Smithay 0.7のsurface treeはtop-firstで返るため、Nexus固有のbottom-to-top描画規約へgroup内で正規化。XDG/X11のroot・popup・subsurfaceは完全なwindow groupを境界で一度だけ反転し、IME popupは挿入順、session-lock surface treeとDRM cursorもbottom-to-topへ正規化。closing windowは破棄時のgeometry・output・stack slotを保持し、append-only serialでlive windowと統合・欠落/重複keyを順序保存修復します。activationはraiseから分離してActivated configureを明示送信し、dead roleのactivationではclosing windowを再focusしません。window間・layer間・popup間の既存z-orderは維持 | complete group reverse/X11 fixture、IME挿入順、DRM front-to-back境界、live/closing stack統合・重複/欠落key修復のunit test、X11 map transaction test、root/child/overlay・closing slot・activation configure/topmostの実ピクセルE2E | closing stackの実画面slot保持はPASS。XDG popup親子menuの実操作は残課題。closing fadeのcontentは`wl_surface`生存中のみ取得可能 |
+| F2 | 修正済み | `e4685d9`（初回）<br>`280e071`（拡張） | Smithay 0.7のsurface treeはtop-firstで返るため、Misty固有のbottom-to-top描画規約へgroup内で正規化。XDG/X11のroot・popup・subsurfaceは完全なwindow groupを境界で一度だけ反転し、IME popupは挿入順、session-lock surface treeとDRM cursorもbottom-to-topへ正規化。closing windowは破棄時のgeometry・output・stack slotを保持し、append-only serialでlive windowと統合・欠落/重複keyを順序保存修復します。activationはraiseから分離してActivated configureを明示送信し、dead roleのactivationではclosing windowを再focusしません。window間・layer間・popup間の既存z-orderは維持 | complete group reverse/X11 fixture、IME挿入順、DRM front-to-back境界、live/closing stack統合・重複/欠落key修復のunit test、X11 map transaction test、root/child/overlay・closing slot・activation configure/topmostの実ピクセルE2E | closing stackの実画面slot保持はPASS。XDG popup親子menuの実操作は残課題。closing fadeのcontentは`wl_surface`生存中のみ取得可能 |
 | F3 | 修正済み | `2ed5350` | absolute motion履歴をphysical deviceの`Device::sysname()`単位へ分離し、synthetic入力は別namespaceで保持。各deviceの初回sampleはdelta 0とし、device間の前回位置を混用しない | device別履歴・初回delta・synthetic分離のunit test | 複数physical absolute pointer/touch deviceを同時使用する構成は未検証。tablet-tool pen eventsは対象外 |
 | F4 | 修正済み | `c37a08d` | focus対象surfaceのunmap/destroy cleanupで、active pointer grabの開始surface (`GrabStartData.focus`) が対象surfaceと一致する場合だけgrabを解除。別surface開始・開始focusなしのgrabは維持。session-lockのglobal grab isolationは意図を維持し変更しない | matching/other/noneのdecision-matrix unit test | pointer-constraintsの実mouse motion停止/解除はPASS。click grabとclient DnD併用は別途未検証 |
 | F5 | 既知制限 | なし（fix commit未作成） | Smithay 0.7.0の`LayerMap`はscale→round→transform、Wayland `Space`はtransform→scale→ceilで丸めます。`LayerMap`のzone/output rectangleはprivateで、application側だけで両者の順序を一致させるAPIがありません | fractional-scaleの1px差を許容する実機checkへ反映 | 最大1pxのずれが残るため、修正には同梱Smithayへの追加local patch (順序統一またはpublic geometry API)が必要。同梱のrole validation / ordered text-input focus patchとは独立 |
@@ -206,10 +206,10 @@ XDG popup親子menu、layer-shell/IME popupの実操作も別途未検証とし�
 
 | 実操作 | 結果 |
 |---|---|
-| HDMI unplug | `ui scene detached: output=nexus-drm-HDMIA-1 scene=3`。ERROR/panic 0件 |
-| unplug中のsource policy | `overlay source policy: retaining per-output sources for detached outputs: nexus-drm-HDMIA-1` (専用overlayのsourceは消えない) |
+| HDMI unplug | `ui scene detached: output=misty-drm-HDMIA-1 scene=3`。ERROR/panic 0件 |
+| unplug中のsource policy | `overlay source policy: retaining per-output sources for detached outputs: misty-drm-HDMIA-1` (専用overlayのsourceは消えない) |
 | HDMI replug | 新しい `wl_output` を作り、scene IDは 3 → 4 へ再採番 |
-| replug後の画面 | HDMI画面は専用overlay (`PANEL 2 · nexus-drm-HDMIA-1`) のまま。`config error` バナーなし |
+| replug後の画面 | HDMI画面は専用overlay (`PANEL 2 · misty-drm-HDMIA-1`) のまま。`config error` バナーなし |
 | 設定エラー状態 | `GET /api/errors` は count=0 / current=0 |
 
 - 原因: (1) 設定エラーが履歴リングのみで保持され、再読込成功後も既定overlayの
@@ -221,7 +221,7 @@ XDG popup親子menu、layer-shell/IME popupの実操作も別途未検証とし�
 実機debug buildログのRust warning summaryはdefault 5件、DRM 7件で、**すべて同梱
 `third_party/smithay` 0.7.0由来**です（unused import、function item cast）。
 DRM buildにはこれに加え、SmithayのGBM testで`_FORTIFY_SOURCE`のC warningも
-出ます。Nexus自身の`src/`由来warningはなく、default/DRM双方の
+出ます。Misty自身の`src/`由来warningはなく、default/DRM双方の
 `cargo clippy --all-targets --locked -- -D warnings`は成功しています。warningは
 test failureではなくvendored dependencyの既知警告です。
 
@@ -231,14 +231,14 @@ xdg-shellのrole validationと、overlay IME用のordered text-input focus trans
 严格执行するため、crates.ioのSmithay 0.7.0 sourceを`third_party/smithay/`へ
 同梱し、rootの`[patch.crates-io]`で参照します。upstream archiveのSHA-256、
 commit、ライセンス、同梱範囲、local差分は
-[`third_party/smithay/README.NEXUS.md`](../../third_party/smithay/README.NEXUS.md)を
+[`third_party/smithay/README.MISTY.md`](../../third_party/smithay/README.MISTY.md)を
 参照してください。
 
 - roleを持つ`wl_surface`への`xdg_wm_base.get_xdg_surface`は
   `xdg_wm_base.error.role`で拒否します。
 - 同じ`xdg_surface`のlive roleを二重生成する`get_toplevel`/`get_popup`は
   `xdg_surface.error.already_constructed`で拒否します。
-- 旧role object破棄後の同一role再生成は許可し、Nexus側のwindow metadata cleanupは
+- 旧role object破棄後の同一role再生成は許可し、Misty側のwindow metadata cleanupは
   `xdg_toplevel().id()`の世代単位で分離します。
 - seat-bound API `TextInputSeat::set_text_input_focus_with_enter_leave()`は、
   同一seatのtext-input/input-method handleだけを使って、旧IMEのdeactivate →
@@ -268,17 +268,17 @@ commit、ライセンス、同梱範囲、local差分は
 
 ### 既知の制限と残タスク
 
-- session-lockのlock/lock-surface request dispatchはNexus側へ実装し、
+- session-lockのlock/lock-surface request dispatchはMisty側へ実装し、
   `ext_session_lock_surface_v1` resource単独のdestroyもfallbackへ反映します。
   ただしlock中のhotplugによる出力再広告とrecovery UIのclient実装は未実装です。
 - physical presentを保証できるsession-lock backendはDRMのvblankだけです。Winitは
   swap submitしか得られずscan-out通知がないため、requestはdeadlineで`finished`に
-  なります。headlessの`NEXUS_HEADLESS_SESSION_LOCK_SIMULATE_PRESENT=1`は
+  なります。headlessの`MISTY_HEADLESS_SESSION_LOCK_SIMULATE_PRESENT=1`は
   protocol状態機械の回帰用simulatorで、conformance/physical evidenceではありません。
 - locked event送信後にlock clientが切断された場合、protocol仕様によりunlockは
   できません。compositorはopaque black fallbackでsessionをlockedのまま維持します。
   ただし **takeover (引き継ぎ)** で復帰できます: 现任ownerの死亡をcompositorが
-  検知し、別allowlist `NEXUS_SESSION_LOCK_RECOVERY_CLIENTS` に含まれるrecovery
+  検知し、別allowlist `MISTY_SESSION_LOCK_RECOVERY_CLIENTS` に含まれるrecovery
   clientが `ext_session_lock_v1` を引き継いでunlock責任を果たします。
   allowlistは空/未設定なら誰も引き継げないfail-closedで、owner生存中の二重lockは
   `finished` で拒否されます。引き継ぎに失敗してもsessionは **lockedのまま** 維持
@@ -287,26 +287,26 @@ commit、ライセンス、同梱範囲、local差分は
   ため、認証は **client責務** で、成功の合図は `unlock_and_destroy` のみです。
   recovery UIはlock surfaceへSHMで描画するclient実装で、参照実装は
   `examples/fake-session-lock-recovery.rs` です。tokenは定数時間比較し
-  (`NEXUS_RECOVERY_TOKEN` / `NEXUS_RECOVERY_TOKEN_FILE`、既定
-  `~/.config/nexus/recovery.token`)、**PAM等のOS認証backend連携は未実装**
+  (`MISTY_RECOVERY_TOKEN` / `MISTY_RECOVERY_TOKEN_FILE`、既定
+  `~/.config/misty/recovery.token`)、**PAM等のOS認証backend連携は未実装**
   (production側の課題) です。
 - privileged allowlistのpathname/device/inode + metadata照合は、`LD_PRELOAD` や
   compositor起動前のsame-userによる実行file改変をspoof-proofには区別できません。
   真正的境界には、compositorが起動するhelperがinherited fd/tokenを引き継ぐ方式が
   必要です。
 - output-managementのphysical output disableは **opt-in**
-  (`NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1`) で実装済みです。disable/enableの
+  (`MISTY_DRM_PHYSICAL_OUTPUT_DISABLE=1`) で実装済みです。disable/enableの
   `Apply` はbackendがconnectorの物理停止 (kernel atomic commit) 完了まで応答を
   保留し、成功で `succeeded`、opt-in無し・commit失敗・atomic非対応・timeoutは
   `failed` です (誤ったsuccessは返しません)。headless/winitはsoftware相当で
   成功します。DRM hardware mode切替も **opt-in**
-  (`NEXUS_DRM_HARDWARE_MODESET=1`) で実装済みで、kernelのmodeset commit完了まで
+  (`MISTY_DRM_HARDWARE_MODESET=1`) で実装済みで、kernelのmodeset commit完了まで
   応答を保留して `succeeded` を返します。opt-in無し・connectorに無いmode・custom
   mode・commit失敗・timeoutはいずれも `failed` で、旧modeへrevertします。hotplug時の
   head再広告とstale configuration cancellationは実装済みですが、raw wireで未知の
   transform enumを送るのはgenerated clientでは表現できないため、unknown transform
   拒否はhelperの単体テスト境界です。monitor transform変更 (D-3) も **opt-in**
-  (`NEXUS_DRM_HARDWARE_TRANSFORM=1`) で実装済みで、backendが適用 (kernel atomic
+  (`MISTY_DRM_HARDWARE_TRANSFORM=1`) で実装済みで、backendが適用 (kernel atomic
   commit) を完了するまで応答を保留して `succeeded` を返します。opt-in無し・
   commit失敗・timeoutはいずれも `failed` で、旧transformへrevertします。
   transform変更とmode変更 / enable・disable の併用は `failed` (kernel commitの
@@ -339,7 +339,7 @@ commit、ライセンス、同梱範囲、local差分は
   global focus/IME recipientを解除します。source/viewport差し替えでも、そのsceneが
   global focus所持中なら解除します。global focus所持中のoutputをunplugした場合も
   global focusを解除します。
-  `Nexus.configure({overlay:false})`は全focus/IME transactionを破棄してanimation
+  `Misty.configure({overlay:false})`は全focus/IME transactionを破棄してanimation
   bookkeepingも停止し、再有効化してもfocusは復元しません。出力別layer/window
   sceneは未実装です。
 - external IMEのvirtual-keyboard keyは、focused sceneのtext inputが受け付けた
@@ -359,16 +359,16 @@ commit、ライセンス、同梱範囲、local差分は
   [`scripts/ime-verify.sh`](../../scripts/ime-verify.sh) です
   (English 1入力=1文字、長押し=複数文字、Japanese 1入力=1文字)。
 - 実機では compositor と外部IMEの **許可リストと起動順** に注意してください。
-  `NEXUS_IME_CLIENTS` にはWaylandへ実際に接続するprocessの
+  `MISTY_IME_CLIENTS` にはWaylandへ実際に接続するprocessの
   `/proc/<pid>/exe` と一致するpathを書き込みます (Nix の `fcitx5-with-addons` の
   `bin/fcitx5` はCラッパーで実体binaryをexecするため、ラッパー側を指定すると
   `ime global denied` になり日本語入力がdeadになります)。
-  `NEXUS_SESSION_LOCK_CLIENTS` も省略しません (fail-closedで無効化されます)。
+  `MISTY_SESSION_LOCK_CLIENTS` も省略しません (fail-closedで無効化されます)。
   compositor がglobalを広告し終えてからIMEを接続させてください。
-  [`scripts/run-nexus-release.sh`](../../scripts/run-nexus-release.sh) はこの
+  [`scripts/run-misty-release.sh`](../../scripts/run-misty-release.sh) はこの
   手順をまとめた起動スクリプトです。詳細は
   [`docs/ime.md`](../../docs/ime.md) を参照してください。
-- sceneの`data-nexus`要素 (interactive要素) へのclickはdesktopの背景clickでは
+- sceneの`data-misty`要素 (interactive要素) へのclickはdesktopの背景clickでは
   ありません。`blurOnBackgroundClick`が有効でもapplication windowをblurしない
   ため、scene focusとapplication keyboard focusは独立に保たれ、focus解除後の
   fallback先が残ります。
@@ -380,27 +380,27 @@ commit、ライセンス、同梱範囲、local差分は
   release buildもbaselineとして確認します。実機の画面・page-flip検証は
   別途実施します。
 
-Atlas固有 (`NEXUS_TILES_ONLY` / `NEXUS_TILE_TERM` / `NEXUS_SUPER`) は
+Atlas固有 (`MISTY_TILES_ONLY` / `MISTY_TILE_TERM` / `MISTY_SUPER`) は
 [Atlas README](../../templates/atlas/README.md) を参照。
 
 ### 設定ファイルの解決順
 
-`$NEXUS_CONFIG` > `$NEXUS_TEMPLATE`(既定 `atlas`) > `./nexus.js` >
-`~/.config/nexus/compositor.js` > `./templates/atlas/config.js` > 内蔵 Atlas。
+`$MISTY_CONFIG` > `$MISTY_TEMPLATE`(既定 `atlas`) > `./misty.js` >
+`~/.config/misty/compositor.js` > `./templates/atlas/config.js` > 内蔵 Atlas。
 テンプレートは `templates/<name>/config.js` を探索する (詳細は
 [`docs/templates.md`](../../docs/templates.md))。
-`NEXUS_CONFIG` を明示した場合は他へフォールバックしない (存在しなければ警告して
+`MISTY_CONFIG` を明示した場合は他へフォールバックしない (存在しなければ警告して
 **内蔵 Atlas** で起動する。自動リロードはファイルが一時的に消失しても
 前回の設定を維持し、内蔵 Atlas へ戻さない)。
-`Super/Ctrl+Alt+R` で再読み込み (購読と `__nexus_on_layout` はリセットされる)。
+`Super/Ctrl+Alt+R` で再読み込み (購読と `__misty_on_layout` はリセットされる)。
 
 ### 設定ファイルの信頼チェック
 
-読み込んで実行するJS (テンプレート設定・`./nexus.js`・
-`~/.config/nexus/compositor.js`・`//@nexus-import` で読み込むJS) は、
+読み込んで実行するJS (テンプレート設定・`./misty.js`・
+`~/.config/misty/compositor.js`・`//@misty-import` で読み込むJS) は、
 **所有者が本人か root** かつ **group/other が書き込めない** 場合だけ
 読み込む。他ユーザーが改変できるファイルは実行しない。
-`NEXUS_TRUST_CWD=1` を付けると CWD 相対のファイル (と import) は
+`MISTY_TRUST_CWD=1` を付けると CWD 相対のファイル (と import) は
 無条件に読み込む。
 
 ## キーバインド (内蔵既定)
@@ -414,7 +414,7 @@ Atlas固有 (`NEXUS_TILES_ONLY` / `NEXUS_TILE_TERM` / `NEXUS_SUPER`) は
 | Super+R / Ctrl+Alt+R | JS設定ファイルを再読み込み |
 | Super+Esc / Ctrl+Alt+Esc | コンポジタ終了 (単押しEscはクライアントへ転送) |
 
-`Nexus.setKeybinds([...])` で宣言表を定義すると優先される (空配列で既定に戻る)。
+`Misty.setKeybinds([...])` で宣言表を定義すると優先される (空配列で既定に戻る)。
 アクションは `spawn:<cmd>` / `close` / `focus-next` / `focus-prev` / `reload` /
 `quit` / `emit:<name>`。XKBコードは押下時の `hotkey candidate: code=N` ログで実測できる。
 
@@ -426,7 +426,7 @@ Atlas固有 (`NEXUS_TILES_ONLY` / `NEXUS_TILE_TERM` / `NEXUS_SUPER`) は
 
 ```js
 // レイアウト: 配列 (v1) または {placements, remove} (v2) を返す
-globalThis.__nexus_on_layout = (windows, output) => ({
+globalThis.__misty_on_layout = (windows, output) => ({
   placements: windows.map((w) => ({
     id: w.id, x: 0, y: 0, w: output.w, h: output.h,
     minW: 320, minH: 200, // v2: タイル窓の表示サイズ制約
@@ -435,29 +435,29 @@ globalThis.__nexus_on_layout = (windows, output) => ({
 });
 
 // 窓ごとの見た目
-globalThis.__nexus_on_style = (win) => ({ effects: { radius: 10 }, window: {} });
+globalThis.__misty_on_style = (win) => ({ effects: { radius: 10 }, window: {} });
 
-Nexus.setInputPolicy({ clickToFocus: true, raiseOnClick: true, dragMods: ["ctrl","alt"] });
-Nexus.on("window-opened", (e) => console.log(e.id));
+Misty.setInputPolicy({ clickToFocus: true, raiseOnClick: true, dragMods: ["ctrl","alt"] });
+Misty.on("window-opened", (e) => console.log(e.id));
 
 // 宣言的ウィンドウルール (条件は appId/title/cmd の部分一致。後勝ち)
-Nexus.setWindowRules([
+Misty.setWindowRules([
   { appId: "pavucontrol", floating: true, alwaysOnTop: true },
   { title: "Picture-in-Picture", floating: { x: 40, y: 40, w: 480, h: 270 } },
 ]);
 ```
 
-- 同期スナップショット: `Nexus.windows()` / `Nexus.output()` / `Nexus.outputs()`
+- 同期スナップショット: `Misty.windows()` / `Misty.output()` / `Misty.outputs()`
 - Promise操作: `spawn`/`focus`/`closeActive`/`configure`/`setKeybinds`/`setOverlay`/
   `relayout`/`setMarks`/`sleep`/`setInterval`/`apps.launch` ほか
 - イベント: `window-opened`/`window-updated`/`window-closed`/`key`/`mark`/`window-drag-drop`
-- 生入力: `Nexus.setInputCapture({pointer,keyboard,axis,grabPointer,grabKeyboard})`
-  ＋ `__nexus_on_input(ev)` (`{handled:true}` で消費 / `{pass:true}` で通常処理)、
-  `Nexus.hitTest(x,y)`
+- 生入力: `Misty.setInputCapture({pointer,keyboard,axis,grabPointer,grabKeyboard})`
+  ＋ `__misty_on_input(ev)` (`{handled:true}` で消費 / `{pass:true}` で通常処理)、
+  `Misty.hitTest(x,y)`
 - `capabilities()`: 下記「実装状態」の機能一覧を返す
 - 詳細は [`docs/js-api.md`](../../docs/js-api.md)
 
-### 描画機能の設定 (`Nexus.configure`)
+### 描画機能の設定 (`Misty.configure`)
 
 省略時は現状維持、未知キーは無視 (将来互換)。ただし未知キー (タイポ) は
 警告ログに出ます。HTTP 経路 (`POST /api/configure`) は同じ受理キーを持つが、
@@ -465,12 +465,12 @@ Nexus.setWindowRules([
 「JS API と HTTP API の入力契約 (parity)」。
 
 ```js
-Nexus.configure({ cursor: false });
-Nexus.configure({ animations: { duration: 220, easing: "cubic-out" } });
-Nexus.configure({ effects: { shadows: true, borderWidth: 3, borderColor: "#ff5555" } });
-Nexus.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
-Nexus.configure({ grid: { show: true, step: 240, color: "#ffffff", alpha: 0.08 } });
-Nexus.configure({ window: { titlebar: true, margin: 8 } });
+Misty.configure({ cursor: false });
+Misty.configure({ animations: { duration: 220, easing: "cubic-out" } });
+Misty.configure({ effects: { shadows: true, borderWidth: 3, borderColor: "#ff5555" } });
+Misty.configure({ layout: { gap: 12, margin: 16, preset: "master" } });
+Misty.configure({ grid: { show: true, step: 240, color: "#ffffff", alpha: 0.08 } });
+Misty.configure({ window: { titlebar: true, margin: 8 } });
 ```
 
 | キー | 説明 |
@@ -483,10 +483,10 @@ Nexus.configure({ window: { titlebar: true, margin: 8 } });
 | `window.*` | 窓余白 `margin`、名前欄 `titlebar` |
 | `grid.*` | 方眼グリッド `show/step/color/alpha` |
 
-### 画面注釈 (`Nexus.setMarks`)
+### 画面注釈 (`Misty.setMarks`)
 
 ```js
-await Nexus.setMarks([{ x: 100, y: 200, w: 300, h: 200, border: "#00cc66", name: "ws:0" }]);
+await Misty.setMarks([{ x: 100, y: 200, w: 300, h: 200, border: "#00cc66", name: "ws:0" }]);
 ```
 
 `border`付きは縁、`fill`付きは全窓背後の塗り、`radius`付きは角丸。
@@ -494,7 +494,7 @@ await Nexus.setMarks([{ x: 100, y: 200, w: 300, h: 200, border: "#00cc66", name:
 
 ## 最小構成 (`templates/standard/config.js`)
 
-任意の最小構成 (`NEXUS_TEMPLATE=standard`)。**Compositorは最小限**で、
+任意の最小構成 (`MISTY_TEMPLATE=standard`)。**Compositorは最小限**で、
 ランチャー等は外部クライアントに委譲する (バーは搭載しない)。開いた窓は正方形に
 近い格子へ自動タイル配置される。既定は Atlas (`atlas.js`)。
 
@@ -511,7 +511,7 @@ await Nexus.setMarks([{ x: 100, y: 200, w: 300, h: 200, border: "#00cc66", name:
   `["ctrl","alt"]` に置き換えて試す。
 - ランチャーの見た目・キー操作は wofi 側の設定 (`~/.config/wofi/`) で完結し、
   Compositorの設定とは独立。
-- `~/.config/nexus/compositor.js` に置けば、任意のディレクトリからでも既定になる。
+- `~/.config/misty/compositor.js` に置けば、任意のディレクトリからでも既定になる。
 
 ## テンプレート (`templates/`) と機能サンプル (`examples/`)
 
@@ -520,23 +520,23 @@ await Nexus.setMarks([{ x: 100, y: 200, w: 300, h: 200, border: "#00cc66", name:
 - `templates/atlas/`: 既定テンプレート (ゲームメニュー風ワークスペース)。`README.md` 同梱
 - `templates/standard/`: 最小タイリング + 外部ランチャー
 - `templates/_shared/`: 全テンプレート共有のブラウザUI資産 (`taskbar`/`launcher`、
-  `nexus-bridge.js`、`mock-nexus.js`)
+  `misty-bridge.js`、`mock-misty.js`)
 - `examples/`: 機能単位のサンプル (`grid`/`stack`/`cascade`/`effects-example`/
   `style-input-example`/`input-example`/`keybinds-example`/`transition-example`)
 
 選び方:
 
 ```sh
-nexus-compositor --template atlas      # または NEXUS_TEMPLATE=standard
-NEXUS_CONFIG=examples/grid.js cargo run  # 単発のサンプルを試す
+misty-compositor --template atlas      # または MISTY_TEMPLATE=standard
+MISTY_CONFIG=examples/grid.js cargo run  # 単発のサンプルを試す
 ```
 
 `GET /api/templates` で利用可能な一覧を取得できる。NixOS では
-`programs.nexus.templates` に列挙すると、ログイン画面 (Ly/greetd) に
+`programs.misty.templates` に列挙すると、ログイン画面 (Ly/greetd) に
 テンプレートごとのセッションが並ぶ。詳細は [`docs/templates.md`](../../docs/templates.md)。
 
 ブラウザプレビュー: `firefox templates/_shared/taskbar/taskbar.html`
-(`mock-nexus.js` が `Nexus` APIを模倣、`nexus-bridge.js` は実機ブリッジ接続)。
+(`mock-misty.js` が `Misty` APIを模倣、`misty-bridge.js` は実機ブリッジ接続)。
 
 ## 開発者向け機能 (テンプレート制作)
 
@@ -545,12 +545,12 @@ NEXUS_CONFIG=examples/grid.js cargo run  # 単発のサンプルを試す
 
 ### アニメーション (フレーム)
 
-- `Nexus.onFrame(cb)` … 毎フレーム `cb(now)`。購読中は連続描画。解除関数を返す。
-- `Nexus.ease(name|fn)` … `linear`/`easeInOut`/`cubicOut`/`sineInOut`/`backOut` 等。
-- `Nexus.tween(from,to,ms,{easing,onUpdate,onComplete})` … 時間ベース補間 (Promise)。
+- `Misty.onFrame(cb)` … 毎フレーム `cb(now)`。購読中は連続描画。解除関数を返す。
+- `Misty.ease(name|fn)` … `linear`/`easeInOut`/`cubicOut`/`sineInOut`/`backOut` 等。
+- `Misty.tween(from,to,ms,{easing,onUpdate,onComplete})` … 時間ベース補間 (Promise)。
 
 ```js
-Nexus.tween(0, 1, 300, { easing: "cubicOut", onUpdate: v => Nexus.setOverlay(card(v)) });
+Misty.tween(0, 1, 300, { easing: "cubicOut", onUpdate: v => Misty.setOverlay(card(v)) });
 ```
 
 ### 内蔵UIエンジン (Blitz)
@@ -558,16 +558,16 @@ Nexus.tween(0, 1, 300, { easing: "cubicOut", onUpdate: v => Nexus.setOverlay(car
 内蔵オーバーレイは **Blitz** (`src/ui/blitz.rs`) に置き換えました
 (html5ever→Stylo(CSS)→Taffy(layout)→Parley(text)→vello_cpu(CPU描画))。
 
-- `Nexus.setOverlay(html)` と テンプレートの `templates/<name>/ui/index.html` を
+- `Misty.setOverlay(html)` と テンプレートの `templates/<name>/ui/index.html` を
   **本物のHTML/CSS** で描画 (`<style>`/class/CSS変数/`@media`/grid/絶対配置/
   グラデ/影/`@keyframes` 等)。
 - 資産は `/ui/` とテンプレートの `ui/` 配下のみ (`<img>`/`<link>`。外部URLは拒否)。
-- `<script>` は実行しない。挙動は `config.js` (deno) の `Nexus.*` で。
-  DOM操作は `Nexus.dom.setStyle/setText/setHtml`ほか (最後のoptional引数で出力名)。
+- `<script>` は実行しない。挙動は `config.js` (deno) の `Misty.*` で。
+  DOM操作は `Misty.dom.setStyle/setText/setHtml`ほか (最後のoptional引数で出力名)。
   `setText`はliteral textとして1個のtext nodeへ置換し、markup生成は`setHtml`が
   担当します。構造DOM mutationは適用の瞬間にBlitz layout/paint treeを再build
   するため、要素差し替え後のhit-testも新しいtreeを安全に使えます。
-  要素クリックは `data-nexus` + `__nexus_on_element` (eventに`output`/`sceneId`あり)。
+  要素クリックは `data-misty` + `__misty_on_element` (eventに`output`/`sceneId`あり)。
   ホバー/フォーカス/スクロール/テキスト入力 (Tier 1) と外部IME (Tier 2)に対応。
   複数出力ではoverlay DOM/input/texture sceneを分離し、keyboard/IMEはregistry
   全体で一つのglobal focused sceneへだけ配送する。動画/WebGL は外部ブラウザ
@@ -575,21 +575,21 @@ Nexus.tween(0, 1, 300, { easing: "cubicOut", onUpdate: v => Nexus.setOverlay(car
 - 旧 `src/webui.rs` (独自サブセット) は削除。失敗時はオーバーレイをスキップし
   Compositorは継続 (Blitzはbetaのためpanic隔離あり)。
 
-### 部品集 `Nexus.ui`
+### 部品集 `Misty.ui`
 
-`Nexus.ui` (`templates/_shared/ui/ui.js`、boot.jsに同梱) が
+`Misty.ui` (`templates/_shared/ui/ui.js`、boot.jsに同梱) が
 `col/row/text/button/panel/bar/menu/spacer/progress/theme/style` を提供。
 単一実装をブラウザプレビュー (`templates/_shared/ui/demo.html`) と共有。
 
 ```js
-const { col, row, text, button } = Nexus.ui;
-Nexus.setOverlay(col([ text("Hi"), row([ button("OK") ]) ]));
+const { col, row, text, button } = Misty.ui;
+Misty.setOverlay(col([ text("Hi"), row([ button("OK") ]) ]));
 ```
 
 ### テンプレートの雛形
 
 ```sh
-nexus-compositor --new-template my-theme   # templates/my-theme/ を生成
+misty-compositor --new-template my-theme   # templates/my-theme/ を生成
 ```
 
 `template.json` (name/displayName/description/author/version) を持ち、
@@ -642,15 +642,15 @@ nexus-compositor --new-template my-theme   # templates/my-theme/ を生成
 
 | 項目 | 現状 (Blitz移行後) |
 |---|---|
-| オーバーレイHTML | `Nexus.setOverlay(html)` / `templates/<name>/ui/index.html`。ほぼフルHTML |
+| オーバーレイHTML | `Misty.setOverlay(html)` / `templates/<name>/ui/index.html`。ほぼフルHTML |
 | CSS | **本物のCSS (Stylo)**: `<style>`/class/CSS変数/`@media`/grid/flex/絶対配置/グラデ/影 |
 | 画像/SVG | `/ui/` 配下の画像 (PNG/GIF/JPEG/WebP/SVG)。プロセス共有LRUキャッシュ＋scene-local decode cache。サイズ/ピクセル上限つき |
 | 動画 | 無し (外部ブラウザ or 将来のWPE) |
 | opacity/border/transform | 対応 |
 | アニメーション | CSS `animation`/`transition`/`@keyframes` を自動で連続描画 |
-| 入力 | `data-nexus` 要素のクリック/ホバー/フォーカス/スクロールを `__nexus_on_element` へ (eventに`output`/`sceneId`あり)。`<input data-nexus>` は直接入力 (Tier 1) と外部IME (Tier 2) に対応。keyboard/IMEはglobal focused sceneへ配送 |
-| 配置 | 全画面overlay ＋ 出力固定layer (`Nexus.setLayer`/`setLayerFor`)。出力別`UiScene`としてoverlay/layerとも独立 |
-| プログラムからのDOM操作 | `Nexus.dom.setStyle/setText/setHtml`ほか。最後のoptional引数で出力名を指定でき、省略時はfocused scene→active output。`setText`=literal text、`setHtml`=markup。構造mutationはlayout/paint treeを即時再build |
+| 入力 | `data-misty` 要素のクリック/ホバー/フォーカス/スクロールを `__misty_on_element` へ (eventに`output`/`sceneId`あり)。`<input data-misty>` は直接入力 (Tier 1) と外部IME (Tier 2) に対応。keyboard/IMEはglobal focused sceneへ配送 |
+| 配置 | 全画面overlay ＋ 出力固定layer (`Misty.setLayer`/`setLayerFor`)。出力別`UiScene`としてoverlay/layerとも独立 |
+| プログラムからのDOM操作 | `Misty.dom.setStyle/setText/setHtml`ほか。最後のoptional引数で出力名を指定でき、省略時はfocused scene→active output。`setText`=literal text、`setHtml`=markup。構造mutationはlayout/paint treeを即時再build |
 
 ### 出力transformのcontract
 
@@ -663,15 +663,15 @@ pointer routingが180度反転するのを防ぎます。
 
 overlay sceneはtransform前のmode物理サイズをcanonical viewportとし、DRMの
 scene transform、DOM hit-test、IME caretの逆変換/順変換を同じcoordinate contract
-へ揃えます。DRM hardware mode切替は **opt-in** (`NEXUS_DRM_HARDWARE_MODESET=1`) で
+へ揃えます。DRM hardware mode切替は **opt-in** (`MISTY_DRM_HARDWARE_MODESET=1`) で
 実装済みで、実機 (2画面 DRM / eDP + HDMI) で客観計測済みです (mode identity の
 変化・出力サイズの変化・元modeへの復元・opt-in無しなら `failed`)。physical
-output disableも **opt-in** (`NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1`) で実装済みで
+output disableも **opt-in** (`MISTY_DRM_PHYSICAL_OUTPUT_DISABLE=1`) で実装済みで
 (headlessではsoftware相当)、実機 (2画面 DRM / eDP + HDMI) で客観計測済みです
 (connector停止・`wl_output`消滅・`/api/outputs`からの消滅・再enableで復活・
 出力集合の復元・opt-in無しなら `failed`)。eDP/HDMI の両出力で目視確認も済み
 (対象画面が消灯し、再enableで復帰)。
-monitor transform変更 (D-3) も **opt-in** (`NEXUS_DRM_HARDWARE_TRANSFORM=1`) で
+monitor transform変更 (D-3) も **opt-in** (`MISTY_DRM_HARDWARE_TRANSFORM=1`) で
 実装済みで、headlessではsoftware相当 (出力のtransform stateを書き換えるだけ) です。
 座標系は `wl_output.transform` = monitor transform、Wayland logical space =
 post-transform、scene (窓・layer・cursor) = display space、overlay DOM =
@@ -686,7 +686,7 @@ opt-in無しの `failed`)、目視確認も eDP/HDMI の両出力で完了して
 
 ```
 内蔵UI                                      外部Web process
-設定JS (Nexus.*)                            browser/WPE
+設定JS (Misty.*)                            browser/WPE
    │ JsRequest                                  │ Canvas/WebGL/Three.js
    ▼                                            ▼
 Blitz: HTML/CSS                         Wayland surface (xdg/layer-shell)
@@ -720,17 +720,17 @@ render.rs: background → window → layer → overlay → IME/cursor
 
 ```js
 // 1) 全画面オーバーレイ (実装済み)
-await Nexus.setOverlay(`<div style="...">...</div>`);
+await Misty.setOverlay(`<div style="...">...</div>`);
 
 // 2) 出力バー/パネル (候補API)
-await Nexus.setLayer("bar", {
+await Misty.setLayer("bar", {
   output: "eDP-1", anchor: "top", height: 34,
   html: `<div style="...">...</div>`,
   input: true,
 });
 
 // 3) 窓・タイル装飾 (候補API)
-globalThis.__nexus_on_decoration = (win) => ({
+globalThis.__misty_on_decoration = (win) => ({
   html: `<div class="frame" style="...">...</div>`,
   inset: 6,
 });
@@ -744,12 +744,12 @@ globalThis.__nexus_on_decoration = (win) => ({
 browser内で完結する。
 
 ```sh
-WAYLAND_DISPLAY=wayland-nexus-0 chromium \
+WAYLAND_DISPLAY=wayland-misty-0 chromium \
   --ozone-platform=wayland --app=file:///home/me/three-demo/index.html
 ```
 
 - 候補の`input: true` layerはHTML hit-testと`html-click`/`html-hover`配送を行う。
-- `__nexus_on_decoration`は窓ごとに結果をcacheする。
+- `__misty_on_decoration`は窓ごとに結果をcacheする。
 - 外部browser contentはcompositorのBlitz engineを経由せず、通常のWayland
   surfaceとしてfocus/damage/screencopy処理へ参加する。
 
@@ -794,12 +794,12 @@ WAYLAND_DISPLAY=wayland-nexus-0 chromium \
   シーンとして管理。z順は background → decoration → window → layer → overlay。
 - 出力ごとの排他ゾーン (`usable`) と連動し、バーが窓を隠さない。
 - 目標: 出力別バー、窓枠/影/ラベル、カスタムタイル (HTML/CSS) を実現。
-- **実装済み (E-1a)**: `Nexus.setLayer(id, spec)` / `Nexus.setLayerFor(output, id, spec)`
+- **実装済み (E-1a)**: `Misty.setLayer(id, spec)` / `Misty.setLayerFor(output, id, spec)`
   で出力固定のHTML/CSS layerを定義できる (`anchor` 4方向、`size`、`input`、`z`)。
   layer sceneはoverlayとは別のsceneで、DOM/hover/focus/text input/IMEはscene-local、
   global keyboard focusはregistry全体で1つ。source policyはdetachで消えず、
-  replugで再適用される。詳細は [JS API](../../docs/js-api.md#nexussetlayerid-spec--nexussetlayerforoutputname-id-spec)。
-- **実装済み (E-1b)**: `__nexus_on_decoration(win)` が窓ごとに
+  replugで再適用される。詳細は [JS API](../../docs/js-api.md#mistysetlayerid-spec--mistysetlayerforoutputname-id-spec)。
+- **実装済み (E-1b)**: `__misty_on_decoration(win)` が窓ごとに
   `{html, inset, input}` を返すと、窓の周囲に敷くHTML/CSS frame scene
   (`SceneSlot::Decoration`) として生成される。z順は window より背面
   (`background → decoration → window → layer → overlay`)、viewport は
@@ -807,9 +807,9 @@ WAYLAND_DISPLAY=wayland-nexus-0 chromium \
   (shadow は server-side が残る)。`input` 既定 false (client へ素通し)、true の
   ときだけ pointer routing へ参加し、窓本体は client 所有領域として除外する。
   focus/hover/title/レイアウト変化で再解決し、窓を閉じると scene も破棄する。
-  `Nexus.dom.request({..., decoration: winId})` と
-  `Nexus.timeline({tracks:[{decoration: winId}]})` で装飾 scene を操作できる。
-  詳細は [JS API](../../docs/js-api.md#nexus_onc_decorationwin---html-inset-input--null)。
+  `Misty.dom.request({..., decoration: winId})` と
+  `Misty.timeline({tracks:[{decoration: winId}]})` で装飾 scene を操作できる。
+  詳細は [JS API](../../docs/js-api.md#misty_onc_decorationwin---html-inset-input--null)。
   custom tile は未着手。
 
 #### Phase C: 外部browserによるCanvas/WebGL/Three.js
@@ -817,7 +817,7 @@ WAYLAND_DISPLAY=wayland-nexus-0 chromium \
 - Canvas 2D/WebGL/WebGPU/Three.jsはbrowser process内で実行する。
 - compositorはbrowserをxdg-shellまたはlayer-shell clientとして起動し、surface
   focus、damage、screencopy、座標変換だけを共通経路へ載せる。
-- `Nexus.on("frame")`は内蔵CSS UIの更新通知として残す。browser側の描画loopは
+- `Misty.on("frame")`は内蔵CSS UIの更新通知として残す。browser側の描画loopは
   browser compositorが担当し、deno_coreへCanvas命令を移植しない。
 - 目標: 既存ブラウザ資産とThree.jsエコシステムをCompositorのWayland surfaceとして
   再利用し、Compositor側にWeb engine依存を増やさない。
@@ -849,7 +849,7 @@ WAYLAND_DISPLAY=wayland-nexus-0 chromium \
 - HTML深さ (既存256) と画像最大辺・総ピクセルに上限を設ける。
 - 外部browser/WPEは別process・別sandbox。privileged global権限を渡さない。
 - 失敗はlayer/surface単位で隔離 (parse/decode/render errorで全体を落とさない)。
-- `Nexus.setOverlay`等は信頼済み設定からのみ呼ばれる前提を維持。
+- `Misty.setOverlay`等は信頼済み設定からのみ呼ばれる前提を維持。
 
 ### テスト計画
 
@@ -861,7 +861,7 @@ WAYLAND_DISPLAY=wayland-nexus-0 chromium \
 - 出力lifecycle: DRM/headless hotplug・resize reconcileとscene registry同期が
   後続input routingより前に行われること、unplug/replugのscene ID、resize後の
   viewport更新。
-- ピクセル: 既存 `NEXUS_UI_TEST` を拡張 (グラデ/影/画像のgolden)。
+- ピクセル: 既存 `MISTY_UI_TEST` を拡張 (グラデ/影/画像のgolden)。
 - e2e: layer/装飾/タイル描画、`html-click`、`frame`アニメ、出力別bar。
 - browser/WPEは任意profileで、surface合成・focus・座標・screencopyを検証。
 - 性能: `damage_area`/`last_frame_ms`で静的時の再描画0を検証。
@@ -876,9 +876,9 @@ WAYLAND_DISPLAY=wayland-nexus-0 chromium \
 
 - **M1 完了**: 内蔵UIをBlitzへ移行 (本物のCSS/画像/transform/transition)。
 - **M2 完了**: `/ui/` 資産ローダ (画像/CSSをファイル限定で許可)。
-- **M3 完了**: CSSアニメの連続描画、`Nexus.dom.*` (setStyle/setText/setHtml/
+- **M3 完了**: CSSアニメの連続描画、`Misty.dom.*` (setStyle/setText/setHtml/
   setAttribute/removeAttribute/addClass/removeClass/toggleClass/focus/scrollBy)、
-  `data-nexus` 要素の click/enter/leave/focus/blur (`__nexus_on_element`)、
+  `data-misty` 要素の click/enter/leave/focus/blur (`__misty_on_element`)、
   `:hover`/`:focus` の反映、`overflow:auto` のホイールスクロール、
   オーバーレイ `<input>` へのキーボード入力 (Tier 1、ラテン文字+編集キー)。
   `setText`はliteral text、`setHtml`はmarkupとして区別し、構造DOM mutationは
@@ -905,13 +905,13 @@ WAYLAND_DISPLAY=wayland-nexus-0 chromium \
 compositorは `http://127.0.0.1:3939/` でローカルHTTPブリッジを出す。
 **`/api/*` と `/events` は読み取りも含めてトークン必須** (loopbackは他ユーザからも
 到達できるため)。トークンは起動時に生成され
-`$XDG_RUNTIME_DIR/nexus-bridge-token` (0600) に書かれる。ブラウザをキオスク起動
+`$XDG_RUNTIME_DIR/misty-bridge-token` (0600) に書かれる。ブラウザをキオスク起動
 するときはURLフラグメントで渡す (フラグメントはサーバへ送信されない):
 
 ```bash
-TOKEN=$(cat "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/nexus-bridge-token")
-env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
-  --kiosk --no-remote --profile /tmp/nexus-ui \
+TOKEN=$(cat "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/misty-bridge-token")
+env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-misty-0 firefox \
+  --kiosk --no-remote --profile /tmp/misty-ui \
   "http://127.0.0.1:3939/ui/taskbar/taskbar.html#token=$TOKEN"
 ```
 
@@ -927,13 +927,13 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
 - 127.0.0.1のみバインド。外部Originは403。CORSはローカルOriginのみエコー。
   同時64接続＋レート制限 (認証通過後のみ課金)。接続処理は固定ワーカープール
   (接続毎にOSスレッドを作らない)。トークンはヘッダ
-  (`X-Nexus-Token` / `Authorization: Bearer`) で渡す (`?token=` は不可)。
-  読み取り系GETと`/events`はCookie (`nexus_token`) も許容 (EventSource用)。
+  (`X-Misty-Token` / `Authorization: Bearer`) で渡す (`?token=` は不可)。
+  読み取り系GETと`/events`はCookie (`misty_token`) も許容 (EventSource用)。
   `/ui/<path>` の静的配信はトークン不要。ヘッダ各行8KiB・合計64KiB、
   本文1MiB (超過は413)。SSEは同時16接続まで (超過は503)。
-  `$XDG_RUNTIME_DIR/nexus-bridge.sock` (unix, 0600) も提供。親ディレクトリが
+  `$XDG_RUNTIME_DIR/misty-bridge.sock` (unix, 0600) も提供。親ディレクトリが
   本人専用 (0700相当) ならunix接続はトークン省略で信頼する。
-  `NEXUS_BRIDGE_INSECURE=1` でトークン不要 (開発専用)。トークンを生成できない
+  `MISTY_BRIDGE_INSECURE=1` でトークン不要 (開発専用)。トークンを生成できない
   場合 (乱数源異常) はTCPを起動しない。
 
 ## 実機DRMバックエンド (マルチ出力)
@@ -941,18 +941,18 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-nexus-0 firefox \
 `--features drm` で libseat + udev + GBM/GLES + libinput の実機バックエンドを
 ビルドできる。**TTYから起動すること** (Waylandセッション上で起動するとGPUの
 DRM masterを奪い合うため動かない)。既定ビルド (winit) には影響しない。
-`NEXUS_BACKEND=auto` (既定) は親Wayland/X11が無く `/dev/dri/card*` があれば
+`MISTY_BACKEND=auto` (既定) は親Wayland/X11が無く `/dev/dri/card*` があれば
 DRM、それ以外はwinitを選ぶ。
 
 ```bash
 # P0検証はdebug buildのみを使う
-nix develop --command cargo build --locked --features drm --bin nexus-compositor
+nix develop --command cargo build --locked --features drm --bin misty-compositor
 
 # TTY (Ctrl+Alt+F3等) に切り替えてから
-NEXUS_BACKEND=drm ./target/debug/nexus-compositor
+MISTY_BACKEND=drm ./target/debug/misty-compositor
 # デバイス/モードを明示する例 (vkms・第2GPU・120Hz優先モード)
-NEXUS_BACKEND=drm NEXUS_DRM_DEVICE=/dev/dri/card1 NEXUS_REFRESH=120 \
-  NEXUS_SUPER=1 ./target/debug/nexus-compositor
+MISTY_BACKEND=drm MISTY_DRM_DEVICE=/dev/dri/card1 MISTY_REFRESH=120 \
+  MISTY_SUPER=1 ./target/debug/misty-compositor
 ```
 
 前提:
@@ -960,7 +960,7 @@ NEXUS_BACKEND=drm NEXUS_DRM_DEVICE=/dev/dri/card1 NEXUS_REFRESH=120 \
 - libseat が使えること (seatd または systemd-logind)。seatd の例:
   `sudo systemctl enable --now seatd`。ユーザーは `video` グループに所属。
 - 接続済みコネクタをすべて駆動し、左から右へ並べる。挿抜は udev イベントで即時、
-  加えて2秒間隔でも再走査する。`NEXUS_OUTPUT` で使用出力を絞れる。
+  加えて2秒間隔でも再走査する。`MISTY_OUTPUT` で使用出力を絞れる。
 - XWayland を使う場合は TTY 側でも `Xwayland` が PATH にあること。
 
 ### VM / vkms で先に試す (推奨)
@@ -971,16 +971,16 @@ NEXUS_BACKEND=drm NEXUS_DRM_DEVICE=/dev/dri/card1 NEXUS_REFRESH=120 \
 
 ```bash
 sudo modprobe vkms                       # /dev/dri/cardN が増える
-NEXUS_DRM_DEVICE=/dev/dri/cardN ./scripts/drm-smoke.sh
+MISTY_DRM_DEVICE=/dev/dri/cardN ./scripts/drm-smoke.sh
 # DRM不可でも失敗扱いにする場合
-NEXUS_DRM_REQUIRE=1 ./scripts/drm-smoke.sh
+MISTY_DRM_REQUIRE=1 ./scripts/drm-smoke.sh
 ```
 
 - vkms は入力を持たないため、確認はブリッジAPIの疑似入力で行う。
 - 目視確認は QEMU (`-device virtio-gpu-pci`) か実機TTYで行う。
 - 先に `weston --backend=drm-backend.so` 等が動くか確認すると切り分けやすい。
 - `scripts/drm-smoke.sh` は親Wayland上での誤爆を防ぐため、TTY外では
-  `NEXUS_DRM_DEVICE` 未指定だと実行を拒否する。
+  `MISTY_DRM_DEVICE` 未指定だと実行を拒否する。
 
 ### 実機検証結果 (Fujitsu FMVWE3U27 / i915 / NixOS)
 
@@ -1001,9 +1001,9 @@ NEXUS_DRM_REQUIRE=1 ./scripts/drm-smoke.sh
 
 2026-10-30 追加で確認 (入力設定):
 
-- `Nexus.configure({keyboard:{layout:"jp",variant:"kana",repeatDelay,repeatRate}})`
+- `Misty.configure({keyboard:{layout:"jp",variant:"kana",repeatDelay,repeatRate}})`
   で実行時にXKB切替・リピート変更が反映される (`/api/state` の `keyboard` で確認)。
-- `Nexus.configure({input:{...}})` でタッチパッド (`06CB:CE2B`, `event7`) へ
+- `Misty.configure({input:{...}})` でタッチパッド (`06CB:CE2B`, `event7`) へ
   タップ/タップドラッグ/自然スクロール/加速/加速プロファイルが適用される。
   非対応デバイス (キーボード等) は警告のみで継続する。
 - 起動時点で既存デバイスを把握できるよう、libinput の初回 `dispatch` を追加
@@ -1016,9 +1016,9 @@ NEXUS_DRM_REQUIRE=1 ./scripts/drm-smoke.sh
 ネゴシエーション (描画自体はGLクライアントで確認済み)。
 
 `card0` が simpledrm、`card1` が i915 の構成では
-`NEXUS_DRM_DEVICE=/dev/dri/card1` を明示する。`scripts/report-spec.sh` で
+`MISTY_DRM_DEVICE=/dev/dri/card1` を明示する。`scripts/report-spec.sh` で
 モデル/GPU/コネクタ/render nodeを確認できる。DRM起動中はコンポジタがTTYを占有し、
-スモークの `PASS/FAIL` が見えなくなるため `> /tmp/nexus-smoke.out 2>&1` で
+スモークの `PASS/FAIL` が見えなくなるため `> /tmp/misty-smoke.out 2>&1` で
 ファイルへ逃がす。
 
 `fish` では `VAR=値 cmd` が使えないため `env VAR=値 cmd` か
@@ -1029,36 +1029,36 @@ NEXUS_DRM_REQUIRE=1 ./scripts/drm-smoke.sh
 停止したDMの旧セッションが残っている。`loginctl list-sessions` で確認し
 `loginctl terminate-session <ID>` で終了してから再実行する。
 
-### NixOS (`programs.nexus`)
+### NixOS (`programs.misty`)
 
 flake は `packages` / `apps` / `overlays` / `nixosModules` を同梱する。
-モジュール名は既存の Sonatype Nexus (`services.nexus`) と衝突するため
-`programs.nexus` にしている。
+モジュール名は既存の Sonatype Misty (`services.misty`) と衝突するため
+`programs.misty` にしている。
 
 ```nix
 # flake 入力
-inputs.nexus.url = "github:krluke/Compositor";
-inputs.nexus.inputs.nixpkgs.follows = "nixpkgs";
+inputs.misty.url = "github:krluke/Compositor";
+inputs.misty.inputs.nixpkgs.follows = "nixpkgs";
 
 # configuration.nix
 { inputs, ... }: {
-  imports = [ inputs.nexus.nixosModules.default ];
-  programs.nexus = {
+  imports = [ inputs.misty.nixosModules.default ];
+  programs.misty = {
     enable = true;
     user = "luke";                 # 既存ユーザー。DRM/input は logind 経由。
     template = "atlas";            # autoStart サービスが使うテンプレート
     templates = [ "atlas" "standard" ];  # ログイン画面に並べるテンプレート
-    # configFile = "/home/luke/nexus.js";
-    # settings.NEXUS_DPMS_TIMEOUT = "600";
+    # configFile = "/home/luke/misty.js";
+    # settings.MISTY_DPMS_TIMEOUT = "600";
     # autoStart = false;           # Ly/greetd から起動する場合は false
   };
 }
 ```
 
 - `enable = true` は tty1 上に systemd サービスとして起動し、終了/クラッシュ時に
-  `Restart=always` で自動再起動する (`programs.nexus.autoRestart`)。
+  `Restart=always` で自動再起動する (`programs.misty.autoRestart`)。
 - display-manager から起動する場合は `autoStart = false;` にすると、
-  `templates` ごとの `.desktop`（`Nexus (atlas)` / `Nexus (standard)` 等）を
+  `templates` ごとの `.desktop`（`Misty (atlas)` / `Misty (standard)` 等）を
   `services.displayManager.sessionPackages` に提供する。ログイン画面で選べる。
   詳細は [`docs/templates.md`](../../docs/templates.md)。
 - suspend/蓋閉じは logind がセッションを pause → libseat 経由で DRM/input を
@@ -1068,8 +1068,8 @@ inputs.nexus.inputs.nixpkgs.follows = "nixpkgs";
 `nix run github:krluke/Compositor` でもDRMセッションとして起動できる。CLI:
 
 ```sh
-nexus-compositor --backend drm --config ./nexus.js --scale 1.5
-# --output / --refresh / --drm-device / --socket も同様 (NEXUS_* を上書き)
+misty-compositor --backend drm --config ./misty.js --scale 1.5
+# --output / --refresh / --drm-device / --socket も同様 (MISTY_* を上書き)
 ```
 
 現時点の制限:
@@ -1215,9 +1215,9 @@ swapが暗黙同期を提供)。
   commit の部分再描画に対応** (winit はスワップチェーンを保持しないため全面描画)。
   explicit-sync・GPUテキストは無し。
 - **WM**: 配置はJS委託＋内蔵グリッド (排他ゾーン反映)。フォーカス巡回・click-to-focus・
-  ドラッグ移動・最大化/フルスクリーン。`Nexus.setWindowFlags` でフロート
+  ドラッグ移動・最大化/フルスクリーン。`Misty.setWindowFlags` でフロート
   (ドラッグ移動/右ドラッグリサイズを保持)/最小化/常に前面/所属ワークスペースを指定でき、
-  `Nexus.setWorkspace` で表示集合を切り替える。
+  `Misty.setWorkspace` で表示集合を切り替える。
 
 ## 現状評価 (2026-11-28)
 
@@ -1238,11 +1238,11 @@ physical output disable (D-2)・実monitor transform変更 (D-3) も,opt-in付�
 | プロトコル実装量 | ○ | Smithay delegate macro 39個。IME/layer-shell/pointer-constraints/ショートカット抑止/data-control/session-lock/tearing-control/screencopy/XWayland/xdg-toplevel-tag/XWayland-keyboard-grab/wlr-output-management 対応 |
 | ウィンドウ管理 | ○ | 配置はJS委託＋排他ゾーン反映。フロート (移動/リサイズ)/最小化/常に前面/WS毎表示集合をネイティブ指定可 |
 | 描画性能 | ○ | 無変化スキップ＋FPS観測＋シーン再利用＋refresh基準frame pacing。**DRMでDPMS・部分再描画・HWカーソルを実機検証済み**。dmabuf v4 feedbackも実装。occlusion短絡・direct scanout (事前合成のため)・explicit-sync・GPUテキストは未。UI(Blitz)のCPUラスタは `multithreading` で並列化 (1080pで約4倍) |
-| 入力 | ○ | 生入力フック・IME・拘束/抑止/ロック・touch・疑似ジェスチャAPI対応。**XKBレイアウト/リピートを実行時設定可 (`Nexus.configure({keyboard})`)、libinputデバイス設定 (タップ/自然スクロール/加速/左右入替) 対応**。実ジェスチャ未配線・tablet protocol/eventは未実装・未広告 |
+| 入力 | ○ | 生入力フック・IME・拘束/抑止/ロック・touch・疑似ジェスチャAPI対応。**XKBレイアウト/リピートを実行時設定可 (`Misty.configure({keyboard})`)、libinputデバイス設定 (タップ/自然スクロール/加速/左右入替) 対応**。実ジェスチャ未配線・tablet protocol/eventは未実装・未広告 |
 | 安定性/防御 | ○ | 非テストコードの `unwrap()` は0。xwayland の潜在panicも修正済み |
-| セキュリティ | ○ | ブリッジは unix socket＋トークン+Origin検査で堅牢。`/api/eval` は既定無効 (`NEXUS_ALLOW_EVAL=1`)、設定JSの読込は所有権検査 (本人/root所有かつgroup/other書込不可)、CWD設定は `NEXUS_TRUST_CWD=1` 限定、privileged globalは canonical path + device/inode + metadata許可リスト、未設定なら **広告しない** (fail-closed)、screencopy保留は64件上限、接続処理は固定ワーカープool。残: `spawn`とLD_PRELOAD耐性を持つhelper token方式 |
+| セキュリティ | ○ | ブリッジは unix socket＋トークン+Origin検査で堅牢。`/api/eval` は既定無効 (`MISTY_ALLOW_EVAL=1`)、設定JSの読込は所有権検査 (本人/root所有かつgroup/other書込不可)、CWD設定は `MISTY_TRUST_CWD=1` 限定、privileged globalは canonical path + device/inode + metadata許可リスト、未設定なら **広告しない** (fail-closed)、screencopy保留は64件上限、接続処理は固定ワーカープool。残: `spawn`とLD_PRELOAD耐性を持つhelper token方式 |
 | テスト | ○ | baselineは構造性unit 523 (golden/Blitz描画含む)/DRM feature込みunit 542＋実compositor/pixel integration E2E 467項目＋実DRM session-lock screencopy 1項目。default unit 523、DRM unit 542、full E2E 467はいずれもpassed / 0 failedを確認済み。default/DRM release buildも成功済み。CI (fmt/clippy/test/e2e、`--features drm` 含む) |
-| 構造 | ○− | `main.rs` 2.4k行。共通コアループ (`backend::run_loop`)・描画要素 (`render`)・CLI (`cli`)・ポインタ/ヒットテスト (`pointer`)・全ハンドラ群 (`handlers`)・`NexusState` メソッド (`state`)・キーバインド型 (`keybinds`) は抽出済み。残るは `NexusState` struct 定義とプロトコル global 初期化 |
+| 構造 | ○− | `main.rs` 2.4k行。共通コアループ (`backend::run_loop`)・描画要素 (`render`)・CLI (`cli`)・ポインタ/ヒットテスト (`pointer`)・全ハンドラ群 (`handlers`)・`MistyState` メソッド (`state`)・キーバインド型 (`keybinds`) は抽出済み。残るは `MistyState` struct 定義とプロトコル global 初期化 |
 
 詳細な課題・セキュリティ所見・改善計画は「[総合レビューと改善計画](#総合レビューと改善計画-2026-10)」を参照。
 Atlas固有の評価は [Atlas README](../../templates/atlas/README.md#評価-2026-10) を参照。
@@ -1265,7 +1265,7 @@ Atlas固有の評価は [Atlas README](../../templates/atlas/README.md#評価-20
 
 ### wave (依存関係順)
 
-1. **Wave 0 土台** — 実機入力検証の残手順、`NexusState` 分割、出力別layer scene、画像アセット、アニメ予算
+1. **Wave 0 土台** — 実機入力検証の残手順、`MistyState` 分割、出力別layer scene、画像アセット、アニメ予算
 2. **Wave 1 表現力** — window decoration → custom tile → テーマ → 通知/OSD
 3. **Wave 2 daily driver** — DRM hardware control (mode/disable/transform、完了) → session-lock recovery (完了、実機客観計測済・目視完了) → XWayland HiDPI
 4. **Wave 3 性能と検証** — dirty 領域再描画 → DRM 自動 CI → fuzz → explicit-sync
@@ -1287,13 +1287,13 @@ Atlas固有の評価は [Atlas README](../../templates/atlas/README.md#評価-20
 - エラー処理は良好: 本番コードの `unwrap()` は0、`expect()` は3のみ。レンダ失敗は
   連続カウント＋backoffで回復 (`backend_drm.rs` の render backoff)。
 - `unsafe` は8箇所のみ (signal/getrandom/liveness/EGL/screencopy) で境界が明確。
-- ブリッジ隔離が良い: HTTPスレッドは `NexusState` に触れず `JsBridge` 経由で
+- ブリッジ隔離が良い: HTTPスレッドは `MistyState` に触れず `JsBridge` 経由で
   キュー投入のみ。ポイズン回復も実装。
 
 **改善すべき点 (優先度順)**
 
 1. **`main.rs` モノリス** (`main.rs`: ハンドラ群 / ポインタ・ヒットテスト /
-   バックエンド選択・ループが同居、`NexusState` 約52フィールド)。全モジュールが
+   バックエンド選択・ループが同居、`MistyState` 約52フィールド)。全モジュールが
    `use super::*` で密結合。→ `state.rs` / `handlers/` / `loop.rs` へ分割。
 2. **winit/DRMループの重複 (~150–200行)**: session復元・hotkey repeat・config watch・
    snapshot・damage判定・エラーbackoff が両方に存在しドリフト中 (damage/DPMSはDRMのみ)。
@@ -1315,11 +1315,11 @@ CORSは `*` にしない、接続上限 (64/16)、変更系の監査ログ、乱
 | 重要度 | 事項 | 内容 |
 |---|---|---|
 | 高 (設計上) | `POST /api/spawn` | 認証済みなら任意プログラム実行。トークン漏洩＝セッション掌握 |
-| ~~高~~ 低 | `POST /api/eval` | **既定無効**。`NEXUS_ALLOW_EVAL=1` のときのみ任意JS実行 (起動時に警告ログ) |
-| ~~中~~ 低 | CWDの設定読込 | 自分所有or root所有かつgroup/other書込不可のときのみ読込。他は無視し警告。`NEXUS_TRUST_CWD=1` で強制可 |
-| ~~中~~ 低 | data-control述語 | `NEXUS_DATA_CONTROL_CLIENTS` のcanonical path + device/inode + metadataで制限。**未設定なら誰も使えず、グローバルも広告しない** (fail-closed) |
-| ~~低-中~~ 低 | session-lock | `NEXUS_SESSION_LOCK_CLIENTS` のcanonical path + device/inode + metadataで制限。**未設定なら誰も使えず、グローバルも広告しない** (fail-closed) |
-| ~~高~~ 低 | input-method / virtual-keyboard | canonical path + device/inode + metadataの許可リストで制限 (`NEXUS_IME_CLIENTS`、既定 IME のみ) |
+| ~~高~~ 低 | `POST /api/eval` | **既定無効**。`MISTY_ALLOW_EVAL=1` のときのみ任意JS実行 (起動時に警告ログ) |
+| ~~中~~ 低 | CWDの設定読込 | 自分所有or root所有かつgroup/other書込不可のときのみ読込。他は無視し警告。`MISTY_TRUST_CWD=1` で強制可 |
+| ~~中~~ 低 | data-control述語 | `MISTY_DATA_CONTROL_CLIENTS` のcanonical path + device/inode + metadataで制限。**未設定なら誰も使えず、グローバルも広告しない** (fail-closed) |
+| ~~低-中~~ 低 | session-lock | `MISTY_SESSION_LOCK_CLIENTS` のcanonical path + device/inode + metadataで制限。**未設定なら誰も使えず、グローバルも広告しない** (fail-closed) |
+| ~~高~~ 低 | input-method / virtual-keyboard | canonical path + device/inode + metadataの許可リストで制限 (`MISTY_IME_CLIENTS`、既定 IME のみ) |
 | ~~低~~ 低 | 資源枯渇 | screencopy pendingは64件上限、bridge接続は64件上限＋固定ワーカープール (接続毎にOSスレッドを作らない) |
 | 低 | レート制限 | プロセス全体で1バケット (per-peerでない)。読み取りは対象外 |
 
@@ -1329,35 +1329,35 @@ CORSは `*` にしない、接続上限 (64/16)、変更系の監査ログ、乱
   2秒ポーリングで挿抜に追従。`wlr-output-management-v1` は読み出し＋構成 apply/test、
   apply後とhotplug時のbound manager通知まで実装 (DRM実モード切替はopt-inで実装済、
   physical output disableもopt-inで実装済。いずれも実機客観計測は完了済み)。
-  出力別オーバーレイは `Nexus.setOverlayFor` で実装済み (描画状態も出力ごとに独立)。
-  出力固定layer (バー/パネル) は `Nexus.setLayer` / `Nexus.setLayerFor` で実装済み。
+  出力別オーバーレイは `Misty.setOverlayFor` で実装済み (描画状態も出力ごとに独立)。
+  出力固定layer (バー/パネル) は `Misty.setLayer` / `Misty.setLayerFor` で実装済み。
   残: P0 protocol/vblankと実機monitorの物理mode/transform変更の検証。
 - **explicit-sync 無し**: GPUアプリのカクつき/tearing (linux-dmabuf v4 feedback
   は実装済み)。
 - **XWayland HiDPI scaling は実装済み** (mutter と同じ Model B: X11 client space =
-  logical × scale、`NEXUS_XWAYLAND_HIDPI` で `auto`/`on`/`off`)。X11の
+  logical × scale、`MISTY_XWAYLAND_HIDPI` で `auto`/`on`/`off`)。X11の
   interactive move/resizeは空実装。
 - **パーム検出・感度カーブの細かい調整は未対応** (XKBレイアウト/リピートと
-  libinputのタップ/自然スクロール/加速/左右入替は `Nexus.configure` で設定可)。
+  libinputのタップ/自然スクロール/加速/左右入替は `Misty.configure` で設定可)。
 - **suspend/蓋は logind＋libseat で pause/activate に追従**。inhibitor は無し。
-  **自動再起動/NixOS module は対応済み** (`programs.nexus`)。
+  **自動再起動/NixOS module は対応済み** (`programs.misty`)。
 - P1: 実タッチパッドジェスチャが捨てられている (`_ => {}`、疑似APIのみ) /
   screencopyはshmのみ / foreign-toplevelはtitle・app_idのみ /
   tablet protocol/eventは未実装・未広告。
 
 > 2026-10-31 の追加: HWカーソル (DrmCompositor)、linux-dmabuf v4 feedback、
-> udevホットプラグ、flake package/app/overlay、`programs.nexus` NixOS module
+> udevホットプラグ、flake package/app/overlay、`programs.misty` NixOS module
 > (自動再起動つき)、CLI、`/api/eval`/CWD設定の既定無効化 を実装。
 
 ### D. すぐ効く改善 (実装済み)
 
 1. `xwayland.rs` の潜在panic (`expect`) を除去。
 2. CI に `cargo test --features drm` を追加 (DRMゲートのdamage/VTテストを実行)。
-3. `/api/eval` をビルド種別に関わらず既定無効化 (`NEXUS_ALLOW_EVAL=1` で有効)。
-4. CWD相対の設定読込を `NEXUS_TRUST_CWD=1` 限定に。
+3. `/api/eval` をビルド種別に関わらず既定無効化 (`MISTY_ALLOW_EVAL=1` で有効)。
+4. CWD相対の設定読込を `MISTY_TRUST_CWD=1` 限定に。
 5. screencopy の保留要求を64件上限に。
 
-Atlas固有の改善 (`passthrough` / `Nexus.setInterval`) は
+Atlas固有の改善 (`passthrough` / `Misty.setInterval`) は
 [Atlas README](../../templates/atlas/README.md#改善履歴) を参照。
 
 ### E. ロードマップ補正
@@ -1371,8 +1371,8 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | # | 項目 | 難度 | 状態 |
 |---|---|---|---|
 | 1 | explicit-sync | 高 | 未着手 (linux-dmabuf v4 feedback は完了) |
-| 2 | マルチ出力 / DRMバックエンド実機 | 高 | 一部 (`--features drm` でマルチ出力＋udevイベント/2秒ポーリングの挿抜追従、HWカーソル、wlr-output-management の読み出し＋apply/test＋apply後/hotplug時のmanager通知、opt-inのDRM hardware mode切替。出力別オーバーレイ (`Nexus.setOverlayFor`) も実装済み。基本的な2画面描画とuser実施のprotocol/page-flipチェックまで確認済み。残: physical connector hotplug、実機monitorのmode切替、physical output disable、実monitor transform変更、direct scanout) |
-| 3 | `main.rs` 分割 / `NexusState` サブステート化 | 高 | ほぼ完了 (stats/windows/caches/protocols/render要素/cli/pointer/handlers 群/`NexusState`メソッド を抽出。残: struct定義と global 初期化) |
+| 2 | マルチ出力 / DRMバックエンド実機 | 高 | 一部 (`--features drm` でマルチ出力＋udevイベント/2秒ポーリングの挿抜追従、HWカーソル、wlr-output-management の読み出し＋apply/test＋apply後/hotplug時のmanager通知、opt-inのDRM hardware mode切替。出力別オーバーレイ (`Misty.setOverlayFor`) も実装済み。基本的な2画面描画とuser実施のprotocol/page-flipチェックまで確認済み。残: physical connector hotplug、実機monitorのmode切替、physical output disable、実monitor transform変更、direct scanout) |
+| 3 | `main.rs` 分割 / `MistyState` サブステート化 | 高 | ほぼ完了 (stats/windows/caches/protocols/render要素/cli/pointer/handlers 群/`MistyState`メソッド を抽出。残: struct定義と global 初期化) |
 | 4 | touch / pointer-gestures | 中 | 一部 (winit touch転送＋疑似ジェスチャAPI。実ジェスチャはDRM後) |
 | 5 | 入力バインド拡張 (任意JSアクション / 条件 / ジェスチャ) | 中 | 一部 (`when` 条件＋疑似ジェスチャAPI。実ジェスチャはDRM後) |
 | 6 | 出力ごとの状態へ分割 (マルチ出力/DRMの前提) | 高 | 一部 (フォーカス出力・出力別グリッド・出力別オーバーレイ描画状態。DRM実機はブロック) |
@@ -1396,8 +1396,8 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | **1. 単一出力DRM安定化** | 完了 | 実機の穴を潰す | pause/activateのbuffer再構成、XWayland/dmabuf/screencopy実機検証、seatd/logind差 | `scripts/drm-smoke.sh` と実機チェックリストが緑 |
 | **2. バックエンド抽象化＋ループ統合** | 完了 | 重複解消・テスト土台 | winit/DRMの共通コアループ抽出、`Backend` trait、headlessバックエンド新設 | winit/DRM/headless が同一コアを共有、回帰なし |
 | **3. 描画性能** | 大部分完了 (DPMS・部分再描画・HWカーソル・dmabuf feedback) | 体感品質 | 部分再描画、HWカーソル(DRM)、direct scanout、explicit-sync、GPUテキスト | アイドル低負荷・スクロール滑らか |
-| **4. マルチ出力/ホットプラグ** | 一部 | daily driverの必須要件 | 複数connector/CRTC同時駆動、udevイベント＋2秒ポーリングで挿抜追従、`NEXUS_OUTPUT`、`wlr-output-management-v1` (読み出し＋apply/test＋apply後/hotplug時のmanager通知、opt-inのDRM hardware mode切替・physical output disable・monitor transform変更)。出力別オーバーレイ (`Nexus.setOverlayFor`) も実装。基本的な2画面描画とuser実施のprotocol/page-flipチェックは完了。残: physical connector hotplug | 抜き差し・2画面が安定 |
-| **5. セッション/運用** | 概ね完了 | 実運用 | NixOS module (`programs.nexus`)・flake app/package・自動再起動・CLI。残: DRM lease、`wp-security-context` | display-manager から起動可 |
+| **4. マルチ出力/ホットプラグ** | 一部 | daily driverの必須要件 | 複数connector/CRTC同時駆動、udevイベント＋2秒ポーリングで挿抜追従、`MISTY_OUTPUT`、`wlr-output-management-v1` (読み出し＋apply/test＋apply後/hotplug時のmanager通知、opt-inのDRM hardware mode切替・physical output disable・monitor transform変更)。出力別オーバーレイ (`Misty.setOverlayFor`) も実装。基本的な2画面描画とuser実施のprotocol/page-flipチェックは完了。残: physical connector hotplug | 抜き差し・2画面が安定 |
+| **5. セッション/運用** | 概ね完了 | 実運用 | NixOS module (`programs.misty`)・flake app/package・自動再起動・CLI。残: DRM lease、`wp-security-context` | display-manager から起動可 |
 | **6. 自動テスト/リリース** | 一部 (baseline: default unit 523 / DRM feature込みunit 542 / 実compositor・実ピクセルE2E 467項目 / 実DRM session-lock screencopy 1項目、flake app/package あり。default/DRM unitとfull E2Eはpassed / 0 failed、default/DRM release buildも確認済み) | 回帰防止・配布 | NixOS VMテスト (virtio-gpu) でDRM起動+ブリッジ+screencopy、CIでvkms、ファズ | CI/nightly でDRMスモークが緑 |
 
 > 現況 (2026-11-28): Phase 1・2 完了。Phase 3 は DPMS・部分再描画・
@@ -1407,7 +1407,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 > は未検証です。実機monitorのmode切替 (D-1)、physical output disable (D-2)、
 > 実monitor transform変更 (D-3) は,opt-in付きで実機 (2画面 DRM) の客観計測と
 > 目視確認まで完了しています。
-> Phase 5 は `programs.nexus` モジュール・
+> Phase 5 は `programs.misty` モジュール・
 > flake package/app・自動再起動・CLI を実装。`wlr-output-management-v1` は
 > configuration状態機械、test/apply、apply後のmanager通知、opt-inのDRM hardware
 > mode切替まで実装。
@@ -1422,8 +1422,8 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 - [~] 蓋を閉じてスリープ→復帰は logind＋libseat で追従 (inhibitor は無し)
 - [~] 外部モニタの挿抜は udev＋ポーリングで追従。基本的な2画面同時駆動とsession-lock/pointer-constraints/page-flip timingのuser実施チェックは完了。output-managementのsoftware lifecycleは自動/headless regressionの対象ですが、physical connector hotplugは未検証。実機monitorのmode切替 (D-1)・physical output disable (D-2)・実monitor transform変更 (D-3) は,opt-in付きで実機客観計測と目視確認まで完了。session-lock secure recovery (D-4) も自動検証 (unit＋headless E2E)、実機客観計測 (`scripts/device-verify/session-lock-recovery-check.sh` の判定6項目すべてPASS)、実機 objective の token 入力自動検証 (`scripts/device-verify/session-lock-recovery-vk-check.sh` の全項目PASS)、および **実機の目視確認 (recovery UI描画・token入力・unlock復帰) まで完了** (2026-12-12)。目視確認は `nix develop --command bash scripts/device-verify/session-lock-recovery-manual.sh` の1コマンドで3ステップ (lock→owner死亡→引き継ぎ→token入力) が自動進行し、操作は「実キーボードで token を打って Enter」だけ (2026-12-12 に実施し A/B/C 3点すべて PASS)
 - [~] 2〜3時間の電池/ファンは部分再描画・DPMS・HWカーソルで改善 (連続計測は未)
-- [x] クラッシュ時は `programs.nexus` の `Restart=always` で自動再起動
-- [x] `programs.nexus.enable = true;` のように入れて更新できる (再現性)
+- [x] クラッシュ時は `programs.misty` の `Restart=always` で自動再起動
+- [x] `programs.misty.enable = true;` のように入れて更新できる (再現性)
 
 ### Phase 2: バックエンド抽象化＋ループ統合 (土台)
 
@@ -1436,7 +1436,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 > 進捗: winit/DRM/headless の3バックエンドが `backend::Backend` trait を実装し、
 > フレームペーシング・アイドル判定・描画エラー時のバックオフ・セッション保存を
 > 含む毎周処理を `backend::run_loop` に一本化。バックエンド固有の「入力取り込み」と
-> 「1フレーム描画」だけが trait 側に残る。headless (`NEXUS_BACKEND=headless`) は
+> 「1フレーム描画」だけが trait 側に残る。headless (`MISTY_BACKEND=headless`) は
 > 仮想出力のみで描画せず、`scripts/headless-smoke.sh` をCIで実行する。
 
 ### Phase 3: 描画性能 (体感・省電力)
@@ -1451,7 +1451,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | GPUテキスト | 文字描画をGPUで | 端末/UIの文字が軽く大量表示でも滑らか | CPU負荷を削減 |
 
 > 進捗: 変化が無いフレームのスキップ、DRM の DPMS 消灯/入力復帰
-> (`NEXUS_DPMS_TIMEOUT`、実入力/疑似入力ベース)、クライアント内容 (commit) の
+> (`MISTY_DPMS_TIMEOUT`、実入力/疑似入力ベース)、クライアント内容 (commit) の
 > サーフェス単位部分再描画、linux-dmabuf v4 feedback (DRM、レンダーノードと
 > 対応フォーマットを広告。失敗時はv3へフォールバック) を実装。
 >
@@ -1470,17 +1470,17 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 | 挿抜追従 | udevイベント＋2秒間隔の再走査で出力を増減 | HDMI/USB-Cモニタを挿すだけで認識 | 抜き差しでクラッシュしない |
 | 出力別 layout/overlay | 画面ごとに配置・UIを分ける | ノート+外部モニタが自然に使える | 出力ごとの破綻を防ぐ |
 | `wlr-output-management-v1` | `wlr-randr` 等から解像度/配置/回転を変更 | GUIツールで画面設定 | 設定変更で壊れない |
-| `NEXUS_OUTPUT` | 環境変数で使用出力を指定 | テスト/特殊構成が楽 | 誤爆を防ぐ |
+| `MISTY_OUTPUT` | 環境変数で使用出力を指定 | テスト/特殊構成が楽 | 誤爆を防ぐ |
 
 > 進捗: DRMを `Vec<DrmOutput>` 構造へ移行し、接続済みconnectorをすべて左から右へ
 > 並べて同時描画する。udevのDRMイベントで即時再走査し、2秒ポーリングを保険として
-> 残す。`NEXUS_OUTPUT` で名前/コネクタid/接続順indexにより出力を絞れる。
+> 残す。`MISTY_OUTPUT` で名前/コネクタid/接続順indexにより出力を絞れる。
 > `wlr-output-management-v1` は全headをちょうど一度ずつ設定するconfiguration
 > 状態機械、test/apply、apply後とhotplug時のbound manager通知まで実装
 > (DRM実モード切替はopt-inで実装済み、physical disableもopt-inで実装済み、
 > monitor transform変更もopt-inで実装済み)。
 > 出力別オーバーレイ
-> (`Nexus.setOverlayFor`) は実装済み。基本的な2画面描画とuser実施の
+> (`Misty.setOverlayFor`) は実装済み。基本的な2画面描画とuser実施の
 > protocol/page-flipチェックはPASS。実機monitorのmode切替 (D-1)・
 > physical output disable (D-2)・hardware transform変更 (D-3) は,opt-in付きで
 > 実機客観計測と目視確認まで完了済みで、physical hotplug実操作のみ未検証です
@@ -1491,14 +1491,14 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 
 | 項目 | 何を実装するか | どう変わるか | 安定性への効果 |
 |---|---|---|---|
-| NixOS module | `programs.nexus` を提供 | `configuration.nix` 数行で導入/更新 | 手作業ミスと再現性問題を解消 |
+| NixOS module | `programs.misty` を提供 | `configuration.nix` 数行で導入/更新 | 手作業ミスと再現性問題を解消 |
 | flake `app`/`package` | `nix run` / `nix build` と overlay | インストール/起動が簡単 | 配布と更新が安全 |
 | 自動再起動 | クラッシュ時にsystemdで復帰 (`Restart=always`) | 固まっても自動で戻る | 可用性が大きく向上 |
 | suspend/lid/DPMS | logind＋libseat の pause/activate に追従。lidはlogind設定 | ノートPCとして普通に使える | 復帰不能の回避 |
 | CLI | `--config`/`--backend`/`--scale` 等 | 起動方法を柔軟に | 設定ミスの切分けが容易 |
 | DRM lease / security-context | 特殊用途 (VR等) / サンドボックス | 高度な用途に対応 | 優先度は低め |
 
-> 進捗: `programs.nexus` モジュール (tty1 systemdサービス＋`Restart=always`＋PAM
+> 進捗: `programs.misty` モジュール (tty1 systemdサービス＋`Restart=always`＋PAM
 > ログインセッション、`autoStart=false` で display-manager からも起動可)、
 > flake の `packages`/`apps`/`overlays`/`nixosModules`、CLI を実装。suspend/蓋は
 > logind がセッションを pause → libseat 経由で追従する。DRM lease と
@@ -1518,7 +1518,7 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 - **短期 (まず動くもの)**: 完了 (Phase 1: XWayland/dmabuf/screencopyを実機確認)。
 - **中期 (毎日使える)**: ほぼ完了 (Phase 3: 部分再描画・DPMS・HWカーソル・dmabuf feedback)。
 - **中期 (環境が広がる)**: ほぼ完了 (Phase 4: マルチ出力・udevホットプラグ。基本的な2画面描画とuser実施のprotocol/page-flipチェックまで完了。physical hotplug/mode/transform変更は残)。
-- **長期 (安心して使える)**: 概ね完了 (Phase 5: `programs.nexus`・自動再起動・CLI・suspend追従)。残は Phase 6 のCI/VMテスト。
+- **長期 (安心して使える)**: 概ね完了 (Phase 5: `programs.misty`・自動再起動・CLI・suspend追従)。残は Phase 6 のCI/VMテスト。
 
 設計は引き続き「JS/HTTP駆動・Compositorは最小」を維持する。
 
@@ -1526,8 +1526,8 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 
 1. 健全性: 対象機で `weston --backend=drm-backend.so` 等の既知DRMコンポジタが動くか確認。
 2. 依存: libdrm/libgbm/libEGL/libGLESv2/libinput/libudev/seatd。ユーザーは `video` グループ。
-3. `XDG_RUNTIME_DIR` を設定し、TTYで `NEXUS_BACKEND=drm RUST_LOG=info` 起動。
-4. 別TTY/SSHから `curl` (トークン: `$XDG_RUNTIME_DIR/nexus-bridge-token`) で観測・駆動。
+3. `XDG_RUNTIME_DIR` を設定し、TTYで `MISTY_BACKEND=drm RUST_LOG=info` 起動。
+4. 別TTY/SSHから `curl` (トークン: `$XDG_RUNTIME_DIR/misty-bridge-token`) で観測・駆動。
 5. 目視: 画面/カーソル/foot/XWayland/alacritty、VT切替復帰、終了で元の表示へ復帰。
 6. 記録: `dmesg`/`journalctl -b`/GPUドライバ/ログ。失敗はバグ一覧化。
 7. 復旧: SSH常時確保。別VT→`systemctl restart display-manager`。最終手段はSysRq。
@@ -1535,8 +1535,8 @@ Phase 2 (ループ共通化＋headless) を Phase 3 の残りより先に置く�
 ### 開発用APIの位置づけ
 
 - `POST /api/eval` はトークン必須かつ、ビルド種別に関わらず
-  `NEXUS_ALLOW_EVAL=1` が無い限り無効 (開発時のみ有効化する)。
-- 設定ファイルは既定で監視する。無効化は `NEXUS_CONFIG_WATCH=0`。
+  `MISTY_ALLOW_EVAL=1` が無い限り無効 (開発時のみ有効化する)。
+- 設定ファイルは既定で監視する。無効化は `MISTY_CONFIG_WATCH=0`。
 - 変更系APIは受付後に `appliedSeq` が増える。自動化は `/api/state` の
   `appliedSeq` を待つことで、固定sleepなしに適用完了を判定できる
   (設定ホットリロード完了時も増える)。

@@ -4,7 +4,7 @@
 //! compositor 側の idle inhibit を維持する。
 //!
 //! 使い方:
-//!   WAYLAND_DISPLAY=wayland-nexus-0 cargo run --example fake-idle-inhibit
+//!   WAYLAND_DISPLAY=wayland-misty-0 cargo run --example fake-idle-inhibit
 //!
 //! 環境変数:
 //!   FAKE_IDLE_INHIBIT_HOLD_SECS  inhibitor を保持する秒数 (0=SIGINTまで無限)。

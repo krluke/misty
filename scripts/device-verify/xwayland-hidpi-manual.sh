@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# nexus-device-xwayland-hidpi-manual — 実機での XWayland HiDPI 目視確認 (D-5)
+# misty-device-xwayland-hidpi-manual — 実機での XWayland HiDPI 目視確認 (D-5)
 #
 #   cd ~/Compositor
 #   nix develop --command bash scripts/device-verify/xwayland-hidpi-manual.sh
@@ -19,28 +19,28 @@
 #
 # 前提:
 #   - compositor が DRM backend で起動済み (Xwayland が起動している)
-#   - bridge token が有効 (NEXUS_TOKEN / NEXUS_BASE で上書きできる)
+#   - bridge token が有効 (MISTY_TOKEN / MISTY_BASE で上書きできる)
 #   - `python3` / `curl` が使える
 #   - `fake-output-mgmt` の client binary が実機にある
 #     (`cargo build --release --features drm --example fake-output-mgmt`)
 #   - X11クライアント (xterm) がある (PATH or /nix/store)
 set -uo pipefail
 
-TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
-BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
+TOKEN="${MISTY_TOKEN:-misty-ime-test-87efd17}"
+BASE="${MISTY_BASE:-http://127.0.0.1:3940}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 PROBE="$ROOT/scripts/x11-hidpi-probe.py"
 # 対象のhead (active head の並びでの添字)。既定は先頭 (eDP)。
-HEAD_INDEX="${NEXUS_HIDPI_HEAD_INDEX:-0}"
+HEAD_INDEX="${MISTY_HIDPI_HEAD_INDEX:-0}"
 # X11クライアントの binary。空なら PATH → /nix/store の順に探す。
-XTERM_BIN="${NEXUS_XTERM_BIN:-}"
+XTERM_BIN="${MISTY_XTERM_BIN:-}"
 # xterm のフォント指定 (fontconfig の generic alias)。
-XTERM_FONT="${NEXUS_XTERM_FONT:-monospace}"
+XTERM_FONT="${MISTY_XTERM_FONT:-monospace}"
 # xterm のフォントサイズ (pt)。DPI に従って物理サイズが決まる。
-XTERM_FONT_SIZE="${NEXUS_XTERM_FONT_SIZE:-10}"
+XTERM_FONT_SIZE="${MISTY_XTERM_FONT_SIZE:-10}"
 
 XTERM_PID=""
-LOG="$(mktemp /tmp/nexus-hidpi-manual-XXXXXX.log)"
+LOG="$(mktemp /tmp/misty-hidpi-manual-XXXXXX.log)"
 FAILED=0
 
 say() { echo "$*"; }
@@ -52,13 +52,13 @@ fail() {
 # compositor の Wayland socket (client binary の接続先)。
 # `nix develop` の開発シェルは WAYLAND_DISPLAY=wayland-2 之类を预设している
 # ので、既存環境には依存せず明示的に指定する。
-WAYLAND_SOCKET_NAME="${NEXUS_WAYLAND_DISPLAY:-wayland-nexus-0}"
+WAYLAND_SOCKET_NAME="${MISTY_WAYLAND_DISPLAY:-wayland-misty-0}"
 
 # `fake-output-mgmt` は wayland-client を dlopen するため、
 # libwayland-client.so.0 が探索できないと起動できない ("The wayland library
 # could not be loaded")。nix の開発シェルの LD_LIBRARY_PATH には Wayland の
 # 共有ライブラリが入るので、一度だけ取得して export する。
-# (NEXUS_CLIENT_LD_LIBRARY_PATH で明示指定もできる)
+# (MISTY_CLIENT_LD_LIBRARY_PATH で明示指定もできる)
 wayland_client_found() {
     local dir
     for dir in $(printf '%s' "${LD_LIBRARY_PATH:-}" | tr ':' ' '); do
@@ -70,8 +70,8 @@ wayland_client_found() {
 }
 
 prepare_client_env() {
-    if [ -n "${NEXUS_CLIENT_LD_LIBRARY_PATH:-}" ]; then
-        export LD_LIBRARY_PATH="${NEXUS_CLIENT_LD_LIBRARY_PATH}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    if [ -n "${MISTY_CLIENT_LD_LIBRARY_PATH:-}" ]; then
+        export LD_LIBRARY_PATH="${MISTY_CLIENT_LD_LIBRARY_PATH}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
         return 0
     fi
     # 既に探索可能なら何もしない (nix develop の中で実行した場合など)。
@@ -96,8 +96,8 @@ prepare_client_env() {
 
 # client binary の探索 (release → debug)。
 find_client() {
-    if [ -n "${NEXUS_OUTPUT_MGMT_BIN:-}" ] && [ -x "$NEXUS_OUTPUT_MGMT_BIN" ]; then
-        echo "$NEXUS_OUTPUT_MGMT_BIN"
+    if [ -n "${MISTY_OUTPUT_MGMT_BIN:-}" ] && [ -x "$MISTY_OUTPUT_MGMT_BIN" ]; then
+        echo "$MISTY_OUTPUT_MGMT_BIN"
         return 0
     fi
     for candidate in \
@@ -131,7 +131,7 @@ find_xterm() {
 }
 
 api_xwayland() {
-    curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/xwayland" 2>/dev/null
+    curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/xwayland" 2>/dev/null
 }
 
 # X11 screen / XSettings をプローブして JSON で表示する。
@@ -195,7 +195,7 @@ if ! CLIENT="$(find_client)"; then
 fi
 prepare_client_env
 if ! XTERM="$(find_xterm)"; then
-    fail "xterm is missing (set NEXUS_XTERM_BIN)"
+    fail "xterm is missing (set MISTY_XTERM_BIN)"
     exit 1
 fi
 

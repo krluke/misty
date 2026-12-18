@@ -10,7 +10,7 @@ use std::{collections::HashMap, time::Instant};
 
 /// イージング種別。JSの文字列指定 (`linear`/`cubic-out`/`cubic-in-out` 等) に対応。
 ///
-/// JS側 (`Nexus.ease`) と同じ曲線を使う。未指定・未知の指定は `cubic-out`。
+/// JS側 (`Misty.ease`) と同じ曲線を使う。未指定・未知の指定は `cubic-out`。
 /// 一括管理のため、全体の既定は `AnimConfig.easing` で指定する。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Easing {
@@ -111,7 +111,7 @@ impl Easing {
 }
 
 /// 拡大縮小 (ズーム) アニメーション。サイズ変化を伴うレイアウトに使う。
-/// `Nexus.configure({animations:{zoom:{enabled,duration,easing}}})` で指定。
+/// `Misty.configure({animations:{zoom:{enabled,duration,easing}}})` で指定。
 #[derive(Debug, Clone, Copy)]
 pub struct ZoomAnim {
     pub enabled: bool,
@@ -160,7 +160,7 @@ impl MarkQuality {
     }
 }
 
-/// JS (`Nexus.configure({animations})`) からの設定。省略時は現状維持。
+/// JS (`Misty.configure({animations})`) からの設定。省略時は現状維持。
 #[derive(Debug, Clone, Copy)]
 pub struct AnimConfig {
     pub enabled: bool,
@@ -228,7 +228,7 @@ crate::schema::json_schema! {
     }
 }
 
-/// `__nexus_on_transition(kind, win)` の返値形。すべて省略可で全体設定にフォールバック。
+/// `__misty_on_transition(kind, win)` の返値形。すべて省略可で全体設定にフォールバック。
 #[derive(Debug, Default, serde::Deserialize)]
 pub struct TransitionSpec {
     #[serde(rename = "duration")]
@@ -284,7 +284,7 @@ impl AnimConfig {
         // 一切動かさない (enabled は保持し、解除できるようにする)。
         // 環境変数 (ユーザー設定) は設定ファイルより優先する。
         if let Some(v) = j.reduce_motion {
-            self.reduced_motion = v || crate::env_flag("NEXUS_REDUCE_MOTION");
+            self.reduced_motion = v || crate::env_flag("MISTY_REDUCE_MOTION");
         }
         if let Some(v) = j.frame_budget_ms {
             self.frame_budget_ms = v.clamp(1, 100);
@@ -729,7 +729,7 @@ mod tests {
         assert!(cfg.reduced_motion);
         assert!(!cfg.animations_enabled());
         // 環境変数が有効なら設定より優先される。
-        if !crate::env_flag("NEXUS_REDUCE_MOTION") {
+        if !crate::env_flag("MISTY_REDUCE_MOTION") {
             cfg.apply_json(&super::AnimConfigJson {
                 reduce_motion: Some(false),
                 ..Default::default()

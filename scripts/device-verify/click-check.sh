@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# nexus-device-click-check — 実機で「クリック」「hover」の入力到達を客観検証する
+# misty-device-click-check — 実機で「クリック」「hover」の入力到達を客観検証する
 #
 #   bash scripts/device-verify/click-check.sh
 #
 # 前提:
 #   - compositor が scripts/device-verify/config.js で DRM 起動済み
-#   - bridge token が有効 (NEXUS_TOKEN / NEXUS_BASE で上書きできる)
+#   - bridge token が有効 (MISTY_TOKEN / MISTY_BASE で上書きできる)
 #   - 窓が 1つ以上開いている (foot 等)
 #
 # 判定する項目 (すべて合成入力 `POST /api/input` を使う):
@@ -23,14 +23,14 @@
 #   実入力と同じ条件で更新される。
 set -uo pipefail
 
-TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
-BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
+TOKEN="${MISTY_TOKEN:-misty-ime-test-87efd17}"
+BASE="${MISTY_BASE:-http://127.0.0.1:3940}"
 OUT="${OUT:-/tmp/opencode/click-check}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}"
 
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}"
-export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-nexus-0}"
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-misty-0}"
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
@@ -44,7 +44,7 @@ ng() {
 
 ev() {
     python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' "$1" \
-      | curl -sf -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: text/plain' \
+      | curl -sf -X POST -H "X-Misty-Token: $TOKEN" -H 'Content-Type: text/plain' \
             --data-binary @- "$BASE/api/eval"
 }
 
@@ -53,7 +53,7 @@ ev_num() {
 }
 
 inp() {
-    curl -sf -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: application/json' \
+    curl -sf -X POST -H "X-Misty-Token: $TOKEN" -H 'Content-Type: application/json' \
         -d "$1" "$BASE/api/input" >/dev/null
 }
 
@@ -74,12 +74,12 @@ move_to() {
 
 # 現在 focus されている窓の id (無ければ 0)。
 active_window() {
-    curl -sf --max-time 5 -H "X-Nexus-Token: $TOKEN" "$BASE/api/state" \
+    curl -sf --max-time 5 -H "X-Misty-Token: $TOKEN" "$BASE/api/state" \
       | python3 -c 'import json,sys; print(json.load(sys.stdin).get("activeWindow") or 0)' 2>/dev/null
 }
 
 # --- 窓と出力の取得 ---
-curl -sf --max-time 5 -H "X-Nexus-Token: $TOKEN" "$BASE/api/windows" \
+curl -sf --max-time 5 -H "X-Misty-Token: $TOKEN" "$BASE/api/windows" \
     >"$OUT/windows.json" || true
 read -r WID WX WY WW WH WOUT <<<"$(python3 - "$OUT/windows.json" <<'PY'
 import json
@@ -88,11 +88,11 @@ import sys
 with open(sys.argv[1], encoding="utf-8") as fh:
     wins = json.load(fh)
 if not wins:
-    print("0 0 0 0 0 nexus-drm-EmbeddedDisplayPort-1")
+    print("0 0 0 0 0 misty-drm-EmbeddedDisplayPort-1")
 else:
     w = min(wins, key=lambda x: x["x"])
     print(w["id"], w["x"], w["y"], w["w"], w["h"],
-          w.get("output") or "nexus-drm-EmbeddedDisplayPort-1")
+          w.get("output") or "misty-drm-EmbeddedDisplayPort-1")
 PY
 )"
 if [ "${WID:-0}" = "0" ]; then
@@ -103,7 +103,7 @@ echo "window id=$WID rect=($WX,$WY)-($((WX + WW)),$((WY + WH))) output=$WOUT"
 
 # 装飾 viewport = 窓 + inset*2。装飾 BTN は viewport 内の right:8 top:4
 # (幅48 高さ18) に置かれるので、その中心を算出する。
-INSET="${NEXUS_DECO_INSET:-32}"
+INSET="${MISTY_DECO_INSET:-32}"
 VPX=$((WX - INSET))
 VPY=$((WY - INSET))
 VPW=$((WW + INSET * 2))
@@ -159,7 +159,7 @@ PY
 if [ "${ACT_ID:-0}" = "0" ]; then
     ng "decoration BTN keeps the window focused (no window found)"
 else
-    ev "Nexus.focus($ACT_ID)" >/dev/null
+    ev "Misty.focus($ACT_ID)" >/dev/null
     sleep 1
     focused="$(active_window)"
     if [ "$focused" != "$ACT_ID" ]; then
@@ -291,7 +291,7 @@ fi
 # --- 4) hover → ring が緑になる ---
 # 非アクティブな窓へ hover する (アクティブな窓は ring が橙色になる)。
 # 上の判定で active window が消えている可能性があるので、snapshot を取直す。
-curl -sf --max-time 5 -H "X-Nexus-Token: $TOKEN" "$BASE/api/windows" \
+curl -sf --max-time 5 -H "X-Misty-Token: $TOKEN" "$BASE/api/windows" \
     >"$OUT/windows-hover.json" || true
 read -r HID HX HY HW HH <<<"$(python3 - "$OUT/windows-hover.json" <<'PY'
 import json

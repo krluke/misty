@@ -126,7 +126,7 @@ jobs:
               wait "$WESTON_PID" 2>/dev/null || true
               # 取り残した可能性のあるプロセスを掃除する (パイプ解放)。
               pkill -x Xwayland 2>/dev/null || true
-              pkill -x nexus-compositor 2>/dev/null || true
+              pkill -x misty-compositor 2>/dev/null || true
               pkill -x swaybg 2>/dev/null || true
               pkill -x foot 2>/dev/null || true
               true

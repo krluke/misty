@@ -5,7 +5,7 @@
 //! 届くことを確認する。状態markerは `FAKE_POINTER_CONSTRAINTS_STATE` へ書く。
 //!
 //! 使い方:
-//!   WAYLAND_DISPLAY=wayland-nexus-0 cargo run --example fake-pointer-constraints
+//!   WAYLAND_DISPLAY=wayland-misty-0 cargo run --example fake-pointer-constraints
 
 use std::{
     fs::File,
@@ -265,7 +265,7 @@ impl State {
 
         let fd = unsafe {
             libc::memfd_create(
-                c"nexus-fake-pointer-constraints".as_ptr(),
+                c"misty-fake-pointer-constraints".as_ptr(),
                 libc::MFD_CLOEXEC,
             )
         };

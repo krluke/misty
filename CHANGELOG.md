@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+### Changed (Breaking — rename to Misty)
+
+- プロジェクト名を **Misty Compositor** に統一した。CLI バイナリ
+  (`misty-compositor`)、環境変数 (`MISTY_*`)、設定 JS のグローバル (`Misty.*`)、
+  `data-misty` / `__misty_on_*` フック、NixOS module (`programs.misty`)、
+  Wayland socket / bridge socket / token / state path、script 名、ドキュメントと
+  テストの識別子をすべて `misty` 系へ変更した。旧識別子の別名は提供しない。
+  外部の分離プロジェクト参照も `Misty-Ecosystem` / `misty-ui` / `misty-web` に更新した。
+- [docs/roadmap.md](docs/roadmap.md) に Misty の重心 (コアが提供するもの・借りるもの)、
+  Stage 1〜3 (公開契約確定 → Core 1.0 → Misty-Ecosystem へ卒業)、Core 1.0 の卒業条件、
+  コアに持ち込まない非目標を追加した。README のロードマップも同じ方針へ更新した。
+
 ### Fixed
 
 - wlr-layer-shell の初期 configure を client の initial commit 後に `arrange()` 後の
@@ -16,7 +28,7 @@
 ### Added
 
 - キーボードだけで scene UI を操作する Enter/Space 活性化: フォーカス中の
-  `data-nexus` コントロールで Enter/Space を押すと `__nexus_on_element` へ
+  `data-misty` コントロールで Enter/Space を押すと `__misty_on_element` へ
   `click` イベントが届く (Tab でフォーカス巡回、disabled・修飾キー付きは非活性)。
 - focus 要素の AccessKit semantics (`/api/state` の `uiScenes[].focusedSemantics`:
   `{role, label, description, disabled}`)。
@@ -37,9 +49,9 @@
   `uinput_emit.py` (実機権限制約時は SKIP 理由を表示)。実機テスト手順
   [docs/device-testing.md](docs/device-testing.md) を追加。
 - アクセシビリティ (E-8): read-only `GET /api/accessibility` で全 scene の AccessKit
-  semantics tree を公開。`Nexus.configure({accessibility:{highContrast}})` /
-  `NEXUS_HIGH_CONTRAST=1` / `/api/state.accessibility.highContrast` と高コントラスト用
-  CSS 変数 (`--nexus-high-contrast` 等) を追加。Shift+Tab の focus 巡回を回帰テスト化。
+  semantics tree を公開。`Misty.configure({accessibility:{highContrast}})` /
+  `MISTY_HIGH_CONTRAST=1` / `/api/state.accessibility.highContrast` と高コントラスト用
+  CSS 変数 (`--misty-high-contrast` 等) を追加。Shift+Tab の focus 巡回を回帰テスト化。
 - 性能 (R-1/R-6): overlay の前回 pixmap との差分 bbox で未変化時の texture 再 import を
   省略し DRM damage を差分矩形へ限定。不透明要素の opaque region が完全に覆う要素を
   スキップする occlusion 短絡と `/api/stats/frame.occluded_elements` を追加。
@@ -56,11 +68,11 @@
 ### Added
 
 - **レイアウト / タイル**: グリッド・マスタースタック等の JS レイアウトポリシー
-  (`__nexus_on_layout` / `Nexus.layout.*`)、出力内任意矩形の HTML/CSS タイル
-  (`Nexus.setTile` / `setTileFor`)、装飾描画、フローティング・ワークスペース・
+  (`__misty_on_layout` / `Misty.layout.*`)、出力内任意矩形の HTML/CSS タイル
+  (`Misty.setTile` / `setTileFor`)、装飾描画、フローティング・ワークスペース・
   マルチ出力 (per-output overlay/layer/tile/layout/theme)。
 - **内蔵 UI**: Blitz による HTML/CSS scene 描画 (`setOverlay` / `setLayer` /
-  `setTile`)、scene-local DOM、`data-nexus` イベント、IME (text-input-v3 /
+  `setTile`)、scene-local DOM、`data-misty` イベント、IME (text-input-v3 /
   input-method-v2)、focus/scroll/hover。
 - **標準プロトコル**: core / wlr-layer-shell / foreign-toplevel / idle-inhibit /
   screencopy / pointer-gestures / pointer-constraints / keyboard-shortcuts-inhibit /
@@ -70,10 +82,10 @@
   を返し、互換ポリシーを [docs/bridge-api.md](docs/bridge-api.md) に固定。
 - **CLI**: `--template` / `--config` / `--backend` / `--new-template` /
   `--check-template` / `--version` / `--help`。
-- **Nix**: flake package / devShell、NixOS module (`programs.nexus`、
+- **Nix**: flake package / devShell、NixOS module (`programs.misty`、
   `templateDir` オプション)、DRM バックエンド (`--features drm`)。
 - **検証**: unit テスト 509 (default) / 528 (`--features drm`)、コア E2E 395 項目、
-  外部テンプレート E2E 73 項目 (`nexus-ui`)。
+  外部テンプレート E2E 73 項目 (`misty-ui`)。
 - **ドキュメント**: [docs/getting-started.md](docs/getting-started.md)、
   [docs/bridge-api.md](docs/bridge-api.md)、[docs/templates.md](docs/templates.md)、
   [docs/js-api.md](docs/js-api.md)、[docs/html-css.md](docs/html-css.md)、
@@ -83,13 +95,13 @@
 
 - **コアと UX の分離**: 通知 UI/キュー、外部ブラウザ監督 (browser host / dashboard)、
   UX テンプレート (`standard` / `atlas` / `_shared`) をコアから削除し、外部プロジェクト
-  (`Nexus-Ecosystem`) へ移管。コアに残すのは Wayland サーバ内でしか実現できない能力
+  (`Misty-Ecosystem`) へ移管。コアに残すのは Wayland サーバ内でしか実現できない能力
   (`setLayer` / `setTile` / `setOverlay` / layer-shell / レイアウト / bridge API) のみ。
 - **外部ブラウザ監督**: 汎用 window rule (`POST /api/rules`) と外部 host プロセスへ置換。
 - **テンプレート**: コアは雛形 `templates/_template` と探索・検証・配信機構のみを持ち、
-  `standard` / `atlas` は `NEXUS_TEMPLATE_DIR` 等から実行時に探索する。
+  `standard` / `atlas` は `MISTY_TEMPLATE_DIR` 等から実行時に探索する。
   既定名は `standard` のまま (未配置なら Rust フォールバックで起動)。
-- **通知**: コアの通知 API (`/api/notify*` / `Nexus.notify` 等) を削除。
+- **通知**: コアの通知 API (`/api/notify*` / `Misty.notify` 等) を削除。
   通知は外部 notifier と汎用 layer/overlay 能力で再構成する方針。
 
 ### Deprecated

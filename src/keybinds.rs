@@ -6,7 +6,7 @@ use crate::schema::json_schema;
 
 /// 設定リロード時に、旧設定が適用したRust側状態を初期化する (P0-6)。
 /// 新設定の要求は次回pumpで再適用される。
-pub(crate) fn reset_applied_state(state: &mut NexusState) {
+pub(crate) fn reset_applied_state(state: &mut MistyState) {
     state.marks.clear();
     state.keybinds.clear();
     state.overlay.reset();
@@ -48,7 +48,7 @@ pub(crate) fn reset_applied_state(state: &mut NexusState) {
 /// JS宣言表を優先し、無ければRust内蔵。
 /// クライアントがキーボードショートカットを阻害しているか
 /// (wp-keyboard-shortcuts-inhibit-v1)。阻害中はコンポジタのホットキーを抑止する。
-pub(crate) fn shortcuts_inhibited(state: &NexusState) -> bool {
+pub(crate) fn shortcuts_inhibited(state: &MistyState) -> bool {
     state.seat.keyboard_shortcuts_inhibited()
 }
 
@@ -74,7 +74,7 @@ fn is_close_shortcut(code: u32, held: &KeyMods) -> bool {
 /// 呼び出し側は hotkey_mod ゲート (`logo || (ctrl&&alt)`) より**前に**
 /// 判定すること。Ctrl+W は単独では hotkey_mod を満たさず、ゲートより
 /// 後だと `resolve_hotkey` に到達せず client へ素通りしてしまう。
-pub(crate) fn consumes_close_shortcut(state: &NexusState, code: u32, held: &KeyMods) -> bool {
+pub(crate) fn consumes_close_shortcut(state: &MistyState, code: u32, held: &KeyMods) -> bool {
     let Some(active) = state.active_window.as_ref() else {
         return false;
     };
@@ -94,7 +94,7 @@ fn consumes_close_shortcut_for(
 }
 
 pub(crate) fn resolve_hotkey(
-    state: &NexusState,
+    state: &MistyState,
     code: u32,
     held: &KeyMods,
 ) -> Option<(KeyAction, bool)> {
@@ -144,7 +144,7 @@ pub(crate) fn resolve_hotkey(
 }
 
 json_schema! {
-    /// JS宣言キーバインド1件のJSON (`Nexus.setKeybinds` / `/api/keybinds`)。
+    /// JS宣言キーバインド1件のJSON (`Misty.setKeybinds` / `/api/keybinds`)。
     ///
     /// 受理キーの正本は [`KeybindJson::KEYS`]。
     #[derive(Debug, serde::Deserialize)]
@@ -187,7 +187,7 @@ json_schema! {
 
 impl KeybindWhen {
     /// アクティブ窓が条件を満たすか。窓が無ければ false。
-    pub(crate) fn matches(&self, state: &NexusState) -> bool {
+    pub(crate) fn matches(&self, state: &MistyState) -> bool {
         let Some(win) = state.active_window.as_ref() else {
             return false;
         };
@@ -330,7 +330,7 @@ pub(crate) fn mods_match(req: &KeyMods, held: &KeyMods) -> bool {
         && (!req.altgr || held.altgr)
 }
 
-pub(crate) fn run_key_action(state: &mut NexusState, action: &KeyAction) {
+pub(crate) fn run_key_action(state: &mut MistyState, action: &KeyAction) {
     match action {
         KeyAction::Spawn(cmd) => spawn_client(state, cmd),
         KeyAction::Close => close_active(state),
@@ -358,7 +358,7 @@ pub(crate) fn run_key_action(state: &mut NexusState, action: &KeyAction) {
 }
 
 /// フォーカスを前後に巡回する (Super+J/K用)。closing中は除外する。
-pub(crate) fn cycle_focus(state: &mut NexusState, dir: i32) {
+pub(crate) fn cycle_focus(state: &mut MistyState, dir: i32) {
     let wins: Vec<Window> = state
         .space
         .elements()
@@ -384,7 +384,7 @@ pub(crate) fn cycle_focus(state: &mut NexusState, dir: i32) {
 }
 
 /// 現在の修飾キー/ロック状態をJSスナップショットへ公開する (P1-6)。
-pub(crate) fn publish_keyboard_state(state: &NexusState) {
+pub(crate) fn publish_keyboard_state(state: &MistyState) {
     let m = state
         .seat
         .get_keyboard()
@@ -494,7 +494,7 @@ mod tests {
     }
 }
 
-/// JS宣言的キーバインド (Nexus.setKeybinds) の1件。
+/// JS宣言的キーバインド (Misty.setKeybinds) の1件。
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct KeyMods {
     pub(crate) logo: bool,
@@ -519,7 +519,7 @@ pub(crate) enum KeyAction {
     Quit,
     /// 開発用インスペクタ HUD の切替
     ToggleInspect,
-    /// JSへ `key` イベント配送 (`Nexus.on("key", ...)` で受けるAtlas用)
+    /// JSへ `key` イベント配送 (`Misty.on("key", ...)` で受けるAtlas用)
     Emit(String),
     /// 何もしない (キーは消費され client へ転送されない)。
     /// close ショートカット (Ctrl+W 等) を無効化するために使う。

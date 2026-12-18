@@ -14,15 +14,15 @@ per-output なしの状態へ戻す)。
 ## 前提
 
 - compositor が DRM backend で起動済み (`--features drm` の release build)
-- bridge token が有効 (`NEXUS_TOKEN` / `NEXUS_BASE` で上書きできる)
+- bridge token が有効 (`MISTY_TOKEN` / `MISTY_BASE` で上書きできる)
 - `grim` と `python3` が使える
 - `XDG_RUNTIME_DIR` / `WAYLAND_DISPLAY` が実機の compositor を向いている
 
 ```bash
-export NEXUS_TOKEN=nexus-ime-test-87efd17
-export NEXUS_BASE=http://127.0.0.1:3940
+export MISTY_TOKEN=misty-ime-test-87efd17
+export MISTY_BASE=http://127.0.0.1:3940
 export XDG_RUNTIME_DIR=/run/user/1000
-export WAYLAND_DISPLAY=wayland-nexus-0
+export WAYLAND_DISPLAY=wayland-misty-0
 ```
 
 ## 各スクリプト
@@ -67,7 +67,7 @@ hover の到達を検証する。
 - `forward` は「protocol client へも流すか」だけを制御する。compositor 内部の
   hover 状態 (装飾色・`hovered` フラグ) は **forward 無しでも** 実入力と同じ
   条件で更新される。
-- `hovered` は `Nexus.windows()` / `GET /api/windows` から観測できる
+- `hovered` は `Misty.windows()` / `GET /api/windows` から観測できる
   (装飾 hook が受け取る `hovered` と同じ状態)。
 - 実機での検証 (2026-12-01): 装飾 BTN クリックで `deco clicks` が増える、
   `input:false` で増えない、装飾 BTN をクリックしても窓が blur されない、
@@ -98,11 +98,11 @@ hover の到達を検証する。
 scp -r scripts/device-verify luke@192.168.3.3:/tmp/
 
 # compositor を検証 config で起動
-# NEXUS_ALLOW_EVAL=1 を付けると compositor にも引き継がれる
+# MISTY_ALLOW_EVAL=1 を付けると compositor にも引き継がれる
 # (任意JS実行は eval 経由。既定は無効)
 cd ~/Compositor
-NEXUS_CONFIG=/tmp/device-verify/config.js NEXUS_ALLOW_EVAL=1 \
-  bash scripts/run-nexus-release.sh /tmp/device-verify/config.js
+MISTY_CONFIG=/tmp/device-verify/config.js MISTY_ALLOW_EVAL=1 \
+  bash scripts/run-misty-release.sh /tmp/device-verify/config.js
 
 # client を1つ以上起動 (窓が無いと計測できない)
 bash /tmp/spawn-device-clients.sh
@@ -138,27 +138,27 @@ bash scripts/device-verify/cursor-check.sh
 # JS/HTTP API の入力契約 (parity, Q-6)
 bash scripts/device-verify/config-parity-check.sh
 
-# DRM hardware mode set (D-1。NEXUS_DRM_HARDWARE_MODESET=1 起動が前提)
+# DRM hardware mode set (D-1。MISTY_DRM_HARDWARE_MODESET=1 起動が前提)
 bash scripts/device-verify/mode-check.sh
 
 # 2枚目の出力 (HDMI) を対象にする / 解像度が異なるmodeへ切り替える
-NEXUS_MODE_HEAD_INDEX=1 NEXUS_MODE_TARGET=1680x1050 \
+MISTY_MODE_HEAD_INDEX=1 MISTY_MODE_TARGET=1680x1050 \
   bash scripts/device-verify/mode-check.sh
 
-# physical output disable (D-2。NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1 起動が前提)
+# physical output disable (D-2。MISTY_DRM_PHYSICAL_OUTPUT_DISABLE=1 起動が前提)
 bash scripts/device-verify/disable-check.sh
 
 # 2枚目の出力 (HDMI) を対象にする
-NEXUS_DISABLE_HEAD_INDEX=1 bash scripts/device-verify/disable-check.sh
+MISTY_DISABLE_HEAD_INDEX=1 bash scripts/device-verify/disable-check.sh
 
 # 目視確認用 (disable状態分钟后保持してから再enableする)
 bash scripts/device-verify/disable-manual.sh
 
-# monitor transform 変更 (D-3。NEXUS_DRM_HARDWARE_TRANSFORM=1 起動が前提)
+# monitor transform 変更 (D-3。MISTY_DRM_HARDWARE_TRANSFORM=1 起動が前提)
 bash scripts/device-verify/transform-check.sh
 
 # 2枚目の出力 (HDMI) を対象にする / 回転角度を指定する
-NEXUS_TRANSFORM_HEAD_INDEX=1 NEXUS_TRANSFORM_TARGET=90 \
+MISTY_TRANSFORM_HEAD_INDEX=1 MISTY_TRANSFORM_TARGET=90 \
   bash scripts/device-verify/transform-check.sh
 
 # 目視確認用 (回転状態を20秒保持してから元へ戻す)
@@ -183,7 +183,7 @@ bash scripts/device-verify/sigterm-measure.sh
 ## テーマ (E-3) の客観検証
 
 `theme-check.sh` は `config.js` の BAR 左端にある `#theme-chip` (背景色が
-`var(--nexus-accent)`) のピクセル色を読み、テーマの切替を **物理ポインタも
+`var(--misty-accent)`) のピクセル色を読み、テーマの切替を **物理ポインタも
 目視も使わずに** 判定する。
 
 | # | 判定 | 観測 |
@@ -208,7 +208,7 @@ DOM state が消える (既知の副作用)。
 
 > **削除済み (2026-12-16)**: コアの通知モジュール (`notification.rs`)、通知 API
 > (`/api/notify` / `/api/notify/dismiss` / `/api/notifications` /
-> `/api/notification-zone`、`Nexus.notify` 等)、通知 scene、通知ゾーン表示は削除されました。
+> `/api/notification-zone`、`Misty.notify` 等)、通知 scene、通知ゾーン表示は削除されました。
 > 現時点では `/api/notify` 経路は存在しません。
 >
 > 通知の eDP 表示は将来、外部 notifier (D-Bus `org.freedesktop.Notifications` 等) と
@@ -250,7 +250,7 @@ DOM state が消える (既知の副作用)。
 
 ## カスタムタイル (E-1c) の客観検証
 
-`tile-check.sh` は `Nexus.setTile` / `Nexus.setTileFor` で置いたタイルを
+`tile-check.sh` は `Misty.setTile` / `Misty.setTileFor` で置いたタイルを
 **実ピクセル** で読み、タイルの位置・分離・z-order を判定する。タイルの色は
 CSS の hex (`#204080` 等) で指定し、同じ色を RGB 三つ組 (`32,64,128`) でも
 持つ (ピクセル照合用)。
@@ -284,7 +284,7 @@ overlay 領域は 0px、削除で scene と `GET /api/tiles` から消えた。
 atomic commit による実mode切替** が成立するかを判定する。物理ポインタも目視も
 不要 (出力解像度が実際に変わることは `GET /api/outputs` で観測する)。
 
-前提は compositor が **`NEXUS_DRM_HARDWARE_MODESET=1`** 付きで起動されていること。
+前提は compositor が **`MISTY_DRM_HARDWARE_MODESET=1`** 付きで起動されていること。
 opt-in が無い場合は mode 変更が `failed` になる (software fallback) ので、
 このスクリプトは opt-in 済みの起動を前提とする。
 
@@ -305,17 +305,17 @@ SKIP になる (判定3・4・6で実mode切替は確認できる)。
 **connector が広告する mode でも実 link が安定するとは限らない。** 実機では
 HDMI の 1920x1080@240 へ切り替えた直後 (約8秒後) に connector の link が落ちた
 ことが1回あり、compositor は該当出力を unmap して生存 (compositor 再起動で復帰)。
-安定する mode を選ぶため、実測では `NEXUS_MODE_TARGET` で 60Hz のmodeを
+安定する mode を選ぶため、実測では `MISTY_MODE_TARGET` で 60Hz のmodeを
 指定しています。
 
 client binary は実機で `cargo build --release --features drm --example
-fake-output-mgmt` して使う (`NEXUS_OUTPUT_MGMT_BIN` で上書き可)。
+fake-output-mgmt` して使う (`MISTY_OUTPUT_MGMT_BIN` で上書き可)。
 
 | 環境変数 | 意味 |
 |---|---|
-| `NEXUS_MODE_TARGET=WxH` | 目標modeのサイズを明示する (未指定なら「現在以外の最初の広告mode」) |
-| `NEXUS_MODE_HEAD_INDEX=N` | 対象のhead (active head の並び、0始まり) を指定する (既定0 = eDP、1 = HDMI) |
-| `NEXUS_MODE_HOLD_SECS=N` | 適用後・復元前の保持秒数 (この間だけ新しいmodeで出力される。既定4) |
+| `MISTY_MODE_TARGET=WxH` | 目標modeのサイズを明示する (未指定なら「現在以外の最初の広告mode」) |
+| `MISTY_MODE_HEAD_INDEX=N` | 対象のhead (active head の並び、0始まり) を指定する (既定0 = eDP、1 = HDMI) |
+| `MISTY_MODE_HOLD_SECS=N` | 適用後・復元前の保持秒数 (この間だけ新しいmodeで出力される。既定4) |
 
 スクリプトは最後に元のmodeへ戻すため、**恒久的な状態変更は残さない**。
 
@@ -326,7 +326,7 @@ fake-output-mgmt` して使う (`NEXUS_OUTPUT_MGMT_BIN` で上書き可)。
 ポインタも目視も不要 (出力の消滅は `GET /api/outputs` と `wl_output` global の
 破棄/再広告で観測する)。
 
-前提は compositor が **`NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1`** 付きで起動され
+前提は compositor が **`MISTY_DRM_PHYSICAL_OUTPUT_DISABLE=1`** 付きで起動され
 ていること。opt-in が無い場合は disable の Apply が `failed` になる (software
 fallback) ので、このスクリプトは opt-in 済みの起動を前提とする。
 
@@ -345,11 +345,11 @@ client が再 enable する)。そのため compositor 側の disable 状態は 
 時も残らない (enable までが1セット)。
 
 client binary は実機で `cargo build --release --features drm --example
-fake-output-mgmt` して使う (`NEXUS_OUTPUT_MGMT_BIN` で上書き可)。
+fake-output-mgmt` して使う (`MISTY_OUTPUT_MGMT_BIN` で上書き可)。
 
 | 環境変数 | 意味 |
 |---|---|
-| `NEXUS_DISABLE_HEAD_INDEX=N` | 対象のhead (active head の並び、0始まり) を指定する (既定0 = eDP、1 = HDMI) |
+| `MISTY_DISABLE_HEAD_INDEX=N` | 対象のhead (active head の並び、0始まり) を指定する (既定0 = eDP、1 = HDMI) |
 
 **connector の `status` は disable 後も `connected` のまま。** kernel 側の停止は
 connector の接続状態ではなく `CRTC_ID=None` / CRTC の `ACTIVE=false` で表現される
@@ -371,9 +371,9 @@ opt-in 無し起動でも disable の Apply は `failed` で、出力は disable
 
 | 環境変数 | 意味 |
 |---|---|
-| `NEXUS_DISABLE_HEAD_INDEX=N` | 対象のhead (既定0 = eDP、1 = HDMI) |
-| `NEXUS_DISABLE_HOLD_SECS=N` | disable 状態を保持する秒数 (既定20) |
-| `NEXUS_DISABLE_KEEP_DISABLED=1` | 最後に再 enable しない (disable状態のまま残す) |
+| `MISTY_DISABLE_HEAD_INDEX=N` | 対象のhead (既定0 = eDP、1 = HDMI) |
+| `MISTY_DISABLE_HOLD_SECS=N` | disable 状態を保持する秒数 (既定20) |
+| `MISTY_DISABLE_KEEP_DISABLED=1` | 最後に再 enable しない (disable状態のまま残す) |
 
 目視で確認する点:
 
@@ -393,7 +393,7 @@ HDMI (head index 1) の **両方** で判定 **A (対象画面が消灯)** を�
 **出力の logical space が post-transform へ変わる** かを判定する。物理ポインタ
 も目視も不要 (head の transform と `GET /api/outputs` のサイズで観測する)。
 
-前提は compositor が **`NEXUS_DRM_HARDWARE_TRANSFORM=1`** 付きで起動されている
+前提は compositor が **`MISTY_DRM_HARDWARE_TRANSFORM=1`** 付きで起動されている
 こと。opt-in が無い場合は transform 変更の Apply が `failed` になる (software
 fallback) ので、このスクリプトは opt-in 済みの起動を前提とする。
 
@@ -407,7 +407,7 @@ fallback) ので、このスクリプトは opt-in 済みの起動を前提と�
 | 6 | 復元後に出力サイズが元へ戻る | `GET /api/outputs` の `w`/`h` |
 
 client binary は実機で `cargo build --release --features drm --example
-fake-output-mgmt` して使う (`NEXUS_OUTPUT_MGMT_BIN` で上書き可)。
+fake-output-mgmt` して使う (`MISTY_OUTPUT_MGMT_BIN` で上書き可)。
 
 client binary は Wayland client ライブラリを動的リンクするため、実機では
 runtime shell 内で実行する (Wayland ライブラリが見つからないと
@@ -419,9 +419,9 @@ nix develop .#runtime -c bash scripts/device-verify/transform-check.sh
 
 | 環境変数 | 意味 |
 |---|---|
-| `NEXUS_TRANSFORM_TARGET=90\|180\|270` | 目標transformを指定する (既定90) |
-| `NEXUS_TRANSFORM_HEAD_INDEX=N` | 対象のhead (active head の並び、0始まり) を指定する (既定0 = eDP、1 = HDMI) |
-| `NEXUS_TRANSFORM_HOLD_SECS=N` | 適用後・復元前の保持秒数 (この間だけ回転した状態で出力される。既定4) |
+| `MISTY_TRANSFORM_TARGET=90\|180\|270` | 目標transformを指定する (既定90) |
+| `MISTY_TRANSFORM_HEAD_INDEX=N` | 対象のhead (active head の並び、0始まり) を指定する (既定0 = eDP、1 = HDMI) |
+| `MISTY_TRANSFORM_HOLD_SECS=N` | 適用後・復元前の保持秒数 (この間だけ回転した状態で出力される。既定4) |
 
 スクリプトは最後に元の transform へ戻すため、**恒久的な状態変更は残さない**。
 
@@ -459,10 +459,10 @@ nix develop .#runtime -c bash scripts/device-verify/transform-check.sh
 
 | 環境変数 | 意味 |
 |---|---|
-| `NEXUS_TRANSFORM_HEAD_INDEX=N` | 対象のhead (既定0 = eDP、1 = HDMI) |
-| `NEXUS_TRANSFORM_TARGET=90\|180\|270` | 目標transform (既定90) |
-| `NEXUS_TRANSFORM_HOLD_SECS=N` | 回転状態を保持する秒数 (既定20) |
-| `NEXUS_TRANSFORM_KEEP_ROTATED=1` | 最後に復元しない (回転状態のまま残す) |
+| `MISTY_TRANSFORM_HEAD_INDEX=N` | 対象のhead (既定0 = eDP、1 = HDMI) |
+| `MISTY_TRANSFORM_TARGET=90\|180\|270` | 目標transform (既定90) |
+| `MISTY_TRANSFORM_HOLD_SECS=N` | 回転状態を保持する秒数 (既定20) |
+| `MISTY_TRANSFORM_KEEP_ROTATED=1` | 最後に復元しない (回転状態のまま残す) |
 
 目視で確認する点:
 
@@ -484,12 +484,12 @@ nix develop .#runtime -c bash scripts/device-verify/transform-check.sh
 recovery client の状態ファイルで観測する)。
 
 前提は compositor が **allowlist 設定済み** で起動されていること。
-`NEXUS_SESSION_LOCK_RECOVERY_CLIENTS` が空/未設定だと fail-closed で
+`MISTY_SESSION_LOCK_RECOVERY_CLIENTS` が空/未設定だと fail-closed で
 recovery client は一切引き継げない。
 
 ```bash
-export NEXUS_SESSION_LOCK_CLIENTS="$PWD/target/release/examples/fake-session-lock,$PWD/target/release/examples/fake-session-lock-recovery"
-export NEXUS_SESSION_LOCK_RECOVERY_CLIENTS="$PWD/target/release/examples/fake-session-lock-recovery"
+export MISTY_SESSION_LOCK_CLIENTS="$PWD/target/release/examples/fake-session-lock,$PWD/target/release/examples/fake-session-lock-recovery"
+export MISTY_SESSION_LOCK_RECOVERY_CLIENTS="$PWD/target/release/examples/fake-session-lock-recovery"
 ```
 
 | # | 判定 | 観測 |
@@ -503,12 +503,12 @@ export NEXUS_SESSION_LOCK_RECOVERY_CLIENTS="$PWD/target/release/examples/fake-se
 
 client binary は実機で `cargo build --release --features drm --example
 fake-session-lock --example fake-session-lock-recovery` して使う
-(`NEXUS_SESSION_LOCK_BIN` / `NEXUS_SESSION_LOCK_RECOVERY_BIN` で上書き可)。
+(`MISTY_SESSION_LOCK_BIN` / `MISTY_SESSION_LOCK_RECOVERY_BIN` で上書き可)。
 
 token は recovery client 側 only の概念で、既定は
-`~/.config/nexus/recovery.token` (または `NEXUS_RECOVERY_TOKEN` /
-`NEXUS_RECOVERY_TOKEN_FILE`) から読む。スクリプト側で token を指定したい
-場合は `NEXUS_RECOVERY_TOKEN` を渡す。
+`~/.config/misty/recovery.token` (または `MISTY_RECOVERY_TOKEN` /
+`MISTY_RECOVERY_TOKEN_FILE`) から読む。スクリプト側で token を指定したい
+場合は `MISTY_RECOVERY_TOKEN` を渡す。
 
 **スクリプトは「session が unlocked の状態」から始める。** 既にlockedだと
 primary owner が `finished` を受けて判定できないため、その場合は明示的に
@@ -533,15 +533,15 @@ nix develop --command bash scripts/device-verify/session-lock-recovery-manual.sh
 | ステップ | スクリプトが行うこと | 画面で見るべきこと |
 |---|---|---|
 | [1] | `fake-session-lock` (primary owner) で lock させる。この client は lock 確定後にプロセス終了するので **owner 死亡** になる。Compositor は locked のまま維持し引き継ぎを募集する | 画面は **真っ黒** が正常 (primary の lock surface は不透明黒。owner 死亡後の fallback も黒) |
-| [2] | `fake-session-lock-recovery` を **対話モード** で起動し、Compositor に owner を引き継がせる | **両出力** に recovery UI が出る (暗い背景＋中央パネル＋見出し `NEXUS SESSION LOCKED`＋入力欄＋`Enter: unlock / Esc: cancel`)。片出力だけなら **bug** |
+| [2] | `fake-session-lock-recovery` を **対話モード** で起動し、Compositor に owner を引き継がせる | **両出力** に recovery UI が出る (暗い背景＋中央パネル＋見出し `MISTY SESSION LOCKED`＋入力欄＋`Enter: unlock / Esc: cancel`)。片出力だけなら **bug** |
 | [3] | token 入力と Enter を待つ | 打った文字が入力欄に **● (masked dot)** で1文字ずつ増える (増えないなら keyboard が届いていない)。Enter 後 **通常画面 (BAR/DOCK/窓) へ戻る** (戻らないなら bug) |
 
 | 環境変数 | 意味 |
 |---|---|
-| `NEXUS_RECOVERY_TIMEOUT_SECONDS=N` | 入力待ちの猶予秒数 (既定120) |
-| `NEXUS_SESSION_LOCK_MANUAL_KEEP_LOCKED=1` | 最後に session を unlocked へ戻さない (locked のまま残す) |
-| `NEXUS_RECOVERY_TOKEN_FILE=path` | token ファイル (既定 `~/.config/nexus/recovery.token`) |
-| `NEXUS_SESSION_LOCK_BIN` / `NEXUS_SESSION_LOCK_RECOVERY_BIN` | client binary の path 上書き |
+| `MISTY_RECOVERY_TIMEOUT_SECONDS=N` | 入力待ちの猶予秒数 (既定120) |
+| `MISTY_SESSION_LOCK_MANUAL_KEEP_LOCKED=1` | 最後に session を unlocked へ戻さない (locked のまま残す) |
+| `MISTY_RECOVERY_TOKEN_FILE=path` | token ファイル (既定 `~/.config/misty/recovery.token`) |
+| `MISTY_SESSION_LOCK_BIN` / `MISTY_SESSION_LOCK_RECOVERY_BIN` | client binary の path 上書き |
 
 スクリプトは最後に session を unlocked へ戻すため、**恒久的な状態変更は
 残さない**。前回の中断で locked のまま残っていた場合は、自動で解除してから
@@ -553,7 +553,7 @@ PASS** を確認した。
 
 | # | 見るべきこと | 結果 |
 |---|---|---|
-| A | 手順[2]の後、**両出力** に recovery UI が出る (暗い背景＋中央パネル＋見出し `NEXUS SESSION LOCKED`＋入力欄＋`Enter: unlock / Esc: cancel`) | **PASS** |
+| A | 手順[2]の後、**両出力** に recovery UI が出る (暗い背景＋中央パネル＋見出し `MISTY SESSION LOCKED`＋入力欄＋`Enter: unlock / Esc: cancel`) | **PASS** |
 | B | token を打つと入力欄に **● (masked dot)** が1文字ずつ増える | **PASS** |
 | C | Enter の後、**通常画面 (BAR/DOCK/窓) へ戻る** | **PASS** |
 
@@ -594,7 +594,7 @@ nix develop --command bash scripts/device-verify/session-lock-recovery-vk-check.
 | 5 | **Backspace が直前の1文字を削除する** (文字に数えない) | `typed=` が token長+1 → token長 (**減る**) |
 | 6 | **Enter が文字数に数えない** ＋ token が一致して unlock | `typed=` が token長のまま / `status=unlocked` / `session_lock_owner=none` |
 
-**前提**: compositor の起動時に `NEXUS_IME_CLIENTS` に `fake-ime` の
+**前提**: compositor の起動時に `MISTY_IME_CLIENTS` に `fake-ime` の
 絶対path が入っていること (未設定だと `zwp_virtual_keyboard_manager_v1` が
 広告されない)。また allowlist は **canonical path + device/inode** で解決
 されるため、**client binary を rebuild したら compositor を起動し直す** こと
@@ -651,13 +651,13 @@ client scale は `ceil(max 出力scale)` (最低1)。
 
 判定8・9 は `wlr-output-management-v1` の scale 変更を使う。client binary は
 実機で `cargo build --release --features drm --example fake-output-mgmt` して
-使う (`NEXUS_OUTPUT_MGMT_BIN` で上書き可)。
+使う (`MISTY_OUTPUT_MGMT_BIN` で上書き可)。
 
 **注意**: `fake-output-mgmt` は wayland-client を **dlopen** するため、
 `libwayland-client.so.0` が探索できないと
 `The wayland library could not be loaded` で起動に失敗する。スクリプトは
 起動前に `nix develop` の `LD_LIBRARY_PATH` を取得して export する
-(`NEXUS_CLIENT_LD_LIBRARY_PATH` で明示指定もできる)。
+(`MISTY_CLIENT_LD_LIBRARY_PATH` で明示指定もできる)。
 
 **制限**: Xwayland の server DPI (`-dpi`) は **spawn 時固定** のため、runtime の
 scale 変更では X11 screen の **mm 由来DPI** は追従しない (mm は pixel サイズに
@@ -668,11 +668,11 @@ scale 変更では X11 screen の **mm 由来DPI** は追従しない (mm は pi
 
 | 環境変数 | 意味 |
 |---|---|
-| `NEXUS_HIDPI_RUNTIME=0` | runtime の scale 変更判定 (8・9) を省略する |
-| `NEXUS_HIDPI_HEAD_INDEX=N` | 対象のhead (active head の並び、0始まり) を指定する (既定0 = eDP) |
-| `NEXUS_HIDPI_HOLD_SECS=N` | 適用後・復元前の保持秒数 (この間だけ変更された scale で X11 を観測する。既定4) |
-| `NEXUS_CLIENT_LD_LIBRARY_PATH=path` | client binary 用の `LD_LIBRARY_PATH` (libwayland-client の探索パス) |
-| `NEXUS_WAYLAND_DISPLAY=name` | client binary が接続する Wayland socket (既定 `wayland-nexus-0`) |
+| `MISTY_HIDPI_RUNTIME=0` | runtime の scale 変更判定 (8・9) を省略する |
+| `MISTY_HIDPI_HEAD_INDEX=N` | 対象のhead (active head の並び、0始まり) を指定する (既定0 = eDP) |
+| `MISTY_HIDPI_HOLD_SECS=N` | 適用後・復元前の保持秒数 (この間だけ変更された scale で X11 を観測する。既定4) |
+| `MISTY_CLIENT_LD_LIBRARY_PATH=path` | client binary 用の `LD_LIBRARY_PATH` (libwayland-client の探索パス) |
+| `MISTY_WAYLAND_DISPLAY=name` | client binary が接続する Wayland socket (既定 `wayland-misty-0`) |
 
 スクリプトは最後に元のscaleへ戻すため、**恒久的な状態変更は残さない**。
 
@@ -695,12 +695,12 @@ nix develop --command bash scripts/device-verify/xwayland-hidpi-manual.sh
 
 | 環境変数 | 意味 |
 |---|---|
-| `NEXUS_XTERM_BIN=path` | X11クライアントの binary (既定: PATH → `/nix/store/*-xterm-*/bin/xterm` の順で探す) |
-| `NEXUS_XTERM_FONT=name` | `xterm` のフォント (既定 `monospace`) |
-| `NEXUS_XTERM_FONT_SIZE=N` | `xterm` のフォントサイズ (pt, 既定10) |
-| `NEXUS_HIDPI_HEAD_INDEX=N` | scale を変更する head (active head の並び、0始まり) を指定する (既定0 = eDP) |
-| `NEXUS_CLIENT_LD_LIBRARY_PATH=path` | client binary 用の `LD_LIBRARY_PATH` (libwayland-client の探索パス) |
-| `NEXUS_WAYLAND_DISPLAY=name` | client binary が接続する Wayland socket (既定 `wayland-nexus-0`) |
+| `MISTY_XTERM_BIN=path` | X11クライアントの binary (既定: PATH → `/nix/store/*-xterm-*/bin/xterm` の順で探す) |
+| `MISTY_XTERM_FONT=name` | `xterm` のフォント (既定 `monospace`) |
+| `MISTY_XTERM_FONT_SIZE=N` | `xterm` のフォントサイズ (pt, 既定10) |
+| `MISTY_HIDPI_HEAD_INDEX=N` | scale を変更する head (active head の並び、0始まり) を指定する (既定0 = eDP) |
+| `MISTY_CLIENT_LD_LIBRARY_PATH=path` | client binary 用の `LD_LIBRARY_PATH` (libwayland-client の探索パス) |
+| `MISTY_WAYLAND_DISPLAY=name` | client binary が接続する Wayland socket (既定 `wayland-misty-0`) |
 
 **注意**: 既に起動している X11 アプリは、実行中に DPI が変わっても追従しない
 (libXft は起動時に DPI を読む)。そのためスクリプトは scale 変更後に
@@ -711,9 +711,9 @@ nix develop --command bash scripts/device-verify/xwayland-hidpi-manual.sh
 **注意**: `fake-output-mgmt` は wayland-client を **dlopen** するため、
 `libwayland-client.so.0` が探索できないと起動に失敗する。スクリプトは
 起動前に `nix develop` の `LD_LIBRARY_PATH` を取得して export する
-(`NEXUS_CLIENT_LD_LIBRARY_PATH` で明示指定もできる)。また開発シェルの
+(`MISTY_CLIENT_LD_LIBRARY_PATH` で明示指定もできる)。また開発シェルの
 `WAYLAND_DISPLAY` は実機の socket ではないため、接続先は
-`NEXUS_WAYLAND_DISPLAY` (既定 `wayland-nexus-0`) で明示する。
+`MISTY_WAYLAND_DISPLAY` (既定 `wayland-misty-0`) で明示する。
 
 ## screencopy の制約
 `grim` 等の screencopy は compositor に「全画面damageで描画せよ」と強制する

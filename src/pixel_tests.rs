@@ -112,7 +112,7 @@ fn golden_pixel(pm: &tiny_skia::Pixmap, x: u32, y: u32) -> [u8; 4] {
 
 /// テーマの CSS custom property が scene 側で解決されること (E-3)。
 ///
-/// `var(--nexus-accent)` などの参照が、注入した custom property の値に
+/// `var(--misty-accent)` などの参照が、注入した custom property の値に
 /// なることを確認する (Stylo の var() 解決の回帰)。
 #[test]
 fn theme_custom_properties_resolve_in_a_scene() {
@@ -124,20 +124,20 @@ fn theme_custom_properties_resolve_in_a_scene() {
     };
     assert!(eng.set_theme_css(&theme.css_variables()));
     let html = r#"<style>html,body{margin:0}
-        .a{position:absolute;left:0;top:0;width:8px;height:8px;background:var(--nexus-accent)}
-        .b{position:absolute;left:8px;top:0;width:8px;height:8px;background:var(--nexus-panel)}
+        .a{position:absolute;left:0;top:0;width:8px;height:8px;background:var(--misty-accent)}
+        .b{position:absolute;left:8px;top:0;width:8px;height:8px;background:var(--misty-panel)}
         </style><div class="a"></div><div class="b"></div>"#;
     let pm = eng.render_html(html, 16, 8, 1.0).expect("blitz render");
     assert_eq!((pm.width(), pm.height()), (16, 8));
     assert_eq!(
         golden_pixel(&pm, 4, 4),
         [255, 0, 0, 255],
-        "var(--nexus-accent) should resolve to the themed accent"
+        "var(--misty-accent) should resolve to the themed accent"
     );
     assert_eq!(
         golden_pixel(&pm, 12, 4),
         [0, 255, 0, 255],
-        "var(--nexus-panel) should resolve to the themed panel color"
+        "var(--misty-panel) should resolve to the themed panel color"
     );
 }
 
@@ -146,7 +146,7 @@ fn theme_custom_properties_resolve_in_a_scene() {
 fn theme_change_rebuilds_the_document_and_updates_the_pixels() {
     let mut eng = ui::blitz::BlitzEngine::new();
     let html = r#"<style>html,body{margin:0}
-        .a{position:absolute;left:0;top:0;width:8px;height:8px;background:var(--nexus-accent)}
+        .a{position:absolute;left:0;top:0;width:8px;height:8px;background:var(--misty-accent)}
         </style><div class="a"></div>"#;
 
     let mut theme = crate::theme::Theme::default();
@@ -177,8 +177,8 @@ fn accessibility_high_contrast_css_overrides_theme_variables() {
     );
     assert!(eng.set_theme_css(&css));
     let html = r#"<style>html,body{margin:0}
-        .a{position:absolute;left:0;top:0;width:8px;height:8px;background:var(--nexus-accent)}
-        .b{position:absolute;left:8px;top:0;width:8px;height:8px;background:var(--nexus-background)}
+        .a{position:absolute;left:0;top:0;width:8px;height:8px;background:var(--misty-accent)}
+        .b{position:absolute;left:8px;top:0;width:8px;height:8px;background:var(--misty-background)}
         </style><div class="a"></div><div class="b"></div>"#;
     let pm = eng.render_html(html, 16, 8, 1.0).expect("blitz render");
     assert_eq!(golden_pixel(&pm, 4, 4), [255, 255, 0, 255]);
@@ -218,7 +218,7 @@ fn decoration_scene_renders_a_frame_around_the_window() {
         PhysicalProperties {
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
-            make: "Nexus".into(),
+            make: "Misty".into(),
             model: "Test".into(),
         },
     );
@@ -307,7 +307,7 @@ fn tile_scene_renders_html_in_its_own_rect() {
         PhysicalProperties {
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
-            make: "Nexus".into(),
+            make: "Misty".into(),
             model: "Test".into(),
         },
     );

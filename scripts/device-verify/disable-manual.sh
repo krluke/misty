@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# nexus-device-disable-manual — physical output disable (D-2) を **目視** 確認する
+# misty-device-disable-manual — physical output disable (D-2) を **目視** 確認する
 #
 #   bash scripts/device-verify/disable-manual.sh
 #
 #   # 2枚目の出力 (HDMI) を対象にする / 保持時間を変える
-#   NEXUS_DISABLE_HEAD_INDEX=1 NEXUS_DISABLE_HOLD_SECS=30 \
+#   MISTY_DISABLE_HEAD_INDEX=1 MISTY_DISABLE_HOLD_SECS=30 \
 #     bash scripts/device-verify/disable-manual.sh
 #
 #   # disable したまま止める (自分で戻す場合)
-#   NEXUS_DISABLE_KEEP_DISABLED=1 bash scripts/device-verify/disable-manual.sh
+#   MISTY_DISABLE_KEEP_DISABLED=1 bash scripts/device-verify/disable-manual.sh
 #
 # なぜ専用スクリプトがあるか:
 #   自動計測 (`disable-check.sh`) は disable→再enable を **約0.1秒** で往復する
@@ -16,28 +16,28 @@
 #   してから再enable するので、画面の挙動を目視できる。
 #
 # 前提:
-#   - compositor が `NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1` 付きで DRM 起動済み
+#   - compositor が `MISTY_DRM_PHYSICAL_OUTPUT_DISABLE=1` 付きで DRM 起動済み
 #   - `fake-output-mgmt` の client binary が実機にある
 #     (`cargo build --release --features drm --example fake-output-mgmt`)
-#   - bridge token が有効 (NEXUS_TOKEN / NEXUS_BASE で上書きできる)
+#   - bridge token が有効 (MISTY_TOKEN / MISTY_BASE で上書きできる)
 set -uo pipefail
 
-TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
-BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
-LOG="${NEXUS_COMPOSITOR_LOG:-/tmp/nexus-device-compositor.log}"
-STATE="$(mktemp /tmp/nexus-device-disable-manual-XXXXXX.state)"
-ENABLE_STATE="$(mktemp /tmp/nexus-device-disable-manual-XXXXXX.enable.state)"
-CLIENT_LOG="$(mktemp /tmp/nexus-device-disable-manual-XXXXXX.log)"
-ENABLE_LOG="$(mktemp /tmp/nexus-device-disable-manual-XXXXXX.enable.log)"
-READBACK_LOG="$(mktemp /tmp/nexus-device-disable-manual-XXXXXX.readback)"
-READBACK_STATE="$(mktemp /tmp/nexus-device-disable-manual-XXXXXX.readback.state)"
+TOKEN="${MISTY_TOKEN:-misty-ime-test-87efd17}"
+BASE="${MISTY_BASE:-http://127.0.0.1:3940}"
+LOG="${MISTY_COMPOSITOR_LOG:-/tmp/misty-device-compositor.log}"
+STATE="$(mktemp /tmp/misty-device-disable-manual-XXXXXX.state)"
+ENABLE_STATE="$(mktemp /tmp/misty-device-disable-manual-XXXXXX.enable.state)"
+CLIENT_LOG="$(mktemp /tmp/misty-device-disable-manual-XXXXXX.log)"
+ENABLE_LOG="$(mktemp /tmp/misty-device-disable-manual-XXXXXX.enable.log)"
+READBACK_LOG="$(mktemp /tmp/misty-device-disable-manual-XXXXXX.readback)"
+READBACK_STATE="$(mktemp /tmp/misty-device-disable-manual-XXXXXX.readback.state)"
 # 対象のhead (active head の並びでの添字)。既定は先頭 (eDP)。
-HEAD_INDEX="${NEXUS_DISABLE_HEAD_INDEX:-0}"
+HEAD_INDEX="${MISTY_DISABLE_HEAD_INDEX:-0}"
 # disable状態を保持する秒数。
-HOLD_SECS="${NEXUS_DISABLE_HOLD_SECS:-20}"
+HOLD_SECS="${MISTY_DISABLE_HOLD_SECS:-20}"
 # 1のとき最後に再enableしない (disable状態のまま残す)。
-KEEP_DISABLED="${NEXUS_DISABLE_KEEP_DISABLED:-0}"
-WAYLAND_SOCKET="${WAYLAND_DISPLAY:-wayland-nexus-0}"
+KEEP_DISABLED="${MISTY_DISABLE_KEEP_DISABLED:-0}"
+WAYLAND_SOCKET="${WAYLAND_DISPLAY:-wayland-misty-0}"
 
 FAILED=0
 ok() { echo "PASS: $1"; }
@@ -47,8 +47,8 @@ ng() {
 }
 
 find_client() {
-    if [ -n "${NEXUS_OUTPUT_MGMT_BIN:-}" ] && [ -x "$NEXUS_OUTPUT_MGMT_BIN" ]; then
-        echo "$NEXUS_OUTPUT_MGMT_BIN"
+    if [ -n "${MISTY_OUTPUT_MGMT_BIN:-}" ] && [ -x "$MISTY_OUTPUT_MGMT_BIN" ]; then
+        echo "$MISTY_OUTPUT_MGMT_BIN"
         return 0
     fi
     local root
@@ -66,7 +66,7 @@ find_client() {
 
 # /api/outputs にある出力名の一覧 (カンマ区切り)。
 output_names() {
-    curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/outputs" 2>/dev/null \
+    curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/outputs" 2>/dev/null \
         | python3 -c '
 import json, sys
 try:
@@ -185,7 +185,7 @@ done
 printf "\n\n"
 
 if [ "$KEEP_DISABLED" = "1" ]; then
-    echo "NEXUS_DISABLE_KEEP_DISABLED=1 なので再enableしません。"
+    echo "MISTY_DISABLE_KEEP_DISABLED=1 なので再enableしません。"
     echo " 手動で戻すには:"
     echo "   WAYLAND_DISPLAY=$WAYLAND_SOCKET \\"
     echo "     FAKE_OUTPUT_MGMT_SCENARIO=disable FAKE_OUTPUT_MGMT_DISABLE_PHASE=enable \\"

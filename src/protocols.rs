@@ -1,5 +1,5 @@
 //! Waylandプロトコルグローバルの保持用サブステート。
-//! NexusState から分離 (挙動は不変)。
+//! MistyState から分離 (挙動は不変)。
 
 use super::*;
 use smithay::xwayland::X11Wm;
@@ -48,7 +48,7 @@ pub(crate) struct Protocols {
     pub(crate) session_lock_state: SessionLockManagerState,
     pub(crate) security_context_state: SecurityContextState,
     pub(crate) idle_inhibit_state: IdleInhibitManagerState,
-    pub(crate) idle_notifier_state: IdleNotifierState<NexusState>,
+    pub(crate) idle_notifier_state: IdleNotifierState<MistyState>,
     pub(crate) content_type_state: ContentTypeState,
     pub(crate) cursor_shape_state: CursorShapeManagerState,
     pub(crate) alpha_modifier_state: AlphaModifierState,
@@ -58,7 +58,7 @@ pub(crate) struct Protocols {
     pub(crate) foreign_handles: HashMap<u32, ForeignToplevelHandle>,
     pub(crate) dialog_state: XdgDialogState,
     pub(crate) output_manager_state: OutputManagerState,
-    pub(crate) seat_state: SeatState<NexusState>,
+    pub(crate) seat_state: SeatState<MistyState>,
     pub(crate) data_device_state: DataDeviceState,
     /// XWayland shell protocol global (X11 surface と wl_surface の関連付け)。
     pub(crate) xwayland_shell_state: XWaylandShellState,
@@ -71,13 +71,13 @@ pub(crate) struct Protocols {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::NexusState;
+    use crate::MistyState;
 
     #[test]
     fn protocol_registry_initializes_runtime_maps_empty() {
-        let event_loop: EventLoop<NexusState> = EventLoop::try_new().expect("event loop");
-        let display: Display<NexusState> = Display::new().expect("display");
-        let state = NexusState::new(display.handle(), event_loop.handle());
+        let event_loop: EventLoop<MistyState> = EventLoop::try_new().expect("event loop");
+        let display: Display<MistyState> = Display::new().expect("display");
+        let state = MistyState::new(display.handle(), event_loop.handle());
 
         assert!(state.protocols.input_popups.is_empty());
         assert!(state.protocols.foreign_handles.is_empty());

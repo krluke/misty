@@ -1,6 +1,6 @@
 # ブリッジ API 契約 (HTTP / JS)
 
-Compositor の外部インタフェース (HTTP ブリッジ、SSE、設定 JS の `Nexus.*`) を
+Compositor の外部インタフェース (HTTP ブリッジ、SSE、設定 JS の `Misty.*`) を
 **外部プロジェクトが安全に依存できる契約**として定義する。
 
 - エンドポイント一覧と各ペイロード: [js-api.md](js-api.md)
@@ -67,7 +67,7 @@ if (v.deprecated.includes("/api/notify")) {
 | 経路 | 未知キー |
 |---|---|
 | HTTP (`/api/configure` 等) | **400** (`{"ok":false,"error":"..."}`) |
-| 設定 JS (`Nexus.configure` 等) | 無視 + 警告ログ (前方互換) |
+| 設定 JS (`Misty.configure` 等) | 無視 + 警告ログ (前方互換) |
 
 受理キーの正本は Rust 側の型定義 (`src/schema.rs`) で、HTTP と JS は同じ表を通る。
 クライアントは**応答に未知のフィールドがあっても無視できること**を前提にする。
@@ -76,7 +76,7 @@ if (v.deprecated.includes("/api/notify")) {
 
 | ティア | 対象 | 保証 |
 |---|---|---|
-| **stable** | `docs/js-api.md` に記載された全エンドポイント / `Nexus.*` | 上記の互換ポリシー |
+| **stable** | `docs/js-api.md` に記載された全エンドポイント / `Misty.*` | 上記の互換ポリシー |
 | **experimental** | `/api/eval` (既定無効)、`/api/emit`、`/api/input` (合成入力)、`/api/hit-test` | 予告なく変更可。テスト・自動化専用 |
 | **debug** | `/api/state`、`/api/stats/*`、`/api/errors` | フィールド追加のみ。監視用途で依存可 |
 
@@ -85,14 +85,14 @@ if (v.deprecated.includes("/api/notify")) {
 
 ## 4. 転送と認証
 
-- TCP: `127.0.0.1:3939` (`NEXUS_BRIDGE_PORT`)。`/api/*` と `/events` は**読み取りも含めて**
-  トークン必須。トークンは `X-Nexus-Token` ヘッダ、または Cookie `nexus_token`
+- TCP: `127.0.0.1:3939` (`MISTY_BRIDGE_PORT`)。`/api/*` と `/events` は**読み取りも含めて**
+  トークン必須。トークンは `X-Misty-Token` ヘッダ、または Cookie `misty_token`
   (`/events` の `EventSource` 用)。
-- Unix socket: `$XDG_RUNTIME_DIR/nexus-bridge.sock` (0600)。親ディレクトリが本人専用なら
+- Unix socket: `$XDG_RUNTIME_DIR/misty-bridge.sock` (0600)。親ディレクトリが本人専用なら
   同一ユーザ接続はトークン省略可。共有ディレクトリではトークン必須。
 - Origin は完全一致 (`scheme://loopback[:port]`) のみ許可。
 - `/ui/<path>` はトークン不要 (静的資産のみ)。
-- `NEXUS_BRIDGE_INSECURE=1` は開発専用。既定にしない。
+- `MISTY_BRIDGE_INSECURE=1` は開発専用。既定にしない。
 
 ## 5. エラー形式
 
@@ -117,7 +117,7 @@ if (v.deprecated.includes("/api/notify")) {
 
 ## 7. 既知の未固定点
 
-- JS API 側の `Nexus.*` には独立したバージョン番号が無い。`Nexus.version()` は
+- JS API 側の `Misty.*` には独立したバージョン番号が無い。`Misty.version()` は
   同じ `version_json()` を返すため、**HTTP と JS は同一バージョン**として扱う。
 - 破壊変更時の並走 (旧 `/api/v1` と新 `/api/v2`) は未実装。メジャーを上げる際に
   パス前置きかヘッダ選択を決める。

@@ -58,7 +58,7 @@ pub(crate) enum OutputTransformResult {
 /// 再接続) を呼び、成功/失敗をoutput-managementへ返す。timeoutは `failed`。
 ///
 /// 途中で失敗した場合は、適用済みのtoggleを逆方向で元へ戻す (best effort)。
-pub(crate) fn process_output_toggles<B: Backend>(backend: &mut B, state: &mut NexusState) {
+pub(crate) fn process_output_toggles<B: Backend>(backend: &mut B, state: &mut MistyState) {
     let now = Instant::now();
     // 期限切れの要求を先に片付ける (queueに残り続けない)。
     let mut expired = Vec::new();
@@ -129,7 +129,7 @@ pub(crate) fn process_output_toggles<B: Backend>(backend: &mut B, state: &mut Ne
 /// 元へ戻して、状態が変わらないことを保証する。
 pub(crate) fn revert_output_toggles<B: Backend>(
     backend: &mut B,
-    state: &mut NexusState,
+    state: &mut MistyState,
     toggles: &[crate::output_management::OutputToggle],
 ) {
     for toggle in toggles.iter().rev() {
@@ -162,7 +162,7 @@ pub(crate) fn revert_output_toggles<B: Backend>(
 /// 相当) を呼び、成功/失敗をoutput-managementへ返す。timeoutは `failed`。
 ///
 /// 途中で失敗した場合は、適用済みの変更を元へ戻す (best effort)。
-pub(crate) fn process_output_transforms<B: Backend>(backend: &mut B, state: &mut NexusState) {
+pub(crate) fn process_output_transforms<B: Backend>(backend: &mut B, state: &mut MistyState) {
     let now = Instant::now();
     // 期限切れの要求を先に片付ける (queueに残り続けない)。
     let mut expired = Vec::new();
@@ -228,7 +228,7 @@ pub(crate) fn process_output_transforms<B: Backend>(backend: &mut B, state: &mut
 /// 元へ戻して、状態が変わらないことを保証する。
 pub(crate) fn revert_output_transforms<B: Backend>(
     backend: &mut B,
-    state: &mut NexusState,
+    state: &mut MistyState,
     changes: &[crate::output_management::AppliedTransform],
 ) {
     for change in changes.iter().rev() {
@@ -260,7 +260,7 @@ pub(crate) trait Backend {
     /// DRM/headlessのhotplug・resizeをここで確定し、共通loopがscene registryを
     /// 更新してから入力を取り込むようにする。出力集合かmodeが変化した場合に
     /// `true` を返し、共通loopがscene registryの再同期を必要とする。
-    fn reconcile_outputs(&mut self, _state: &mut NexusState) -> bool {
+    fn reconcile_outputs(&mut self, _state: &mut MistyState) -> bool {
         false
     }
 
@@ -269,16 +269,16 @@ pub(crate) trait Backend {
     /// この時点ではscene documentが準備済み。Winitのresizeはイベント処理中にも
     /// sceneを再準備し、後続の同一event batchにあるinputへ古いdocumentを
     /// 渡さない。
-    fn pre_dispatch(&mut self, _state: &mut NexusState, _js: &mut js::NexusJs) {}
+    fn pre_dispatch(&mut self, _state: &mut MistyState, _js: &mut js::MistyJs) {}
 
     /// calloopのdispatch後にバックエンド固有イベントを処理する (libinput/session)。
     /// 戻り値は実入力があったか (DPMS復帰判定に使う)。
-    fn post_dispatch(&mut self, _state: &mut NexusState, _js: &mut js::NexusJs) -> bool {
+    fn post_dispatch(&mut self, _state: &mut MistyState, _js: &mut js::MistyJs) -> bool {
         false
     }
 
     /// 毎周呼ばれる状態更新 (DRMのDPMS)。描画可能ならtrue。
-    fn update(&mut self, _state: &mut NexusState, _had_input: bool, _needs_redraw: bool) -> bool {
+    fn update(&mut self, _state: &mut MistyState, _had_input: bool, _needs_redraw: bool) -> bool {
         true
     }
 
@@ -292,7 +292,7 @@ pub(crate) trait Backend {
     /// output-managementへ `failed` を返させる (誤ったsuccessを出さない)。
     fn apply_output_toggle(
         &mut self,
-        _state: &mut NexusState,
+        _state: &mut MistyState,
         _output: &Output,
         _enable: bool,
     ) -> OutputToggleResult {
@@ -304,14 +304,14 @@ pub(crate) trait Backend {
     /// `wl_output.transform` は出力のmonitor transformを保持するため、transformの
     /// 変更は出力の描画内容を回転させることを意味する。DRM backendではkernelの
     /// atomic commit (plane rotation) が必要で、opt-in
-    /// (`NEXUS_DRM_HARDWARE_TRANSFORM=1`) が無い場合は `Failed` を返す
+    /// (`MISTY_DRM_HARDWARE_TRANSFORM=1`) が無い場合は `Failed` を返す
     /// (誤ったsuccessを出さない)。
     ///
     /// software相当のheadless/winitでは出力のtransform stateを書き換えるだけで
     /// よい (座標系は `outputs::logical_size` 等がtransformから導出する)。
     fn apply_output_transform(
         &mut self,
-        _state: &mut NexusState,
+        _state: &mut MistyState,
         _output: &Output,
         _transform: Transform,
     ) -> OutputTransformResult {
@@ -323,7 +323,7 @@ pub(crate) trait Backend {
     /// winit用の推定damage記録。DRMはrender内で実damageを記録する。
     fn note_estimated_damage(
         &mut self,
-        _state: &mut NexusState,
+        _state: &mut MistyState,
         _full: bool,
         _pointer_moved: bool,
     ) {
@@ -337,14 +337,14 @@ pub(crate) trait Backend {
     /// 1フレーム描画する。`Err` はバックオフ対象の描画失敗。
     fn render(
         &mut self,
-        state: &mut NexusState,
+        state: &mut MistyState,
         structural: bool,
         pointer_moved: bool,
         last_pointer: Point<f64, Logical>,
     ) -> Result<RenderOutcome, RenderError>;
 
     /// 終了時のフック。
-    fn finish(&mut self, _state: &NexusState) {}
+    fn finish(&mut self, _state: &MistyState) {}
 }
 
 /// バックエンド非依存のメインループ。
@@ -353,10 +353,10 @@ pub(crate) trait Backend {
 /// 描画判定/ペーシング → 描画、を1周分回す。描画の実体だけが `Backend` に委譲される。
 pub(crate) fn run_loop<B: Backend>(
     backend: &mut B,
-    event_loop: &mut EventLoop<NexusState>,
-    display: &mut Display<NexusState>,
-    state: &mut NexusState,
-    js: &mut js::NexusJs,
+    event_loop: &mut EventLoop<MistyState>,
+    display: &mut Display<MistyState>,
+    state: &mut MistyState,
+    js: &mut js::MistyJs,
 ) -> anyhow::Result<()> {
     let frame_interval = Duration::from_micros(1_000_000 / backend.refresh_hz().max(1) as u64);
     let mut core_loop = CoreLoop::new();
@@ -569,7 +569,7 @@ pub(crate) fn run_loop<B: Backend>(
 mod tests {
     use super::{revert_output_toggles, Backend, OutputToggleResult, RenderOutcome};
     use crate::output_management::OutputToggle;
-    use crate::NexusState;
+    use crate::MistyState;
     use smithay::{
         output::{Output, PhysicalProperties, Subpixel},
         reexports::{calloop::EventLoop, wayland_server::Display},
@@ -592,7 +592,7 @@ mod tests {
             PhysicalProperties {
                 size: (0, 0).into(),
                 subpixel: Subpixel::Unknown,
-                make: "Nexus".into(),
+                make: "Misty".into(),
                 model: "Test".into(),
             },
         )
@@ -610,7 +610,7 @@ mod tests {
 
         fn apply_output_toggle(
             &mut self,
-            _state: &mut NexusState,
+            _state: &mut MistyState,
             output: &Output,
             enable: bool,
         ) -> OutputToggleResult {
@@ -620,7 +620,7 @@ mod tests {
 
         fn render(
             &mut self,
-            _state: &mut NexusState,
+            _state: &mut MistyState,
             _structural: bool,
             _pointer_moved: bool,
             _last_pointer: Point<f64, smithay::utils::Logical>,
@@ -636,9 +636,9 @@ mod tests {
     /// disableされたまま残る (誤った状態になる)。
     #[test]
     fn reverting_applied_toggles_restores_the_previous_state() {
-        let event_loop: EventLoop<NexusState> = EventLoop::try_new().expect("event loop");
-        let display: Display<NexusState> = Display::new().expect("display");
-        let mut state = NexusState::new(display.handle(), event_loop.handle());
+        let event_loop: EventLoop<MistyState> = EventLoop::try_new().expect("event loop");
+        let display: Display<MistyState> = Display::new().expect("display");
+        let mut state = MistyState::new(display.handle(), event_loop.handle());
         let output = test_output();
         state.space.map_output(&output, (0, 0));
         let mut backend = RecordingBackend {
@@ -664,9 +664,9 @@ mod tests {
     /// 適用済みのtoggleが無い場合は、backendを呼ばない (無害なno-op)。
     #[test]
     fn reverting_nothing_does_not_touch_the_backend() {
-        let event_loop: EventLoop<NexusState> = EventLoop::try_new().expect("event loop");
-        let display: Display<NexusState> = Display::new().expect("display");
-        let mut state = NexusState::new(display.handle(), event_loop.handle());
+        let event_loop: EventLoop<MistyState> = EventLoop::try_new().expect("event loop");
+        let display: Display<MistyState> = Display::new().expect("display");
+        let mut state = MistyState::new(display.handle(), event_loop.handle());
         let mut backend = RecordingBackend {
             applied: Vec::new(),
         };

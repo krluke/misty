@@ -24,9 +24,9 @@ use smithay::{
     },
 };
 
-use crate::NexusState;
+use crate::MistyState;
 
-impl WlrLayerShellHandler for NexusState {
+impl WlrLayerShellHandler for MistyState {
     fn shell_state(&mut self) -> &mut WlrLayerShellState {
         &mut self.protocols.layer_shell_state
     }
@@ -105,7 +105,7 @@ pub fn arrange_output(output: &Output) {
 }
 
 /// レイヤー面を載せている出力を返す。
-fn output_for_surface(state: &NexusState, surface: &WlSurface) -> Option<Output> {
+fn output_for_surface(state: &MistyState, surface: &WlSurface) -> Option<Output> {
     state
         .space
         .outputs()
@@ -172,7 +172,7 @@ fn layer_surface_global_origin(
 /// root layerだけでなくsubsurface/popupも、root-relative位置と各surfaceの
 /// committed sizeから解決する。merged bboxをroot geometryとして誤用しない。
 pub(crate) fn surface_geometry(
-    state: &NexusState,
+    state: &MistyState,
     surface: &WlSurface,
 ) -> Option<(Point<f64, Logical>, (i32, i32))> {
     for output in state.space.outputs() {
@@ -201,7 +201,7 @@ pub(crate) fn surface_geometry(
 
 /// レイヤー面のコミット後に配置を更新する。`arrange` はサイズ変化時に
 /// configure を自動送信する (初期configure送信後)。
-pub fn on_commit(state: &mut NexusState, surface: &WlSurface) {
+pub fn on_commit(state: &mut MistyState, surface: &WlSurface) {
     let Some(output) = output_for_surface(state, surface) else {
         return;
     };
@@ -282,7 +282,7 @@ fn hit_test_position(
 /// 指定レイヤー群のうちカーソル下にある面 (前面優先) を返す。
 /// 戻り値は (実際の入力面, そのグローバル原点, レイヤー面ハンドル)。
 pub fn target_under(
-    state: &NexusState,
+    state: &MistyState,
     output: &Output,
     pos: Point<f64, Logical>,
     layers: &[Layer],
@@ -328,7 +328,7 @@ pub fn send_frames<T: Into<Duration>>(output: &Output, time: T) {
 }
 
 /// 現在の全出力に載っているレイヤー面の数。
-pub fn count(state: &NexusState) -> usize {
+pub fn count(state: &MistyState) -> usize {
     state
         .space
         .outputs()
@@ -347,7 +347,7 @@ fn anchor_json(anchor: Anchor) -> serde_json::Value {
 }
 
 /// `/api/layers` 用のレイヤー面一覧 (全出力)。
-pub fn status_json(state: &NexusState) -> String {
+pub fn status_json(state: &MistyState) -> String {
     let mut layers = Vec::new();
     for output in state.space.outputs() {
         let map = layer_map_for_output(output);

@@ -1,6 +1,6 @@
 # 2画面 実機検証チェックリスト
 
-出力別オーバーレイ (`Nexus.setOverlayFor`)、fractional scale、import
+出力別オーバーレイ (`Misty.setOverlayFor`)、fractional scale、import
 ホットリロードに加え、P0修正後の **multi-output座標・session-lock・
 pointer-constraints・output-management・page-flip timing** を実機 (DRM) で
 確認する手順です。
@@ -12,7 +12,7 @@ pointer-constraints・output-management・page-flip timing** を実機 (DRM) で
 - 例外: **実IME (external IME) の入力・auto-repeat視認確認だけはrelease build**
   を使います。debug buildのCPU scene render遅延でIME内部auto-repeatが
   誤発火し、routing不具合と誤診するためです
-  (`cargo build --locked --release --features drm` → `target/release/nexus-compositor`)
+  (`cargo build --locked --release --features drm` → `target/release/misty-compositor`)
 
 ---
 
@@ -28,12 +28,12 @@ cd /home/krluke/Personal/Compositor
 # 未コミット変更と未追跡ファイルはgit bundleに含まれない。
 DEPLOY_COMMIT="${DEPLOY_COMMIT:?set DEPLOY_COMMIT to the target commit SHA}"
 test "$(git rev-parse refs/heads/main)" = "$DEPLOY_COMMIT"
-git bundle create /tmp/opencode/nexus-main.bundle refs/heads/main
-scp /tmp/opencode/nexus-main.bundle luke@192.168.3.3:/tmp/nexus-main.bundle
+git bundle create /tmp/opencode/misty-main.bundle refs/heads/main
+scp /tmp/opencode/misty-main.bundle luke@192.168.3.3:/tmp/misty-main.bundle
 ssh luke@192.168.3.3 'cd /home/luke/Compositor && \
-  git fetch /tmp/nexus-main.bundle main && git reset --hard FETCH_HEAD && \
-  rm -f /tmp/nexus-main.bundle'
-rm -f /tmp/opencode/nexus-main.bundle
+  git fetch /tmp/misty-main.bundle main && git reset --hard FETCH_HEAD && \
+  rm -f /tmp/misty-main.bundle'
+rm -f /tmp/opencode/misty-main.bundle
 ```
 
 > `git reset --hard` はtracked変更を同期するための操作です。実行前に
@@ -47,15 +47,15 @@ rm -f /tmp/opencode/nexus-main.bundle
 ```bash
 ssh luke@192.168.3.3
 cd ~/Compositor
-nix develop -c cargo build --locked --features drm --bin nexus-compositor
+nix develop -c cargo build --locked --features drm --bin misty-compositor
 # P0 protocol回帰clientもdebugでビルドする
 nix develop -c cargo build --locked --examples
 ```
 
-生成物は `target/debug/nexus-compositor` と `target/debug/examples/*` です。
+生成物は `target/debug/misty-compositor` と `target/debug/examples/*` です。
 release buildはP0 protocol検証では使用しません。実IMEの入力・auto-repeat
 視認確認だけは `nix develop -c cargo build --locked --release --features drm`
-の `target/release/nexus-compositor` を使います。
+の `target/release/misty-compositor` を使います。
 
 ## 1. 2台目のモニターを接続する
 
@@ -73,12 +73,12 @@ cat /sys/class/drm/card*-*/status      # connected / disconnected
 ```bash
 cd ~/Compositor
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
-NEXUS_CONFIG=examples/multi-output-example.js \
-  nix develop .#runtime --command ./target/debug/nexus-compositor 2>&1 | tee /tmp/nexus-2screen.log
+MISTY_CONFIG=examples/multi-output-example.js \
+  nix develop .#runtime --command ./target/debug/misty-compositor 2>&1 | tee /tmp/misty-2screen.log
 ```
 
 > `--features drm` は **cargo build** のオプションであって、実行バイナリの
-> オプションではありません (`nexus-compositor --features drm` は
+> オプションではありません (`misty-compositor --features drm` は
 > 不明なオプションで終了します)。DRM版は事前に
 > `cargo build --locked --features drm` でビルドしたdebugバイナリを使います。
 
@@ -97,7 +97,7 @@ DRM: output <name> ...
 `logind` は seat を持たないセッション (SSH/tmux) の `TakeDevice` を EPERM で
 拒否するため、SSH からは既定で DRM デバイスを開けない。Compositor はその場合
 **デバイスファイルを直接 open** する方式へフォールバックする
-(`NEXUS_DRM_NO_SEAT=1` で明示的に強制もできる)。
+(`MISTY_DRM_NO_SEAT=1` で明示的に強制もできる)。
 
 - 必要な権限: `/dev/dri/cardN` への ACL/グループ権限 (`video`) と
   `/dev/input/event*` への権限 (`input`)
@@ -109,26 +109,26 @@ DRM: output <name> ...
 ssh luke@192.168.3.3
 cd ~/Compositor
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
-NEXUS_DRM_NO_SEAT=1 \
-NEXUS_DRM_DEVICE=/dev/dri/card1 \
-NEXUS_CONFIG=examples/multi-output-example.js \
-  nix develop .#runtime --command ./target/debug/nexus-compositor > /tmp/nexus-2screen.log 2>&1 &
+MISTY_DRM_NO_SEAT=1 \
+MISTY_DRM_DEVICE=/dev/dri/card1 \
+MISTY_CONFIG=examples/multi-output-example.js \
+  nix develop .#runtime --command ./target/debug/misty-compositor > /tmp/misty-2screen.log 2>&1 &
 ```
 
 ログに `seat-less direct device access` が出て、続けて出力が 2つ認識されれば成功。
 以降の手順 (3〜8) は TTY 起動でも SSH 起動でも同じ。
 
-> `NEXUS_DRM_NO_SEAT` は値 `1` のときだけ有効 (`0` や未設定では無効)。
-> 他の `NEXUS_*` フラグ (`NEXUS_INSPECT` / `NEXUS_NO_FULLSCREEN` /
-> `NEXUS_JS_TEST`) も同じです。
+> `MISTY_DRM_NO_SEAT` は値 `1` のときだけ有効 (`0` や未設定では無効)。
+> 他の `MISTY_*` フラグ (`MISTY_INSPECT` / `MISTY_NO_FULLSCREEN` /
+> `MISTY_JS_TEST`) も同じです。
 > bridge のトークンは **Compositor の起動ごとに再生成**されるので、
-> `cat "$XDG_RUNTIME_DIR/nexus-bridge-token"` は必ず起動後に行ってください。
+> `cat "$XDG_RUNTIME_DIR/misty-bridge-token"` は必ず起動後に行ってください。
 
 ## 3. 出力一覧の確認
 
 ```bash
-TOKEN=$(cat "$XDG_RUNTIME_DIR/nexus-bridge-token")
-curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/outputs | python3 -m json.tool
+TOKEN=$(cat "$XDG_RUNTIME_DIR/misty-bridge-token")
+curl -s -H "X-Misty-Token: $TOKEN" http://127.0.0.1:3939/api/outputs | python3 -m json.tool
 ```
 
 期待:
@@ -140,12 +140,12 @@ curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/outputs | python3 -
 - `sceneId` が **正の整数**で、2件で異なる
 
 live出力には設定JSの評価前から正のunique `sceneId`を割り当てます。設定開始時に
-`Nexus.outputs()`を保存するconfigでも2件とも正のIDが返ることを確認します。
+`Misty.outputs()`を保存するconfigでも2件とも正のIDが返ることを確認します。
 出力名ではなく`Output` identityでsceneを区別するため、同名connectorでもIDは
 異なります。
 
 > 1個しか出ない場合: connector が `connected` になっているか、
-> `NEXUS_OUTPUT` で出力を絞っていないかを確認する。
+> `MISTY_OUTPUT` で出力を絞っていないかを確認する。
 
 ## 4. 出力別オーバーレイ (画面で見える確認)
 
@@ -157,7 +157,7 @@ live出力には設定JSの評価前から正のunique `sceneId`を割り当て�
 ## 5. 状態分離 (API 側)
 
 ```bash
-curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/debug | python3 -m json.tool
+curl -s -H "X-Misty-Token: $TOKEN" http://127.0.0.1:3939/api/debug | python3 -m json.tool
 ```
 
 期待:
@@ -169,7 +169,7 @@ curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/debug | python3 -m 
 `/api/state`も確認します。
 
 ```bash
-curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/state | python3 -m json.tool
+curl -s -H "X-Misty-Token: $TOKEN" http://127.0.0.1:3939/api/state | python3 -m json.tool
 ```
 
 期待:
@@ -189,9 +189,9 @@ curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/state | python3 -m 
 
 ```bash
 # 例: 出力1の専用オーバーレイだけを差し替える
-OUT1=$(curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/outputs \
+OUT1=$(curl -s -H "X-Misty-Token: $TOKEN" http://127.0.0.1:3939/api/outputs \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["name"])')
-curl -s -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: text/plain' \
+curl -s -X POST -H "X-Misty-Token: $TOKEN" -H 'Content-Type: text/plain' \
   --data "{\"output\":\"$OUT1\",\"html\":\"<div>ONLY DISPLAY 1</div>\"}" \
   http://127.0.0.1:3939/api/overlay-for
 ```
@@ -220,7 +220,7 @@ curl -s -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: text/plain' \
    `focused`/`wantsKeyboard`とIME recipientはoutput 1へ移ります。
 3. focused inputを`setHtml`で削除するか`disabled`を追加すると、global focusと
    overlay IMEが解除され、compositionが残らないことを確認します。
-4. `Nexus.configure({overlay:false})`で全sceneの`focused`/`wantsKeyboard`/
+4. `Misty.configure({overlay:false})`で全sceneの`focused`/`wantsKeyboard`/
    `animating`がfalse、`overlayIme.active=false`、serverの
    `activeTextInput="none"`になることを確認します。`overlay:true`へ戻しても
    focusは自動復元されません。
@@ -235,7 +235,7 @@ curl -s -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: text/plain' \
 external IMEのauto-repeatは、fcitx5 5.1.23の
 `src/frontend/waylandim/waylandimserverv2.cpp`で、physical press時刻を
 `repeatTime_`へ保存し、repeat時にそのtimestampでrelease → pressの対を
-virtual keyboardへ送る実装です。Nexusはlogical inputの境界をpress/releaseの
+virtual keyboardへ送る実装です。Mistyはlogical inputの境界をpress/releaseの
 対で判定し、releaseでlogical inputを閉じた後のpressを新しいlogical input
 (auto-repeat) として扱います。protocol timestamp、具体的な
 timestamp contract、既知の制限は [`ime.md`](ime.md)の「Fcitx 5.1.23の
@@ -249,7 +249,7 @@ fcitx5へ約616ms遅延し、IME内部auto-repeatが11回発火して「1入力�
 
 ### 5c. 出力別layer (バー/パネル) の実操作確認
 
-出力固定のHTML layer (`Nexus.setLayer` / `Nexus.setLayerFor`) が、実画面で
+出力固定のHTML layer (`Misty.setLayer` / `Misty.setLayerFor`) が、実画面で
 anchor・z順・入力routingどおりに動くことを確認します。自動回帰はheadlessで
 同じcontractを検証しますが、実機での **見た目 (前面/背面) と実pointer** の
 確認はユーザー実施とします。
@@ -257,14 +257,14 @@ anchor・z順・入力routingどおりに動くことを確認します。自動
 設定例 (config JS):
 
 ```js
-Nexus.setLayer("bar", {
-  html: '<button id="mute" data-nexus="mute">MUTE</button>',
+Misty.setLayer("bar", {
+  html: '<button id="mute" data-misty="mute">MUTE</button>',
   anchor: "top",   // top / bottom / left / right
   size: 40,
   input: true,
   z: 0,
 });
-Nexus.setLayerFor("<出力名>", "dock", {
+Misty.setLayerFor("<出力名>", "dock", {
   html: '<span>DOCK</span>',
   anchor: "bottom",
   size: 48,
@@ -280,19 +280,19 @@ Nexus.setLayerFor("<出力名>", "dock", {
 2. layerは **オーバーレイより背面**、窓より **前面**
    (z-order: background → window → layer → overlay)。
 3. `input:false` のlayerはクリックを奪わず、下の窓/オーバーレイへ届くこと。
-4. layer内の `<input data-nexus>` をクリックすると `global focus` がlayer sceneへ
+4. layer内の `<input data-misty>` をクリックすると `global focus` がlayer sceneへ
    移り、`/api/state` の `uiScenes[]` で `layer` がそのlayer idのsceneだけが
    `focused=true` / `wantsKeyboard=true` になること。
 5. per-output layerは **指定出力だけ**に現れ、専用layerのない出力では
    同じ位置をクリックしてもfocusが奪われないこと。
 6. HDMIを抜くとlayer sceneは消えるがpolicyは保持され、同じ出力名へ replug
    すると再表示されること (`/api/state` の `layerSources` で確認)。
-7. `Nexus.setLayer("bar", null)` でlayerが即座に消えること。
+7. `Misty.setLayer("bar", null)` でlayerが即座に消えること。
 
 ### 5d. 出力別layerのstate確認
 
 ```bash
-curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/state | python3 -m json.tool
+curl -s -H "X-Misty-Token: $TOKEN" http://127.0.0.1:3939/api/state | python3 -m json.tool
 ```
 
 期待:
@@ -312,7 +312,7 @@ overlay / layer のHTMLからローカル画像を読み込み、表示・キャ
 設定例 (config JS):
 
 ```js
-Nexus.setOverlay(
+Misty.setOverlay(
   '<style>html,body{margin:0}</style>' +
   '<img src="pixel_16x16.png" style="width:64px;height:64px">' +
   '<img src="/ui/logo.svg" style="width:120px;height:40px">' +
@@ -335,24 +335,24 @@ Nexus.setOverlay(
    `maxFileBytes`/`maxPixels` の上限値が公開されていること。
 6. HTMLを差し替えてdocumentを作り直しても画像が再読込され、表示が継続する
    こと (キャッシュはプロセス共有・decodeはscene-local)。
-7. `$NEXUS_CONFIG` で設定ファイルを明示している状態でも、テンプレートの
+7. `$MISTY_CONFIG` で設定ファイルを明示している状態でも、テンプレートの
    `ui/` の画像が読まれること (アクティブテンプレートの解決は設定ファイルの
    出所と独立)。
 
 ### 5f. アニメーションtimelineの実操作確認
 
-Rust側のtimeline補間 (`Nexus.timeline`) が実機でもoverlay scene・layer scene・
+Rust側のtimeline補間 (`Misty.timeline`) が実機でもoverlay scene・layer scene・
 別出力のscene群を横断して動くことを確認します (自動回帰はheadlessで同じ
 contractを検証します)。
 
 設定例 (config JS):
 
 ```js
-Nexus.setOverlayFor(
-  "nexus-drm-HDMIA-1",
+Misty.setOverlayFor(
+  "misty-drm-HDMIA-1",
   '<style>html,body{margin:0}</style><div id="card" style="width:200px;height:80px;background:#3a7"></div>',
 );
-Nexus.setLayer("bar", {
+Misty.setLayer("bar", {
   html: '<style>html,body{margin:0}</style><div id="icon" style="width:24px;height:24px;background:#7af"></div>',
   anchor: "top",
   size: 40,
@@ -364,8 +364,8 @@ Nexus.setLayer("bar", {
 実行例 (bridge の `/api/eval` 経由):
 
 ```bash
-curl -s -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: text/plain' \
-  --data '{"code":"(async()=>{globalThis.__tl={done:false};Nexus.on(\"timeline-done\",(e)=>{globalThis.__tl.id=e.id});globalThis.__tl.done=await Nexus.timeline({id:\"intro\",tracks:[{output:\"nexus-drm-HDMIA-1\",selector:\"#card\",prop:\"opacity\",from:0,to:1,duration:600},{output:\"nexus-drm-HDMIA-1\",layer:\"bar\",selector:\"#icon\",prop:\"opacity\",from:0,to:1,duration:600}]});})()"}' \
+curl -s -X POST -H "X-Misty-Token: $TOKEN" -H 'Content-Type: text/plain' \
+  --data '{"code":"(async()=>{globalThis.__tl={done:false};Misty.on(\"timeline-done\",(e)=>{globalThis.__tl.id=e.id});globalThis.__tl.done=await Misty.timeline({id:\"intro\",tracks:[{output:\"misty-drm-HDMIA-1\",selector:\"#card\",prop:\"opacity\",from:0,to:1,duration:600},{output:\"misty-drm-HDMIA-1\",layer:\"bar\",selector:\"#icon\",prop:\"opacity\",from:0,to:1,duration:600}]});})()"}' \
   http://127.0.0.1:3939/api/eval
 ```
 
@@ -373,25 +373,25 @@ curl -s -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: text/plain' \
 
 1. 出力0のoverlayの `#card` とlayerの `#icon` が **同時に** 滑らかに変化
    すること (1つのtimelineでscene群を横断する)。
-2. 別の出力 (`nexus-drm-EmbeddedDisplayPort-1`) のoverlayを同じtimelineの
+2. 別の出力 (`misty-drm-EmbeddedDisplayPort-1`) のoverlayを同じtimelineの
    track対象 (`output` 指定) にすると、その出力側だけが変化すること。
 3. 補間中は窓のshadowが **簡略化** されること (動的品質)。
-4. 完了時に `timeline-done` イベントが発火し、`Nexus.timeline()` のPromiseが
+4. 完了時に `timeline-done` イベントが発火し、`Misty.timeline()` のPromiseが
    解決すること。
-5. `Nexus.cancelTimeline(id)` で中断すると、途中停止し最終値は適用されない
+5. `Misty.cancelTimeline(id)` で中断すると、途中停止し最終値は適用されない
    こと。
 6. `/api/state` の `animation` に `activeTimelines`/`activeTracks`/`quality`
    (`"reduced"` during animation) / `budgetMs` / `overruns` / `easing` /
    `reduceMotion` が公開されていること。
-7. `Nexus.configure({animations:{frameBudget:1}})` と多数のtrackで
+7. `Misty.configure({animations:{frameBudget:1}})` と多数のtrackで
    `overruns` が増え、`lastDeferred` が1以上になること (予算超過は次回
    フレームへ回され、Qualityが`reduced`になる)。
-8. `NEXUS_REDUCE_MOTION=1` で起動した場合、補間せず **最終値が即時** 反映
+8. `MISTY_REDUCE_MOTION=1` で起動した場合、補間せず **最終値が即時** 反映
    され、完了扱いになること (`animation.reduceMotion` が `true`)。
 
 ### 5g. 窓装飾 (window decoration) scene の実操作確認
 
-`__nexus_on_decoration(win)` が返す HTML/CSS frame が、実機でも窓の周囲に
+`__misty_on_decoration(win)` が返す HTML/CSS frame が、実機でも窓の周囲に
 描画されることを確認します (自動回帰はheadlessで同じcontractを検証します)。
 server-side の固定装飾 (dim / titlebar / border) は、装飾 scene を持つ窓では
 無効化されます (shadow は server-side が残ります)。
@@ -403,16 +403,16 @@ server-side の固定装飾 (dim / titlebar / border) は、装飾 scene を持�
 > 送るか、overlay を使わない設定で起動する。
 >
 > ```bash
-> TOKEN=<NEXUS_BRIDGE_TOKEN>
-> curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" \
->   -d '{"output":"nexus-drm-EmbeddedDisplayPort-1","html":"<style>html,body{margin:0;background:transparent}</style>"}' \
+> TOKEN=<MISTY_BRIDGE_TOKEN>
+> curl -sf -X POST -H 'Content-Type: application/json' -H "X-Misty-Token: $TOKEN" \
+>   -d '{"output":"misty-drm-EmbeddedDisplayPort-1","html":"<style>html,body{margin:0;background:transparent}</style>"}' \
 >   http://127.0.0.1:3940/api/overlay-for
 > ```
 
 設定例 (config JS):
 
 ```js
-globalThis.__nexus_on_decoration = (win) => {
+globalThis.__misty_on_decoration = (win) => {
   const color = win.active ? "#ff8a3d" : "#3a5a8a";
   return {
     html: `<style>html,body{margin:0;background:transparent}
@@ -420,7 +420,7 @@ globalThis.__nexus_on_decoration = (win) => {
       .close{position:absolute;right:4px;top:4px;width:20px;height:20px}
       </style>
       <div class="frame"></div>
-      <button class="close" data-nexus="close"></button>`,
+      <button class="close" data-misty="close"></button>`,
     inset: 8,
     input: true,
   };
@@ -434,7 +434,7 @@ globalThis.__nexus_on_decoration = (win) => {
    (CSS `inset` を `inset - border幅` にする。例 `inset:32` + `border:8px`
    なら `.frame{inset:24px}`)。
 2. フォーカスしている窓としていない窓で、frameの色 (focus連動) が変わること。
-   `__nexus_on_decoration` には `active` と `hovered` が渡っている。
+   `__misty_on_decoration` には `active` と `hovered` が渡っている。
 3. ポインタを窓へ入れると `hovered:true` で再解決され、色が変わること。
 4. 装飾を持つ窓では、server-side の dim / titlebar / border が **出ない** こと
    (shadow は出ること)。
@@ -445,9 +445,9 @@ globalThis.__nexus_on_decoration = (win) => {
 6. `/api/state` の `uiScenes[]` に `decoration: <window id>` のentryがあり、
    `viewport` が「窓 + inset*2」になっていること。`decorations[]` に
    `window`/`inset`/`input`/`htmlLength` が公開されていること。
-7. `Nexus.dom.request({op:"setText", selector:..., text:..., decoration:<id>})`
+7. `Misty.dom.request({op:"setText", selector:..., text:..., decoration:<id>})`
    で装飾 scene のDOMだけを書き換えられること (overlay scene には影響しない)。
-8. `Nexus.timeline({tracks:[{decoration:<id>, selector:..., prop:"opacity", ...}]})`
+8. `Misty.timeline({tracks:[{decoration:<id>, selector:..., prop:"opacity", ...}]})`
    で窓装飾 scene へ補間が適用され、完了通知 (`timeline-done` / Promise解決) が
    届くこと。
 9. 窓を閉じると装飾 frameが消え、`/api/state` の `uiScenes[].decoration` と
@@ -462,59 +462,59 @@ globalThis.__nexus_on_decoration = (win) => {
     - `grim` 等の screencopy は frame damage を全画面へ強制するため、
       スクリーンショットだけ对比しても点滅の差分は出ない。実机的には
       連続 Partial damage フレーム (busy client) 中の目視で判定する。
-11. 装飾のHTMLを差し替えても (例: `__nexus_on_decoration` の戻り値を書き換え
-    → `Nexus.relayout()` で再解決) 新しい frame が反映されること。差し替えが
+11. 装飾のHTMLを差し替えても (例: `__misty_on_decoration` の戻り値を書き換え
+    → `Misty.relayout()` で再解決) 新しい frame が反映されること。差し替えが
     検知されないと古い frame のままになる。
-12. ログが膨らまないこと。`/tmp/nexus-device-compositor.log` が数時間で
+12. ログが膨らまないこと。`/tmp/misty-device-compositor.log` が数時間で
     100MB を超えていないこと (`overlay source policy: retaining per-output
     sources ...` は出力集合が変わった時だけ出る)。
 
 ### 5h. テーマ (CSS custom property) の実操作確認
 
 テーマ (E-3) は Rust 側の `ThemeState` が正本で、各出力のscene document 先頭に
-`<style>html{--nexus-*}</style>` として注入されます。出力別 patch は
+`<style>html{--misty-*}</style>` として注入されます。出力別 patch は
 **global への相対差分** なので、global を変えても出力別の上書きは追従します。
 
 設定例 (config JS):
 
 ```js
 // scene 側でテーマ変数を参照する (layer / overlay / 窓装飾すべてで有効)
-Nexus.setLayer("bar", {
+Misty.setLayer("bar", {
   html: `<style>
     html,body{margin:0}
     .bar{position:absolute;inset:0;display:flex;align-items:center;
          padding:0 12px;gap:8px;
-         background:var(--nexus-panel);color:var(--nexus-text);
-         border-bottom:1px solid var(--nexus-border);
-         font-family:var(--nexus-font);}
-    .dot{width:10px;height:10px;border-radius:var(--nexus-radius);
-         background:var(--nexus-accent);}
-  </style><div class="bar"><span class="dot"></span><span>Nexus</span></div>`,
+         background:var(--misty-panel);color:var(--misty-text);
+         border-bottom:1px solid var(--misty-border);
+         font-family:var(--misty-font);}
+    .dot{width:10px;height:10px;border-radius:var(--misty-radius);
+         background:var(--misty-accent);}
+  </style><div class="bar"><span class="dot"></span><span>Misty</span></div>`,
   anchor: "top",
   size: 32,
   input: true,
 });
 
 // 共有テーマ (全出力)
-Nexus.setTheme({ dark: false, accent: "#ff8a3d", panel: "#20242c" });
+Misty.setTheme({ dark: false, accent: "#ff8a3d", panel: "#20242c" });
 
 // 出力別テーマ (global への相対差分)
-Nexus.setThemeFor("nexus-drm-EmbeddedDisplayPort-1", { accent: "#00ff88" });
+Misty.setThemeFor("misty-drm-EmbeddedDisplayPort-1", { accent: "#00ff88" });
 ```
 
 確認項目:
 
 1. テーマ変更が **即時** に反映されること (scene が再描画される)。
-2. `Nexus.setThemeFor` の対象出力だけが色が変わること (他出力は global に追従)。
+2. `Misty.setThemeFor` の対象出力だけが色が変わること (他出力は global に追従)。
 3. global を変えると、per-output patch を **上書きしている項目だけ** が
    per-output 値のまま残り、他項目は global へ追従すること。
-4. `Nexus.setThemeFor(output, {})` で出力別 patch が解除され、global へ戻ること。
+4. `Misty.setThemeFor(output, {})` で出力別 patch が解除され、global へ戻ること。
 5. `GET /api/theme` が `{global:{...},perOutput:{...}}` を返すこと。
    `GET /api/state` の `theme.effective.<出力名>` が
    「global + その出力のpatch」を合成した有効テーマであること。
 6. 不正な色 (例 `red;} body{display:none}`) を渡しても **テーマが壊れない** こと
    (patch 全体が拒否され、ログに `theme rejected` が出る)。
-7. `Nexus.theme.on("changed", cb)` / `Nexus.on("theme-changed", cb)` で
+7. `Misty.theme.on("changed", cb)` / `Misty.on("theme-changed", cb)` で
    変更通知が届くこと (`{type:"theme-changed", scope, theme}`)。
 8. テーマ変更で scene-local のDOM state (inputの値など) が消えるのは
    **既知の副作用** (document再構築のため)。必要なら変更後に再入力する。
@@ -522,25 +522,25 @@ Nexus.setThemeFor("nexus-drm-EmbeddedDisplayPort-1", { accent: "#00ff88" });
 観測コマンド:
 
 ```bash
-TOKEN=<NEXUS_BRIDGE_TOKEN>
+TOKEN=<MISTY_BRIDGE_TOKEN>
 # 現在のテーマ
-curl -sf -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3940/api/theme
+curl -sf -H "X-Misty-Token: $TOKEN" http://127.0.0.1:3940/api/theme
 # 共有テーマを差し替える
-curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" \
+curl -sf -X POST -H 'Content-Type: application/json' -H "X-Misty-Token: $TOKEN" \
   -d '{"accent":"#ff8a3d","dark":false}' http://127.0.0.1:3940/api/theme
 # 出力別テーマを差し替える
-curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" \
-  -d '{"output":"nexus-drm-EmbeddedDisplayPort-1","theme":{"accent":"#00ff88"}}' \
+curl -sf -X POST -H 'Content-Type: application/json' -H "X-Misty-Token: $TOKEN" \
+  -d '{"output":"misty-drm-EmbeddedDisplayPort-1","theme":{"accent":"#00ff88"}}' \
   http://127.0.0.1:3940/api/theme-for
 # 出力ごとの有効テーマ
-curl -sf -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3940/api/state \
+curl -sf -H "X-Misty-Token: $TOKEN" http://127.0.0.1:3940/api/state \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["theme"]["effective"])'
 ```
 
 #### 客観計測 (自動)
 
 1〜4 と 6 は `scripts/device-verify/theme-check.sh` で **客観的に** 判定できる
-(BAR 左端の `#theme-chip` が `var(--nexus-accent)` を使うため、ピクセル色で
+(BAR 左端の `#theme-chip` が `var(--misty-accent)` を使うため、ピクセル色で
 観測できる)。実機 (2画面 DRM) での結果は **2026-12-02 に7判定すべて PASS**。
 
 ```bash
@@ -563,8 +563,8 @@ bash scripts/device-verify/theme-check.sh
 ### 5i. 通知 / OSD (削除済み)
 
 > **削除済み (2026-12-16)**: コアの通知モジュール (`notification.rs`)、
-> `Nexus.notify` / `Nexus.dismissNotification` / `Nexus.notifications` /
-> `Nexus.notificationZone`、通知 HTTP API (`/api/notify` / `/api/notify/dismiss` /
+> `Misty.notify` / `Misty.dismissNotification` / `Misty.notifications` /
+> `Misty.notificationZone`、通知 HTTP API (`/api/notify` / `/api/notify/dismiss` /
 > `/api/notifications` / `/api/notification-zone`)、通知 scene、通知ゾーン表示は
 > 削除されました。現時点では `/api/notify` 経路は存在しません。
 >
@@ -575,7 +575,7 @@ bash scripts/device-verify/theme-check.sh
 
 ### 5j. カスタムタイル (E-1c) の実操作確認
 
-`Nexus.setTile(id, spec)` / `Nexus.setTileFor(output, id, spec)` で
+`Misty.setTile(id, spec)` / `Misty.setTileFor(output, id, spec)` で
 **出力内の任意矩形** に HTML scene を置きます。矩形は出力local **logical px**
 (layerの厚み、装飾のinsetと同じ単位)、物理px変換は出力scaleです。
 タイルは **窓より背面** (`background → tile → decoration → window → layer →
@@ -583,26 +583,26 @@ overlay`) に描画されるため、矩形の中に窓があると窓に隠れ�
 visibleになり、空タイルなら矩形全体がそのまま見えます。
 
 ```bash
-TOKEN=<NEXUS_BRIDGE_TOKEN>
+TOKEN=<MISTY_BRIDGE_TOKEN>
 BASE=http://127.0.0.1:3940
 
 # 全出力共通のタイル (100x60 logical px)
-curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" \
+curl -sf -X POST -H 'Content-Type: application/json' -H "X-Misty-Token: $TOKEN" \
   -d '{"id":"tile:test","spec":{"html":"<style>html,body{margin:0;background:transparent}.b{position:absolute;left:10px;top:8px;padding:4px 10px;border-radius:999px;background:#204080;color:#fff;font:12px sans-serif}</style><div class=b>TILE</div>","rect":{"x":40,"y":50,"w":100,"h":60},"input":false,"z":0}}' \
   "$BASE/api/tile"
 
 # 出力1専用のタイル (専用定義はglobalを上書き)
-curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" \
-  -d '{"output":"nexus-drm-EmbeddedDisplayPort-1","id":"tile:dock","spec":{"html":"<div>DOCK</div>","rect":{"x":1200,"y":700,"w":360,"h":200}}}' \
+curl -sf -X POST -H 'Content-Type: application/json' -H "X-Misty-Token: $TOKEN" \
+  -d '{"output":"misty-drm-EmbeddedDisplayPort-1","id":"tile:dock","spec":{"html":"<div>DOCK</div>","rect":{"x":1200,"y":700,"w":360,"h":200}}}' \
   "$BASE/api/tile-for"
 
 # 定義一覧 / scene の状態
-curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/tiles"
-curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/state" \
+curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/tiles"
+curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/state" \
   | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["tileSources"]); print([(s.get("output"),s.get("tile"),s.get("viewport")) for s in d["uiScenes"] if s.get("tile")])'
 
 # 削除 (global を消すと出力専用定義へ戻る / 専用定義を消すとglobalへ戻る)
-curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" \
+curl -sf -X POST -H 'Content-Type: application/json' -H "X-Misty-Token: $TOKEN" \
   -d '{"id":"tile:test","spec":null}' "$BASE/api/tile"
 ```
 
@@ -610,7 +610,7 @@ curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" 
 
 1. タイルの HTML が **指定矩形の位置と大きさ** に描画される
    (出力scale 1.0 なら logical px = 物理px)。
-2. `Nexus.setTileFor` のタイルは **その出力だけ** に現れる
+2. `Misty.setTileFor` のタイルは **その出力だけ** に現れる
    (global タイルは全出力に出る)。
 3. タイルは **窓より背面**。窓がその矩形を覆うとタイルは隠れる
    (窓に隠れない余白部分だけがvisible)。
@@ -618,7 +618,7 @@ curl -sf -X POST -H 'Content-Type: application/json' -H "X-Nexus-Token: $TOKEN" 
 5. 出力の unplug/replug で **source policy は保持**され、同じ出力名へ戻ると
    タイルが再適用される。
 6. Atlas テンプレートの WS モードで、タイル左上に **番号バッジ** が出る
-   (`NEXUS_TILES_ONLY=1` の空タイルモードで clearest)。
+   (`MISTY_TILES_ONLY=1` の空タイルモードで clearest)。
 
 objective 計測 (物理ポインタ・目視不要) は
 `scripts/device-verify/tile-check.sh` が 1〜7 を自動判定する
@@ -640,11 +640,11 @@ HDMI 抜挿) だけ。
   protocol側の拘束を優先して丸めない。
 
 ```bash
-TOKEN=<NEXUS_BRIDGE_TOKEN>
+TOKEN=<MISTY_BRIDGE_TOKEN>
 BASE=http://127.0.0.1:3940
 
 # 現在のポインタ位置 (global logical px)
-curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/state" \
+curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/state" \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["pointer"])'
 ```
 
@@ -675,24 +675,24 @@ eDP と HDMI の境界 (x=1920) は横断できた。
 pgrep -af fcitx5
 
 # 2) compositor 側で IME global が許可されたか (denied が無いこと)
-grep "ime global denied" /tmp/nexus-device-compositor.log
+grep "ime global denied" /tmp/misty-device-compositor.log
 #   fcitx5 の pid が denied に含まれていたら接続できていない
 grep "ime global denied for client pid=$(pgrep -f 'fcitx5' | head -1)" \
-  /tmp/nexus-device-compositor.log
+  /tmp/misty-device-compositor.log
 ```
 
-- `NEXUS_IME_CLIENTS` は **実際に Wayland へ接続する process の
+- `MISTY_IME_CLIENTS` は **実際に Wayland へ接続する process の
   `/proc/<pid>/exe`** と一致させる必要があります。Nix の `fcitx5-with-addons` の
   `bin/fcitx5` は C ラッパーで、実行時に別packageの実体binaryを `exec` します。
   ラッパー側を指定すると device/inode が一致せず `ime global denied` になり、
   **日本語入力が一切できなくなります**。実体binaryのpathを指定してください
   (手順は [`ime.md`](ime.md#nixos-の-c-ラッパー-makecwrapper-に注意) 参照)。
-- `NEXUS_SESSION_LOCK_CLIENTS` を省略すると session-lock global が
+- `MISTY_SESSION_LOCK_CLIENTS` を省略すると session-lock global が
   fail-closed で全面無効化されます。IME とは別の許可リストなので省略しません。
 - compositor が global を広告し終えてから IME を接続させます。同時起動すると
   identity 判定が `exec` 途中の process を参照して誤 deny されます。
 - 実機用の起動スクリプト (compositor → bridge 待ち → IME → denied 確認 →
-  必要なら IME だけ再起動) は実機の `~/run-nexus-release-e1b.sh` に置いています。
+  必要なら IME だけ再起動) は実機の `~/run-misty-release-e1b.sh` に置いています。
 
 ### 実機IMEの自動検証 (`scripts/ime-verify.sh`)
 
@@ -705,17 +705,17 @@ release buildのcompositorとfcitx5が起動済みの実機で、合成キー入
 ```bash
 # 実機 (release buildのcompositorとfcitx5が起動済みの状態で)
 cd ~/Compositor
-NEXUS_TOKEN=nexus-ime-test-87efd17 \
-NEXUS_BASE=http://127.0.0.1:3940 \
-NEXUS_CONFIG=/tmp/nexus-ime-two-screen-test.js \
+MISTY_TOKEN=misty-ime-test-87efd17 \
+MISTY_BASE=http://127.0.0.1:3940 \
+MISTY_CONFIG=/tmp/misty-ime-two-screen-test.js \
   ./scripts/ime-verify.sh
 ```
 
 - 合成キーは `/api/input` の `forward:true` を通すので、実キーボードと同じ
   「physical key → IME grab → virtual keyboard → scene」の経路を検証します。
-- `NEXUS_CONFIG` のpanelに `<input id="ime-left" data-nexus="ime-left">` が
+- `MISTY_CONFIG` のpanelに `<input id="ime-left" data-misty="ime-left">` が
   必要です。スクリプトは実行中だけ設定ファイルへ global focus 用の
-  `Nexus.setInterval` ブロックを追加し、終了時に元へ戻します。
+  `Misty.setInterval` ブロックを追加し、終了時に元へ戻します。
 - key payloadはスクリプト内で固定値です。実行のたびに `python3` を起動すると
   press→releaseが数十ms伸び、fcitx5のauto-repeat (delay 200ms) が誤発火して
   「tapでも2文字」になります。
@@ -724,7 +724,7 @@ NEXUS_CONFIG=/tmp/nexus-ime-two-screen-test.js \
 - 2026-11-28のrelease build実機確認: **3 passed / 0 failed**
   (English tap +1文字、長押し1.2秒で27文字、Japanese tap +3 bytes)。
   application listenerのkey press/releaseは **0 / 0** で、releaseの漏出なし。
-- 2026-11-29に再確認: `NEXUS_IME_CLIENTS` が C ラッパー (not the real binary)
+- 2026-11-29に再確認: `MISTY_IME_CLIENTS` が C ラッパー (not the real binary)
   を指していたため `ime global denied` になり、日本語入力が dead だった。
   実体binaryのpath + 起動順修正 + IME再起動で **3 passed / 0 failed** を確認。
 
@@ -737,9 +737,9 @@ inputを切り替えた後の古いcommitはdeliveryされません。payload re
 ## 6. 毎フレーム再描画バグがないこと
 
 ```bash
-curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/stats/frame | python3 -m json.tool
+curl -s -H "X-Misty-Token: $TOKEN" http://127.0.0.1:3939/api/stats/frame | python3 -m json.tool
 sleep 5
-curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/stats/frame | python3 -m json.tool
+curl -s -H "X-Misty-Token: $TOKEN" http://127.0.0.1:3939/api/stats/frame | python3 -m json.tool
 ```
 
 期待 (`multi-output-example.js` の静止HTMLなら):
@@ -758,11 +758,11 @@ curl -s -H "X-Nexus-Token: $TOKEN" http://127.0.0.1:3939/api/stats/frame | pytho
 
 ```bash
 top -b -n1 | head -15
-journalctl -u nexus -n 50 --no-pager   # systemd (unit) を使う場合
-tail -n 50 /tmp/nexus-2screen.log
+journalctl -u misty -n 50 --no-pager   # systemd (unit) を使う場合
+tail -n 50 /tmp/misty-2screen.log
 ```
 
-- `nexus-compositor` の CPU が Constant な高値 (30%以上) なら idle Sleep が効いていない疑い。
+- `misty-compositor` の CPU が Constant な高値 (30%以上) なら idle Sleep が効いていない疑い。
 - ログに `overlay render failed` / `overlay texture import failed` が繰り返し出る場合は要調査。
 
 ## 8. fractional scale (multi-output実測)
@@ -770,21 +770,21 @@ tail -n 50 /tmp/nexus-2screen.log
 別|scale| で起動し直し、**オーバーレイと方眼が scale 倍で拡大されていない**か確認:
 
 ```bash
-NEXUS_SCALE=1.5 NEXUS_DPMS_TIMEOUT=0 NEXUS_CONFIG=examples/multi-output-example.js \
-  nix develop .#runtime --command ./target/debug/nexus-compositor
+MISTY_SCALE=1.5 MISTY_DPMS_TIMEOUT=0 MISTY_CONFIG=examples/multi-output-example.js \
+  nix develop .#runtime --command ./target/debug/misty-compositor
 ```
 
 - `DISPLAY n` の文字が **1.5倍** (物理px換算) で、**画面中央**に見えるのが正しい。
   - 大きさが 1.5倍なのに **右下寄り** なら「シーン要素が scale 倍された」旧バグ。
   - 文字が **小さい** (1/1.5倍) なら「screencopy が実バッファの2倍サイズを要求した」旧バグ。
-- 方眼 (`Nexus.configure({grid:{show:true}})` 相当) の **間隔が論理px基準**で保たれること。
+- 方眼 (`Misty.configure({grid:{show:true}})` 相当) の **間隔が論理px基準**で保たれること。
 - layer-shell bar/wallpaperの端は、Smithay 0.7.0の`LayerMap`の
   scale→round→transform順と`Space`のtransform→scale→ceil順との差で最大1px
   ずれる既知制限があります。`LayerMap`のprivate geometryをapplication側からは
   補正できないため、F5は未修正の既知制限です。同梱したlocal patchはXDG role
   validationとordered text-input focus transitionを対象としており、この丸め順は
   変更しません。1pxを超えるずれは不具合として記録します。
-- `NEXUS_DPMS_TIMEOUT=0` を付けると無入力での画面消灯を防げる (確認中は推奨)。
+- `MISTY_DPMS_TIMEOUT=0` を付けると無入力での画面消灯を防げる (確認中は推奨)。
 
 ### 8a. output transform contract
 
@@ -814,9 +814,9 @@ NEXUS_SCALE=1.5 NEXUS_DPMS_TIMEOUT=0 NEXUS_CONFIG=examples/multi-output-example.
 2倍サイズ (3840x2160) になり絵が欠けたら screencopy のサイズ告知バグ。
 
 ```bash
-export WAYLAND_DISPLAY=wayland-nexus-0
-grim -o nexus-drm-EmbeddedDisplayPort-1 /tmp/shotA.png
-grim -o nexus-drm-HDMIA-1         /tmp/shotB.png
+export WAYLAND_DISPLAY=wayland-misty-0
+grim -o misty-drm-EmbeddedDisplayPort-1 /tmp/shotA.png
+grim -o misty-drm-HDMIA-1         /tmp/shotB.png
 # PNG の IHDR から寸法を読む
 od -An -tu4 -j16 -N8 --endian=big /tmp/shotA.png    # → 1920 1080
 ```
@@ -845,7 +845,7 @@ DRM/headless backendはhotplug・resizeを後続input dispatchより先に反映
   そのsceneがglobal focus所持中ならglobal focus/IMEも解除されます。focused inputの
   値はdocumentごと破棄されます。
 - unplugで破棄するのはscene/DOM/textureだけです。**出力別のoverlay source
-  policy (`Nexus.setOverlayFor`) は保持**され、同じ出力名へ replug すると
+  policy (`Misty.setOverlayFor`) は保持**され、同じ出力名へ replug すると
   専用overlayが再適用されます。policyの破棄は出力集合変化の共有path
   (`prepare_ui_scenes`) が一括で扱い、DRM backendとheadless backendで同じ
   経路を通ります。確認項目は、HDMIへ設定した専用overlayを抜いても
@@ -873,7 +873,7 @@ physical hotplug操作を完了した証拠にはせず、physical connectorの�
   追従し、別monitorの左上や表示座標0へ戻らないこと。xdg toplevel popup、
   layer-shell popup、subsurfaceをparentにした候補窓でも同じparent-origin解決が
   使われること。
-- `Nexus.setMarks` / `/api/marks` の矩形は **global座標** であること。境界をまたぐ
+- `Misty.setMarks` / `/api/marks` の矩形は **global座標** であること。境界をまたぐ
   矩形をAPIで設定し、どの出力の HitTest/描画へ反映されるか確認する。
 - F1: DRM absolute pointer/touch deviceが `Device::output_name()` で指定された
   kernel connector出力へ対応すること。`eDP-1`のdeviceはeDP-1側、`HDMI-A-1`の
@@ -893,17 +893,17 @@ fallback状態を含めて確認してください。
 
 ```bash
 cd ~/Compositor
-export NEXUS_SESSION_LOCK_CLIENTS="$PWD/target/debug/examples/fake-session-lock"
-NEXUS_DPMS_TIMEOUT=0 NEXUS_CONFIG=examples/multi-output-example.js \
-  nix develop .#runtime --command ./target/debug/nexus-compositor \
-  > /tmp/nexus-2screen.log 2>&1 &
+export MISTY_SESSION_LOCK_CLIENTS="$PWD/target/debug/examples/fake-session-lock"
+MISTY_DPMS_TIMEOUT=0 MISTY_CONFIG=examples/multi-output-example.js \
+  nix develop .#runtime --command ./target/debug/misty-compositor \
+  > /tmp/misty-2screen.log 2>&1 &
 ```
 
 別端末/SSHで:
 
 ```bash
 cd ~/Compositor
-export WAYLAND_DISPLAY=wayland-nexus-0
+export WAYLAND_DISPLAY=wayland-misty-0
 FAKE_SESSION_LOCK_STATE=/tmp/fake-session-lock.state \
   ./target/debug/examples/fake-session-lock
 ```
@@ -952,8 +952,8 @@ FAKE_SESSION_LOCK_STATE=/tmp/fake-session-lock.state \
 `ext-session-lock-v1` に `authenticate` request は無い (wayland-protocols 0.32) なので、
 認証は **client 責務**、成功の合図は `unlock_and_destroy` のみです。Compositor は
 **takeover (引き継ぎ)** を compositor policy として許可しています。引き継ぎには
-**別 allowlist** `NEXUS_SESSION_LOCK_RECOVERY_CLIENTS` が必要です
-(`NEXUS_SESSION_LOCK_CLIENTS` とは別。空/未設定なら誰も引き継げない fail-closed)。
+**別 allowlist** `MISTY_SESSION_LOCK_RECOVERY_CLIENTS` が必要です
+(`MISTY_SESSION_LOCK_CLIENTS` とは別。空/未設定なら誰も引き継げない fail-closed)。
 
 ##### 【推奨】1コマンドで完了する目視確認
 
@@ -968,7 +968,7 @@ nix develop --command bash scripts/device-verify/session-lock-recovery-manual.sh
 | ステップ | 脚本が行うこと | 画面で見るべきこと |
 |---|---|---|
 | [1] | `fake-session-lock` (primary owner) で lock させる。この client は lock 確定後にプロセス終了するので **owner 死亡** になる。Compositor は locked のまま維持し引き継ぎを募集する | 画面は **真っ黒** が正常 (primary の lock surface は不透明黒。owner 死亡後の fallback も黒) |
-| [2] | `fake-session-lock-recovery` を **対話モード** で起動し、Compositor に owner を引き継がせる | **両出力** に recovery UI が出る (暗い背景＋中央パネル＋見出し `NEXUS SESSION LOCKED`＋入力欄＋`Enter: unlock / Esc: cancel`)。片出力だけなら **bug** |
+| [2] | `fake-session-lock-recovery` を **対話モード** で起動し、Compositor に owner を引き継がせる | **両出力** に recovery UI が出る (暗い背景＋中央パネル＋見出し `MISTY SESSION LOCKED`＋入力欄＋`Enter: unlock / Esc: cancel`)。片出力だけなら **bug** |
 | [3] | token 入力と Enter を待つ | 打った文字が入力欄に **● (masked dot)** で1文字ずつ増える (増えないなら keyboard が届いていない)。Enter 後 **通常画面 (BAR/DOCK/窓) へ戻る** (戻らないなら bug) |
 
 **注意 (token に大文字が含まれる場合)**: `wl_keyboard.key` は **evdev keycode**
@@ -984,8 +984,8 @@ nix develop --command bash scripts/device-verify/session-lock-recovery-manual.sh
 (両出力に recovery UI が出る / 入力欄に ● が増える / Enter で通常画面へ戻る)。
 
 スクリプトは最後に session を unlocked へ戻します (恒久的な状態変更を残さない)。
-locked のまま残す場合は `NEXUS_SESSION_LOCK_MANUAL_KEEP_LOCKED=1` を付けます。
-入力待ちの既定は 120 秒 (`NEXUS_RECOVERY_TIMEOUT_SECONDS=300` で変更可)。
+locked のまま残す場合は `MISTY_SESSION_LOCK_MANUAL_KEEP_LOCKED=1` を付けます。
+入力待ちの既定は 120 秒 (`MISTY_RECOVERY_TIMEOUT_SECONDS=300` で変更可)。
 
 ##### 前提の準備
 
@@ -993,19 +993,19 @@ Compositor の起動 (allowlist は **絶対path** で指定):
 
 ```bash
 cd ~/Compositor
-export NEXUS_SESSION_LOCK_CLIENTS="$PWD/target/release/examples/fake-session-lock,$PWD/target/release/examples/fake-session-lock-recovery"
-export NEXUS_SESSION_LOCK_RECOVERY_CLIENTS="$PWD/target/release/examples/fake-session-lock-recovery"
-bash scripts/run-nexus-release.sh scripts/device-verify/config.js
+export MISTY_SESSION_LOCK_CLIENTS="$PWD/target/release/examples/fake-session-lock,$PWD/target/release/examples/fake-session-lock-recovery"
+export MISTY_SESSION_LOCK_RECOVERY_CLIENTS="$PWD/target/release/examples/fake-session-lock-recovery"
+bash scripts/run-misty-release.sh scripts/device-verify/config.js
 ```
 
 recovery client 側の token を用意します (既定は
-`~/.config/nexus/recovery.token`、または `NEXUS_RECOVERY_TOKEN` /
-`NEXUS_RECOVERY_TOKEN_FILE`):
+`~/.config/misty/recovery.token`、または `MISTY_RECOVERY_TOKEN` /
+`MISTY_RECOVERY_TOKEN_FILE`):
 
 ```bash
-install -d -m 700 ~/.config/nexus
-printf '%s\n' 'my-recovery-token' > ~/.config/nexus/recovery.token
-chmod 600 ~/.config/nexus/recovery.token
+install -d -m 700 ~/.config/misty
+printf '%s\n' 'my-recovery-token' > ~/.config/misty/recovery.token
+chmod 600 ~/.config/misty/recovery.token
 ```
 
 client binary の build (実機):
@@ -1020,7 +1020,7 @@ cargo build --release --features drm --example fake-session-lock --example fake-
 
    ```bash
    cd ~/Compositor
-   export WAYLAND_DISPLAY=wayland-nexus-0
+   export WAYLAND_DISPLAY=wayland-misty-0
    FAKE_SESSION_LOCK_STATE=/tmp/fake-session-lock.state \
      ./target/release/examples/fake-session-lock
    ```
@@ -1036,13 +1036,13 @@ cargo build --release --features drm --example fake-session-lock --example fake-
 
    ```bash
    cd ~/Compositor
-   export WAYLAND_DISPLAY=wayland-nexus-0
-   NEXUS_RECOVERY_STATE=/tmp/fake-session-recovery.state \
+   export WAYLAND_DISPLAY=wayland-misty-0
+   MISTY_RECOVERY_STATE=/tmp/fake-session-recovery.state \
      ./target/release/examples/fake-session-lock-recovery
    ```
 
    対話モードでは token を打ち、Enter で確定します。自動操作には
-   `NEXUS_RECOVERY_SCRIPT=unlock` / `wrong` / `hold` を使えます。
+   `MISTY_RECOVERY_SCRIPT=unlock` / `wrong` / `hold` を使えます。
 
    **対話モードの前提**: `wl_keyboard` は global ではないので recovery client は
    `wl_seat.get_keyboard` 経由で keyboard を取得します。また keymap fd は
@@ -1079,7 +1079,7 @@ cargo build --release --features drm --example fake-session-lock --example fake-
   `session_lock_owner` は `primary` のままであること。
 
 参考: `examples/fake-session-lock-recovery.rs` の状態ファイル
-(`NEXUS_RECOVERY_STATE`) には `status` (`locked`/`rejected`/`unlocked`/`held`)、
+(`MISTY_RECOVERY_STATE`) には `status` (`locked`/`rejected`/`unlocked`/`held`)、
 `locked`/`finished`/`rejected`/`unlocked`/`surfaces` が出力されます。
 
 #### 客観検証 (スクリプト)
@@ -1118,7 +1118,7 @@ nix develop --command bash scripts/device-verify/session-lock-recovery-check.sh
 ### 9.3 pointer-constraints (focus/region/relative motion)
 
 ```bash
-export WAYLAND_DISPLAY=wayland-nexus-0
+export WAYLAND_DISPLAY=wayland-misty-0
 FAKE_POINTER_CONSTRAINTS_STATE=/tmp/fake-pointer-constraints.state \
   ./target/debug/examples/fake-pointer-constraints
 ```
@@ -1138,7 +1138,7 @@ FAKE_POINTER_CONSTRAINTS_STATE=/tmp/fake-pointer-constraints.state \
 subsurfaceをleaf focus対象にしたclientも実機で確認します。
 
 ```bash
-export WAYLAND_DISPLAY=wayland-nexus-0
+export WAYLAND_DISPLAY=wayland-misty-0
 FAKE_POINTER_LEAF_STATE=/tmp/fake-pointer-leaf.state \
   ./target/debug/examples/fake-pointer-leaf
 ```
@@ -1159,7 +1159,7 @@ FAKE_POINTER_LEAF_STATE=/tmp/fake-pointer-leaf.state \
 ### 9.4 output-management
 
 ```bash
-export WAYLAND_DISPLAY=wayland-nexus-0
+export WAYLAND_DISPLAY=wayland-misty-0
 FAKE_OUTPUT_MGMT_SCENARIO=lifecycle \
   ./target/debug/examples/fake-output-mgmt
 ```
@@ -1174,16 +1174,16 @@ FAKE_OUTPUT_MGMT_SCENARIO=lifecycle \
   duplicate/omitted head、Test/Apply後のrequest、property重複、別headのmode指定は
   protocol errorになること。
 - manager serialより古いconfigurationは `cancelled` になること。
-- **hardware mode変更**は `NEXUS_DRM_HARDWARE_MODESET=1` のときだけ
+- **hardware mode変更**は `MISTY_DRM_HARDWARE_MODESET=1` のときだけ
   connectorが持つmodeへ切り替わります (opt-inなし・connectorに無いmode・
   custom mode・commit失敗・5秒timeoutはいずれも `failed` になり、旧modeへ
   戻します)。
-- **physical output disable** (D-2) は `NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1` の
+- **physical output disable** (D-2) は `MISTY_DRM_PHYSICAL_OUTPUT_DISABLE=1` の
   ときだけ connector を物理停止します。opt-inなし・kernel commit失敗・
   atomic非対応はいずれも `failed` になり、誤って「変更成功」にしないこと。
   headless/winit は software 相当 (Space の unmap/map ＋ `wl_output` global の
   破棄/再生成) で常に成功します。
-- **monitor transform 変更** (D-3) は `NEXUS_DRM_HARDWARE_TRANSFORM=1` の
+- **monitor transform 変更** (D-3) は `MISTY_DRM_HARDWARE_TRANSFORM=1` の
   ときだけ成功します。opt-inなしは `failed` (誤ったsuccessにしない)。
   headless/winit は software 相当で常に成功します。
 - custom modeの寸法不正、負のrefresh、0/負のscaleがprotocol errorになること。
@@ -1203,11 +1203,11 @@ FAKE_OUTPUT_MGMT_SCENARIO=lifecycle \
   added headの再広告と新しい `manager.done` が届くこと。変更前のconfigurationは
   `cancelled` になること。
 
-回帰clientは2出力以上が必要です。`NEXUS_HEADLESS_OUTPUTS=2` のheadless環境では
+回帰clientは2出力以上が必要です。`MISTY_HEADLESS_OUTPUTS=2` のheadless環境では
 lifecycle期待値が `succeeded,succeeded,succeeded,cancelled,failed` になります
 (disable要求の `Test` は適用可否の検査だけなので `succeeded`)。
 headless hotplugは回帰専用hookです。Compositorへ
-`NEXUS_HEADLESS_HOTPLUG_CONTROL=/tmp/nexus-hotplug-count` を設定し、client側では
+`MISTY_HEADLESS_HOTPLUG_CONTROL=/tmp/misty-hotplug-count` を設定し、client側では
 `FAKE_OUTPUT_MGMT_HOTPLUG_CONTROL` へ同じpathを指定して
 `FAKE_OUTPUT_MGMT_SCENARIO=hotplug` を実行すると、clientが出力数を一時的に
 +1/元へ変更してhead add/removeを検証します。Compositor側のhook未設定では
@@ -1216,27 +1216,27 @@ runtime hotplug通知は無効です。
 #### physical output disable の実機確認 (D-2)
 
 ```bash
-# compositor は NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1 付きで起動済み
+# compositor は MISTY_DRM_PHYSICAL_OUTPUT_DISABLE=1 付きで起動済み
 bash scripts/device-verify/disable-check.sh
 
 # 2枚目の出力 (HDMI) を対象にする
-NEXUS_DISABLE_HEAD_INDEX=1 bash scripts/device-verify/disable-check.sh
+MISTY_DISABLE_HEAD_INDEX=1 bash scripts/device-verify/disable-check.sh
 ```
 
 client を直接叩く場合:
 
 ```bash
 # disable だけ ( compositior 側に disable 状態が残る)
-WAYLAND_DISPLAY=wayland-nexus-0 \
+WAYLAND_DISPLAY=wayland-misty-0 \
   FAKE_OUTPUT_MGMT_SCENARIO=disable \
   FAKE_OUTPUT_MGMT_DISABLE_PHASE=disable \
   ./target/release/examples/fake-output-mgmt
 
 # disable 中の /api/outputs を確認 (対象出力が消える)
-curl -H "X-Nexus-Token: $NEXUS_BRIDGE_TOKEN" http://127.0.0.1:3940/api/outputs
+curl -H "X-Misty-Token: $MISTY_BRIDGE_TOKEN" http://127.0.0.1:3940/api/outputs
 
 # 再 enable ( compositor 側へ戻す)
-WAYLAND_DISPLAY=wayland-nexus-0 \
+WAYLAND_DISPLAY=wayland-misty-0 \
   FAKE_OUTPUT_MGMT_SCENARIO=disable \
   FAKE_OUTPUT_MGMT_DISABLE_PHASE=enable \
   ./target/release/examples/fake-output-mgmt
@@ -1275,7 +1275,7 @@ disable の `Apply` は `failed` で、出力は disable されず両画面と�
 bash scripts/device-verify/disable-manual.sh
 
 # HDMI を対象にする / 保持時間を30秒にする
-NEXUS_DISABLE_HEAD_INDEX=1 NEXUS_DISABLE_HOLD_SECS=30 \
+MISTY_DISABLE_HEAD_INDEX=1 MISTY_DISABLE_HOLD_SECS=30 \
   bash scripts/device-verify/disable-manual.sh
 ```
 
@@ -1294,25 +1294,25 @@ HDMI (head index 1) の **両方** で `disable-manual.sh` を実行し、判定
 
 #### hardware mode set の実機確認 (D-1)
 
-`NEXUS_DRM_HARDWARE_MODESET=1` 付きで起動した実機では、kernelのmodeset
+`MISTY_DRM_HARDWARE_MODESET=1` 付きで起動した実機では、kernelのmodeset
 (atomic commit) まで待って `succeeded` を返すことを確認できます。
 
 ```bash
-# compositor は NEXUS_DRM_HARDWARE_MODESET=1 付きで起動済み
+# compositor は MISTY_DRM_HARDWARE_MODESET=1 付きで起動済み
 bash scripts/device-verify/mode-check.sh
 
 # 2枚目の出力 (HDMI) を対象にする
-NEXUS_MODE_HEAD_INDEX=1 bash scripts/device-verify/mode-check.sh
+MISTY_MODE_HEAD_INDEX=1 bash scripts/device-verify/mode-check.sh
 
 # 解像度が異なるmodeへ切り替える (出力サイズの判定も有効になる)
-NEXUS_MODE_HEAD_INDEX=1 NEXUS_MODE_TARGET=1680x1050 \
+MISTY_MODE_HEAD_INDEX=1 MISTY_MODE_TARGET=1680x1050 \
   bash scripts/device-verify/mode-check.sh
 ```
 
 client を直接叩く場合:
 
 ```bash
-WAYLAND_DISPLAY=wayland-nexus-0 \
+WAYLAND_DISPLAY=wayland-misty-0 \
 FAKE_OUTPUT_MGMT_SCENARIO=mode-change \
 FAKE_OUTPUT_MGMT_MODE_EXPECT=succeeded \
 FAKE_OUTPUT_MGMT_MODE_RESTORE=1 \
@@ -1338,27 +1338,27 @@ FAKE_OUTPUT_MGMT_MODE_RESTORE=1 \
 
 #### monitor transform の実機確認 (D-3)
 
-`NEXUS_DRM_HARDWARE_TRANSFORM=1` 付きで起動した実機では、kernelのatomic commit
+`MISTY_DRM_HARDWARE_TRANSFORM=1` 付きで起動した実機では、kernelのatomic commit
 (plane rotation / renderer回転) まで待って `succeeded` を返すことを確認できます。
 
 ```bash
-# compositor は NEXUS_DRM_HARDWARE_TRANSFORM=1 付きで起動済み
+# compositor は MISTY_DRM_HARDWARE_TRANSFORM=1 付きで起動済み
 # client binary は Wayland ライブラリを動的リンクするため runtime shell 内で実行する
 nix develop .#runtime -c bash scripts/device-verify/transform-check.sh
 
 # 2枚目の出力 (HDMI) を対象にする
-NEXUS_TRANSFORM_HEAD_INDEX=1 \
+MISTY_TRANSFORM_HEAD_INDEX=1 \
   nix develop .#runtime -c bash scripts/device-verify/transform-check.sh
 
 # 回転角度を指定する (90 / 180 / 270)
-NEXUS_TRANSFORM_HEAD_INDEX=1 NEXUS_TRANSFORM_TARGET=90 \
+MISTY_TRANSFORM_HEAD_INDEX=1 MISTY_TRANSFORM_TARGET=90 \
   nix develop .#runtime -c bash scripts/device-verify/transform-check.sh
 ```
 
 client を直接叩く場合:
 
 ```bash
-WAYLAND_DISPLAY=wayland-nexus-0 \
+WAYLAND_DISPLAY=wayland-misty-0 \
   FAKE_OUTPUT_MGMT_SCENARIO=transform \
   FAKE_OUTPUT_MGMT_TRANSFORM_EXPECT=succeeded \
   FAKE_OUTPUT_MGMT_TRANSFORM_TARGET=90 \
@@ -1406,7 +1406,7 @@ WAYLAND_DISPLAY=wayland-nexus-0 \
 HDMI=1920,0 1920x1080): `scripts/device-verify/transform-check.sh` の
 判定10項目が **eDP / HDMI × 90 / 180 / 270度 の全6組み合わせで PASS**。
 
-- opt-in (`NEXUS_DRM_HARDWARE_TRANSFORM=1`) 付きで起動しているとき、Test と
+- opt-in (`MISTY_DRM_HARDWARE_TRANSFORM=1`) 付きで起動しているとき、Test と
   Apply がともに `succeeded` になり、head の transform が新しい値へ更新された。
 - 90/270度では出力の logical size が post-transform (1080x1920) へ変わり、
   180度では 1920x1080 のまま (寸法が変わらない) だった。
@@ -1427,7 +1427,7 @@ HDMI=1920,0 1920x1080): `scripts/device-verify/transform-check.sh` の
 nix develop .#runtime -c bash scripts/device-verify/transform-manual.sh
 
 # 外付け HDMI (head index 1) を対象にする
-NEXUS_TRANSFORM_HEAD_INDEX=1 \
+MISTY_TRANSFORM_HEAD_INDEX=1 \
   nix develop .#runtime -c bash scripts/device-verify/transform-manual.sh
 ```
 
@@ -1451,7 +1451,7 @@ IME caret が一致する」を満たした。
 - DRM版的page flipはqueue受理ではなく `DrmCompositor::frame_submitted()` の
   vblank完了をpresent境界にすること。
 - 高速な動画/terminal scrollでtearing (上下端の時刻ずれ) がないこと。
-- `RUST_LOG=nexus_compositor=debug` で起動した場合、`DRM: present ... latency=...ms`
+- `RUST_LOG=misty_compositor=debug` で起動した場合、`DRM: present ... latency=...ms`
   のqueue→vblank acknowledgement latency logを確認し、各CRTCで1 refresh周期を
   著しく超えた待ちが連続しないこと。
 - `/api/stats/frame` のaggregate `fps` が安定し、frame callbackが
@@ -1484,7 +1484,7 @@ IME caret が一致する」を満たした。
   destroyした後の同一role再生成は許可されること。
 
   ```bash
-  export WAYLAND_DISPLAY=wayland-nexus-0
+  export WAYLAND_DISPLAY=wayland-misty-0
   FAKE_INVALID_XDG_ROLE_STATE=/tmp/fake-invalid-xdg-role.state \
     ./target/debug/examples/fake-invalid-xdg-role
   ```
@@ -1505,7 +1505,7 @@ IME caret が一致する」を満たした。
 | 5 | 片方差替え | 他方は不変 |
 | 6 | `overlay_renders` | 静止HTMLなら増殖しない |
 | 7 | CPU | idle で高値にならない |
-| 8 | `NEXUS_SCALE=1.5` | オーバーレイ/方眼が scale 倍で拡大されない・画面中央にある |
+| 8 | `MISTY_SCALE=1.5` | オーバーレイ/方眼が scale 倍で拡大されない・画面中央にある |
 | 9 | `grim -o <出力>` | PNG が物理pxサイズ (1920x1080)・2枚が別内容 |
 | 10 | multi-output座標 | window/layer/cursor/IME/Marksがglobal座標で一致 |
 | 11 | session-lock | pendingはblack-only・全出力present後`locked`・次frameからlock content・lock中のscreencopyは即時lock frame・surface resource破棄はfallback・pending切断/破棄はabort/再試行・locked切断はblack fallback維持 |
@@ -1516,19 +1516,19 @@ IME caret が一致する」を満たした。
 | 16 | F2 surface-tree描画順 | root < child < overlay、X11/IME/session-lockもgroup内bottom-to-top、popupはparentより前面、window/layer z-order不変、closing windowは元のslotを保持してexpiry後に消滅、dead roleはactivation対象外、activationはActivated configureを送ってtopmost化、closing active fallbackはraiseしない |
 | 17 | F4 grab cleanup | 別surface開始grabはtarget cleanupで維持、対象surface開始grabのみ解除 |
 | 18 | F2 XDG role validation | role付きsurfaceの`get_xdg_surface`は`xdg_wm_base.error.role`、live roleの二重生成は`xdg_surface.error.already_constructed`、旧role object破棄後の同一role再生成は許可 |
-| 19 | startup scene ID | `/api/outputs`と設定評価時`Nexus.outputs()`の2件が正のunique ID。unplug/replugは新ID、resizeはID維持 |
+| 19 | startup scene ID | `/api/outputs`と設定評価時`Misty.outputs()`の2件が正のunique ID。unplug/replugは新ID、resizeはID維持 |
 | 20 | UiScene/IME diagnostics | `/api/state`の`uiScenes`が2件、global focusは高々1件、`overlayIme`のclient/server/targetがconsistent |
 | 21 | DOM/focus/IME cleanup | `setText`=literal、`setHtml`=markup、直後のhit-testが新tree、focused input削除/disableでfocus+IME解除、global focus所持中のsource置換でも解除、overlay disableでtransaction/animation停止 |
 | 22 | hotplug/resize ordering | detach/attachとviewport更新が後続inputより先。removed outputへstale inputをrouteしない |
 | 23 | transform contract | 広告transformとpointer/DOM/IME routingが一致、90/270で寸法交換、Winitのrenderer-only flipは広告へ混在しない。physical hardware transformはD-3で実機客観計測・目視確認とも完了 (opt-in) |
 | 24 | external IME virtual-key routing | focused sceneのEnglish/Shift/Japaneseは各1回だけ入力、releaseで文字が増えない。logical inputの境界はpress/releaseの対なので、同一timestampのrelease/press対も別入力として1文字ずつ挿入する (Fcitx 5.1.23のauto-repeat相当)。press無しの孤立release (IME消費経路) はapplication listenerへ漏らさない。timestampが異なるrepeat pressは複数文字を維持する。左右sceneへfocus移動しても値とfocus inputを保持し、focus解除後のvirtual keyはapplication focusへlogical inputごとにpress/release各1回だけfallbackする。scene UI (interactive要素) のclickはbackground clickとしてwindowをblurせず、application keyboard focusを保持する |
 | 25 | テーマ (E-3) | global変更が即時反映、出力別patchは対象出力だけ、global変更後もper-outputは相対追従、空patchで解除、不正色は拒否、`/api/theme` と `/api/state` の `theme.effective` が整合、`theme-changed` イベントが届く |
-| 26 | 通知 API 削除 (E-5) | `/api/notify` / `/api/notify/dismiss` / `/api/notifications` / `/api/notification-zone` は404、`/api/state` に通知フィールドと通知sceneが無い、JS の通知APIと `Nexus.ui` は undefined、`configure.notifications` は HTTP 400 |
+| 26 | 通知 API 削除 (E-5) | `/api/notify` / `/api/notify/dismiss` / `/api/notifications` / `/api/notification-zone` は404、`/api/state` に通知フィールドと通知sceneが無い、JS の通知APIと `Misty.ui` は undefined、`configure.notifications` は HTTP 400 |
 
 #1〜#26がclearなら、このchecklistのP0 protocol/DOM/UiScene項目は完了です。
 ただしphysical connector hotplug は別項目で未検証であり、ここをclearしただけで
 「physical 2画面検証完了」とは記録しません。1つでも落ちた項目は
-`/tmp/nexus-2screen.log` と上記JSONを添えて報告する。
+`/tmp/misty-2screen.log` と上記JSONを添えて報告する。
 (DRM hardware mode切替は opt-in で実装済み。実機客観計測は
 `scripts/device-verify/mode-check.sh` の結果をこの節に追記する。
 physical output disable (D-2) と実monitor transform変更 (D-3) も opt-in で
@@ -1610,10 +1610,10 @@ full integration E2E **398**です。実機の画面・vblank/page-flipは下の
 
 | 実操作 | 判定 | 確認内容 |
 |---|---|---|
-| HDMI unplug | PASS | `DRM: output nexus-drm-HDMIA-1 disconnected` → `ui scene detached: output=nexus-drm-HDMIA-1 scene=3`。ERROR/panic 0件 |
-| unplug中のsource policy | PASS | `overlay source policy: retaining per-output sources for detached outputs: nexus-drm-HDMIA-1`。専用overlayのsourceは消えない |
+| HDMI unplug | PASS | `DRM: output misty-drm-HDMIA-1 disconnected` → `ui scene detached: output=misty-drm-HDMIA-1 scene=3`。ERROR/panic 0件 |
+| unplug中のsource policy | PASS | `overlay source policy: retaining per-output sources for detached outputs: misty-drm-HDMIA-1`。専用overlayのsourceは消えない |
 | HDMI replug | PASS | 新しい `wl_output` を作り、scene IDは 3 → **4** へ再採番 (古いID/documentは復元しない) |
-| replug後の画面 | PASS | HDMI画面は専用overlay (`PANEL 2 · nexus-drm-HDMIA-1`) のまま。`config error` バナーは出ない |
+| replug後の画面 | PASS | HDMI画面は専用overlay (`PANEL 2 · misty-drm-HDMIA-1`) のまま。`config error` バナーは出ない |
 | 設定エラー状態 | PASS | `GET /api/errors` は count=0 / current=0。`overlaySources.perOutput` に両出力のentryが残る |
 
 - 原因: (1) 設定エラーが「履歴リング」のみで保持され、再読込成功後も既定
@@ -1634,7 +1634,7 @@ full integration E2E **398**です。実機の画面・vblank/page-flipは下の
   再起動後にeDP-1 `(0,0)`、HDMI-A-1 `(1920,0)`へ復帰し、両captureもbaselineと
   完全一致しました。
 - (2026-12-05) D-1でDRM hardware mode setを **opt-in** で実装しました。
-  `NEXUS_DRM_HARDWARE_MODESET=1` 起動時はconnectorが持つmodeへ
+  `MISTY_DRM_HARDWARE_MODESET=1` 起動時はconnectorが持つmodeへ
   kernelのmodeset (atomic commit) して `succeeded` を返し、opt-in無しでは
   従来どおり `failed` (software fallback) です。実機客観計測は
   `scripts/device-verify/mode-check.sh` (結果はこの節の末尾に追記)。
@@ -1654,7 +1654,7 @@ full integration E2E **398**です。実機の画面・vblank/page-flipは下の
   1920x1080 の modeを複数持つ (refresh違い) ため、解像度が同じでも別のmodeと
   判定する。代替modeが同解像度の場合は出力サイズの判定だけ SKIP になる。
 - compositorのログには変更前後のmode (サイズ/refresh) が出る:
-  `output-management: hardware mode set succeeded (nexus-drm-HDMIA-1: 1680x1050@60000 -> 1920x1080@60000)`。
+  `output-management: hardware mode set succeeded (misty-drm-HDMIA-1: 1680x1050@60000 -> 1920x1080@60000)`。
 - opt-in **無し** の起動 (別instance) でも `Test`/`Apply` とも `failed` になり、
   `current_mode_changed=false`・出力サイズ不変・ログに opt-in の行が無いことを
   確認しました (software fallback)。
@@ -1665,7 +1665,7 @@ full integration E2E **398**です。実機の画面・vblank/page-flipは下の
   ことが1回ありました (kernel が `disconnected` 判定)。compositor は eDP を
   維持したまま該当出力を unmap して生存し、compositor 再起動で HDMI が復帰しました。
   240Hz 切替を避けた測定 (HDMI 1680x1050@60 / eDP 1920x1080@60) では再現していません。
-  実linkが安定する mode を選ぶ (`NEXUS_MODE_TARGET` で 60Hz のmodeを指定) ことを推奨します。
+  実linkが安定する mode を選ぶ (`MISTY_MODE_TARGET` で 60Hz のmodeを指定) ことを推奨します。
 
 ### 実DRM session-lock screencopy確認 (2026-11-23, `0a6fae6`)
 
@@ -1728,7 +1728,7 @@ logにpanic、`BAD_ALLOC`、`BAD_SURFACE`、overlay render/import failureは
 実機debug buildログのRust warning summaryはdefaultで5件、DRMで7件で、**すべて
 同梱`third_party/smithay` 0.7.0由来**です。内訳はunused importとfunction itemの
 integer castです。DRM buildにはこれに加え、SmithayのGBM testで
-`_FORTIFY_SOURCE`のC warningも出ます。Nexus自身の`src/`由来warningではなく、
+`_FORTIFY_SOURCE`のC warningも出ます。Misty自身の`src/`由来warningではなく、
 default/DRM双方の`cargo clippy --all-targets --locked -- -D warnings`は成功して
 います。warningはtest failureではなくvendored dependencyの既知警告として記録します。
 
@@ -1798,7 +1798,7 @@ default/DRM双方の`cargo clippy --all-targets --locked -- -D warnings`は成�
 ## 実測結果 (2026-11-19)
 
 実機: nixos-btw / i915 / eDP-1 (ノートPC) + HDMI-A-1 (外付け) とも
-1920x1080@60。SSH 経由の seat-less 直接 open (`NEXUS_DRM_NO_SEAT=1`) で実行。
+1920x1080@60。SSH 経由の seat-less 直接 open (`MISTY_DRM_NO_SEAT=1`) で実行。
 
 | 項目 | scale=1.0 | scale=1.5 |
 |---|---|---|
@@ -1812,16 +1812,16 @@ default/DRM双方の`cargo clippy --all-targets --locked -- -D warnings`は成�
 
 - scale=1.5 の検証中に発見・修正した不具合は `8988d89` を参照
   (DRM シーン要素の scale 倍拡大 / screencopy のサイズ告知 2倍)。
-- 確認中は `NEXUS_DPMS_TIMEOUT=0` を付ける (無入力 5分で画面消灯するため)。
+- 確認中は `MISTY_DPMS_TIMEOUT=0` を付ける (無入力 5分で画面消灯するため)。
 - bridge トークンは **Compositor 再起動ごとに再生成**される。
-  `cat "$XDG_RUNTIME_DIR/nexus-bridge-token"` は必ず
+  `cat "$XDG_RUNTIME_DIR/misty-bridge-token"` は必ず
   **起動後** に実行する (起動前に読むと `{"ok":false,"error":"forbidden"}`)。
 
 ## 実測結果 (2026-12-01, dest-relative damage / layer DOM / SIGTERM)
 
 実機: nixos-btw / i915 / eDP-1 (ノートPC) + HDMI-A-1 (外付け) とも
 1920x1080@60。`deployed` = `7629d2d` (release build, `--features drm`)。
-SSH 経由の seat-less 直接 open (`NEXUS_DRM_NO_SEAT=1`) で実行。
+SSH 経由の seat-less 直接 open (`MISTY_DRM_NO_SEAT=1`) で実行。
 
 計測スクリプトは `scripts/device-verify/` に収録済み (実機 `/tmp/` にも
 配置)。すべて read-only で、compositor の状態を変更しない。
@@ -1833,7 +1833,7 @@ SSH 経由の seat-less 直接 open (`NEXUS_DRM_NO_SEAT=1`) で実行。
 | **ring 幾何 (隙間)** | win1 (foot, inactive blue) ring = `x=112..119` / 窓左縁 `120`、win2 (kitty) ring = `x=704..711` / 窓左縁 `712` → **隙間 0** (ring が窓に密着) |
 | **ring 幾何 (重なり)** | ring 外端 `624` → `704` の間に **80px の背景帯** → **重なりなし** |
 | **layer DOM (global)** | `layer:"bar"` へ `setText` → **eDP / HDMI 両方**に `#deco-state` (色 `#9fe8c0`) が 126px / bbox `(1805,14)-(1903,24)` で一致 |
-| **layer DOM (出力指定)** | `output:"nexus-drm-EmbeddedDisplayPort-1"` → **eDP のみ** 95px / bbox `(1841,14)-(1903,24)` に変化、**HDMI は 126px / `(1805,...)` のまま** (変化なし) |
+| **layer DOM (出力指定)** | `output:"misty-drm-EmbeddedDisplayPort-1"` → **eDP のみ** 95px / bbox `(1841,14)-(1903,24)` に変化、**HDMI は 126px / `(1805,...)` のまま** (変化なし) |
 | **layer DOM (復元)** | `deco clicks: 0` へ戻す → 両出力 97px / `(1821,...)` で一致 (復元成功) |
 | **装飾 DOM (窓2)** | `decoration:2` へ `setText` → 窓2 の tag 領域 `(696,94)-(816,114)` が **328px 変化** (bbox `(696,97)-(747,108)`) |
 | **装飾 DOM (窓1→窓2 独立)** | 窓2 だけ差し替えたとき窓1 の tag 領域 `(104,94)-(224,114)` は **0px 変化** |
@@ -1842,7 +1842,7 @@ SSH 経由の seat-less 直接 open (`NEXUS_DRM_NO_SEAT=1`) で実行。
 | **装飾 viewport** | 3窓とも `viewport=560x904` (496+64 / 840+64)、`decorations[]` に `{"window":1|2|3,"inset":32,"input":true}` |
 | **layer scene 配置** | `bar` z=10 size=40 (top) / `veil` z=0 size=40 (left) / `dock` z=5 size=48 (bottom, HDMIのみ) |
 | **通常フレームの damage** | `/api/stats/frame` → `damage_full=false`, `damage_rects=2` (= **partial damage**) |
-| **SIGTERM 停止時間** | `bash scripts/device-verify/sigterm-measure.sh` → **567ms で graceful 終了**、ログに `Nexus Compositor (DRM) 終了`。watchdog (猶予10秒) は正常系では発火せず (保険として存在) |
+| **SIGTERM 停止時間** | `bash scripts/device-verify/sigterm-measure.sh` → **567ms で graceful 終了**、ログに `Misty Compositor (DRM) 終了`。watchdog (猶予10秒) は正常系では発火せず (保険として存在) |
 | **ログ健全性** | `permission denied` / `panic` / `fatal` / `BAD_SURFACE` いずれも **0件** |
 
 実測で判明した点:
@@ -1893,7 +1893,7 @@ SSH 経由の seat-less 直接 open (`NEXUS_DRM_NO_SEAT=1`) で実行。
 - `forward` は「protocol client へも流すか」だけを制御する。compositor 内部の
   hover 状態 (装飾色・`hovered` フラグ) は **forward 無しでも** 実入力と同じ
   条件で更新される。
-- `hovered` は `Nexus.windows()` / `GET /api/windows` から観測できる
+- `hovered` は `Misty.windows()` / `GET /api/windows` から観測できる
   (装飾 hook が受け取る `hovered` と同じ状態)。
 - BAR BTN の位置は `hit_json` が要素単位の hit を公開しないため、
   ボタン背景色 `#23384f` の **複数行** 走査で検出する (テキスト行では背景が
@@ -1906,10 +1906,10 @@ SSH 経由の seat-less 直接 open (`NEXUS_DRM_NO_SEAT=1`) で実行。
 scp -r scripts/device-verify luke@192.168.3.3:/tmp/
 
 ssh luke@192.168.3.3 'bash -s' <<'EOF'
-export NEXUS_TOKEN=nexus-ime-test-87efd17
-export NEXUS_BASE=http://127.0.0.1:3940
+export MISTY_TOKEN=misty-ime-test-87efd17
+export MISTY_BASE=http://127.0.0.1:3940
 export XDG_RUNTIME_DIR=/run/user/1000
-export WAYLAND_DISPLAY=wayland-nexus-0
+export WAYLAND_DISPLAY=wayland-misty-0
 bash /tmp/device-verify/flicker-check.sh /tmp/opencode/flicker-run 24
 bash /tmp/device-verify/ring-geometry.sh /tmp/opencode/ring-geo
 bash /tmp/device-verify/layer-dom-check.sh

@@ -47,7 +47,7 @@ impl LayerAnchor {
 /// layer 1つの定義。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LayerSpec {
-    /// layer の id (`Nexus.setLayer(id, ...)` の id)。
+    /// layer の id (`Misty.setLayer(id, ...)` の id)。
     pub(crate) id: String,
     /// HTML source。空文字なら「その出力では描画しない」。
     pub(crate) html: String,

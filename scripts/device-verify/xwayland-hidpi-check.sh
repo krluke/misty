@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# nexus-device-xwayland-hidpi-check — 実機で XWayland HiDPI scaling (D-5) を客観検証する
+# misty-device-xwayland-hidpi-check — 実機で XWayland HiDPI scaling (D-5) を客観検証する
 #
 #   bash scripts/device-verify/xwayland-hidpi-check.sh
 #
 #   # runtime の scale 変更も検証する (既定: 検証する)
-#   NEXUS_HIDPI_RUNTIME=0 bash scripts/device-verify/xwayland-hidpi-check.sh
+#   MISTY_HIDPI_RUNTIME=0 bash scripts/device-verify/xwayland-hidpi-check.sh
 #
 # 前提:
 #   - compositor が DRM backend で起動済み (Xwayland が起動している)
-#   - bridge token が有効 (NEXUS_TOKEN / NEXUS_BASE で上書きできる)
+#   - bridge token が有効 (MISTY_TOKEN / MISTY_BASE で上書きできる)
 #   - `python3` が使える (JSON の判定用)
 #   - `Xwayland` が PATH にある
 #   - `fake-output-mgmt` の client binary が実機にある
 #     (`cargo build --release --features drm --example fake-output-mgmt`)
-#     環境変数 NEXUS_OUTPUT_MGMT_BIN で上書きできる
+#     環境変数 MISTY_OUTPUT_MGMT_BIN で上書きできる
 #
 # 判定する項目 (物理ポインタ・目視不要):
 #   1. `/api/xwayland` が HiDPI の実効値 (hidpi / clientScale / dpi) を公開する
@@ -28,18 +28,18 @@
 #   9. 元の scale へ戻せる (revert可能。恒久的な状態変更を残さない)
 set -uo pipefail
 
-TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
-BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
+TOKEN="${MISTY_TOKEN:-misty-ime-test-87efd17}"
+BASE="${MISTY_BASE:-http://127.0.0.1:3940}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 PROBE="$ROOT/scripts/x11-hidpi-probe.py"
 # runtime の scale 変更を検証するか。
-RUNTIME="${NEXUS_HIDPI_RUNTIME:-1}"
+RUNTIME="${MISTY_HIDPI_RUNTIME:-1}"
 # 対象のhead (active head の並びでの添字)。既定は先頭 (eDP)。
-HEAD_INDEX="${NEXUS_HIDPI_HEAD_INDEX:-0}"
+HEAD_INDEX="${MISTY_HIDPI_HEAD_INDEX:-0}"
 # 適用後・復元前の保持秒数 (この間だけ変更された scale で X11 を観測する)。
-HOLD_SECS="${NEXUS_HIDPI_HOLD_SECS:-4}"
+HOLD_SECS="${MISTY_HIDPI_HOLD_SECS:-4}"
 # compositor の Wayland socket (client binary の接続先)。
-WAYLAND_SOCKET_NAME="${NEXUS_WAYLAND_DISPLAY:-wayland-nexus-0}"
+WAYLAND_SOCKET_NAME="${MISTY_WAYLAND_DISPLAY:-wayland-misty-0}"
 
 FAILED=0
 ok() { echo "PASS: $1"; }
@@ -52,8 +52,8 @@ note() { echo "NOTE: $1"; }
 
 # client binary の探索 (release → debug)。
 find_client() {
-    if [ -n "${NEXUS_OUTPUT_MGMT_BIN:-}" ] && [ -x "$NEXUS_OUTPUT_MGMT_BIN" ]; then
-        echo "$NEXUS_OUTPUT_MGMT_BIN"
+    if [ -n "${MISTY_OUTPUT_MGMT_BIN:-}" ] && [ -x "$MISTY_OUTPUT_MGMT_BIN" ]; then
+        echo "$MISTY_OUTPUT_MGMT_BIN"
         return 0
     fi
     for candidate in \
@@ -71,7 +71,7 @@ find_client() {
 # libwayland-client.so.0 が探索できないと起動できない ("The wayland library
 # could not be loaded")。nix の開発シェルの LD_LIBRARY_PATH には Wayland の
 # 共有ライブラリが入るので、一度だけ取得して export する。
-# (NEXUS_CLIENT_LD_LIBRARY_PATH で明示指定もできる)
+# (MISTY_CLIENT_LD_LIBRARY_PATH で明示指定もできる)
 wayland_client_found() {
     local dir
     for dir in $(printf '%s' "${LD_LIBRARY_PATH:-}" | tr ':' ' '); do
@@ -83,8 +83,8 @@ wayland_client_found() {
 }
 
 prepare_client_env() {
-    if [ -n "${NEXUS_CLIENT_LD_LIBRARY_PATH:-}" ]; then
-        export LD_LIBRARY_PATH="${NEXUS_CLIENT_LD_LIBRARY_PATH}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    if [ -n "${MISTY_CLIENT_LD_LIBRARY_PATH:-}" ]; then
+        export LD_LIBRARY_PATH="${MISTY_CLIENT_LD_LIBRARY_PATH}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
         return 0
     fi
     # 既に探索可能なら何もしない (nix develop の中で実行した場合など)。
@@ -114,7 +114,7 @@ run_client() {
 
 # `/api/xwayland` から display / xauthority を取得する。
 xwayland_api() {
-    curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/xwayland" 2>/dev/null
+    curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/xwayland" 2>/dev/null
 }
 
 # X11 screen / XSettings をプローブする。display は引数で受ける。
@@ -129,7 +129,7 @@ probe_x11() {
 # 出力: "<bbox_w> <bbox_h> <head_scale> <head_w> <head_h>"
 # X11 screen は logical bbox × clientScale になる (mutter と同じ Model B)。
 outputs_bbox_scale() {
-    curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/outputs" 2>/dev/null \
+    curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/outputs" 2>/dev/null \
         | python3 -c '
 import json, sys
 index = int(sys.argv[1]) if len(sys.argv) > 1 else 0
@@ -153,7 +153,7 @@ print("%d %d %s %d %d" % (x1 - x0, y1 - y0, head.get("scale", 1.0),
 # 出力一覧と X11 プローブの組を 1 サンプルとして JSON 行で出す。
 poll_sample() {
     local outputs probe
-    outputs="$(curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/outputs" 2>/dev/null)"
+    outputs="$(curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/outputs" 2>/dev/null)"
     probe="$(probe_x11 "$DISPLAY_NUM" "$XAUTHORITY")"
     python3 - "$outputs" "$probe" <<'PY'
 import json, sys
@@ -272,16 +272,16 @@ else
 fi
 
 if [ "$RUNTIME" = "0" ]; then
-    skip "the runtime scale change check is disabled (NEXUS_HIDPI_RUNTIME=0)"
+    skip "the runtime scale change check is disabled (MISTY_HIDPI_RUNTIME=0)"
 elif ! CLIENT="$(find_client)"; then
     skip "fake-output-mgmt client binary is missing (runtime scale change skipped)"
 else
     echo "--- 6) the runtime scale change updates the DPI and can be reverted ---"
     prepare_client_env
-    STATE="$(mktemp /tmp/nexus-device-hidpi-XXXXXX.state)"
-    CLIENT_LOG="$(mktemp /tmp/nexus-device-hidpi-XXXXXX.log)"
-    OBSERVED="$(mktemp /tmp/nexus-device-hidpi-XXXXXX.observed)"
-    STOP_FILE="$(mktemp /tmp/nexus-device-hidpi-XXXXXX.stop)"
+    STATE="$(mktemp /tmp/misty-device-hidpi-XXXXXX.state)"
+    CLIENT_LOG="$(mktemp /tmp/misty-device-hidpi-XXXXXX.log)"
+    OBSERVED="$(mktemp /tmp/misty-device-hidpi-XXXXXX.observed)"
+    STOP_FILE="$(mktemp /tmp/misty-device-hidpi-XXXXXX.stop)"
 
     # 現在の scale とは別を目標にする (1 と 2 を往復する)。
     CURRENT_SCALE="$(python3 -c 'import sys; print(float(sys.argv[1]))' "${HEAD_SCALE:-1}" 2>/dev/null)"
@@ -408,7 +408,7 @@ else
         # 終了後に自動復元する。ピクセル検証はその保持中に行う。
         local target="$1"
         local log
-        log="$(mktemp /tmp/nexus-device-hidpi-apply-XXXXXX.log)"
+        log="$(mktemp /tmp/misty-device-hidpi-apply-XXXXXX.log)"
         FAKE_OUTPUT_MGMT_SCENARIO=scale-change \
             FAKE_OUTPUT_MGMT_SCALE_EXPECT=succeeded \
             FAKE_OUTPUT_MGMT_SCALE_TARGET="$target" \
@@ -449,31 +449,31 @@ else
     fi
 
     if [ "$CHANGED" = "1" ] || [ "$(python3 -c 'import sys; print("yes" if abs(float(sys.argv[1])-2.0)<0.01 else "no")' "$CURRENT_SCALE" 2>/dev/null || echo no)" = "yes" ]; then
-        SOLID_LOG="$(mktemp /tmp/nexus-device-hidpi-solid-XXXXXX.log)"
-        python3 "$ROOT/scripts/x11-solid-window.py" "$DISPLAY_NUM" "$XAUTHORITY" 300 300 300 200 "nexus-solid-window" >"$SOLID_LOG" 2>&1 &
+        SOLID_LOG="$(mktemp /tmp/misty-device-hidpi-solid-XXXXXX.log)"
+        python3 "$ROOT/scripts/x11-solid-window.py" "$DISPLAY_NUM" "$XAUTHORITY" 300 300 300 200 "misty-solid-window" >"$SOLID_LOG" 2>&1 &
         SOLID_PID=$!
         WIN_JSON=""
         for _ in $(seq 1 50); do
-            WIN_JSON="$(curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/windows" 2>/dev/null || true)"
+            WIN_JSON="$(curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/windows" 2>/dev/null || true)"
             case "$WIN_JSON" in
-                *'nexus-solid-window'*) break ;;
+                *'misty-solid-window'*) break ;;
             esac
             sleep 0.2
         done
-        if printf '%s' "$WIN_JSON" | grep -q 'nexus-solid-window'; then
+        if printf '%s' "$WIN_JSON" | grep -q 'misty-solid-window'; then
             read -r WIN_X WIN_Y WIN_W WIN_H WIN_OUT <<EOF
 $(printf '%s' "$WIN_JSON" | python3 -c '
 import json,sys
 d=json.load(sys.stdin)
 for w in d:
-    if "nexus-solid-window" in (w.get("title") or ""):
+    if "misty-solid-window" in (w.get("title") or ""):
         print("%d %d %d %d %s" % (w.get("x",0),w.get("y",0),w.get("w",0),w.get("h",0),w.get("output","")))
         break
 ' 2>/dev/null)
 EOF
             if [ -n "$WIN_OUT" ]; then
                 read -r OUT_X OUT_Y OUT_W OUT_H OUT_SCALE <<EOF
-$(curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/outputs" 2>/dev/null | python3 -c '
+$(curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/outputs" 2>/dev/null | python3 -c '
 import json,sys
 d=json.load(sys.stdin)
 name=sys.argv[1]
@@ -484,7 +484,7 @@ for o in d:
 ' "$WIN_OUT" 2>/dev/null)
 EOF
                 echo "solid window: x=$WIN_X y=$WIN_Y w=$WIN_W h=$WIN_H output=$WIN_OUT out_scale=$OUT_SCALE"
-                PPM="$(mktemp /tmp/nexus-device-hidpi-pixel-XXXXXX.ppm)"
+                PPM="$(mktemp /tmp/misty-device-hidpi-pixel-XXXXXX.ppm)"
                 if grim -t ppm -o "$WIN_OUT" "$PPM" 2>/dev/null && [ -s "$PPM" ]; then
                     if python3 - "$PPM" "$WIN_X" "$WIN_Y" "$WIN_W" "$WIN_H" "$OUT_X" "$OUT_Y" "$OUT_SCALE" <<'PY'
 import sys

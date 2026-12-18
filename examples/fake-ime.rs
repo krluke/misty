@@ -21,7 +21,7 @@
 //! この経路を使う。
 //!
 //! 使い方:
-//!   WAYLAND_DISPLAY=wayland-nexus-0 cargo run --example fake-ime
+//!   WAYLAND_DISPLAY=wayland-misty-0 cargo run --example fake-ime
 //!
 //! 既定の確定文字列は `テスト`。`FAKE_IME_COMMIT` で変更できる。
 
@@ -559,7 +559,7 @@ fn create_virtual_keymap_file() -> std::io::Result<(File, u32)> {
         .into_bytes();
     bytes.push(0);
 
-    let fd = unsafe { libc::memfd_create(c"nexus-fake-ime-keymap".as_ptr(), libc::MFD_CLOEXEC) };
+    let fd = unsafe { libc::memfd_create(c"misty-fake-ime-keymap".as_ptr(), libc::MFD_CLOEXEC) };
     if fd < 0 {
         return Err(std::io::Error::last_os_error());
     }

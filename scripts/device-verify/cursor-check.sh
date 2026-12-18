@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# nexus-device-cursor-check — 実機でカーソルの画面外防止を客観検証する
+# misty-device-cursor-check — 実機でカーソルの画面外防止を客観検証する
 #
 #   bash scripts/device-verify/cursor-check.sh
 #
 # 前提:
 #   - compositor が scripts/device-verify/config.js で DRM 起動済み
-#   - bridge token が有効 (NEXUS_TOKEN / NEXUS_BASE で上書きできる)
+#   - bridge token が有効 (MISTY_TOKEN / MISTY_BASE で上書きできる)
 #
 # 判定する項目 (物理ポインタ・目視不要):
 #   1. 出力矩形の内側ならポインタはそのまま
@@ -22,8 +22,8 @@
 # Python側で計算する (出力矩形 union + 最も近い縁への丸め)。
 set -uo pipefail
 
-TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
-BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
+TOKEN="${MISTY_TOKEN:-misty-ime-test-87efd17}"
+BASE="${MISTY_BASE:-http://127.0.0.1:3940}"
 
 FAILED=0
 ok() { echo "PASS: $1"; }
@@ -34,17 +34,17 @@ ng() {
 
 # 出力一覧 (global logical px)。
 outputs_json() {
-    curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/outputs" 2>/dev/null
+    curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/outputs" 2>/dev/null
 }
 
 # ポインタ位置 (global logical px)。
 pointer_json() {
-    curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/state" 2>/dev/null
+    curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/state" 2>/dev/null
 }
 
 # 合成入力でポインタを移動する。
 move() {  # move <x> <y>
-    curl -sf --max-time 5 -X POST -H "X-Nexus-Token: $TOKEN" \
+    curl -sf --max-time 5 -X POST -H "X-Misty-Token: $TOKEN" \
         -H 'Content-Type: application/json' \
         -d "{\"type\":\"pointer-motion\",\"x\":$1,\"y\":$2}" \
         "$BASE/api/input" >/dev/null 2>&1

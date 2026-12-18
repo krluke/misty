@@ -4,7 +4,7 @@
 実機計測 (scripts/device-verify/notification-check.sh) 用。
 
 通知は出力の **右下** に段積みする (既定 360x64 logical px、margin 16、
-gap 8)。toast の左端に 4px のアクセントバー (var(--nexus-accent)) がある
+gap 8)。toast の左端に 4px のアクセントバー (var(--misty-accent)) がある
 ので、その位置をサンプルすれば:
 
   - 通知が画面に出ているか (アクセントバーがある)

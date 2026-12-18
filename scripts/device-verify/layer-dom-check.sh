@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# nexus-device-layer-dom-check — layer scene (global bar) への DOM 反映を両出力で客観検証する
+# misty-device-layer-dom-check — layer scene (global bar) への DOM 反映を両出力で客観検証する
 #
 #   bash scripts/device-verify/layer-dom-check.sh
 #
@@ -14,22 +14,22 @@
 #   - 復元後は元通り
 set -uo pipefail
 
-TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
-BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
+TOKEN="${MISTY_TOKEN:-misty-ime-test-87efd17}"
+BASE="${MISTY_BASE:-http://127.0.0.1:3940}"
 OUT="${OUT:-/tmp/opencode/layer-dom}"
-EDP="${NEXUS_EDP_OUTPUT:-nexus-drm-EmbeddedDisplayPort-1}"
-HDMI="${NEXUS_HDMI_OUTPUT:-nexus-drm-HDMIA-1}"
+EDP="${MISTY_EDP_OUTPUT:-misty-drm-EmbeddedDisplayPort-1}"
+HDMI="${MISTY_HDMI_OUTPUT:-misty-drm-HDMIA-1}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}"
-export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-nexus-0}"
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-misty-0}"
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
 ev() {
     python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' "$1" \
-      | curl -sf -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: text/plain' \
+      | curl -sf -X POST -H "X-Misty-Token: $TOKEN" -H 'Content-Type: text/plain' \
             --data-binary @- "$BASE/api/eval"
 }
 
@@ -39,21 +39,21 @@ shot() {  # shot <tag> <output>
 }
 
 echo "=== global layer: setText on both outputs ==="
-ev '(async()=>await Nexus.dom.request({op:"setText",selector:"#deco-state",text:"LAYER-DOM-OK",layer:"bar"}))()' >/dev/null
+ev '(async()=>await Misty.dom.request({op:"setText",selector:"#deco-state",text:"LAYER-DOM-OK",layer:"bar"}))()' >/dev/null
 shot global-edp "$EDP"
 shot global-hdmi "$HDMI"
 python3 "$HERE/bar-state.py" "$OUT/global-edp.ppm"
 python3 "$HERE/bar-state.py" "$OUT/global-hdmi.ppm"
 
 echo "=== output-specific layer: eDP only ==="
-ev "(async()=>await Nexus.dom.request({op:\"setText\",selector:\"#deco-state\",text:\"EDP-ONLY\",layer:\"bar\",output:\"$EDP\"}))()" >/dev/null
+ev "(async()=>await Misty.dom.request({op:\"setText\",selector:\"#deco-state\",text:\"EDP-ONLY\",layer:\"bar\",output:\"$EDP\"}))()" >/dev/null
 shot edp-only-edp "$EDP"
 shot edp-only-hdmi "$HDMI"
 python3 "$HERE/bar-state.py" "$OUT/edp-only-edp.ppm"
 python3 "$HERE/bar-state.py" "$OUT/edp-only-hdmi.ppm"
 
 echo "=== restore ==="
-ev '(async()=>await Nexus.dom.request({op:"setText",selector:"#deco-state",text:"deco clicks: 0",layer:"bar"}))()' >/dev/null
+ev '(async()=>await Misty.dom.request({op:"setText",selector:"#deco-state",text:"deco clicks: 0",layer:"bar"}))()' >/dev/null
 shot restored-edp "$EDP"
 shot restored-hdmi "$HDMI"
 python3 "$HERE/bar-state.py" "$OUT/restored-edp.ppm"

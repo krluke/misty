@@ -58,7 +58,7 @@ jobs:
             if [ -r "$dev" ] && [ -w "$dev" ]; then accessible=1; fi
           done
           if [ "$accessible" = 1 ] && ls /dev/dri/renderD* >/dev/null 2>&1; then
-            nix develop --command bash -c 'NEXUS_DRM_REQUIRE=1 ./scripts/drm-smoke.sh'
+            nix develop --command bash -c 'MISTY_DRM_REQUIRE=1 ./scripts/drm-smoke.sh'
           else
             echo "spike: skipped DRM smoke (hosted runner lacks accessible DRM card + render node)"
           fi

@@ -4,13 +4,13 @@
 # normal scene.
 #
 # Run against a DRM compositor started with this exact client in the
-# NEXUS_SESSION_LOCK_CLIENTS allowlist:
+# MISTY_SESSION_LOCK_CLIENTS allowlist:
 #
-#   NEXUS_SESSION_LOCK_CLIENTS="$PWD/target/debug/examples/fake-session-lock" \
-#     NEXUS_BACKEND=drm NEXUS_DRM_NO_SEAT=1 \
-#     NEXUS_DRM_DEVICE=/dev/dri/card1 \
-#     NEXUS_CONFIG=examples/multi-output-example.js \
-#     nix develop .#runtime --command ./target/debug/nexus-compositor
+#   MISTY_SESSION_LOCK_CLIENTS="$PWD/target/debug/examples/fake-session-lock" \
+#     MISTY_BACKEND=drm MISTY_DRM_NO_SEAT=1 \
+#     MISTY_DRM_DEVICE=/dev/dri/card1 \
+#     MISTY_CONFIG=examples/multi-output-example.js \
+#     nix develop .#runtime --command ./target/debug/misty-compositor
 #
 # Then:
 #   nix develop .#runtime --command bash tests/drm-session-lock-screencopy.sh
@@ -19,16 +19,16 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export XDG_RUNTIME_DIR="$RUNTIME_DIR"
-export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-nexus-0}"
-BRIDGE_PORT="${NEXUS_BRIDGE_PORT:-3939}"
-EXPECTED_OUTPUTS="${NEXUS_EXPECTED_OUTPUTS:-2}"
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-misty-0}"
+BRIDGE_PORT="${MISTY_BRIDGE_PORT:-3939}"
+EXPECTED_OUTPUTS="${MISTY_EXPECTED_OUTPUTS:-2}"
 CLIENT_BIN="${FAKE_SESSION_LOCK_BIN:-$ROOT/target/debug/examples/fake-session-lock}"
-TOKEN_FILE="${NEXUS_BRIDGE_TOKEN_FILE:-$RUNTIME_DIR/nexus-bridge-token}"
-STATE="/tmp/nexus-drm-session-lock-screencopy-$$-$RANDOM.state"
-CLIENT_LOG="/tmp/nexus-drm-session-lock-screencopy-$$-$RANDOM.log"
-HOLD_SECONDS="${NEXUS_SESSION_LOCK_HOLD_SECONDS:-12}"
-CAPTURE_TIMEOUT_SECONDS="${NEXUS_SESSION_LOCK_CAPTURE_TIMEOUT_SECONDS:-3}"
-UNLOCK_TIMEOUT_SECONDS="${NEXUS_SESSION_LOCK_UNLOCK_TIMEOUT_SECONDS:-5}"
+TOKEN_FILE="${MISTY_BRIDGE_TOKEN_FILE:-$RUNTIME_DIR/misty-bridge-token}"
+STATE="/tmp/misty-drm-session-lock-screencopy-$$-$RANDOM.state"
+CLIENT_LOG="/tmp/misty-drm-session-lock-screencopy-$$-$RANDOM.log"
+HOLD_SECONDS="${MISTY_SESSION_LOCK_HOLD_SECONDS:-12}"
+CAPTURE_TIMEOUT_SECONDS="${MISTY_SESSION_LOCK_CAPTURE_TIMEOUT_SECONDS:-3}"
+UNLOCK_TIMEOUT_SECONDS="${MISTY_SESSION_LOCK_UNLOCK_TIMEOUT_SECONDS:-5}"
 
 fail() {
     echo "FAIL: $1" >&2
@@ -40,8 +40,8 @@ for cmd in curl python3 grim timeout; do
 done
 [ -x "$CLIENT_BIN" ] || fail "session-lock client is missing: $CLIENT_BIN"
 
-if [ -n "${NEXUS_BRIDGE_TOKEN:-}" ]; then
-    TOKEN="$NEXUS_BRIDGE_TOKEN"
+if [ -n "${MISTY_BRIDGE_TOKEN:-}" ]; then
+    TOKEN="$MISTY_BRIDGE_TOKEN"
 elif [ -s "$TOKEN_FILE" ]; then
     TOKEN="$(cat "$TOKEN_FILE")"
 else
@@ -49,7 +49,7 @@ else
 fi
 
 OUTPUTS_JSON="$(curl -sf --max-time 5 \
-    -H "X-Nexus-Token: $TOKEN" \
+    -H "X-Misty-Token: $TOKEN" \
     "http://127.0.0.1:$BRIDGE_PORT/api/outputs")" || fail "cannot query compositor outputs"
 mapfile -t OUTPUTS < <(printf '%s' "$OUTPUTS_JSON" | python3 -c '
 import json, sys
@@ -87,7 +87,7 @@ done
 
 capture_failed=0
 for output in "${OUTPUTS[@]}"; do
-    capture="/tmp/nexus-drm-session-lock-${output}-$$.ppm"
+    capture="/tmp/misty-drm-session-lock-${output}-$$.ppm"
     rm -f "$capture"
     if ! timeout "$CAPTURE_TIMEOUT_SECONDS" grim -o "$output" -t ppm "$capture" \
         >/dev/null 2>&1; then
@@ -146,7 +146,7 @@ unlock_timeout_ticks=$((UNLOCK_TIMEOUT_SECONDS * 20))
 unlocked=0
 for _ in $(seq 1 "$unlock_timeout_ticks"); do
     frame_stats="$(curl -sf --max-time 2 \
-        -H "X-Nexus-Token: $TOKEN" \
+        -H "X-Misty-Token: $TOKEN" \
         "http://127.0.0.1:$BRIDGE_PORT/api/stats/frame" 2>/dev/null || true)"
     if printf '%s' "$frame_stats" | python3 -c '
 import json, sys

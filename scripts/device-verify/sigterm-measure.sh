@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# nexus-device-sigterm-measure — 稼働中の compositor へ SIGTERM を送り、終了までの時間を計測する
+# misty-device-sigterm-measure — 稼働中の compositor へ SIGTERM を送り、終了までの時間を計測する
 #
 #   bash scripts/device-verify/sigterm-measure.sh
 #
@@ -13,7 +13,7 @@
 #   - 10秒を超えても生存 → 異常
 set -uo pipefail
 
-PID="$(pgrep -x nexus-composito | head -1)"
+PID="$(pgrep -x misty-composito | head -1)"
 if [ -z "$PID" ]; then
     echo "ERROR: compositor is not running"
     exit 1

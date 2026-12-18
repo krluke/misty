@@ -2,7 +2,7 @@
 //!
 //! Creates one XDG toplevel, binds `wl_keyboard`, and records enter/leave,
 //! modifier and key events in a JSON state file. It is used to verify that a
-//! virtual key consumed by a focused Nexus UI scene is not also delivered to
+//! virtual key consumed by a focused Misty UI scene is not also delivered to
 //! the regular application keyboard focus, while an unfocused scene falls
 //! back to that focus.
 
@@ -85,7 +85,7 @@ impl State {
         let xdg = wm_base.get_xdg_surface(&surface, qh, ());
         let toplevel = xdg.get_toplevel(qh, ());
         toplevel.set_title("fake keyboard listener".to_string());
-        toplevel.set_app_id("nexus.fake.keyboard-listener".to_string());
+        toplevel.set_app_id("misty.fake.keyboard-listener".to_string());
         surface.commit();
         self.surface = Some(surface);
         self.xdg_surface = Some(xdg);
@@ -106,7 +106,7 @@ impl State {
         let stride = WINDOW_WIDTH as usize * 4;
         let size = stride * WINDOW_HEIGHT as usize;
         let fd = unsafe {
-            libc::memfd_create(c"nexus-fake-keyboard-listener".as_ptr(), libc::MFD_CLOEXEC)
+            libc::memfd_create(c"misty-fake-keyboard-listener".as_ptr(), libc::MFD_CLOEXEC)
         };
         if fd < 0 {
             return;

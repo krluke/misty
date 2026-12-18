@@ -6,7 +6,7 @@
 //! HWカーソル面へ合成する。ホットプラグ・複数出力に対応。
 //! direct scanout (クライアントdmabufの直接scanout) は未対応。
 //!
-//! 有効化: `NEXUS_BACKEND=drm cargo run --features drm`
+//! 有効化: `MISTY_BACKEND=drm cargo run --features drm`
 
 use super::*;
 
@@ -85,7 +85,7 @@ impl std::fmt::Display for SessionError {
 /// 通常の login セッション (tty) では logind/libseat 経由で `/dev/dri/*` を開く。
 /// seat を持たないセッション (SSH/tmux 等) では logind が `TakeDevice` を EPERM で
 /// 拒否するため、デバイスファイルを直接 open する方式へフォールバックする
-/// (`NEXUS_DRM_NO_SEAT=1` で明示的に強制もできる)。
+/// (`MISTY_DRM_NO_SEAT=1` で明示的に強制もできる)。
 ///
 /// 直接 open でも DRM master の取得と KMS モード設定は可能だが、
 /// VT切替 (Ctrl+Alt+F1..F12) とセッションの pause/resume 通知は使えない。
@@ -100,7 +100,7 @@ pub(crate) struct DrmSession {
 }
 
 impl DrmSession {
-    /// seat なし (直接 open) セッションを作る。seat 名は `NEXUS_SEAT` か `seat0`。
+    /// seat なし (直接 open) セッションを作る。seat 名は `MISTY_SEAT` か `seat0`。
     fn direct(seat: Option<&str>) -> Self {
         Self {
             name: seat.unwrap_or("seat0").to_string(),
@@ -519,19 +519,19 @@ struct DrmBackend {
     awaiting_mode_set: Option<AwaitingModeSet>,
     /// connectorの物理停止 (D-2) を許可するか。
     ///
-    /// opt-in (`NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1`) が無い場合は
+    /// opt-in (`MISTY_DRM_PHYSICAL_OUTPUT_DISABLE=1`) が無い場合は
     /// disable要求を `failed` にする (誤ったsuccessを返さない)。
     physical_output_disable: bool,
     /// 出力transformの変更を実出力へ適用するか (D-3)。
     ///
-    /// opt-in (`NEXUS_DRM_HARDWARE_TRANSFORM=1`) が無い場合はtransform変更を
+    /// opt-in (`MISTY_DRM_HARDWARE_TRANSFORM=1`) が無い場合はtransform変更を
     /// `failed` にする (誤ったsuccessを返さない)。
     physical_output_transform: bool,
     /// 出力transform変更のcommit待ち (D-3)。
     awaiting_transform: Option<AwaitingTransform>,
 }
 
-/// Nexusのbottom-to-top要素列をDRM compositorのfront-to-back境界へ変換する。
+/// Mistyのbottom-to-top要素列をDRM compositorのfront-to-back境界へ変換する。
 ///
 /// `DrmCompositor::render_frame`は先頭側を前面として扱う。scene textureは
 /// 背面なので、cursor groupを反転してからtextureを末尾へ追加する。
@@ -559,7 +559,7 @@ impl DrmBackend {
     ///
     /// `/api/outputs` は起動時のスナップショットを保持しているため、
     /// hardware mode set で出力サイズが変わったら更新する。
-    fn refresh_output_snapshot(state: &mut NexusState) {
+    fn refresh_output_snapshot(state: &mut MistyState) {
         crate::layout::refresh_snapshot(state);
     }
 
@@ -575,7 +575,7 @@ impl DrmBackend {
     /// で行われる。
     fn toggle_output(
         &mut self,
-        state: &mut NexusState,
+        state: &mut MistyState,
         output: &Output,
         enable: bool,
     ) -> crate::backend::OutputToggleResult {
@@ -613,7 +613,7 @@ impl DrmBackend {
             self.outputs[index].disabling = false;
             // globalを作り直してSpaceへmapし直す。
             let display_handle = self.display_handle.clone();
-            self.outputs[index].global = output.create_global::<NexusState>(&display_handle);
+            self.outputs[index].global = output.create_global::<MistyState>(&display_handle);
             let location = output.current_location();
             output.change_current_state(None, None, None, Some(location));
             state.space.map_output(output, location);
@@ -637,7 +637,7 @@ impl DrmBackend {
         }
         if !self.physical_output_disable {
             return crate::backend::OutputToggleResult::Failed(
-                "physical output disable is not enabled (NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1)"
+                "physical output disable is not enabled (MISTY_DRM_PHYSICAL_OUTPUT_DISABLE=1)"
                     .to_string(),
             );
         }
@@ -655,7 +655,7 @@ impl DrmBackend {
         self.outputs[index].disabling = false;
         let display_handle = self.display_handle.clone();
         state.space.unmap_output(output);
-        display_handle.remove_global::<NexusState>(self.outputs[index].global.clone());
+        display_handle.remove_global::<MistyState>(self.outputs[index].global.clone());
         tracing::info!("DRM: output {} disabled (connector stopped)", output.name());
         crate::backend::OutputToggleResult::Applied
     }
@@ -672,13 +672,13 @@ impl DrmBackend {
     ///    90/270度は renderer (software) で回転させる。
     fn prepare_output_transform(
         &mut self,
-        state: &mut NexusState,
+        state: &mut MistyState,
         output: &Output,
         transform: Transform,
     ) -> crate::backend::OutputTransformResult {
         if !self.physical_output_transform {
             return crate::backend::OutputTransformResult::Failed(
-                "physical output transform is not enabled (NEXUS_DRM_HARDWARE_TRANSFORM=1)"
+                "physical output transform is not enabled (MISTY_DRM_HARDWARE_TRANSFORM=1)"
                     .to_string(),
             );
         }
@@ -786,7 +786,7 @@ impl DrmBackend {
     ///
     /// 実際の画面切替は次の `render` 内のatomic commitで行われるため、
     /// `succeeded` の応答は commit成功まで保留する。
-    fn process_transform_requests(&mut self, state: &mut NexusState) {
+    fn process_transform_requests(&mut self, state: &mut MistyState) {
         let now = Instant::now();
         // 期限切れの要求を先に片付ける (queueに残り続けない)。
         let mut expired = Vec::new();
@@ -896,7 +896,7 @@ impl DrmBackend {
     /// `failed` にして旧transformへ戻す。
     fn resolve_transform_commit(
         &mut self,
-        state: &mut NexusState,
+        state: &mut MistyState,
         output_name: &str,
         committed: bool,
     ) {
@@ -962,7 +962,7 @@ impl DrmBackend {
     ///
     /// 実際の画面切替は次の `render` 内のatomic commitで行われるため、
     /// `succeeded` の応答は commit成功まで保留する。
-    fn process_mode_sets(&mut self, state: &mut NexusState) {
+    fn process_mode_sets(&mut self, state: &mut MistyState) {
         let now = Instant::now();
         // 期限切れの要求を先に片付ける (queueに残り続けない)。
         let mut expired = Vec::new();
@@ -1170,7 +1170,7 @@ impl DrmBackend {
     /// 出力が最後にcommitされても、対象の結果を上書きしない)。
     fn resolve_mode_set_commit(
         &mut self,
-        state: &mut NexusState,
+        state: &mut MistyState,
         output_name: &str,
         committed: bool,
     ) {
@@ -1240,7 +1240,7 @@ impl DrmBackend {
     /// 解決したconnectorは観測用 (`/api/state` の `inputDevices`) にも記録する。
     fn ensure_input_device_association(
         &mut self,
-        state: &mut NexusState,
+        state: &mut MistyState,
         device: &smithay::reexports::input::Device,
     ) {
         let connector_names: Vec<String> = self
@@ -1266,7 +1266,7 @@ impl DrmBackend {
     /// device固有のabsolute sampleを対応出力のglobal logical座標へ写像するcontext。
     fn input_context_for_device(
         &mut self,
-        state: &mut NexusState,
+        state: &mut MistyState,
         device: &smithay::reexports::input::Device,
     ) -> input::InputEventContext {
         self.ensure_input_device_association(state, device);
@@ -1296,7 +1296,7 @@ impl DrmBackend {
 
     /// 接続済みコネクタを走査し、切断された出力を外し、新規接続を追加する。
     /// udevを待たず2秒間隔で呼ぶことで、挿抜に追従する。
-    fn scan_outputs(&mut self, state: &mut NexusState) -> bool {
+    fn scan_outputs(&mut self, state: &mut MistyState) -> bool {
         let connected = match connected_connectors(&self.drm_device) {
             Ok(c) => c,
             Err(e) => {
@@ -1318,7 +1318,7 @@ impl DrmBackend {
         for i in removed.into_iter().rev() {
             let o = self.outputs.remove(i);
             state.space.unmap_output(&o.output);
-            self.display_handle.remove_global::<NexusState>(o.global);
+            self.display_handle.remove_global::<MistyState>(o.global);
             // 消えた出力のdisable状態も破棄する (物理的に存在しない出力は
             // 再enableの対象にならない)。
             state.disabled_outputs.remove(&o.output.downgrade());
@@ -1435,7 +1435,7 @@ impl crate::backend::Backend for DrmBackend {
     /// 出力のenable/disableを物理的に適用する (D-2)。
     fn apply_output_toggle(
         &mut self,
-        state: &mut NexusState,
+        state: &mut MistyState,
         output: &Output,
         enable: bool,
     ) -> crate::backend::OutputToggleResult {
@@ -1444,18 +1444,18 @@ impl crate::backend::Backend for DrmBackend {
 
     /// 出力のtransformを物理的に適用する (D-3)。
     ///
-    /// opt-in (`NEXUS_DRM_HARDWARE_TRANSFORM=1`) が無い場合は `Failed`
+    /// opt-in (`MISTY_DRM_HARDWARE_TRANSFORM=1`) が無い場合は `Failed`
     /// (誤ったsuccessを返さない)。
     fn apply_output_transform(
         &mut self,
-        state: &mut NexusState,
+        state: &mut MistyState,
         output: &Output,
         transform: Transform,
     ) -> crate::backend::OutputTransformResult {
         self.prepare_output_transform(state, output, transform)
     }
 
-    fn reconcile_outputs(&mut self, state: &mut NexusState) -> bool {
+    fn reconcile_outputs(&mut self, state: &mut MistyState) -> bool {
         // udev通知または定期scanを出力入力より先に反映する。scan_outputs()は
         // Spaceから消えたoutputをunmapするため、この後のregistry syncとinput
         // routingはlive outputだけを参照できる。
@@ -1481,7 +1481,7 @@ impl crate::backend::Backend for DrmBackend {
         changed
     }
 
-    fn post_dispatch(&mut self, state: &mut NexusState, js: &mut js::NexusJs) -> bool {
+    fn post_dispatch(&mut self, state: &mut MistyState, js: &mut js::MistyJs) -> bool {
         // この周回で入力 (実/疑似) があったか。DPMSの復帰判定に使う。
         let mut had_input = false;
 
@@ -1616,7 +1616,7 @@ impl crate::backend::Backend for DrmBackend {
         had_input
     }
 
-    fn update(&mut self, state: &mut NexusState, had_input: bool, _needs_redraw: bool) -> bool {
+    fn update(&mut self, state: &mut MistyState, had_input: bool, _needs_redraw: bool) -> bool {
         // lock要求中は通常入力 尽管dpms timeoutが到来しても画面をoffにしない。
         if state.session_lock.active() && self.dpms_off {
             match self.drm_device.activate(false) {
@@ -1680,7 +1680,7 @@ impl crate::backend::Backend for DrmBackend {
 
     fn render(
         &mut self,
-        state: &mut NexusState,
+        state: &mut MistyState,
         structural: bool,
         pointer_moved: bool,
         last_pointer: Point<f64, Logical>,
@@ -1723,11 +1723,11 @@ impl crate::backend::Backend for DrmBackend {
                 .sum();
             let full = damage.len() == 1 && damage[0] == Rectangle::from_size(o.scene.size());
 
-            // DrmCompositorはfront-to-backexpects。Nexusのbottom-to-top
+            // DrmCompositorはfront-to-backexpects。Mistyのbottom-to-top
             // cursor groupだけを境界で反転し、scene textureは背面へ置く。
             let elems = drm_frame_elements(
                 cursor,
-                NexusRenderElement::Texture(o.scene.element(outputs::scale(&o.output))),
+                MistyRenderElement::Texture(o.scene.element(outputs::scale(&o.output))),
             );
 
             let clear = [0.05, 0.06, 0.12, 1.0];
@@ -1892,9 +1892,9 @@ fn connected_connectors(drm: &DrmDevice) -> Result<Vec<(connector::Handle, conne
     Ok(out)
 }
 
-/// wl_output名。interface+idで機種内で安定させる (例: nexus-drm-HDMIA-0)。
+/// wl_output名。interface+idで機種内で安定させる (例: misty-drm-HDMIA-0)。
 fn connector_name(_conn: connector::Handle, info: &connector::Info) -> String {
-    format!("nexus-drm-{:?}-{}", info.interface(), info.interface_id())
+    format!("misty-drm-{:?}-{}", info.interface(), info.interface_id())
 }
 
 /// kernel/libinputが使うconnector名 (例: `eDP-1`, `HDMI-A-1`)。
@@ -1902,10 +1902,10 @@ fn kernel_connector_name(info: &connector::Info) -> String {
     format!("{}-{}", info.interface().as_str(), info.interface_id())
 }
 
-/// `NEXUS_OUTPUT` (カンマ区切り: 出力名 / コネクタid / 接続順index) を解析する。
+/// `MISTY_OUTPUT` (カンマ区切り: 出力名 / コネクタid / 接続順index) を解析する。
 /// 未設定・空・`all` は全出力。
 fn parse_output_filter() -> Option<Vec<String>> {
-    parse_output_filter_value(std::env::var("NEXUS_OUTPUT").ok().as_deref())
+    parse_output_filter_value(std::env::var("MISTY_OUTPUT").ok().as_deref())
 }
 
 fn parse_output_filter_value(value: Option<&str>) -> Option<Vec<String>> {
@@ -1992,7 +1992,7 @@ fn create_output(
         PhysicalProperties {
             size: (mm.0 as i32, mm.1 as i32).into(),
             subpixel: Subpixel::Unknown,
-            make: "Nexus".into(),
+            make: "Misty".into(),
             model: "DRM".into(),
         },
     );
@@ -2054,7 +2054,7 @@ fn create_output(
     let scene = render::DrmScene::new(renderer, display_size)
         .map_err(|e| anyhow::anyhow!("scene target {name}: {e:?}"))?;
 
-    let global = output.create_global::<NexusState>(display_handle);
+    let global = output.create_global::<MistyState>(display_handle);
     tracing::info!(
         "DRM: output {name} conn {conn:?} crtc {crtc:?} {}x{}@{} at x={x}",
         w,
@@ -2085,12 +2085,12 @@ pub(crate) fn run() -> Result<()> {
     // login セッション (tty) では logind/libseat 経由で /dev/dri/* を開ける。
     // seat を持たないセッション (SSH/tmux 等) では logind が TakeDevice を EPERM で
     // 拒否するため、デバイスファイルを直接 open する方式へフォールバックする。
-    let force_direct = crate::env_flag("NEXUS_DRM_NO_SEAT");
-    let seat_override = std::env::var("NEXUS_SEAT").ok();
+    let force_direct = crate::env_flag("MISTY_DRM_NO_SEAT");
+    let seat_override = std::env::var("MISTY_SEAT").ok();
 
     let (mut session, seat_notifier) = if force_direct {
         tracing::warn!(
-            "DRM: NEXUS_DRM_NO_SEAT=1 — seat-less direct device access (VT switching unavailable)"
+            "DRM: MISTY_DRM_NO_SEAT=1 — seat-less direct device access (VT switching unavailable)"
         );
         (DrmSession::direct(seat_override.as_deref()), None)
     } else {
@@ -2113,10 +2113,10 @@ pub(crate) fn run() -> Result<()> {
     };
     let seat_name = session.seat();
 
-    let path = match std::env::var_os("NEXUS_DRM_DEVICE") {
+    let path = match std::env::var_os("MISTY_DRM_DEVICE") {
         Some(p) => {
             let p = PathBuf::from(p);
-            tracing::info!("DRM: using NEXUS_DRM_DEVICE={}", p.display());
+            tracing::info!("DRM: using MISTY_DRM_DEVICE={}", p.display());
             p
         }
         None => udev::primary_gpu(&seat_name)
@@ -2147,7 +2147,7 @@ pub(crate) fn run() -> Result<()> {
         DrmDevice::new(drm_fd.clone(), true).map_err(|e| anyhow::anyhow!("drm device: {e:?}"))?;
     let gbm = GbmDevice::new(drm_fd.clone()).map_err(|e| anyhow::anyhow!("gbm device: {e:?}"))?;
 
-    let desired_refresh = std::env::var("NEXUS_REFRESH")
+    let desired_refresh = std::env::var("MISTY_REFRESH")
         .ok()
         .and_then(|v| v.parse::<i32>().ok())
         .map(|hz| hz.clamp(24, 360));
@@ -2162,42 +2162,42 @@ pub(crate) fn run() -> Result<()> {
     let color_formats = [Fourcc::Xrgb8888, Fourcc::Argb8888];
     let renderer_formats: Vec<_> = renderer.dmabuf_formats().iter().copied().collect();
 
-    let mut event_loop: EventLoop<NexusState> =
+    let mut event_loop: EventLoop<MistyState> =
         EventLoop::try_new().map_err(|e| anyhow::anyhow!("eventloop: {e:?}"))?;
-    let mut display: Display<NexusState> =
+    let mut display: Display<MistyState> =
         Display::new().map_err(|e| anyhow::anyhow!("display: {e:?}"))?;
     let display_handle = display.handle();
 
     let socket_name_env =
-        std::env::var("NEXUS_SOCKET").unwrap_or_else(|_| "wayland-nexus-0".to_string());
+        std::env::var("MISTY_SOCKET").unwrap_or_else(|_| "wayland-misty-0".to_string());
     let socket = ListeningSocketSource::with_name(&socket_name_env)
         .map_err(|e| anyhow::anyhow!("socket: {e:?}"))?;
     let socket_name = socket.socket_name().to_os_string();
 
-    let output_scale = std::env::var("NEXUS_SCALE")
+    let output_scale = std::env::var("MISTY_SCALE")
         .ok()
         .and_then(|value| outputs::parse_scale(&value))
         .unwrap_or(1.0);
 
-    let mut state = NexusState::new(display_handle.clone(), event_loop.handle());
+    let mut state = MistyState::new(display_handle.clone(), event_loop.handle());
     state.drm_session = Some(session.clone());
     state.socket_name = socket_name.clone();
     // hardware mode setはopt-in (D-1)。既定のままなら mode変更は
     // `failed` (software fallback) になり、画面を壊さない。
-    if crate::env_flag("NEXUS_DRM_HARDWARE_MODESET") {
+    if crate::env_flag("MISTY_DRM_HARDWARE_MODESET") {
         state.drm_hardware_modeset = true;
-        tracing::info!("DRM: hardware mode set enabled (NEXUS_DRM_HARDWARE_MODESET=1)");
+        tracing::info!("DRM: hardware mode set enabled (MISTY_DRM_HARDWARE_MODESET=1)");
     }
     // 出力transformの変更もopt-in (D-3)。既定のままなら transform変更は
     // `failed` (誤ったsuccessを返さない)。
-    let physical_output_transform = crate::env_flag("NEXUS_DRM_HARDWARE_TRANSFORM");
+    let physical_output_transform = crate::env_flag("MISTY_DRM_HARDWARE_TRANSFORM");
     if physical_output_transform {
         state.output_transform_supported = true;
-        tracing::info!("DRM: hardware output transform enabled (NEXUS_DRM_HARDWARE_TRANSFORM=1)");
+        tracing::info!("DRM: hardware output transform enabled (MISTY_DRM_HARDWARE_TRANSFORM=1)");
     } else {
         state.output_transform_supported = false;
         tracing::warn!(
-            "DRM: output transform change is disabled (NEXUS_DRM_HARDWARE_TRANSFORM=1 required)"
+            "DRM: output transform change is disabled (MISTY_DRM_HARDWARE_TRANSFORM=1 required)"
         );
     }
 
@@ -2222,14 +2222,14 @@ pub(crate) fn run() -> Result<()> {
                     state
                         .protocols
                         .dmabuf_state
-                        .create_global_with_default_feedback::<NexusState>(
+                        .create_global_with_default_feedback::<MistyState>(
                             &display_handle,
                             &feedback,
                         )
                 }
                 Err(e) => {
                     tracing::warn!("dmabuf feedback build failed, using v3: {e}");
-                    state.protocols.dmabuf_state.create_global::<NexusState>(
+                    state.protocols.dmabuf_state.create_global::<MistyState>(
                         &display_handle,
                         dmabuf_formats.iter().copied(),
                     )
@@ -2241,7 +2241,7 @@ pub(crate) fn run() -> Result<()> {
             state
                 .protocols
                 .dmabuf_state
-                .create_global::<NexusState>(&display_handle, dmabuf_formats.iter().copied())
+                .create_global::<MistyState>(&display_handle, dmabuf_formats.iter().copied())
         }
     };
     state.dmabuf_formats = dmabuf_formats;
@@ -2271,7 +2271,7 @@ pub(crate) fn run() -> Result<()> {
 
     // libinputはseat割当直後のDeviceAddedを明示的にdispatchしないと配送しない。
     // これが無いと最初の入力まで既存デバイスが把握できず、起動時の
-    // `Nexus.configure({input})` が既存タッチパッド等へ適用されない。
+    // `Misty.configure({input})` が既存タッチパッド等へ適用されない。
     libinput
         .dispatch()
         .map_err(|e| anyhow::anyhow!("libinput dispatch: {e}"))?;
@@ -2356,8 +2356,8 @@ pub(crate) fn run() -> Result<()> {
         })
         .map_err(|e| anyhow::anyhow!("insert_source: {e:?}"))?;
 
-    // アイドル時にDPMSで画面を消す。NEXUS_DPMS_TIMEOUT秒 (0で無効)。既定5分。
-    let dpms_timeout = std::env::var("NEXUS_DPMS_TIMEOUT")
+    // アイドル時にDPMSで画面を消す。MISTY_DPMS_TIMEOUT秒 (0で無効)。既定5分。
+    let dpms_timeout = std::env::var("MISTY_DPMS_TIMEOUT")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .map(Duration::from_secs)
@@ -2365,10 +2365,10 @@ pub(crate) fn run() -> Result<()> {
     let selected = parse_output_filter();
     // connectorの物理停止 (D-2) はopt-in。無効な場合はdisable要求が
     // `failed` になり、software fallback (状態変更なし) になる。
-    let physical_output_disable = crate::env_flag("NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE");
+    let physical_output_disable = crate::env_flag("MISTY_DRM_PHYSICAL_OUTPUT_DISABLE");
     if physical_output_disable {
         tracing::info!(
-            "DRM: physical output disable enabled (NEXUS_DRM_PHYSICAL_OUTPUT_DISABLE=1)"
+            "DRM: physical output disable enabled (MISTY_DRM_PHYSICAL_OUTPUT_DISABLE=1)"
         );
     }
     let mut backend = DrmBackend {
@@ -2410,7 +2410,7 @@ pub(crate) fn run() -> Result<()> {
         .unwrap_or((0, 0));
 
     tracing::info!("==============================================");
-    tracing::info!(" Nexus Compositor (DRM backend) 起動");
+    tracing::info!(" Misty Compositor (DRM backend) 起動");
     tracing::info!(" WAYLAND_DISPLAY={:?}", socket_name);
     tracing::info!(
         " 出力: {} 個 (先頭 {}x{} @ {}Hz scale {})",
@@ -2422,14 +2422,14 @@ pub(crate) fn run() -> Result<()> {
     );
     tracing::info!("==============================================");
 
-    // JSの `Nexus.outputs()` が起動直後から出力一覧とscene IDを返すようにする。
+    // JSの `Misty.outputs()` が起動直後から出力一覧とscene IDを返すようにする。
     // registryを先に同期し、scene未生成の`sceneId: null`を起動時に公開しない。
-    // (JS設定の読み込みは NexusJs::new() 内で行われるため、その前に
+    // (JS設定の読み込みは MistyJs::new() 内で行われるため、その前に
     //  出力スナップショットを投入する)
     state.prepare_ui_scenes();
     js::set_outputs(state.output_infos());
 
-    let mut js = js::NexusJs::new();
+    let mut js = js::MistyJs::new();
     if !js.is_enabled() {
         tracing::warn!("running without JS runtime");
     }
@@ -2460,7 +2460,7 @@ pub(crate) fn run() -> Result<()> {
         &mut js,
     )?;
 
-    tracing::info!("Nexus Compositor (DRM) 終了");
+    tracing::info!("Misty Compositor (DRM) 終了");
     Ok(())
 }
 
@@ -2506,11 +2506,11 @@ mod tests {
     #[test]
     fn output_filter_splits_and_trims_tokens() {
         assert_eq!(
-            parse_output_filter_value(Some("HDMI-A-1, 2,,nexus-drm-EmbeddedDisplayPort-1")),
+            parse_output_filter_value(Some("HDMI-A-1, 2,,misty-drm-EmbeddedDisplayPort-1")),
             Some(vec![
                 "HDMI-A-1".to_string(),
                 "2".to_string(),
-                "nexus-drm-EmbeddedDisplayPort-1".to_string()
+                "misty-drm-EmbeddedDisplayPort-1".to_string()
             ])
         );
     }

@@ -1,15 +1,15 @@
 // 個別トランジション指定の例。
-// NEXUS_CONFIG=examples/transition-example.js cargo run
+// MISTY_CONFIG=examples/transition-example.js cargo run
 //
 // 全体設定 (configure) を土台に、窓・種別ごとの上書きを
-// __nexus_on_transition(kind, win) で返す。省略・nullは全体設定に
+// __misty_on_transition(kind, win) で返す。省略・nullは全体設定に
 // フォールバックする。例外時はログのみで全体設定が使われる。
 (async () => {
-  await Nexus.configure({
+  await Misty.configure({
     animations: { duration: 220, easing: "cubic-out", fade: true, slide: true },
   });
 
-  globalThis.__nexus_on_transition = (kind, win) => {
+  globalThis.__misty_on_transition = (kind, win) => {
     // 新規はゆっくりフェードイン
     if (kind === "open") return { duration: 350, fade: true, slide: true };
     // ターミナル系の移動は速くフェードなし (ちらつき防止)
@@ -19,7 +19,7 @@
   };
 
   // ついでに除外・重ね順の例: 非アクティブを隠さず、zでactiveを最前面に
-  globalThis.__nexus_on_layout = (windows, output) => {
+  globalThis.__misty_on_layout = (windows, output) => {
     const gap = 8;
     const n = windows.length;
     if (n === 0) return [];

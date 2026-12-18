@@ -8,8 +8,8 @@
 # SKIP so automated callers can record the environment limitation.
 set -u
 
-TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
-BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
+TOKEN="${MISTY_TOKEN:-misty-ime-test-87efd17}"
+BASE="${MISTY_BASE:-http://127.0.0.1:3940}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 HELPER="$ROOT/scripts/device-verify/uinput_emit.py"
 
@@ -19,7 +19,7 @@ if [ ! -e /dev/uinput ] || [ ! -w /dev/uinput ]; then
 fi
 
 get_state() {
-    curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$BASE/api/state" 2>/dev/null
+    curl -sf --max-time 3 -H "X-Misty-Token: $TOKEN" "$BASE/api/state" 2>/dev/null
 }
 
 state="$(get_state)" || {
@@ -36,8 +36,8 @@ fail() { FAIL=$((FAIL + 1)); echo "FAIL: $1"; }
 PASS=0
 FAIL=0
 
-NAME1="nexus-uinput-abs-1-$$"
-NAME2="nexus-uinput-abs-2-$$"
+NAME1="misty-uinput-abs-1-$$"
+NAME2="misty-uinput-abs-2-$$"
 python3 "$HELPER" --name "$NAME1" --x 0.25 --y 0.25 --hold 8 &
 PID1=$!
 python3 "$HELPER" --name "$NAME2" --x 0.75 --y 0.5 --hold 8 &

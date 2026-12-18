@@ -38,13 +38,13 @@ ssh luke@192.168.3.3 '
 
 ### 3.1 実機 DRM スモーク (2画面ハードウェア)
 
-`NEXUS_DRM_NO_SEAT=1` は SSH セッションから `/dev/dri/card1` を直接使うため。
+`MISTY_DRM_NO_SEAT=1` は SSH セッションから `/dev/dri/card1` を直接使うため。
 `/dev/dri/card1` は環境に合わせて読み替える。
 
 ```sh
 ssh luke@192.168.3.3 'cd ~/Compositor && nix develop .#runtime --command bash -c \
-  "NEXUS_DRM_SMOKE_BIN=$PWD/target/release/nexus-compositor \
-   NEXUS_DRM_DEVICE=/dev/dri/card1 NEXUS_DRM_NO_SEAT=1 NEXUS_NO_XWAYLAND=1 \
+  "MISTY_DRM_SMOKE_BIN=$PWD/target/release/misty-compositor \
+   MISTY_DRM_DEVICE=/dev/dri/card1 MISTY_DRM_NO_SEAT=1 MISTY_NO_XWAYLAND=1 \
    ./scripts/drm-smoke.sh"'
 ```
 
@@ -55,7 +55,7 @@ ssh luke@192.168.3.3 'cd ~/Compositor && nix develop .#runtime --command bash -c
 
 ```sh
 ssh luke@192.168.3.3 'cd ~/Compositor && nix develop .#runtime --command bash -c \
-  "NEXUS_BIN=$PWD/target/release/nexus-compositor ./scripts/headless-smoke.sh"'
+  "MISTY_BIN=$PWD/target/release/misty-compositor ./scripts/headless-smoke.sh"'
 ```
 
 ### 3.3 コア E2E (weston headless を使用)
@@ -79,7 +79,7 @@ cleanup() {
   kill "$WESTON_PID" 2>/dev/null || true
   wait "$WESTON_PID" 2>/dev/null || true
   pkill -x Xwayland 2>/dev/null || true
-  pkill -x nexus-compositor 2>/dev/null || true
+  pkill -x misty-compositor 2>/dev/null || true
   pkill -x swaybg 2>/dev/null || true
   pkill -x foot 2>/dev/null || true
   true
@@ -107,29 +107,29 @@ SSH から DRM compositor を起動し、既存ユーザー session bus
 ```sh
 ssh luke@192.168.3.3 'cd ~/Compositor && nix develop .#runtime --command bash -c "
   export XDG_RUNTIME_DIR=/run/user/1000
-  SOCK=wayland-nexus-mako-\$\$
-  NEXUS_BACKEND=drm NEXUS_DRM_NO_SEAT=1 NEXUS_DRM_DEVICE=/dev/dri/card1 \
-  NEXUS_CONFIG=\$PWD/examples/grid.js NEXUS_DPMS_TIMEOUT=0 NEXUS_NO_XWAYLAND=1 \
-  NEXUS_SOCKET=\$SOCK NEXUS_BRIDGE_PORT=3941 NEXUS_BRIDGE_TOKEN=mako-test \
-  \$PWD/target/release/nexus-compositor >/tmp/nexus-mako-compositor.log 2>&1 &
+  SOCK=wayland-misty-mako-\$\$
+  MISTY_BACKEND=drm MISTY_DRM_NO_SEAT=1 MISTY_DRM_DEVICE=/dev/dri/card1 \
+  MISTY_CONFIG=\$PWD/examples/grid.js MISTY_DPMS_TIMEOUT=0 MISTY_NO_XWAYLAND=1 \
+  MISTY_SOCKET=\$SOCK MISTY_BRIDGE_PORT=3941 MISTY_BRIDGE_TOKEN=mako-test \
+  \$PWD/target/release/misty-compositor >/tmp/misty-mako-compositor.log 2>&1 &
   COMP=\$!
   sleep 2
   export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
-  WAYLAND_DISPLAY=\$SOCK mako >/tmp/nexus-mako.log 2>&1 &
+  WAYLAND_DISPLAY=\$SOCK mako >/tmp/misty-mako.log 2>&1 &
   sleep 1
   dbus-send --session --print-reply --dest=org.freedesktop.Notifications \
     --type=method_call /org/freedesktop/Notifications \
     org.freedesktop.Notifications.Notify \
-    string:nexus-test uint32:0 string: string:Hello string:\"Nexus device\" \
+    string:misty-test uint32:0 string: string:Hello string:\"Misty device\" \
     array:string: dict:string:variant: int32:5000
   sleep 1
-  curl -sf -H \"X-Nexus-Token: mako-test\" http://127.0.0.1:3941/api/layers
+  curl -sf -H \"X-Misty-Token: mako-test\" http://127.0.0.1:3941/api/layers
   kill \$COMP
 "'
 ```
 
 確認結果 (2026-12-18, 実機):
-- `mako` は eDP (`nexus-drm-EmbeddedDisplayPort-1`) に
+- `mako` は eDP (`misty-drm-EmbeddedDisplayPort-1`) に
   `namespace: "notifications"`, `layer: "top"`, `320x64`, anchor top+right の
   layer surface を作成した。
 - `/api/input` で通知中心へ `forward:true` の pointer motion + button click を
@@ -157,7 +157,7 @@ ssh luke@192.168.3.3 'cd ~/Compositor && nix develop .#runtime --command bash -c
 - `git bundle` 同期: `deployed` を fast-forward。実機の未追跡
   (`docs/atlas/`, `samples/`, `scripts/dpms-test.sh`, `scripts/partial-test.sh`) は保持。
 - `cargo build --locked --release --features drm`: 成功。
-- `scripts/drm-smoke.sh` (`NEXUS_DRM_DEVICE=/dev/dri/card1`, `NEXUS_DRM_NO_SEAT=1`):
+- `scripts/drm-smoke.sh` (`MISTY_DRM_DEVICE=/dev/dri/card1`, `MISTY_DRM_NO_SEAT=1`):
   **6 passed / 0 failed**。eDP + HDMI の 2 出力を確認。`/api/stats/frame` は
   `last_frame_ms=1.54`, `overlay_renders=2`, `occluded_elements=0`,
   `overlay_animating=false`。

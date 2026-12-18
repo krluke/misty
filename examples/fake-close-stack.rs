@@ -42,7 +42,7 @@ const WINDOWS: [WindowSpec; 3] = [
     WindowSpec {
         key: 'A',
         title: "fake close stack A",
-        app_id: "nexus.fake.close.a",
+        app_id: "misty.fake.close.a",
         x: 0,
         y: 0,
         width: 800,
@@ -52,7 +52,7 @@ const WINDOWS: [WindowSpec; 3] = [
     WindowSpec {
         key: 'B',
         title: "fake close stack B",
-        app_id: "nexus.fake.close.b",
+        app_id: "misty.fake.close.b",
         x: 100,
         y: 100,
         width: 600,
@@ -62,7 +62,7 @@ const WINDOWS: [WindowSpec; 3] = [
     WindowSpec {
         key: 'C',
         title: "fake close stack C",
-        app_id: "nexus.fake.close.c",
+        app_id: "misty.fake.close.c",
         x: 300,
         y: 200,
         width: 200,
@@ -186,7 +186,7 @@ impl State {
         let stride = width * 4;
         let size = stride * height;
         let fd =
-            unsafe { libc::memfd_create(c"nexus-fake-close-stack".as_ptr(), libc::MFD_CLOEXEC) };
+            unsafe { libc::memfd_create(c"misty-fake-close-stack".as_ptr(), libc::MFD_CLOEXEC) };
         if fd < 0 {
             self.error = Some(io::Error::last_os_error().to_string());
             return None;

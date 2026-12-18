@@ -11,7 +11,7 @@ use super::*;
 pub(crate) struct OverlayState {
     /// JS指定のオーバーレイHTML (None=内蔵既定)。全出力共通。
     pub(crate) custom: Option<String>,
-    /// 出力名ごとの専用オーバーレイHTML (`Nexus.setOverlayFor`)。
+    /// 出力名ごとの専用オーバーレイHTML (`Misty.setOverlayFor`)。
     pub(crate) per_output: HashMap<String, String>,
     /// 直近に「detach済み出力のsourceを保持している」と報告した出力名。
     ///
@@ -78,7 +78,7 @@ impl OverlayState {
     /// 前回から集合が変わらないときは `None` を返す (呼び出し側はログを
     /// 出さない)。毎ループで同じ集合をログへ書かないための変更検知。
     ///
-    /// 呼び出しは [`crate::state::NexusState::prepare_ui_scenes`] のみ。
+    /// 呼び出しは [`crate::state::MistyState::prepare_ui_scenes`] のみ。
     /// 出力集合変化の共有chokepointにすることで、headless backendでも
     /// 同じ経路を通り、headless E2Eで回帰を検出できる。
     pub(crate) fn on_outputs_changed(&mut self, live: &[String]) -> Option<Vec<String>> {

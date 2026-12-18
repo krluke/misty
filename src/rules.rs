@@ -1,4 +1,4 @@
-//! 宣言的ウィンドウルール (`Nexus.setWindowRules` / `configure.windowRules`)。
+//! 宣言的ウィンドウルール (`Misty.setWindowRules` / `configure.windowRules`)。
 //!
 //! 条件 (`appId`/`title`/`cmd`) は大文字小文字を無視した部分一致。
 //! 複数指定はOR。複数ルールが一致した場合は記述順に適用し、後勝ち。

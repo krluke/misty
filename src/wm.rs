@@ -1,6 +1,6 @@
 //! ネイティブのウィンドウ管理状態 (フロート/最小化/常に前面/ワークスペース)。
 //!
-//! JSは `Nexus.setWindowFlags()` / `Nexus.setWorkspace()` で宣言でき、
+//! JSは `Misty.setWindowFlags()` / `Misty.setWorkspace()` で宣言でき、
 //! 未指定の窓は従来どおり (タイル配置・全ワークスペース表示) のまま動く。
 //! フロートの位置はグローバル論理座標。ドラッグ終了時にネイティブ側が更新する。
 
@@ -25,7 +25,7 @@ impl FloatRect {
 }
 
 json_schema! {
-    /// `Nexus.setWindowFlags({...})` / `/api/window/flags` の入力形。
+    /// `Misty.setWindowFlags({...})` / `/api/window/flags` の入力形。
     ///
     /// `floating` / `workspace` の `null` は「解除」を意味する (値としては
     /// `Option` の外側だけを見るため、適用側では生のJSONも参照する)。

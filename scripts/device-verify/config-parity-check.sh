@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# nexus-device-config-parity-check — 実機で JS/HTTP API の入力契約 (parity) を客観検証する
+# misty-device-config-parity-check — 実機で JS/HTTP API の入力契約 (parity) を客観検証する
 #
 #   bash scripts/device-verify/config-parity-check.sh
 #
 # 前提:
 #   - compositor が scripts/device-verify/config.js で DRM 起動済み
-#   - bridge token が有効 (NEXUS_TOKEN / NEXUS_BASE で上書きできる)
+#   - bridge token が有効 (MISTY_TOKEN / MISTY_BASE で上書きできる)
 #   - `python3` が使える (JSON の判定用)
-#   - `/api/eval` が有効 (NEXUS_ALLOW_EVAL=1 で起動した compositor)
+#   - `/api/eval` が有効 (MISTY_ALLOW_EVAL=1 で起動した compositor)
 #
 # 判定する項目 (物理ポインタ・目視不要):
 #   1. HTTP `POST /api/configure` が `layout.preset` を受け付ける
 #      (実装済みだが HTTP では 400 になっていた drift の回帰)
-#   2. 同じキーが JS 経路 (`Nexus.configure`) でも同じように効く
+#   2. 同じキーが JS 経路 (`Misty.configure`) でも同じように効く
 #   3. HTTP `POST /api/keybinds` が発火条件 (`when`) を受け付ける
 #      (JS 側でしか通らなかった drift の回帰)
 #   4. HTTP は未知キーを 400 で拒否する (タイポ検出)
@@ -20,9 +20,9 @@
 #   6. JS 経路の未知キーは警告ログに出る
 set -uo pipefail
 
-TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
-BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
-LOG="${NEXUS_COMPOSITOR_LOG:-/tmp/nexus-device-compositor.log}"
+TOKEN="${MISTY_TOKEN:-misty-ime-test-87efd17}"
+BASE="${MISTY_BASE:-http://127.0.0.1:3940}"
+LOG="${MISTY_COMPOSITOR_LOG:-/tmp/misty-device-compositor.log}"
 
 FAILED=0
 ok() { echo "PASS: $1"; }
@@ -34,24 +34,24 @@ ng() {
 # code <path> <json> → HTTP ステータスコード
 code() {
     curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST \
-        -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: text/plain' \
+        -H "X-Misty-Token: $TOKEN" -H 'Content-Type: text/plain' \
         --data-binary "$2" "$BASE$1" 2>/dev/null
 }
 
 post() {  # post <path> <json>
-    curl -sf -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: text/plain' \
+    curl -sf -X POST -H "X-Misty-Token: $TOKEN" -H 'Content-Type: text/plain' \
         --data-binary "$2" "$BASE$1" >/dev/null 2>&1
 }
 
 # JS を評価する (JSONのcodeは python で組み立てる)。
 eval_js() {  # eval_js <js expression>
     python3 -c 'import json,sys; print(json.dumps({"code": sys.argv[1]}))' "$1" \
-        | curl -sf -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: text/plain' \
+        | curl -sf -X POST -H "X-Misty-Token: $TOKEN" -H 'Content-Type: text/plain' \
               --data-binary @- "$BASE/api/eval" >/dev/null 2>&1
 }
 
 layout_preset() {
-    curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/config" 2>/dev/null \
+    curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/config" 2>/dev/null \
         | python3 -c 'import json,sys; print(json.load(sys.stdin).get("layout",{}).get("preset",""))' 2>/dev/null
 }
 
@@ -79,11 +79,11 @@ else
 fi
 
 echo "--- 2) the JS path applies the same key ---"
-eval_js 'Nexus.configure({layout:{preset:"rows"}})'
+eval_js 'Misty.configure({layout:{preset:"rows"}})'
 if wait_preset "rows"; then
-    ok "Nexus.configure applies layout.preset too (rows)"
+    ok "Misty.configure applies layout.preset too (rows)"
 else
-    ng "Nexus.configure applies layout.preset too (got '$(layout_preset)')"
+    ng "Misty.configure applies layout.preset too (got '$(layout_preset)')"
 fi
 
 echo "--- 3) HTTP accepts keybind conditions (when) ---"
@@ -103,12 +103,12 @@ else
 fi
 
 echo "--- 5) the JS path ignores an unknown key (forward compatible) ---"
-eval_js 'Nexus.configure({layout:{presett:"columns"}})'
+eval_js 'Misty.configure({layout:{presett:"columns"}})'
 sleep 0.5
 if [ "$(layout_preset)" = "rows" ]; then
-    ok "Nexus.configure ignores an unknown key (state unchanged)"
+    ok "Misty.configure ignores an unknown key (state unchanged)"
 else
-    ng "Nexus.configure ignores an unknown key (got '$(layout_preset)')"
+    ng "Misty.configure ignores an unknown key (got '$(layout_preset)')"
 fi
 
 echo "--- 6) the JS path warns about an unknown key ---"

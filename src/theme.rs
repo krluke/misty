@@ -15,11 +15,11 @@
 //! # CSS custom property
 //!
 //! 注入するのは html 要素への custom property 宣言のみ (`<style>` ブロック)。
-//! scene 側の CSS は `var(--nexus-accent)` などで参照する。
+//! scene 側の CSS は `var(--misty-accent)` などで参照する。
 //!
 //! ```css
-//! html { --nexus-accent: #5b6cff; --nexus-text: #eaf2fb; ... }
-//! .bar { background: var(--nexus-panel); color: var(--nexus-text); }
+//! html { --misty-accent: #5b6cff; --misty-text: #eaf2fb; ... }
+//! .bar { background: var(--misty-panel); color: var(--misty-text); }
 //! ```
 
 use std::collections::BTreeMap;
@@ -52,7 +52,7 @@ pub(crate) struct Theme {
     pub radius: String,
     /// 基準フォント (CSS font-family)。
     pub font: String,
-    /// 名前付きフォント (UI 側で `var(--nexus-font-<name>)` として参照)。
+    /// 名前付きフォント (UI 側で `var(--misty-font-<name>)` として参照)。
     pub fonts: BTreeMap<String, String>,
     /// 文字サイズ倍率 (1.0 = 等倍)。
     pub text_scale: f64,
@@ -284,22 +284,22 @@ impl Theme {
     /// テーマを上書きできる (CSS の source order による)。
     pub(crate) fn css_variables(&self) -> String {
         let mut out = String::from("<style>html{");
-        out.push_str(&format!("--nexus-accent:{};", self.accent));
-        out.push_str(&format!("--nexus-text:{};", self.text));
-        out.push_str(&format!("--nexus-muted:{};", self.muted));
-        out.push_str(&format!("--nexus-background:{};", self.background));
-        out.push_str(&format!("--nexus-panel:{};", self.panel));
-        out.push_str(&format!("--nexus-panel-alt:{};", self.panel_alt));
-        out.push_str(&format!("--nexus-border:{};", self.border));
-        out.push_str(&format!("--nexus-radius:{};", self.radius));
-        out.push_str(&format!("--nexus-font:{};", self.font));
-        out.push_str(&format!("--nexus-text-scale:{};", self.text_scale));
+        out.push_str(&format!("--misty-accent:{};", self.accent));
+        out.push_str(&format!("--misty-text:{};", self.text));
+        out.push_str(&format!("--misty-muted:{};", self.muted));
+        out.push_str(&format!("--misty-background:{};", self.background));
+        out.push_str(&format!("--misty-panel:{};", self.panel));
+        out.push_str(&format!("--misty-panel-alt:{};", self.panel_alt));
+        out.push_str(&format!("--misty-border:{};", self.border));
+        out.push_str(&format!("--misty-radius:{};", self.radius));
+        out.push_str(&format!("--misty-font:{};", self.font));
+        out.push_str(&format!("--misty-text-scale:{};", self.text_scale));
         out.push_str(&format!(
-            "--nexus-scheme:{};",
+            "--misty-scheme:{};",
             if self.dark { "dark" } else { "light" }
         ));
         for (name, font) in &self.fonts {
-            out.push_str(&format!("--nexus-font-{name}:{font};"));
+            out.push_str(&format!("--misty-font-{name}:{font};"));
         }
         out.push_str("}</style>");
         out
@@ -506,17 +506,17 @@ mod tests {
     fn css_variables_expose_the_documented_names() {
         let css = Theme::default().css_variables();
         for name in [
-            "--nexus-accent",
-            "--nexus-text",
-            "--nexus-muted",
-            "--nexus-background",
-            "--nexus-panel",
-            "--nexus-panel-alt",
-            "--nexus-border",
-            "--nexus-radius",
-            "--nexus-font",
-            "--nexus-text-scale",
-            "--nexus-scheme",
+            "--misty-accent",
+            "--misty-text",
+            "--misty-muted",
+            "--misty-background",
+            "--misty-panel",
+            "--misty-panel-alt",
+            "--misty-border",
+            "--misty-radius",
+            "--misty-font",
+            "--misty-text-scale",
+            "--misty-scheme",
         ] {
             assert!(css.contains(name), "{name} missing in {css}");
         }
@@ -530,7 +530,7 @@ mod tests {
         let mut t = Theme::default();
         t.merge_patch(&json!({"fonts": {"mono": "monospace"}}))
             .expect("font applies");
-        assert!(t.css_variables().contains("--nexus-font-mono:monospace;"));
+        assert!(t.css_variables().contains("--misty-font-mono:monospace;"));
     }
 
     #[test]

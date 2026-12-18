@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# nexus-device-theme-check — 実機でテーマ (E-3 / CSS custom property) を客観検証する
+# misty-device-theme-check — 実機でテーマ (E-3 / CSS custom property) を客観検証する
 #
 #   bash scripts/device-verify/theme-check.sh
 #
 # 前提:
 #   - compositor が scripts/device-verify/config.js で DRM 起動済み
-#     (BAR 左端の `#theme-chip` が `var(--nexus-accent)` を使う)
-#   - bridge token が有効 (NEXUS_TOKEN / NEXUS_BASE で上書きできる)
+#     (BAR 左端の `#theme-chip` が `var(--misty-accent)` を使う)
+#   - bridge token が有効 (MISTY_TOKEN / MISTY_BASE で上書きできる)
 #
 # 判定する項目:
 #   1. global テーマの変更 → 両出力の chip が新しいアクセント色になる
@@ -21,17 +21,17 @@
 # 読む。ログには観測した RGB を出力する。
 set -uo pipefail
 
-TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
-BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
+TOKEN="${MISTY_TOKEN:-misty-ime-test-87efd17}"
+BASE="${MISTY_BASE:-http://127.0.0.1:3940}"
 OUT="${OUT:-/tmp/opencode/theme-check}"
-EDP="${NEXUS_EDP_OUTPUT:-nexus-drm-EmbeddedDisplayPort-1}"
-HDMI="${NEXUS_HDMI_OUTPUT:-nexus-drm-HDMIA-1}"
-LOG="${NEXUS_COMPOSITOR_LOG:-/tmp/nexus-device-compositor.log}"
+EDP="${MISTY_EDP_OUTPUT:-misty-drm-EmbeddedDisplayPort-1}"
+HDMI="${MISTY_HDMI_OUTPUT:-misty-drm-HDMIA-1}"
+LOG="${MISTY_COMPOSITOR_LOG:-/tmp/misty-device-compositor.log}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}"
 
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}"
-export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-nexus-0}"
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-misty-0}"
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
@@ -45,12 +45,12 @@ ng() {
 
 ev() {
     python3 -c 'import json,sys; print(json.dumps({"code":sys.argv[1]}))' "$1" \
-      | curl -sf -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: text/plain' \
+      | curl -sf -X POST -H "X-Misty-Token: $TOKEN" -H 'Content-Type: text/plain' \
             --data-binary @- "$BASE/api/eval"
 }
 
 post() {  # post <path> <json>
-    curl -sf -X POST -H "X-Nexus-Token: $TOKEN" -H 'Content-Type: text/plain' \
+    curl -sf -X POST -H "X-Misty-Token: $TOKEN" -H 'Content-Type: text/plain' \
         --data-binary "$2" "$BASE$1" >/dev/null
 }
 
@@ -142,7 +142,7 @@ if near "$I_EDP" "0,255,136" && near "$I_HDMI" "0,0,255"; then
 else
     ng "invalid colors are rejected without corrupting the theme (edp=$I_EDP hdmi=$I_HDMI)"
 fi
-API_ACCENT=$(curl -sf -H "X-Nexus-Token: $TOKEN" "$BASE/api/theme" \
+API_ACCENT=$(curl -sf -H "X-Misty-Token: $TOKEN" "$BASE/api/theme" \
     | python3 -c 'import json,sys; print((json.load(sys.stdin).get("global") or {}).get("accent",""))' \
     2>/dev/null)
 if [ "$API_ACCENT" = "#0000ff" ]; then
