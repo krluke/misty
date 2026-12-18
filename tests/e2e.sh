@@ -1753,13 +1753,21 @@ fi
 ka_seq_before=$(ka_get "$KA_BASE/api/state" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("appliedSeq",-1))' 2>/dev/null)
 printf '\n// e2e: config reload continuity\n' >>"$KA_CONFIG"
 ka_reload_seq=""
+ka_reloaded=0
 for _ in $(seq 1 80); do
-    ka_reload_seq=$(ka_get "$KA_BASE/api/state" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("appliedSeq",-1))' 2>/dev/null)
-    if [ -n "$ka_reload_seq" ] && [ "$ka_reload_seq" -gt "${ka_seq_before:--1}" ] 2>/dev/null; then break; fi
+    # The reload reset iteration applies the default overlay first; the new
+    # config's overlay request is applied on the following pump. Wait for both
+    # the appliedSeq bump and the restored text-input focus/value.
+    ka_state=$(ka_get "$KA_BASE/api/state")
+    ka_reload_seq=$(echo "$ka_state" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("appliedSeq",-1))' 2>/dev/null)
+    if [ -n "$ka_reload_seq" ] && [ "$ka_reload_seq" -gt "${ka_seq_before:--1}" ] 2>/dev/null && \
+        echo "$ka_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=(d.get("uiScenes") or [{}])[0]; ok=(s.get("focused") is True and s.get("wantsKeyboard") is True and (s.get("focusedTextLen") or 0)>=1); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        ka_reloaded=1
+        break
+    fi
     sleep 0.1
 done
-ka_state=$(ka_get "$KA_BASE/api/state")
-if [ "$ka_reload_seq" -gt "${ka_seq_before:--1}" ] 2>/dev/null && echo "$ka_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=(d.get("uiScenes") or [{}])[0]; ok=(s.get("focused") is True and s.get("wantsKeyboard") is True and (s.get("focusedTextLen") or 0)>=1); sys.exit(0 if ok else 1)' 2>/dev/null; then
+if [ "$ka_reloaded" = 1 ]; then
     pass "config reload: preserves focused text input and value"
 else
     fail "config reload: preserves focused text input and value (seq=$ka_seq_before->$ka_reload_seq $ka_state)"
