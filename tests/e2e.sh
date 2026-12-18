@@ -1665,22 +1665,6 @@ sys.exit(0 if ok else 1)' 2>/dev/null; then
 else
     fail "accessibility: /api/accessibility follows focus to the button ($ka_a11y)"
 fi
-# High-contrast preference is exposed via configure and /api/state.
-ka_post -d '{"accessibility":{"highContrast":true}}' "$KA_BASE/api/configure"
-ka_hc=""
-for _ in $(seq 1 40); do
-    ka_state=$(ka_get "$KA_BASE/api/state")
-    if echo "$ka_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if (d.get("accessibility") or {}).get("highContrast") is True else 1)' 2>/dev/null; then
-        ka_hc=1
-        break
-    fi
-    sleep 0.1
-done
-if [ "$ka_hc" = 1 ]; then
-    pass "accessibility: configure highContrast updates /api/state"
-else
-    fail "accessibility: configure highContrast updates /api/state ($ka_state)"
-fi
 # Enter (XKB 36) で button の click イベントが JS へ届く。
 ka_key 36
 ka_clicks=""
@@ -1745,6 +1729,23 @@ if [ "$ka_reinput" = 1 ] && [ "${ka_textlen:-0}" -ge 1 ] 2>/dev/null; then
     pass "keyboard activation: Tab returns to the text input and typing still works"
 else
     fail "keyboard activation: Tab returns to the text input and typing still works (reinput=$ka_reinput len=$ka_textlen $ka_state)"
+fi
+# High-contrast preference is exposed via configure and /api/state. This runs
+# last because changing theme CSS rebuilds the scene document (clearing focus).
+ka_post -d '{"accessibility":{"highContrast":true}}' "$KA_BASE/api/configure"
+ka_hc=""
+for _ in $(seq 1 40); do
+    ka_state=$(ka_get "$KA_BASE/api/state")
+    if echo "$ka_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if (d.get("accessibility") or {}).get("highContrast") is True else 1)' 2>/dev/null; then
+        ka_hc=1
+        break
+    fi
+    sleep 0.1
+done
+if [ "$ka_hc" = 1 ]; then
+    pass "accessibility: configure highContrast updates /api/state"
+else
+    fail "accessibility: configure highContrast updates /api/state ($ka_state)"
 fi
 stop_pid "$KA_PID"
 KA_PID=""
