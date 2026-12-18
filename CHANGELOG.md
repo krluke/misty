@@ -30,6 +30,23 @@
   2出力 headless での layer-shell 配置 / 90・270度 transform 追随 / pointer 座標 E2E。
 - 回帰 fuzz corpus (`tests/fuzz-corpus/`: config JSON / synthetic input JSON /
   scene HTML・CSS) と unit + bridge E2E 検証 (Q-3 の一次対応)。
+- Sprint 1 残入力検証: IME 候補窓の caret 追従・破棄・disable を検証する
+  `examples/fake-ime-popup.rs` + E2E (`/api/ime.popup_list` 観測含む)、client DnD の
+  `examples/fake-dnd.rs` + E2E (click grab serial / offer accept / Copy 交渉 / drop / finish)、
+  uinput absolute device 検証スクリプト `scripts/device-verify/uinput-absolute-check.sh` /
+  `uinput_emit.py` (実機権限制約時は SKIP 理由を表示)。実機テスト手順
+  [docs/device-testing.md](docs/device-testing.md) を追加。
+- アクセシビリティ (E-8): read-only `GET /api/accessibility` で全 scene の AccessKit
+  semantics tree を公開。`Nexus.configure({accessibility:{highContrast}})` /
+  `NEXUS_HIGH_CONTRAST=1` / `/api/state.accessibility.highContrast` と高コントラスト用
+  CSS 変数 (`--nexus-high-contrast` 等) を追加。Shift+Tab の focus 巡回を回帰テスト化。
+- 性能 (R-1/R-6): overlay の前回 pixmap との差分 bbox で未変化時の texture 再 import を
+  省略し DRM damage を差分矩形へ限定。不透明要素の opaque region が完全に覆う要素を
+  スキップする occlusion 短絡と `/api/stats/frame.occluded_elements` を追加。
+- config / scene の deterministic byte mutation fuzz を unit test に追加し、
+  `tests/e2e.sh` に IME popup / client DnD / `/api/accessibility` / high-contrast の
+  回帰 E2E を追加。
+- DRM CI スパイク用 `.github/workflows/drm-spike.yml` を追加。
 
 ## [0.1.0] - 2026-12-17
 

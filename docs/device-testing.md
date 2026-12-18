@@ -151,3 +151,22 @@ ssh luke@192.168.3.3 'cd ~/Compositor && nix develop .#runtime --command bash -c
   でもカーソルが移動しないことを実機で確認した (uinput の代替にはならない)。
 - 実機 DRM の `scripts/drm-smoke.sh` / `scripts/headless-smoke.sh` / `tests/e2e.sh` は
   3.1〜3.3 の手順で実行し、結果は [roadmap.md](roadmap.md) に記録する。
+
+## 4. 実機検証結果 (2026-12-18, `2168242` / release DRM build)
+
+- `git bundle` 同期: `deployed` を fast-forward。実機の未追跡
+  (`docs/atlas/`, `samples/`, `scripts/dpms-test.sh`, `scripts/partial-test.sh`) は保持。
+- `cargo build --locked --release --features drm`: 成功。
+- `scripts/drm-smoke.sh` (`NEXUS_DRM_DEVICE=/dev/dri/card1`, `NEXUS_DRM_NO_SEAT=1`):
+  **6 passed / 0 failed**。eDP + HDMI の 2 出力を確認。`/api/stats/frame` は
+  `last_frame_ms=1.54`, `overlay_renders=2`, `occluded_elements=0`,
+  `overlay_animating=false`。
+- `scripts/headless-smoke.sh`: **5 passed / 0 failed**。
+- `tests/e2e.sh` (weston headless, `/tmp/run-e2e-device.sh`):
+  **446 passed / 0 failed**。新規セクション
+  `IME popup position tracking (headless)` / `client drag-and-drop (IV-4)` /
+  `accessibility` / `high-contrast` を含む。
+- `scripts/device-verify/uinput-absolute-check.sh`:
+  `/dev/uinput` が書き込み不可のため SKIP (rc=0)。udev rule 追加後に再実行する。
+- ローカル: `cargo test --locked` 517 passed、`cargo test --locked --features drm`
+  536 passed、fmt/clippy(default+drm) clean。

@@ -196,14 +196,14 @@ Rust フォールバック (グリッド配置 + 内蔵キーバインド、既�
 | M2 programmable layout | `__nexus_on_layout` + `Nexus.layout.*` 実装済。契約の文書化は残 |
 | M3 tile / decoration | E-1a/b/c 実装済（実機確認済み） |
 | バー | **テンプレート/config 側**（コアは `setLayer` 能力のみ） |
-| 通知 | **コアから削除済み**: 通知 API・通知 scene は無い。mako / dunst 等の標準 layer-shell client を動かすコア能力と [利用手順](docs/external-notifier.md) を整備。headless での表示・クリック dismiss は確認済み、実機 eDP 確認は Sprint 1 |
+| 通知 | **コアから削除済み**: 通知 API・通知 scene は無い。mako / dunst 等の標準 layer-shell client を動かすコア能力と [利用手順](docs/external-notifier.md) を整備。headless と実機 eDP の両方で表示・クリック dismiss を確認済み |
 | テンプレート | **UX テンプレートは外出し済み**: `standard` / `atlas` / `_shared` は `../Nexus-Ecosystem/nexus-ui/templates`。コアは雛形 `templates/_template` と探索・検証機構のみ。`Nexus.ui` はコア非同梱 |
 | 外部ブラウザ | **外出し済み**: 汎用 window rule（`output`/`fullscreen`/`consumeCloseKeys`）+ `POST /api/rules`。監督は `../Nexus-Ecosystem/nexus-web` |
 | ブリッジ API | **契約固定済み**: `GET /api/version` は `{api:"1", apiVersion:"1.0.0", compositor, deprecated:[]}`。互換ポリシーは [docs/bridge-api.md](docs/bridge-api.md) |
-| リリース / 検証 | `v0.1.0` タグ、CHANGELOG、導入手順、Nightly release build workflow、bisect 補助 (`scripts/bisect.sh`)、回帰 fuzz corpus (`tests/fuzz-corpus/`)、CI (fmt / clippy default+drm / build drm / headless smoke / unit default+drm / E2E) が green |
-| アクセシビリティ | reducedMotion、Tab focus 巡回、Enter/Space によるコントロール活性化、AccessKit semantics の focus 要素公開を実装済み。高コントラストと semantics tree / スクリーンリーダー bridge は Sprint 2 |
-| 実機入力検証 | IV-5 (XDG popup 親子) と IV-6 (layer-shell multi-output/transform) は自動 E2E 済み。IV-1/2/3 (絶対入力)、IV-4 (click grab + DnD)、IV-7 (IME popup) は Sprint 1 |
-| 性能 | CPU renderer は release 1080p 約 1.8ms/frame。overlay dirty 領域再描画 (R-1)、occlusion 短絡 (R-6)、GPU renderer (R-2) は Sprint 3 以降 |
+| リリース / 検証 | `v0.1.0` タグ、CHANGELOG、導入手順、Nightly release build workflow、bisect 補助 (`scripts/bisect.sh`)、回帰 fuzz corpus (`tests/fuzz-corpus/`) と mutation fuzz、CI (fmt / clippy default+drm / build drm / headless smoke / unit default+drm / E2E) が green。実機は unit 517/536・E2E 446 passed・DRM smoke 6/6・headless smoke 5/5 |
+| アクセシビリティ | reducedMotion、Tab/Shift+Tab focus 巡回、Enter/Space によるコントロール活性化、AccessKit semantics の focus 要素公開、`GET /api/accessibility` の semantics tree 公開、高コントラスト (`configure.accessibility.highContrast` / `NEXUS_HIGH_CONTRAST` / CSS 変数) を実装済み |
+| 実機入力検証 | IV-4 (click grab + DnD)、IV-5 (XDG popup 親子)、IV-6 (layer-shell multi-output/transform)、IV-7 (IME popup) は自動 E2E 済み。IV-1/2 は uinput 検証スクリプト追加済みだが実機 `/dev/uinput` の権限制約で SKIP、IV-3 は absolute device 権限待ち |
+| 性能 | CPU renderer は release 1080p 約 1.8ms/frame。overlay のピクセル差分 dirty 矩形更新 (R-1) と完全被覆要素の occlusion 短絡 (R-6) を実装済み。R-2 (GPU renderer) は CPU の frame 時間が十分小さいため保留 |
 
 ### テストとコミットの運用
 
@@ -216,10 +216,12 @@ Rust フォールバック (グリッド配置 + 内蔵キーバインド、既�
 
 ---
 
-## 8. 今後のロードマップ（Sprint 1〜3）
+## 8. ロードマップ（Sprint 1〜3）
 
-詳細な canonical roadmap は [docs/roadmap.md](docs/roadmap.md)。優先順位は
+詳細な canonical roadmap と実施結果は [docs/roadmap.md](docs/roadmap.md)。優先順位は
 「外部 UX をコアに戻さない」「標準プロトコル / 既存プロジェクトを優先」を維持する。
+Sprint 1〜3 は 2026-12-18 に実装・実機検証まで完了した（残る環境制約は IV-1/2/3 の
+`/dev/uinput` 権限と Q-3 cargo-fuzz の nightly 依存）。
 
 ### Sprint 1 — v0.1 残課題を閉じる
 

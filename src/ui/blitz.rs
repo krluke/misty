@@ -1606,6 +1606,22 @@ mod tests {
         );
         assert!(eng.wants_tab(), "Tab remains available after leaving input");
 
+        let shift_tab = UiKey {
+            text: None,
+            named: Some(UiNamedKey::Tab),
+            mods: UiMods {
+                shift: true,
+                ..UiMods::default()
+            },
+        };
+        assert!(eng.handle_key(&shift_tab));
+        assert!(
+            eng.wants_keyboard(),
+            "Shift+Tab moves focus back to the text input"
+        );
+
+        assert!(eng.handle_key(&tab));
+        assert!(!eng.wants_keyboard());
         assert!(eng.handle_key(&tab));
         assert!(eng.wants_keyboard(), "next Tab returns to a text input");
     }

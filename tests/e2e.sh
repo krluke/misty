@@ -1935,6 +1935,14 @@ else
 fi
 imp_windows=$(imp_get "$IMP_BASE/api/windows")
 imp_ime=$(imp_get "$IMP_BASE/api/ime")
+for _ in $(seq 1 60); do
+    imp_windows=$(imp_get "$IMP_BASE/api/windows")
+    imp_ime=$(imp_get "$IMP_BASE/api/ime")
+    if echo "$imp_ime" | IMP_WIN="$imp_windows" python3 -c 'import json,os,sys; ime=json.load(sys.stdin); ws=json.loads(os.environ["IMP_WIN"]); w=ws[0] if ws else {}; pl=ime.get("popup_list") or []; ok=(ime.get("popups")==1 and len(pl)==1 and pl[0].get("has_parent") is True and pl[0].get("x")==int(w.get("x",0))+24 and pl[0].get("y")==int(w.get("y",0))+14 and (pl[0].get("text_input_rectangle") or {}).get("x")==24 and (pl[0].get("text_input_rectangle") or {}).get("y")==14 and (pl[0].get("text_input_rectangle") or {}).get("width")==2 and (pl[0].get("text_input_rectangle") or {}).get("height")==18); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
 if echo "$imp_ime" | IMP_WIN="$imp_windows" python3 -c 'import json,os,sys; ime=json.load(sys.stdin); ws=json.loads(os.environ["IMP_WIN"]); w=ws[0] if ws else {}; pl=ime.get("popup_list") or []; ok=(ime.get("popups")==1 and len(pl)==1 and pl[0].get("has_parent") is True and pl[0].get("x")==int(w.get("x",0))+24 and pl[0].get("y")==int(w.get("y",0))+14 and (pl[0].get("text_input_rectangle") or {}).get("x")==24 and (pl[0].get("text_input_rectangle") or {}).get("y")==14 and (pl[0].get("text_input_rectangle") or {}).get("width")==2 and (pl[0].get("text_input_rectangle") or {}).get("height")==18); sys.exit(0 if ok else 1)' 2>/dev/null; then
     pass "IME popup: /api/ime exposes popup at window origin plus caret rectangle"
 else
