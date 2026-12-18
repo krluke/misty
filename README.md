@@ -188,30 +188,70 @@ Rust フォールバック (グリッド配置 + 内蔵キーバインド、既�
 
 ---
 
-## 7. 現在の状態（2026-12-17）
+## 7. 現在の状態（2026-12-18）
 
 | 項目 | 状態 |
 |---|---|
 | コア（M1/M4/M5） | 稼働（2画面 DRM・実機確認済み） |
-| M2 programmable layout | `__nexus_on_layout` + `Nexus.layout.*` 実装済。契約の文書化は未 |
+| M2 programmable layout | `__nexus_on_layout` + `Nexus.layout.*` 実装済。契約の文書化は残 |
 | M3 tile / decoration | E-1a/b/c 実装済（実機確認済み） |
-| バー | **既にテンプレート/config 側**（コアは `setLayer` 能力のみ） |
-| 通知 | **削除済み（2026-12-16）**: `notification.rs`・通知 API・通知ゾーン・通知 scene slot をコアから削除。`/api/notify` 経路は現時点で無し。通知の表示は将来、外部 notifier + 汎用 overlay/layer で再構成 |
-| テンプレート | **UX テンプレートは外出し済み（2026-12-17）**: `standard` / `atlas` / `_shared` は `../Nexus-Ecosystem/nexus-ui/templates`。コアは雛形 `templates/_template` と探索・検証機構のみ。既定名は `standard`（実行時探索）、`Nexus.ui` はコア非同梱。設定なしは Rust グリッド＋内蔵キーバインド、既定 overlay はエラーバナーのみ |
-| 外部ブラウザ | **外出し済み（2026-12-16）**: `external_client.rs` を削除し、汎用 window rule（`output`/`fullscreen`/`consumeCloseKeys`）+ `POST /api/rules` に置換。監督は `../Nexus-Ecosystem/nexus-web`（dashboard / Python host / bridge クライアント）へ移行済み |
-| ブリッジ API | **契約固定済み（2026-12-17）**: `GET /api/version` は `{api:"1", apiVersion:"1.0.0", compositor, deprecated:[]}`。互換ポリシーは [docs/bridge-api.md](docs/bridge-api.md) |
-| 未着手 | 通知の外部 notifier 実装・layout/tile content contract 文書化・D-6 残入力検証・性能 (R-1..) |
+| バー | **テンプレート/config 側**（コアは `setLayer` 能力のみ） |
+| 通知 | **コアから削除済み**: 通知 API・通知 scene は無い。mako / dunst 等の標準 layer-shell client を動かすコア能力と [利用手順](docs/external-notifier.md) を整備。headless での表示・クリック dismiss は確認済み、実機 eDP 確認は Sprint 1 |
+| テンプレート | **UX テンプレートは外出し済み**: `standard` / `atlas` / `_shared` は `../Nexus-Ecosystem/nexus-ui/templates`。コアは雛形 `templates/_template` と探索・検証機構のみ。`Nexus.ui` はコア非同梱 |
+| 外部ブラウザ | **外出し済み**: 汎用 window rule（`output`/`fullscreen`/`consumeCloseKeys`）+ `POST /api/rules`。監督は `../Nexus-Ecosystem/nexus-web` |
+| ブリッジ API | **契約固定済み**: `GET /api/version` は `{api:"1", apiVersion:"1.0.0", compositor, deprecated:[]}`。互換ポリシーは [docs/bridge-api.md](docs/bridge-api.md) |
+| リリース / 検証 | `v0.1.0` タグ、CHANGELOG、導入手順、Nightly release build workflow、bisect 補助 (`scripts/bisect.sh`)、回帰 fuzz corpus (`tests/fuzz-corpus/`)、CI (fmt / clippy default+drm / build drm / headless smoke / unit default+drm / E2E) が green |
+| アクセシビリティ | reducedMotion、Tab focus 巡回、Enter/Space によるコントロール活性化、AccessKit semantics の focus 要素公開を実装済み。高コントラストと semantics tree / スクリーンリーダー bridge は Sprint 2 |
+| 実機入力検証 | IV-5 (XDG popup 親子) と IV-6 (layer-shell multi-output/transform) は自動 E2E 済み。IV-1/2/3 (絶対入力)、IV-4 (click grab + DnD)、IV-7 (IME popup) は Sprint 1 |
+| 性能 | CPU renderer は release 1080p 約 1.8ms/frame。overlay dirty 領域再描画 (R-1)、occlusion 短絡 (R-6)、GPU renderer (R-2) は Sprint 3 以降 |
 
-### 未決事項
+### テストとコミットの運用
 
-- 通知の eDP 表示をどの外部 notifier に担わせるか（`nexus-notifyd` / mako / dunst 等）。
-  コアには通知 UI・キュー・API を戻さない方針。
-- layout / tile content contract の文書化とリポジトリ分割の時期。
-  bridge API は固定済み (`docs/bridge-api.md`)。
+- **テストは実機で行う**: 変更を `git bundle` にまとめて実機 (`luke@192.168.3.3:~/Compositor`) へ送り、
+  `deployed` ブランチへ同期して release DRM build を作成する。実機で
+  `scripts/drm-smoke.sh` / `scripts/headless-smoke.sh` / `tests/e2e.sh` と該当する
+  `scripts/device-verify/` を実行して確認する。CI は merge gate として併用する。
+- **commit / code は English**: commit message と新規コード・コメントは English で書く
+  (既存の日本語ドキュメントはそのまま)。
 
 ---
 
-## 8. クイックスタート
+## 8. 今後のロードマップ（Sprint 1〜3）
+
+詳細な canonical roadmap は [docs/roadmap.md](docs/roadmap.md)。優先順位は
+「外部 UX をコアに戻さない」「標準プロトコル / 既存プロジェクトを優先」を維持する。
+
+### Sprint 1 — v0.1 残課題を閉じる
+
+1. **実機 mako eDP 確認 (A-2 / X-1)**: 実機 DRM 上で mako + `notify-send` を動かし、
+   通知表示とクリック dismiss を確認して手順・結果を記録する。
+2. **A-4 残入力検証**:
+   - IV-4: click grab と `wl_data_device` DnD の protocol E2E（別 surface 開始の grab 維持 / 対象 surface の解除）。
+   - IV-7: IME 候補窓 (input popup) のキャレット位置追従・確定後消滅を headless E2E と実機 fcitx5 で確認。
+   - IV-1/2/3: 実機 `/dev/uinput` で virtual absolute device を作り、絶対入力・複数デバイス・
+     pointer constraints 併用を自動検証する（作れない場合は理由と代替手順を明記）。
+3. **実機テストフロー標準化**: bundle 同期から実機検証までの手順を docs/スクリプトに固定。
+
+### Sprint 2 — アクセシビリティと品質基盤
+
+1. **E-8 の完成**:
+   - AccessKit semantics tree 全体を read-only bridge API（`/api/accessibility`）で公開し、
+     AT-SPI bridge 等の外部プロセスから利用可能にする。
+   - 高コントラスト設定（設定 + `NEXUS_HIGH_CONTRAST` + CSS 変数）と Shift+Tab を含む focus order の回帰テスト。
+2. **Q-3 の仕上げ**: cargo-fuzz harness（config / synthetic input / scene HTML・CSS）と CI job、corpus 拡充。
+3. **Q-2 スパイク**: GitHub hosted runner で vkms / NixOS VM の DRM CI が成立するか検証し、
+   不可なら self-hosted / nightly 実機テストの代替案を文書化。
+
+### Sprint 3 — 性能計測と最適化
+
+1. **R-1 overlay dirty 領域再描画**: `/api/stats/frame` の `damage_area` / `overlay_renders` を指標に、
+   静的 UI の idle 再描画 0 回/秒と dirty 矩形のみの更新を実現（pixel golden gate 維持）。
+2. **R-6 occlusion 短絡**: 完全に隠れた window / scene の描画を省略し、実機でフレーム時間・CPU 負荷を計測。
+3. **R-2 判断**: R-1 / R-6 の実機計測結果から GPU renderer migration の着手可否を判断する。
+
+---
+
+## 9. クイックスタート
 
 最短手順は「Nix でビルド → 親 Wayland 上で起動」です。詳細な導入手順
 (実機 DRM / NixOS module / テンプレートの追加) は [docs/getting-started.md](docs/getting-started.md)。
@@ -244,7 +284,7 @@ WAYLAND_DISPLAY=wayland-nexus-0 foot
 
 ---
 
-## 9. ドキュメント
+## 10. ドキュメント
 
 - [はじめに (Getting Started)](docs/getting-started.md)
 - [変更履歴 (CHANGELOG)](CHANGELOG.md)
