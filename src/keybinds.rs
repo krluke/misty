@@ -7,6 +7,7 @@ use crate::schema::json_schema;
 /// 設定リロード時に、旧設定が適用したRust側状態を初期化する (P0-6)。
 /// 新設定の要求は次回pumpで再適用される。
 pub(crate) fn reset_applied_state(state: &mut MistyState) {
+    state.ui_scenes.arm_focus_restore_grace();
     state.marks.clear();
     state.keybinds.clear();
     state.overlay.reset();

@@ -61,6 +61,10 @@ pub struct BlitzEngine {
     focus: Option<NodeId>,
     /// `handle_key` が生成した要素イベント (Enter/Space による click)。
     pending_key_events: Vec<UiElementEvent>,
+    /// Brief grace window for restoring focus across transient document
+    /// rebuilds (for example async config reload: reset -> default -> new HTML).
+    pending_focus: Option<(FocusSnapshot, std::time::Instant)>,
+    focus_grace_until: Option<std::time::Instant>,
     /// テーマの CSS custom property 宣言 (document 先頭に注入する)。
     ///
     /// 空文字なら注入しない。変更すると既存 document は古くなるため、
@@ -85,6 +89,8 @@ impl Default for BlitzEngine {
             hover: None,
             focus: None,
             pending_key_events: Vec::new(),
+            pending_focus: None,
+            focus_grace_until: None,
             theme_css: String::new(),
         }
     }
@@ -265,6 +271,31 @@ impl BlitzEngine {
     /// DOM 上で focus されている要素があるか。
     pub fn has_focus(&self) -> bool {
         self.focused_node_id().is_some()
+    }
+
+    /// Allow focus restoration to survive transient intermediate documents
+    /// during a config reload. Explicit source/theme rebuilds without this
+    /// window still clear focus when the focused identity disappears.
+    pub(crate) fn arm_focus_restore_grace(&mut self) {
+        self.focus_grace_until = Some(std::time::Instant::now() + FOCUS_RESTORE_GRACE);
+    }
+
+    fn focus_grace_active(&self, now: std::time::Instant) -> bool {
+        self.focus_grace_until.is_some_and(|until| now <= until)
+    }
+
+    /// Whether an element focus is temporarily pending restoration across
+    /// document rebuilds within the grace window.
+    pub(crate) fn has_pending_focus(&self) -> bool {
+        let now = std::time::Instant::now();
+        self.pending_focus
+            .as_ref()
+            .is_some_and(|(_, at)| now.duration_since(*at) <= FOCUS_RESTORE_GRACE)
+            && self.focus_grace_active(now)
+    }
+
+    pub(crate) fn has_focus_or_pending(&self) -> bool {
+        self.has_focus() || self.has_pending_focus()
     }
 
     /// 実際にfocusされているNodeId。
@@ -483,6 +514,8 @@ impl BlitzEngine {
         if disabled {
             return out;
         }
+        self.pending_focus = None;
+        self.focus_grace_until = None;
         let old = self.focused_node_id();
         if old != Some(target) {
             // 旧inputのpreeditを残さないよう、focus移動前に解除する。
@@ -527,6 +560,8 @@ impl BlitzEngine {
 
     /// フォーカスを解除する (blur イベントを返す)。
     pub fn clear_focus_ui(&mut self) -> Option<UiElementEvent> {
+        self.pending_focus = None;
+        self.focus_grace_until = None;
         let old = self.focused_node_id().or(self.focus);
         // focus無効化前にIME compositionをclearする。
         self.clear_ime_composition();
@@ -581,6 +616,8 @@ impl BlitzEngine {
         if disabled {
             return false;
         }
+        self.pending_focus = None;
+        self.focus_grace_until = None;
         let old = self.focused_node_id();
         if old != Some(id) {
             self.clear_ime_composition();
@@ -821,6 +858,8 @@ fn actual_focus_id(doc: &BaseDocument) -> Option<NodeId> {
     doc.get_node(id)?.is_focussed().then_some(id)
 }
 
+const FOCUS_RESTORE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Focused element identity and text input state captured before a document
 /// rebuild (theme CSS change, viewport change, source reload).
 #[derive(Debug, Clone)]
@@ -922,10 +961,21 @@ fn focused_enabled_text_input_id(doc: &BaseDocument) -> Option<NodeId> {
 impl UiEngine for BlitzEngine {
     fn set_html(&mut self, html: &str, width: u32, height: u32, scale: f64) -> anyhow::Result<()> {
         let (width, height) = (width.max(1), height.max(1));
-        let focus_snapshot = self
+        let focus_now = std::time::Instant::now();
+        let grace_active = self.focus_grace_active(focus_now);
+        let current_focus = self
             .doc
             .as_ref()
             .and_then(|doc| capture_focus_snapshot(doc));
+        let restore_snapshot = current_focus.clone().or_else(|| {
+            if !grace_active {
+                return None;
+            }
+            self.pending_focus
+                .as_ref()
+                .filter(|(_, at)| focus_now.duration_since(*at) <= FOCUS_RESTORE_GRACE)
+                .map(|(snapshot, _)| snapshot.clone())
+        });
         // Blitzはbetaのため、パース/解決のpanicを隔離する。
         let roots = self.resolve_asset_roots();
         // document を作り直すので、前の読み込み失敗記録は引き継がない。
@@ -952,7 +1002,7 @@ impl UiEngine for BlitzEngine {
             html_parser_provider: Some(std::sync::Arc::new(HtmlProvider)),
             ..DocumentConfig::default()
         };
-        let doc = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let (doc, restored_ok) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut doc = HtmlDocument::from_html(&source, config);
             {
                 let inner: &mut BaseDocument = &mut doc;
@@ -964,14 +1014,31 @@ impl UiEngine for BlitzEngine {
                 ));
                 inner.resolve(0.0);
             }
-            if let Some(snapshot) = focus_snapshot {
-                if restore_focus_snapshot(&mut doc, &snapshot) {
-                    doc.resolve(0.0);
-                }
+            let restored = restore_snapshot
+                .as_ref()
+                .is_some_and(|snapshot| restore_focus_snapshot(&mut doc, snapshot));
+            if restored {
+                doc.resolve(0.0);
             }
-            doc
+            (doc, restored)
         }))
         .map_err(|_| anyhow::anyhow!("blitz: set_html panicked"))?;
+        if restored_ok {
+            self.pending_focus = None;
+            self.focus_grace_until = None;
+        } else if let Some(snapshot) = current_focus {
+            // Keep identity across transient intermediate documents only while
+            // a config-reload grace window is active. Expires quickly and is
+            // cleared by any explicit focus interaction.
+            self.pending_focus = if grace_active {
+                Some((snapshot, focus_now))
+            } else {
+                self.focus_grace_until = None;
+                None
+            };
+        } else if !grace_active || !self.has_pending_focus() {
+            self.pending_focus = None;
+        }
         let restored_focus = actual_focus_id(&doc);
         self.doc = Some(doc);
         self.width = width;
@@ -2073,6 +2140,33 @@ mod tests {
         eng.render_html("<div>replaced</div>", 200, 64, 1.0)
             .expect("replaced render");
         assert!(!eng.has_focus());
+    }
+
+    #[test]
+    fn transient_document_rebuild_restores_focus_within_grace_window() {
+        use crate::ui::UiEngine as _;
+        let mut eng = BlitzEngine::new();
+        let html = r#"<style>body{margin:0}input{font-size:16px;width:80px;height:24px}</style>
+            <input id="q" data-misty="q">"#;
+        eng.render_html(html, 100, 32, 1.0).expect("base");
+        assert!(eng.focus_at(8.0, 8.0).iter().any(|e| e.kind == "focus"));
+        assert!(eng.handle_key(&UiKey {
+            text: Some("z".into()),
+            named: None,
+            mods: UiMods::default(),
+        }));
+        assert_eq!(focused_text(&eng), "z");
+
+        // Simulate reset -> default overlay -> re-applied config HTML.
+        eng.arm_focus_restore_grace();
+        eng.render_html("<div>transient empty</div>", 100, 32, 1.0)
+            .expect("transient");
+        assert!(!eng.has_focus());
+        assert!(eng.has_pending_focus());
+        eng.render_html(html, 100, 32, 1.0).expect("restored");
+        assert!(eng.has_focus());
+        assert_eq!(focused_text(&eng), "z");
+        assert!(!eng.has_pending_focus());
     }
 
     #[test]

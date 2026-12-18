@@ -5573,7 +5573,7 @@ JS
 scene_payload=$(python3 -c 'import json,sys; print(json.dumps({"code":sys.stdin.read()}))' <"$SCENE_PROBE")
 scene_post -d "$scene_payload" "$SCENE_BASE/api/eval" >/dev/null
 sleep 0.3
-scene_replacement=$(python3 -c 'import json; h="<style>html,body{margin:0;width:100%;height:100%}#only-a{position:absolute;left:10px;top:10px;width:180px;height:30px}#q{position:absolute;left:10px;top:60px;width:180px;height:30px}</style><div id=\"only-a\" data-misty=\"a\" data-version=\"2\">A2</div><input id=\"q\" data-misty=\"q\">"; print(json.dumps({"output":"misty-headless-0","html":h}))')
+scene_replacement=$(python3 -c 'import json; h="<style>html,body{margin:0;width:100%;height:100%}#only-a{position:absolute;left:10px;top:10px;width:180px;height:30px}</style><div id=\"only-a\" data-misty=\"a\" data-version=\"2\">A2</div><div id=\"only-b\">B2</div>"; print(json.dumps({"output":"misty-headless-0","html":h}))')
 scene_post -d "$scene_replacement" "$SCENE_BASE/api/overlay-for" >/dev/null
 for _ in $(seq 1 60); do
     scene_state=$(scene_get "$SCENE_BASE/api/state")

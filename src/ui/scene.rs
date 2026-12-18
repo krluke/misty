@@ -1042,6 +1042,16 @@ impl UiSceneRegistry {
         event.into_iter().collect()
     }
 
+    /// Arm focus restoration across transient document rebuilds during a
+    /// config reload (reset -> default overlay -> new config HTML).
+    pub(crate) fn arm_focus_restore_grace(&mut self) {
+        for scene in self.scenes.values_mut() {
+            if scene.engine.has_focus() {
+                scene.engine.arm_focus_restore_grace();
+            }
+        }
+    }
+
     /// 全 scene の DOM focus を解除する (global source 差し替え時)。
     pub(crate) fn clear_all_focus(&mut self) -> Vec<UiSceneEvent> {
         let had_focus = self.focused.take().is_some();
@@ -1662,7 +1672,7 @@ impl UiSceneRegistry {
                 && self
                     .scenes
                     .get(key)
-                    .map(|scene| scene.engine.has_focus())
+                    .map(|scene| scene.engine.has_focus_or_pending())
                     .unwrap_or(false);
             if focused_here && !focus_restored {
                 self.focused = None;
@@ -1705,7 +1715,7 @@ impl UiSceneRegistry {
         let valid = self
             .scenes
             .get(&key)
-            .map(|scene| scene.engine.has_focus())
+            .map(|scene| scene.engine.has_focus_or_pending())
             .unwrap_or(false);
         if !valid {
             self.focused = None;
