@@ -212,7 +212,7 @@ Rust フォールバック (グリッド配置 + 内蔵キーバインド、既�
 | テンプレート | **UX テンプレートは外出し済み**: `standard` / `atlas` / `_shared` は `../Misty-Ecosystem/misty-ui/templates`。コアは雛形 `templates/_template` と探索・検証機構のみ。`Misty.ui` はコア非同梱 |
 | 外部ブラウザ | **外出し済み**: 汎用 window rule（`output`/`fullscreen`/`consumeCloseKeys`）+ `POST /api/rules`。監督は `../Misty-Ecosystem/misty-web` |
 | ブリッジ API | **契約固定済み**: `GET /api/version` は `{api:"1", apiVersion:"1.0.0", compositor, deprecated:[]}`。互換ポリシーは [docs/bridge-api.md](docs/bridge-api.md) |
-| リリース / 検証 | `v0.1.0` タグ、CHANGELOG、導入手順、Nightly release build workflow、bisect 補助 (`scripts/bisect.sh`)、回帰 fuzz corpus (`tests/fuzz-corpus/`) と mutation fuzz、CI (fmt / clippy default+drm / build drm / headless smoke / unit default+drm / E2E) が green。実機は unit 517/536・E2E 446 passed・DRM smoke 6/6・headless smoke 5/5 |
+| リリース / 検証 | `v0.1.0` タグ、CHANGELOG、導入手順、Nightly release build workflow、bisect 補助 (`scripts/bisect.sh`)、回帰 fuzz corpus (`tests/fuzz-corpus/`) と mutation fuzz、CI (fmt / clippy default+drm / build drm / headless smoke / unit default+drm / E2E) が green。実機は unit 521/540・E2E 449 passed・DRM smoke 6/6・headless smoke 5/5 |
 | アクセシビリティ | reducedMotion、Tab/Shift+Tab focus 巡回、Enter/Space によるコントロール活性化、AccessKit semantics の focus 要素公開、`GET /api/accessibility` の semantics tree 公開、高コントラスト (`configure.accessibility.highContrast` / `MISTY_HIGH_CONTRAST` / CSS 変数) を実装済み |
 | 実機入力検証 | IV-4 (click grab + DnD)、IV-5 (XDG popup 親子)、IV-6 (layer-shell multi-output/transform)、IV-7 (IME popup) は自動 E2E 済み。IV-1/2 は uinput 検証スクリプト追加済みだが実機 `/dev/uinput` の権限制約で SKIP、IV-3 は absolute device 権限待ち |
 | 性能 | CPU renderer は release 1080p 約 1.8ms/frame。overlay のピクセル差分 dirty 矩形更新 (R-1) と完全被覆要素の occlusion 短絡 (R-6) を実装済み。R-2 (GPU renderer) は CPU の frame 時間が十分小さいため保留 |
@@ -234,6 +234,14 @@ Rust フォールバック (グリッド配置 + 内蔵キーバインド、既�
 級の汎用機能を目指さず、**「日常のデスクトップの見せ方・配置・情報の置き方を変える
 daily driver」** に集中する。コアは Wayland サーバの内側でしか実現できない能力と Misty
 の差別化に絞り、それ以外は標準プロトコルクライアントや外部プロジェクトから借りる。
+
+**進捗 (2026-12-19)**: Stage 1 の公開契約 ([レイアウト](docs/layout-contract.md) /
+[シーン・タイル](docs/tile-contract.md) / [bridge](docs/bridge-api.md) / template /
+[security](docs/security.md)) と契約回帰テストは完了。Stage 2 は screencopy (`grim -o`)
+再検証、theme / config reload 時の focus・入力値・IME target 連続性、配布/安全文書、
+[Third-Party Notices](THIRD_PARTY_NOTICES.md) まで実施済み。残る外部条件は
+`uinput` / physical hotplug / 実ログイン起動の環境検証、分離プロジェクトの Misty 改名と
+flagship シナリオ検証、`v0.2.0` / `v1.0.0` のリリースタグ付け。
 
 ### 8.1 コアが提供するもの / 借りるもの
 

@@ -18,15 +18,20 @@
   Stage 1〜3 (公開契約確定 → Core 1.0 → Misty-Ecosystem へ卒業)、Core 1.0 の卒業条件、
   コアに持ち込まない非目標を追加した。README のロードマップも同じ方針へ更新した。
 
-### Fixed
-
-- wlr-layer-shell の初期 configure を client の initial commit 後に `arrange()` 後の
-  pending state で送るよう修正 (設定済みの anchor/size が反映された configure になる)。
-- headless バックエンドが client commit 契機で通常 window / layer の frame callback を
-  返すよう修正 (外部 layer-shell 通知デーモン等の描画完了・クリック dismiss が進む)。
-
 ### Added
 
+- Stage 1 公開契約: [docs/layout-contract.md](docs/layout-contract.md) /
+  [docs/tile-contract.md](docs/tile-contract.md) / [docs/bridge-api.md](docs/bridge-api.md)
+  のイベント・`/api/state` 監視フィールド契約 / [docs/templates.md](docs/templates.md) の
+  テンプレート構成・`requires` 契約。`--check-template` は `requires` の object 性、
+  `api` 値、`minVersion` semver 形式を検証するようになり、unit + E2E 回帰テストを追加。
+- セキュリティ・権限モデル [docs/security.md](docs/security.md)、配布向け
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (526 crates)、対応環境・制限・
+  移行手順を [docs/getting-started.md](docs/getting-started.md) に追加。
+- theme CSS・viewport・config reload の document 再構築で、同一 `id` / `data-misty` /
+  `name` 要素の focus・text 入力値・selection・IME target を復元する連続性処理と
+  unit / E2E 回帰テストを追加 (明示的な source 差し替えで identity が消えた場合は解除)。
+- Stage 1 契約の `/api/state` 監視フィールド検証と config reload 連続性 E2E を追加。
 - キーボードだけで scene UI を操作する Enter/Space 活性化: フォーカス中の
   `data-misty` コントロールで Enter/Space を押すと `__misty_on_element` へ
   `click` イベントが届く (Tab でフォーカス巡回、disabled・修飾キー付きは非活性)。
@@ -59,6 +64,24 @@
   `tests/e2e.sh` に IME popup / client DnD / `/api/accessibility` / high-contrast の
   回帰 E2E を追加。
 - DRM CI スパイク用 `.github/workflows/drm-spike.yml` を追加。
+
+### Changed
+
+- 部分再描画の現状文書 ([docs/partial-redraw.md](docs/partial-redraw.md)) と
+  [docs/html-css.md](docs/html-css.md) / [docs/js-api.md](docs/js-api.md) の記述を
+  R-1 実装・フォーカス復元・見出し構成に合わせて更新した。
+- DRM の screencopy (`grim -o`) を再検証し、PNG/PPM とも 1920x1080 で成功することを
+  [docs/device-testing.md](docs/device-testing.md) / [docs/roadmap.md](docs/roadmap.md)
+  に記録した (旧手順書の失敗記録を修正)。
+
+### Fixed
+
+- `--check-template` が不正な `requires` (非 object / 不正な `minVersion` 形式) を
+  見逃す問題を修正。
+- wlr-layer-shell の初期 configure を client の initial commit 後に `arrange()` 後の
+  pending state で送るよう修正 (設定済みの anchor/size が反映された configure になる)。
+- headless バックエンドが client commit 契機で通常 window / layer の frame callback を
+  返すよう修正 (外部 layer-shell 通知デーモン等の描画完了・クリック dismiss が進む)。
 
 ## [0.1.0] - 2026-12-17
 

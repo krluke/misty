@@ -153,21 +153,30 @@ ssh luke@192.168.3.3 'cd ~/Compositor && nix develop .#runtime --command bash -c
 - 実機 DRM の `scripts/drm-smoke.sh` / `scripts/headless-smoke.sh` / `tests/e2e.sh` は
   3.1〜3.3 の手順で実行し、結果は [roadmap.md](roadmap.md) に記録する。
 
-## 4. 実機検証結果 (2026-12-18, `2168242` / release DRM build)
+## 4. 実機検証結果 (最新: 2026-12-19, `5aa7c6d` / release DRM build)
 
 - `git bundle` 同期: `deployed` を fast-forward。実機の未追跡
   (`docs/atlas/`, `samples/`, `scripts/dpms-test.sh`, `scripts/partial-test.sh`) は保持。
 - `cargo build --locked --release --features drm`: 成功。
 - `scripts/drm-smoke.sh` (`MISTY_DRM_DEVICE=/dev/dri/card1`, `MISTY_DRM_NO_SEAT=1`):
-  **6 passed / 0 failed**。eDP + HDMI の 2 出力を確認。`/api/stats/frame` は
-  `last_frame_ms=1.54`, `overlay_renders=2`, `occluded_elements=0`,
-  `overlay_animating=false`。
+  **6 passed / 0 failed**。eDP + HDMI の 2 出力を確認。2026-12-19 の再実行では
+  `/api/stats/frame` は `last_frame_ms=1.66`, `overlay_renders=2`,
+  `occluded_elements=0`, `overlay_animating=false`。
 - `scripts/headless-smoke.sh`: **5 passed / 0 failed**。
 - `tests/e2e.sh` (weston headless, `/tmp/run-e2e-device.sh`):
-  **446 passed / 0 failed**。新規セクション
+  **449 passed / 0 failed** (2026-12-19, `5aa7c6d`)。新規セクション
   `IME popup position tracking (headless)` / `client drag-and-drop (IV-4)` /
-  `accessibility` / `high-contrast` を含む。
+  `accessibility` / `high-contrast` / config reload 連続性 / Stage 1 契約
+  (`/api/state` 監視フィールド, `requires.api` 拒否) を含む。
+- DRM `grim -o <出力名>` は PNG / `-t ppm` とも 1920x1080 の画像取得に成功
+  (2026-12-19 再検証)。
 - `scripts/device-verify/uinput-absolute-check.sh`:
   `/dev/uinput` が書き込み不可のため SKIP (rc=0)。udev rule 追加後に再実行する。
-- ローカル: `cargo test --locked` 517 passed、`cargo test --locked --features drm`
-  536 passed、fmt/clippy(default+drm) clean。
+- ローカル: `cargo test --locked` 521 passed、`cargo test --locked --features drm`
+  540 passed、fmt/clippy(default+drm) clean。
+
+### 2026-12-18 の記録 (`2168242`)
+
+- 実機 `tests/e2e.sh`: 446 passed / 0 failed。
+- ローカル: `cargo test --locked` 517 passed、`--features drm` 536 passed。
+- `drm-smoke.sh`: 6 passed / 0 failed (`last_frame_ms=1.54`)。
