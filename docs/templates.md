@@ -99,12 +99,68 @@ misty-compositor --new-template my-theme
 `MISTY_TEMPLATE_DIR` に複数のディレクトリをコロン区切りで指定した場合も、
 雛形生成は最初の1つだけを使います。
 
-- `template.json` … `{ "name", "displayName", "description", "author", "version" }`。
-  `GET /api/templates` の `items` に載り、NixOS module の表示名にも使えます。
-  任意で `requires` を書けます (`--check-template` が互換性を検証):
-  `{ "requires": { "api": 1, "minVersion": "0.1.0" } }`。
+- `template.json` … 名前・説明などのメタ (`GET /api/templates` の `items`)。
 - `ui/index.html` … UI本体 (Blitzで描画される本物のHTML/CSS)。`ui/` 配下の
   画像/CSSは `<img src="/ui/x.png">` / `<link href="/ui/x.css">` で参照できます。
+
+## テンプレート契約 (公開契約)
+
+この節は外部配布テンプレート (`misty-ui` 等) とコアの間の契約。
+
+### 構成とエントリ
+
+- テンプレートは 1 ディレクトリで完結する。必須は `config.js` のみ。
+  `template.json`・`ui/index.html`・`ui/` 配下の静的資産は任意。
+- 実行時に追加のバイナリ/ランタイム依存を持たせない (JS と `/ui/` の静的資産のみ)。
+- `config.js` は V8 (deno_core) 上で評価され、`Misty.*` と `__misty_on_*` フックを
+  定義する。起動時に `globalThis.Misty` が注入され、`src/boot.js` が API を提供する。
+- `ui/index.html` は Blitz で描画され、`/ui/` 名前空間 (テンプレートの `ui/` と
+  共有 `_shared/`) の静的資産だけを参照できる。外部 URL は拒否する。
+- テンプレート名は空でなく、`.` 始まり・`/`・`\`・`..` を含まない。探索時は
+  `_` / `.` 始まりのディレクトリを除外する。
+- 探索順は `$MISTY_TEMPLATE_DIR` (コロン区切り複数可) > `./templates` >
+  `$XDG_CONFIG_HOME/misty/templates` > `/usr/share/misty/templates` >
+  `/run/current-system/sw/share/misty/templates`。同名は先勝ち。
+- 所有権検査: 設定・テンプレート `config.js`・import 先は本人または root 所有で、
+  group/other 書込不可のものだけを使う。CWD 相対 `./misty.js` は同じ検査を通過した
+  場合のみ (または `MISTY_TRUST_CWD=1` 明示時) 読む。`MISTY_CONFIG` 明示時にファイルが
+  無ければ別設定へフォールバックしない。テンプレート指定が無い/見つからない場合は
+  Rust フォールバックで起動する。
+
+### `template.json` の契約
+
+```json
+{
+  "name": "my-theme",
+  "displayName": "My Theme",
+  "description": "...",
+  "author": "...",
+  "version": "0.1.0",
+  "requires": { "api": 1, "minVersion": "0.1.0" }
+}
+```
+
+| フィールド | 型 | 契約 |
+|---|---|---|
+| `name` | string | 必須 (`--check-template` で検証)。ディレクトリ名と一致させる |
+| `displayName` | string | 任意。`/api/templates` / NixOS session の表示名に使われる |
+| `description`, `author`, `version` | string | 任意のメタ情報。`version` はテンプレート自身の版 |
+| `requires` | object | 任意。未知キーは無視 (前方互換) |
+| `requires.api` | integer | 省略可。指定時は compositor の API メジャー `1` と一致必須 |
+| `requires.minVersion` | string | 省略可。`X.Y.Z` 形式の semver。compositor の version がこれ以上であること |
+
+`requires` の検証は `--check-template` で行う。`requires` が object でない、
+`api != 1`、`minVersion` が semver でない/未来版、のいずれかはエラーになる。
+`GET /api/templates` は `name` / `displayName` / `dir` などのメタを返す。
+
+### `--check-template` の契約
+
+- 構文エラー: 設定 JS を実行せず `new Function` でコンパイル検証する。
+- 未知 API: `Misty.<name>` の参照が既知のメンバ一覧に無ければ `unknown API` を報告する。
+- `template.json` 不備: `name` 欠落、`requires` の型/互換性不正を報告する。
+- 問題があれば内容を出力して終了コード **2**。無ければ終了コード 0。
+- テンプレート名 (`standard`) でも、`config.js` のパスでも指定できる。
+  パス指定時は親ディレクトリの `template.json` も検証対象になる。
 
 ## JS を分割する (`//@misty-import`)
 
@@ -120,11 +176,13 @@ misty-compositor --new-template my-theme
 
 - パスはそのファイルからの相対。`lib/` などに分けて 1 ファイル 1 責務に。
 - 循環参照は自動でスキップ、深さ上限は 16。見つからない参照は警告＋エラー記録。
-- import先とメイン設定で同じスコープに同じ `const` / `let` / `class` を宣言すると、
-  設定全体が `SyntaxError` になります。この実装は重複した識別子だけ 자동으로
-  `var` 相当へ変換し、後続の初期化で上書きされるようにします。重複しない宣言は
-  原来的 `const` / `let` / `class` のままです。
-- 展開は**ファイル設定でのみ**有効です (コアに同梱された既定設定はありません)。
+- import先とメイン設定で同じスコープに同じ `const` / `let` / `class` を宣言した場合は、
+  重複した識別子だけを `var` 相当へ緩めて後続の初期化で上書きできるようにします
+  (`SyntaxError` で設定全体を失わない)。重複しない宣言は元の `const` / `let` /
+  `class` のままです。
+- import 先にもメイン設定と同じ所有権検査を適用します。信頼できないファイルは
+  エラーとして拒否します。
+- 展開は**ファイル設定でのみ**有効です。深さ上限は 16、循環参照はスキップ。
 - **ホットリロードは import 先も監視**します。メインの `config.js` を触らなくても
   `lib/*.js` を保存すれば再読み込みされます (変更検出は全依存ファイルの内容ハッシュ)。
 
@@ -139,7 +197,7 @@ misty-compositor --check-template ./my/config.js # ファイルパス
 
 - **構文エラー** (実行はせず `new Function` でコンパイル検証)
 - **未知の API** (`Misty.<name>` が既知のAPI一覧に無い)
-- `template.json` の不備 (テンプレート名指定時)
+- `template.json` の不備 (`name` 欠落、`requires.api` / `requires.minVersion` の契約違反)
 
 問題があれば内容を出力し **終了コード 2** で終了します。CI やエディタの保存時
 フックに使えます。設定が起動時に失敗した場合は、既定 overlay の `config error`
@@ -148,7 +206,8 @@ misty-compositor --check-template ./my/config.js # ファイルパス
 さらに `cargo test` では次を常時検証します:
 
 - 探索ルートの列挙と `--check-template` の機構
-  (`lists_templates_from_search_roots` / `check_template_validates_a_fixture_config`)。
+  (`lists_templates_from_search_roots` / `check_template_validates_a_fixture_config` /
+  `check_template_validates_requires_contract`)。
 - **共通JSヘルパ** (`Misty.layout.*`) の動作 (`js_layout_helpers`)。deno CLI 不要で
   CI に乗ります。`Misty.ui` はコア非同梱で、テンプレート配布物側の API です。
 

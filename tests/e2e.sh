@@ -1730,22 +1730,39 @@ if [ "$ka_reinput" = 1 ] && [ "${ka_textlen:-0}" -ge 1 ] 2>/dev/null; then
 else
     fail "keyboard activation: Tab returns to the text input and typing still works (reinput=$ka_reinput len=$ka_textlen $ka_state)"
 fi
-# High-contrast preference is exposed via configure and /api/state. This runs
-# last because changing theme CSS rebuilds the scene document (clearing focus).
+# High-contrast preference is exposed via configure and /api/state. Theme CSS
+# changes rebuild the scene document; focus, text value and IME target must be
+# restored by element identity across that rebuild.
 ka_post -d '{"accessibility":{"highContrast":true}}' "$KA_BASE/api/configure"
 ka_hc=""
-for _ in $(seq 1 40); do
+for _ in $(seq 1 60); do
     ka_state=$(ka_get "$KA_BASE/api/state")
-    if echo "$ka_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if (d.get("accessibility") or {}).get("highContrast") is True else 1)' 2>/dev/null; then
+    if echo "$ka_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=(d.get("uiScenes") or [{}])[0]; ok=((d.get("accessibility") or {}).get("highContrast") is True and s.get("focused") is True and s.get("wantsKeyboard") is True and (s.get("focusedTextLen") or 0)>=1); sys.exit(0 if ok else 1)' 2>/dev/null; then
         ka_hc=1
         break
     fi
     sleep 0.1
 done
 if [ "$ka_hc" = 1 ]; then
-    pass "accessibility: configure highContrast updates /api/state"
+    pass "accessibility: configure highContrast updates state and preserves focus/input"
 else
-    fail "accessibility: configure highContrast updates /api/state ($ka_state)"
+    fail "accessibility: configure highContrast updates state and preserves focus/input ($ka_state)"
+fi
+# Config hot reload re-applies the same overlay; same element identity must keep
+# focus and typed text across the reload.
+ka_seq_before=$(ka_get "$KA_BASE/api/state" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("appliedSeq",-1))' 2>/dev/null)
+printf '\n// e2e: config reload continuity\n' >>"$KA_CONFIG"
+ka_reload_seq=""
+for _ in $(seq 1 80); do
+    ka_reload_seq=$(ka_get "$KA_BASE/api/state" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("appliedSeq",-1))' 2>/dev/null)
+    if [ -n "$ka_reload_seq" ] && [ "$ka_reload_seq" -gt "${ka_seq_before:--1}" ] 2>/dev/null; then break; fi
+    sleep 0.1
+done
+ka_state=$(ka_get "$KA_BASE/api/state")
+if [ "$ka_reload_seq" -gt "${ka_seq_before:--1}" ] 2>/dev/null && echo "$ka_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); s=(d.get("uiScenes") or [{}])[0]; ok=(s.get("focused") is True and s.get("wantsKeyboard") is True and (s.get("focusedTextLen") or 0)>=1); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "config reload: preserves focused text input and value"
+else
+    fail "config reload: preserves focused text input and value (seq=$ka_seq_before->$ka_reload_seq $ka_state)"
 fi
 stop_pid "$KA_PID"
 KA_PID=""
@@ -2214,6 +2231,13 @@ for c in windows spawn apps theme stats animations effects keybinds keyboard dra
     echo "$caps" | grep -q "\"$c\"" || missing="$missing $c"
 done
 if [ -z "$missing" ]; then pass "capabilities (all present)"; else fail "capabilities (missing:$missing)"; fi
+# docs/bridge-api.md §3.2: monitoring fields external clients may rely on.
+state_api=$(curl -sf --max-time 5 "$BASE/api/state" 2>/dev/null)
+if echo "$state_api" | python3 -c 'import json,sys; d=json.load(sys.stdin); keys=("appliedSeq","js","workspace","windows","hiddenWindows","uiScenes","activeWindow","theme","accessibility","overlaySources","layerSources","tileSources","overlayIme"); sys.exit(0 if all(k in d for k in keys) else 1)' 2>/dev/null; then
+    pass "api/state contract fields"
+else
+    fail "api/state contract fields ($state_api)"
+fi
 fr=$(curl -sf --max-time 5 "$BASE/api/stats/frame" 2>/dev/null)
 if echo "$fr" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if all(k in d for k in ("frames_total","textures","damage_full","damage_rects","damage_area")) else 1)' 2>/dev/null; then
     pass "api/stats/frame"
@@ -2972,6 +2996,16 @@ if "$BIN" --check-template alpha >/tmp/misty-check.log 2>&1; then
 else
     fail "check-template fixture ($(cat /tmp/misty-check.log 2>/dev/null | head -n 2 | tr '\n' ' '))"
 fi
+# docs/templates.md contract: requires.api / requires.minVersion validation.
+BAD_TPL_DIR=$(mktemp -d /tmp/misty-badtpl-XXXXXX)
+printf 'Misty.log("info", "bad template");\n' >"$BAD_TPL_DIR/config.js"
+printf '{"name":"badtpl","requires":{"api":2}}\n' >"$BAD_TPL_DIR/template.json"
+if "$BIN" --check-template "$BAD_TPL_DIR/config.js" >/dev/null 2>&1; then
+    fail "check-template rejects incompatible requires.api"
+else
+    pass "check-template rejects incompatible requires.api"
+fi
+rm -rf "$BAD_TPL_DIR"
 badjs="$(mktemp /tmp/misty-bad-XXXXXX.js)"
 printf 'Misty.nopeApi();\n' >"$badjs"
 if "$BIN" --check-template "$badjs" >/dev/null 2>&1; then

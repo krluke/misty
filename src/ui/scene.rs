@@ -1657,7 +1657,14 @@ impl UiSceneRegistry {
             changed
         };
         if changed {
-            if self.focused.as_ref() == Some(key) {
+            let focused_here = self.focused.as_ref() == Some(key);
+            let focus_restored = focused_here
+                && self
+                    .scenes
+                    .get(key)
+                    .map(|scene| scene.engine.has_focus())
+                    .unwrap_or(false);
+            if focused_here && !focus_restored {
                 self.focused = None;
                 self.bump_focus_generation();
             }
@@ -2279,11 +2286,16 @@ mod tests {
         assert!(scenes.handle_focused_key(&key("x")).handled);
 
         // output-management等によるscale変更を次のinput前に検知すると、
-        // 古いCSS座標のdocumentへinputをrouteしない。
+        // 古いCSS座標のdocumentへinputをrouteしない。同じ element identity が
+        // 残るため viewport だけ更新し、focus と入力値は引き継ぐ。
         assert!(scenes.ensure_document(&a, &html, 100, 40, 1.5));
         assert_eq!(scenes.scene_for_test(&a).engine.viewport(), (100, 40, 1.5));
-        assert_eq!(scenes.focused_id(), None);
-        assert_eq!(scenes.scene_for_test(&a).engine.focused_text(), None);
+        assert_eq!(scenes.focused_id(), Some(scenes.scene_id(&a).unwrap()));
+        assert!(scenes.focused_wants_keyboard());
+        assert_eq!(
+            scenes.scene_for_test(&a).engine.focused_text().as_deref(),
+            Some("x")
+        );
     }
 
     // 同一sourceの再確認もdocumentを破棄せずfocus/IME targetを維持する。
@@ -2300,6 +2312,33 @@ mod tests {
         let target = scenes.focused_ime_target().unwrap();
 
         assert!(!scenes.ensure_document(&a, &html, 100, 40, 1.0));
+        assert_eq!(scenes.focused_id(), Some(id));
+        assert!(scenes.focused_wants_keyboard());
+        assert_eq!(scenes.focused_ime_target(), Some(target));
+        assert_eq!(
+            scenes.scene_for_test(&a).engine.focused_text().as_deref(),
+            Some("x")
+        );
+        assert!(scenes.handle_ime(target, UiImeEvent::Commit("あ".into())));
+        assert_eq!(
+            scenes.scene_for_test(&a).engine.focused_text().as_deref(),
+            Some("xあ")
+        );
+    }
+
+    #[test]
+    fn theme_reload_preserves_focused_scene_and_input_state() {
+        let a = output("A");
+        let mut scenes = UiSceneRegistry::default();
+        scenes.attach(&a);
+        scenes.ensure_document(&a, &input_html("a"), 100, 40, 1.0);
+        scenes.focus_at(&a, 8.0, 8.0);
+        let id = scenes.scene_id(&a).unwrap();
+        let target = scenes.focused_ime_target().unwrap();
+        assert!(scenes.handle_focused_key(&key("x")).handled);
+
+        assert!(scenes.set_theme_css_for_output(&a, "<style>html{--misty-accent:#123456}</style>"));
+        assert!(scenes.ensure_document(&a, &input_html("a"), 100, 40, 1.0));
         assert_eq!(scenes.focused_id(), Some(id));
         assert!(scenes.focused_wants_keyboard());
         assert_eq!(scenes.focused_ime_target(), Some(target));
@@ -2341,12 +2380,18 @@ mod tests {
         assert!(!scenes.handle_ime(target_a, UiImeEvent::Commit("x".into())));
         assert_eq!(scenes.scene_for_test(&a).engine.focused_text(), None);
 
-        // size変更も同じdocument lifecycleとしてfocusを失う。
+        // size変更でも element identity が残れば focus と IME target を維持する。
         scenes.focus_at(&a, 8.0, 8.0);
         let target_a = scenes.focused_ime_target().unwrap();
         assert!(scenes.ensure_document(&a, &input_html("a2"), 120, 40, 1.0));
-        assert_eq!(scenes.focused_id(), None);
-        assert!(!scenes.handle_ime(target_a, UiImeEvent::Commit("y".into())));
+        assert_eq!(scenes.focused_id(), Some(scenes.scene_id(&a).unwrap()));
+        assert_eq!(scenes.focused_ime_target(), Some(target_a));
+        assert!(scenes.focused_wants_keyboard());
+        assert!(scenes.handle_ime(target_a, UiImeEvent::Commit("y".into())));
+        assert_eq!(
+            scenes.scene_for_test(&a).engine.focused_text().as_deref(),
+            Some("y")
+        );
     }
 
     #[test]

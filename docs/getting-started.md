@@ -117,5 +117,54 @@ nix develop
 ```
 
 `scripts/check.sh` は fmt / clippy (default + drm) / unit テスト / headless E2E を
-まとめて実行します。E2E はコアの契約 (`docs/bridge-api.md`, `docs/roadmap.md`) を
-検証します。
+まとめて実行します。E2E はコアの契約 (`docs/bridge-api.md`, `docs/layout-contract.md`,
+`docs/tile-contract.md`, `docs/roadmap.md`) を検証します。実機検証は
+[device-testing.md](device-testing.md) の git bundle 手順で行います。
+
+## 6. 対応環境と既知の制限
+
+- Nix flake は `x86_64-linux` 向けです。開発・実行には NixOS / Nix と Wayland
+  環境、DRM 実機では `/dev/dri` と seat (または検証用の `MISTY_DRM_NO_SEAT=1`) が
+  必要です。
+- 参照実機で検証済みの構成は **2画面 DRM (eDP + HDMI)** と headless (weston /
+  headless backend) です。他 GPU・他コネクタ構成での動作は保証しません。
+- 実装済みの主な範囲と残課題は [roadmap.md](roadmap.md) を参照してください。
+  `MISTY_*` の既定は安全側 (bridge token 必須・`/api/eval` 無効・特権 global の
+  allowlist は fail-closed) です。詳細は [security.md](security.md)。
+- 本格的な UX (bar / launcher / dashboard 等) はコアに同梱しません。
+  `Misty-Ecosystem/misty-ui` などの外部テンプレート/クライアントを
+  `MISTY_TEMPLATE_DIR` 等で読み込んで使います。設定なしでも Rust フォールバックで
+  起動します。
+- `wlr-screencopy` は wl_shm (Xrgb8888/Argb8888) のみ対応で dmabuf コピーは未対応、
+  XWayland は PATH に `Xwayland` がある場合のみ自動起動します。
+
+## 7. セキュリティ上の注意
+
+- bridge の TCP port を外部ネットワークへ公開しないでください。既定は
+  `127.0.0.1` と token 必須ですが、token を保持するプロセスは `/api/spawn` /
+  `/api/launch` 等でユーザー権限のプロセスを起動できます。
+- `/api/eval` は `MISTY_ALLOW_EVAL=1` を明示しない限り無効です。有効化は開発・
+  デバッグ用途に限ってください。
+- 設定 JS・テンプレート・`//@misty-import` は compositor と同等の権限で実行されます。
+  本人所有で group/other 書込不可の信頼できるファイルだけを使ってください。
+- data-control / session-lock / IME の allowlist は未設定時に何も許可しません。
+  必要なクライアントの実体パスだけを指定してください。詳細は [security.md](security.md)。
+
+## 8. 識別子の移行 (Misty)
+
+2026-12-19 の改名により、公開識別子はすべて `misty` 系に統一されました。
+旧識別子の別名は提供しません。
+
+| 対象 | 新識別子 |
+|---|---|
+| バイナリ / パッケージ | `misty-compositor` |
+| 環境変数 | `MISTY_*` (例 `MISTY_CONFIG`, `MISTY_SOCKET`, `MISTY_TEMPLATE_DIR`) |
+| 設定 JS / フック | `Misty.*`、`data-misty`、`__misty_on_*` |
+| NixOS module | `programs.misty` |
+| Wayland socket 既定 | `wayland-misty-0` |
+| bridge socket / token | `misty-bridge.sock` / `misty-bridge-token` |
+| テンプレート探索 | `~/.config/misty/templates` 等 |
+
+既存の設定ファイルやスクリプトは上表に合わせて書き換えてください。
+外部の分離プロジェクトも `Misty-Ecosystem` / `misty-ui` / `misty-web` の名前に
+合わせて更新する必要があります。変更点の詳細は [CHANGELOG.md](../CHANGELOG.md) を参照してください。

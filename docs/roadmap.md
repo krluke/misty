@@ -10,6 +10,10 @@
 
 - [HTML/CSS の使い方](html-css.md) — 内蔵(Blitz) UI と外部ブラウザの書き分け
 - [JS API リファレンス](js-api.md) — 公開APIの契約
+- [レイアウト契約](layout-contract.md) — `__misty_on_layout` / `Misty.layout.*` の公開契約
+- [シーン / タイル内容契約](tile-contract.md) — overlay / layer / tile / decoration の公開契約
+- [ブリッジ API 契約](bridge-api.md) — HTTP / SSE / 認証 / 互換ポリシー
+- [セキュリティと権限モデル](security.md) — bridge 認証 / opt-in / allowlist / 信頼境界
 - [部分再描画の設計](partial-redraw.md) — WS-3 の前提
 - [IME 統合スコープ](ime.md) — 入力表現の契約
 - [外部 notifier の利用](external-notifier.md) — mako / dunst 等を layer-shell client として動かす手順
@@ -39,6 +43,12 @@ Misty は Niri / Hyprland の汎用代替を目指さない。目指すのは、
 3. **Core 1.0 である程度完成させ、分離プロジェクトへ移る**: ソフトウェア開発に終わりは
    ないため、コアは「十分に使える完成形」を定義して卒業する。卒業後は新機能開発を
    `Misty-Ecosystem` 側へ移し、コアは保守・標準追従・実機検証の維持に徹する。
+
+> **借用の意味**: ここでいう借用は、ユーザーが個人のデマンドに合わせて他の Repository /
+> クライアントを選んで導入し、Misty 上で動かすこと。Misty リポジトリがそれらの
+> ソース・バイナリ・submodule を直接取り込むことではない。コアは標準プロトコル・
+> bridge API・layer / overlay / scene 等の受け口と手順だけを提供し、外部ソフトウェアの
+> 選択・導入はユーザーまたは外部プロジェクトに委ねる。
 
 ### 0.2 コアが提供するもの / 借りるもの
 
@@ -105,8 +115,8 @@ Stage 1 の契約の上で、参照実機での daily driver としての穴を�
    - IV-1/IV-2/IV-3 の uinput absolute / 複数デバイス / pointer constraints 併用検証。
    - physical connector hotplug（挿抜）、NixOS module / systemd 経由の実ログイン起動と
      自動再起動、2画面での長時間運用。
-   - DRM 環境で失敗している screencopy (`grim -o`) など、daily ツール利用を塞ぐ既知不具合の
-     原因調査と修正（daily シナリオで使う場合）。
+   - DRM screencopy (`grim -o`) の再検証: 2026-12-19 に PNG/PPM とも 1920x1080 で
+     成功することを確認し、既存手順書の誤記を修正した。
    - session-lock recovery、IME popup、DnD などの既存実機検証を Core 1.0 でも再確認する。
 2. **UX 継続性の仕上げ**:
    - theme/config reload 時に scene document が作り直されても、可能な範囲で DOM focus・
@@ -231,7 +241,7 @@ Core 1.0 は次の 4 条件をすべて満たした時点で「十分な段階�
 | release build (default + drm) | 成功 (実機 release DRM build 2026-12-18) |
 | CI | fmt / clippy / test / E2E (drm feature 含む) green |
 | 実機 objective 計測 | `scripts/device-verify/` (点滅・ring 幾何・layer/装飾 DOM・SIGTERM・**クリック/hover 6判定**・**テーマ 7判定**・**タイル 7判定**・**カーソル拘束 7判定**)。通知系 2 スクリプトは削除済み API のため obsolete (SKIP) |
-| 実機 mako eDP | eDP に `namespace=notifications` / `layer=top` / `320x64` / anchor top+right の layer surface を確認し、`forward:true` click で `/api/layers=[]` (dismiss) を確認 (特に `grim -o` は失敗) |
+| 実機 mako eDP | eDP に `namespace=notifications` / `layer=top` / `320x64` / anchor top+right の layer surface を確認し、`forward:true` click で `/api/layers=[]` (dismiss) を確認 (`grim -o` は 2026-12-19 再検証で PNG/PPM とも成功) |
 | 実機 uinput | `/dev/uinput` が `root:root 0600` で `sudo` にパスワードが必要なため `uinput-absolute-check.sh` は SKIP (udev rule 追加待ち)。`ydotool` virtual device は `absolute=false` のため代替不可 |
 
 **達成済み (WS-1〜5 の土台)**
@@ -247,7 +257,7 @@ Core 1.0 は次の 4 条件をすべて満たした時点で「十分な段階�
 **未達・残課題 (2026-12-18 時点 / 今後の扱いは §0 を正とする)**
 
 - 実機入力の残り: IV-1/IV-2 は uinput 検証スクリプト追加済みだが `/dev/uinput` 権限制約で
-  SKIP、IV-3 (pointer-constraints × absolute) は権限待ち。`grim -o` は DRM 環境で失敗。
+  SKIP、IV-3 (pointer-constraints × absolute) は権限待ち。`grim -o` は 2026-12-19 再検証で PNG/PPM とも成功。
 - 基本機能 (D-1〜D-8、E-1〜E-5、E-8、A-1〜A-5、Q-4/Q-6、R-1/R-6) は実装・実機検証済み。
 - 未着手・保留: R-3 explicit-sync、R-4 direct scanout、R-5 GPU テキスト、R-2 GPU migration
   (CPU 性能が十分なため保留)、汎用 protocol 拡張 (ext-workspace 等)、portal / multi-seat /
@@ -517,7 +527,7 @@ watchdog 発火を検証) と `tests/e2e.sh` の `sigterm: exits within 20s` |
 | Q-5 | 観測 API 拡張 | 一部 | `/api/state` `/api/stats` `/api/errors` は存在 |
 | Q-6 | JS/HTTP API の parity 自動化 | 実装済 (回帰テスト付) | 受理キーの正本を Rust 側の型定義 (`src/schema.rs` の `json_schema!`) に集約し、検証 (`src/config.rs`) はその表 (`KEYS`) だけを参照する。通知 API 削除に伴い `notifications` は受理キーから外れ、HTTP では未知キーとして 400 になる。`configure` / `animations(+zoom)` / `effects` / `layout` / `grid` / `window` / `keyboard` / `input` / `inputPolicy` / `inputCapture` / `windowFlags(+floating)` / `keybinds(+when)` を対象にした。**実際に見つかった drift**: `layout.preset` と `keybinds[].when` は JS では動いていたが HTTP の検証が 400 にしていた (固定済み)。JS 経路 (`Misty.configure` / `setKeybinds` / `setWindowFlags`) は前方互換のため未知キーは無視するが、HTTP と同じ検証を通して **警告ログ** に出す。回帰テストは `src/config.rs` の `every_declared_key_is_accepted_and_unknown_keys_are_rejected` (表駆動: 全キー サンプルの受理・キー単独の受理・未知キーの拒否・サンプルと `KEYS` の一致) / `validate_accepts_keys_the_implementation_already_supported` / `js_section_validation_matches_the_http_section`、`tests/e2e.sh` の `api/configure accepts layout.preset` / `layout.preset applied (columns)` / `JS configure applies layout.preset too` / `api/keybinds accepts when` / `api/configure rejects an unknown key (400)` / `JS configure warns about an unknown key` / `api/config/validate accepts layout.preset` の7項目 |
 | A-1 | ブリッジ API 契約固定 | **実装済** (2026-12-17) | `GET /api/version` は `{api, apiVersion, compositor, deprecated}` を返す。`api` は既存クライアント互換のためメジャーのみ (`"1"`)、`apiVersion` は semver (`"1.0.0"`)、`deprecated` は常に配列 (空でもキーを出す)。互換ポリシー (同一メジャー内は追加のみ / 削除は `deprecated` に1マイナー置いてから / 1.0.0 が最初の固定契約)、未知キーの扱い (HTTP 400 / JS 無視＋警告)、安定性ティア (stable / experimental / debug)、認証・エラー形式を [bridge-api.md](bridge-api.md) に固定。回帰テストは `src/js.rs` の `version_json_exposes_a_stable_compatibility_contract` と `tests/e2e.sh` の `version (apiVersion/deprecated contract)` |
-| A-2 | 外部 notifier の受け入れ (mako 借用) | **完了 (2026-12-18)** | 実機 eDP 確認済み: mako が eDP (`misty-drm-EmbeddedDisplayPort-1`) に `namespace=notifications` / `layer=top` / `320x64` / anchor top+right の layer surface を作成し、`/api/input` `forward:true` pointer-motion + pointer-button で `/api/layers=[]` (click dismiss) を確認。手順は [external-notifier.md](external-notifier.md) / [device-testing.md](device-testing.md)。(注: `grim -o` は DRM 環境で失敗)。従来の記録:  通知デーモンは Repository に同梱せず、mako / dunst 等を標準 layer-shell client として動かす。コア修正: (1) wlr-layer-shell の初期 configure を client の initial commit 後に `on_commit` で `arrange()` 後に `send_pending_configure()` で送るよう修正 (以前は `new_layer_surface` の即時 configure が既定サイズ (画面半分) を送っていた)、(2) headless backend が client commit 契機で通常 window / layer の frame callback を返すよう修正 (mako の描画完了・クリック dismiss に必要)、(3) `/api/input` の `forward:true` が pointer-motion に加えて pointer-button も client へ配送。手順書は [external-notifier.md](external-notifier.md)。回帰テストは `examples/fake-layer-shell.rs` と `tests/e2e.sh` の `== wlr-layer-shell client (headless) ==` (configure+buffer commit / frame callback / `/api/layers` anchored geometry / pointer motion / pointer button / click dismiss で layer 削除)。headless + dbus-run-session + notify-send + mako で通知表示・クリック dismiss を確認済み。実機 eDP 表示は確認待ち |
+| A-2 | 外部 notifier の受け入れ (mako 借用) | **完了 (2026-12-18)** | 実機 eDP 確認済み: mako が eDP (`misty-drm-EmbeddedDisplayPort-1`) に `namespace=notifications` / `layer=top` / `320x64` / anchor top+right の layer surface を作成し、`/api/input` `forward:true` pointer-motion + pointer-button で `/api/layers=[]` (click dismiss) を確認。手順は [external-notifier.md](external-notifier.md) / [device-testing.md](device-testing.md)。(注: `grim -o` は 2026-12-19 再検証で成功)。従来の記録:  通知デーモンは Repository に同梱せず、mako / dunst 等を標準 layer-shell client として動かす。コア修正: (1) wlr-layer-shell の初期 configure を client の initial commit 後に `on_commit` で `arrange()` 後に `send_pending_configure()` で送るよう修正 (以前は `new_layer_surface` の即時 configure が既定サイズ (画面半分) を送っていた)、(2) headless backend が client commit 契機で通常 window / layer の frame callback を返すよう修正 (mako の描画完了・クリック dismiss に必要)、(3) `/api/input` の `forward:true` が pointer-motion に加えて pointer-button も client へ配送。手順書は [external-notifier.md](external-notifier.md)。回帰テストは `examples/fake-layer-shell.rs` と `tests/e2e.sh` の `== wlr-layer-shell client (headless) ==` (configure+buffer commit / frame callback / `/api/layers` anchored geometry / pointer motion / pointer button / click dismiss で layer 削除)。headless + dbus-run-session + notify-send + mako で通知表示・クリック dismiss を確認済み。実機 eDP 表示は確認待ち |
 | A-3 | 同梱 UX の外部化完了 | **実装済** (2026-12-17) | `templates/standard` / `templates/atlas` / `templates/_shared` を `../Misty-Ecosystem/misty-ui/templates` へ移管し、コア repo から `git rm` した。コアに残るのは雛形 `templates/_template`、探索 (`$MISTY_TEMPLATE_DIR` > `./templates` > `~/.config/misty/templates` > `/usr/share/misty/templates`; 既定名は `standard` のまま実行時解決)、`list_templates_in` / `check_template`、`/api/templates`、`/ui/` 配信のみ。`MISTY_TEMPLATE_DIR` を設定する NixOS module には `templateDir` を追加し `templates` 既定を `[]` に変更、`package.nix` は `_template` のみ同梱して `misty.desktop` から `--template standard` を外した。回帰テストはコア unit の `lists_templates_from_search_roots` / `check_template_validates_a_fixture_config`、コア E2E のフィクスチャ (`alpha`/`beta`) による `/api/templates` と `--check-template` 検証、`misty-ui/tests/e2e.sh` の 73 項目 (standard / atlas) |
 | A-4 | D-6 残項目 | **完了 (2026-12-18)** (IV-1/2 は実機権限制約で SKIP 記録) | 2026-12-18 追加: **IV-4** `examples/fake-dnd.rs` + E2E client DnD 4項目 (click grab serial で start_drag、offer accept / Copy action 交渉、drop / finish、source cancel なし)、**IV-7** `examples/fake-ime-popup.rs` + E2E IME popup 5項目 (cursor rectangle 通知、window origin+caret rectangle 配置、caret move 追従、popup 破棄、disable 時 deactivate)、**IV-1/2** `scripts/device-verify/uinput-absolute-check.sh` / `uinput_emit.py` (実機 `/dev/uinput` は root 0600 のため SKIP、udev rule 手順を文書化)。IV-3 は absolute device 権限待ち。詳細は [input-verification.md](input-verification.md)。従来の記録:  **IV-5 (XDG popup 親子) を自動検証済み**: `examples/fake-xdg-popup.rs` と `tests/e2e.sh` の `== XDG popup parent/child menu (headless) ==` (root/parent/child configure、child が親より前面で子だけが入力を受けること、parent 領域の入力、`/api/close` で child→parent→toplevel の連鎖破棄) ＋ `== XDG popup draw order ==` (winit + grim で root<parent<child の実ピクセル順)。**IV-6 (layer-shell multi-output/transform) も自動検証済み**: `examples/fake-layer-shell.rs` の `FAKE_LAYER_OUTPUT_INDEX` と `tests/e2e.sh` の `== wlr-layer-shell multi-output / transform (headless) ==` (2出力目の anchor 配置、90度・270度回転による local x=200 への再配置と pointer local 座標一致、normal 復元)。結果は [input-verification.md](input-verification.md) の IV-5 / IV-6 に記録。残: IV-1/IV-2 (絶対入力デバイス未接続)、IV-4 (click grab + DnD)、IV-7 (release build + 外部IME) |
 | A-5 | リリース体裁 | **実装済** (2026-12-17) | `CHANGELOG.md` (v0.1.0、Keep a Changelog 形式) と [getting-started.md](getting-started.md) (ソースから / Nix flake / UX テンプレート / NixOS module / 検証手順) を追加。`--version` は既存実装を E2E (`cli: --version`) で検証。README のクイックスタートからテンプレート非同梱を反映し `nix run` / `nix profile install` 手順を明記。`v0.1.0` タグを付与 |
@@ -595,8 +605,8 @@ watchdog 発火を検証) と `tests/e2e.sh` の `sigterm: exits within 20s` |
 ### 10.5 残課題
 
 - IV-1/IV-2/IV-3 の実機実行 (`/dev/uinput` udev rule 追加または root 実行待ち)。
-- mako の実ピクセル screenshot 確認 (`grim -o` が DRM 環境で不可のため layer surface と
-  click dismiss で代替)。
+- mako の表示確認は layer surface と click dismiss で実施済み。DRM の `grim -o` 単体
+  キャプチャも 2026-12-19 に成功を確認した。
 - Q-3 の本格 cargo-fuzz harness/CI job (optional)。
 - Q-2 の self-hosted / privileged DRM CI 化。
 

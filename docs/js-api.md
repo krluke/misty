@@ -15,7 +15,10 @@ UX テンプレート (`standard` / `atlas` / `_shared`) はコア非同梱で�
 - 購読は差分のみ。初期状態は `windows()` 等で取得する
   (取得と購読の間のレースを防ぐ)
 
-## 0. コア / メタ情報
+関連契約: [レイアウト契約](layout-contract.md) / [シーン・タイル内容契約](tile-contract.md) /
+[ブリッジ API 契約](bridge-api.md) / [テンプレート契約](templates.md)
+
+## コア / メタ情報
 
 ```js
 await Misty.version();       // { api: "1", apiVersion: "1.0.0", compositor: "0.1.0", deprecated: [] }
@@ -30,7 +33,7 @@ Misty.reducedMotion();       // true ならアニメ/トランジションを抑
 level が `error`/`warn`/`info`/`debug` のいずれでもない場合は
 第1引数をメッセージ本文として `info` レベルで出力する。
 
-## 1. ウィンドウ
+## ウィンドウ
 
 ```js
 Misty.windows();             // [{id,x,y,w,h,active,title,appId,pid,cmd,maximized,fullscreen,hidden,hiddenBy?,output,minimized,alwaysOnTop,workspace,floating}] (同期)
@@ -51,7 +54,7 @@ Misty.on("window-closed", e => {});   // {id}
 `title`/`appId` はxdg-shell由来、`pid` はWayland credentials、
 `cmd` は `/proc/pid/exe` のbasename (取得失敗時は空)。
 
-## 3. アプリ一覧・起動
+## アプリ一覧・起動
 
 ```js
 await Misty.apps.list();       // [{id,name,exec,icon,categories}]
@@ -65,7 +68,7 @@ await Misty.apps.launch("foot"); // true=受付 (起動成否はwindows購読で
 `launch` はシェルを経由せずargv起動する。お気に入り・履歴・
 アイコンdataURL・mime・インストール通知は将来拡張。
 
-## 14. システム状態 (一部)
+## システム状態 (一部)
 
 ```js
 await Misty.stats.cpu();     // {usage, total, idle} (/proc/stat差分。初回は0)
@@ -75,7 +78,7 @@ await Misty.stats.network(); // {wifi, connected, interface, signal, wired, onli
                              // Wi-Fiはインターフェース/接続/電波強度のみ (SSIDは取得しない)
 ```
 
-## 17. テーマ
+## テーマ
 
 ```js
 await Misty.theme.get();      // {global:{...}, perOutput:{...}}
@@ -94,14 +97,15 @@ Misty.theme.on("changed", cb);// テーマ変更通知 (Misty.on("theme-changed"
   拒否** してテーマは前の状態のままになる (atomic)。不正な値
   (CSS injection Attempt等) の例は `accent: "red;} body{display:none}"`。
 - 変更すると対象出力のscene document が作り直され、**CSS custom property**
-  (`--misty-*`) として反映される。設定リロード (config再読込) では
-  破棄されない。
+  (`--misty-*`) として反映される。同じ `id` / `data-misty` / `name` を持つ要素の
+  focus・text入力値・selection・IME targetは復元される。設定リロード (config再読込)
+  ではテーマは破棄されない。
 - `Misty.theme.setFor(output, {})` はその出力のpatchを削除し global へ戻す。
 - 通知イベント: `{type:"theme-changed", scope:"global"|<出力名>, theme:{global,perOutput}}`。
 
 詳細は [`Misty.setTheme(patch) / Misty.setThemeFor(outputName, patch)`](#mistysetthemepatch--mistysetthemeforoutputname-patch) 節。
 
-## 18. 通知 / OSD
+## 通知 / OSD
 
 > **削除済み (2026-12-16)**: コアの通知モジュール (`notification.rs`) と
 > `Misty.notify` / `Misty.dismissNotification` / `Misty.notifications` /
@@ -697,7 +701,7 @@ Misty.setLayerFor("HDMI-1", "dock", null);
 - 既存の **layer-shell protocol** (`zwlr_layer_shell_v1`) とは別物。
   layer-shellは外部clientのsurface、本APIは内蔵HTMLの帯。
 
-## 19. Misty.setTile(id, spec) / Misty.setTileFor(outputName, id, spec)
+## Misty.setTile(id, spec) / Misty.setTileFor(outputName, id, spec)
 
 出力内の **任意矩形** に置く HTML scene (カスタムタイル) を定義する。
 layerは出力の端に固定する帯、窓装飾は窓に追従する frame だが、タイルは
@@ -1809,11 +1813,12 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
 - `UiScene` lifecycle: live出力には起動時に正のunique `sceneId`を割り当てます。
   unplugでscene/DOM/textureを破棄し、そのsceneがglobal focus所持中ならglobal
   focusも解除します。replugでは同じ出力名でも新しいIDになります。resizeはIDを
-  維持しますが、viewport変更でdocumentを差し替えるためscene-local DOM stateは
-  破棄され、そのsceneがglobal focus所持中ならglobal focus/IMEも解除されます。
+  維持します。テーマ CSS / viewport 変更でdocumentを差し替える場合も、同じ
+  `id` / `data-misty` / `name` を持つ要素が残っていれば focus・text入力値・selection・
+  IME targetを復元し、identityが消えた場合だけfocusを解除します。
   DRM/headlessのhotplug・resize reconcileとscene registry同期は、後続input
   routingより前に完了します。Winitのresizeもevent dispatch中のscene再prepare
-  结束后、後続inputへ新しいviewportを適用します。
+  終了後、後続inputへ新しいviewportを適用します。
 - `transform` contract: Waylandへ広告する`wl_output.transform`は実際のmonitor
   transformであり、pointer/DOM/IME routingでも同じ値を使います。Winitの
   OpenGL Y反転補正はrenderer-onlyで、`output.current_transform() +
@@ -2015,7 +2020,7 @@ unplugのcleanupをAPIから確認できます。
 受理キーの正本は Rust 側の型定義 (`src/schema.rs` の `json_schema!`) で、
 検証 (`/api/config/validate`, `POST /api/*`) はその表だけを参照します。
 「実装が動くキーなのに HTTP では 400」になる drift は構造的に起きません
-(実際に `layout.preset` と `keybinds[].when` で发生过했고、固定済みです)。
+(実際に `layout.preset` と `keybinds[].when` で発生しており、固定済みです)。
 
 経路ごとの違いは次の2点だけ:
 

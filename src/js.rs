@@ -2928,6 +2928,14 @@ fn resolve_check_target(target: &str) -> Option<(PathBuf, Option<PathBuf>)> {
 }
 
 /// ざっくりした semver 比較 (`a < b` なら true)。数値以外は0扱い。
+fn valid_semver(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+}
+
 fn semver_lt(a: &str, b: &str) -> bool {
     let pa: Vec<u64> = a.split('.').map(|s| s.parse().unwrap_or(0)).collect();
     let pb: Vec<u64> = b.split('.').map(|s| s.parse().unwrap_or(0)).collect();
@@ -2973,20 +2981,35 @@ pub fn check_template(target: &str) -> Result<(), Vec<String>> {
                     }
                     // 任意: requires { api, minVersion } の互換チェック。
                     if let Some(req) = v.get("requires") {
-                        if let Some(api) = req.get("api") {
-                            if api.as_i64() != Some(1) {
-                                issues.push(format!(
-                                    "template.json: requires api {api}, compositor api is 1"
-                                ));
+                        if let Some(req) = req.as_object() {
+                            if let Some(api) = req.get("api") {
+                                if api.as_i64() != Some(1) {
+                                    issues.push(format!(
+                                        "template.json: requires api {api}, compositor api is 1"
+                                    ));
+                                }
                             }
-                        }
-                        if let Some(minv) = req.get("minVersion").and_then(|x| x.as_str()) {
-                            if semver_lt(env!("CARGO_PKG_VERSION"), minv) {
-                                issues.push(format!(
-                                    "template.json: requires compositor >= {minv}, got {}",
-                                    env!("CARGO_PKG_VERSION")
-                                ));
+                            if let Some(minv) = req.get("minVersion") {
+                                match minv.as_str() {
+                                    Some(minv) if valid_semver(minv) => {
+                                        if semver_lt(env!("CARGO_PKG_VERSION"), minv) {
+                                            issues.push(format!(
+                                                "template.json: requires compositor >= {minv}, got {}",
+                                                env!("CARGO_PKG_VERSION")
+                                            ));
+                                        }
+                                    }
+                                    Some(minv) => issues.push(format!(
+                                        "template.json: invalid requires.minVersion '{minv}' (expected X.Y.Z)"
+                                    )),
+                                    None => issues.push(
+                                        "template.json: requires.minVersion must be a string"
+                                            .to_string(),
+                                    ),
+                                }
                             }
+                        } else {
+                            issues.push("template.json: requires must be an object".to_string());
                         }
                     }
                 }
@@ -3784,6 +3807,72 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
             issues.iter().any(|e| e.contains("unknown API")),
             "{issues:?}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_template_validates_requires_contract() {
+        let dir = std::env::temp_dir().join(format!("misty-check-req-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(dir.join("config.js"), "Misty.log(\"info\", \"ok\");\n").expect("config");
+        let run = || super::check_template(dir.join("config.js").to_str().expect("utf8"));
+
+        // optional template.json without requires is valid.
+        assert!(run().is_ok());
+
+        std::fs::write(
+            dir.join("template.json"),
+            r#"{"name":"req","requires":{"api":1,"minVersion":"0.1.0"}}"#,
+        )
+        .expect("template");
+        assert!(run().is_ok(), "valid requires must pass");
+
+        std::fs::write(
+            dir.join("template.json"),
+            r#"{"name":"req","requires":{"api":2}}"#,
+        )
+        .expect("template");
+        let issues = run().expect_err("api 2 must fail");
+        assert!(
+            issues.iter().any(|e| e.contains("requires api")),
+            "{issues:?}"
+        );
+
+        std::fs::write(
+            dir.join("template.json"),
+            r#"{"name":"req","requires":{"minVersion":"99.0.0"}}"#,
+        )
+        .expect("template");
+        let issues = run().expect_err("future minVersion must fail");
+        assert!(
+            issues.iter().any(|e| e.contains("requires compositor >=")),
+            "{issues:?}"
+        );
+
+        std::fs::write(
+            dir.join("template.json"),
+            r#"{"name":"req","requires":{"minVersion":"1.0"}}"#,
+        )
+        .expect("template");
+        let issues = run().expect_err("invalid semver must fail");
+        assert!(
+            issues
+                .iter()
+                .any(|e| e.contains("invalid requires.minVersion")),
+            "{issues:?}"
+        );
+
+        std::fs::write(dir.join("template.json"), r#"{"name":"req","requires":[]}"#)
+            .expect("template");
+        let issues = run().expect_err("non-object requires must fail");
+        assert!(
+            issues
+                .iter()
+                .any(|e| e.contains("requires must be an object")),
+            "{issues:?}"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -821,6 +821,94 @@ fn actual_focus_id(doc: &BaseDocument) -> Option<NodeId> {
     doc.get_node(id)?.is_focussed().then_some(id)
 }
 
+/// Focused element identity and text input state captured before a document
+/// rebuild (theme CSS change, viewport change, source reload).
+#[derive(Debug, Clone)]
+struct FocusSnapshot {
+    id: Option<String>,
+    data_misty: Option<String>,
+    name: Option<String>,
+    text: Option<(String, usize, usize)>,
+}
+
+fn capture_focus_snapshot(doc: &BaseDocument) -> Option<FocusSnapshot> {
+    let id = actual_focus_id(doc)?;
+    let node = doc.get_node(id)?;
+    let element = node.element_data()?;
+    let attr = |name: &str| {
+        element
+            .attr(LocalName::from(name))
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    let snapshot = FocusSnapshot {
+        id: attr("id"),
+        data_misty: attr("data-misty"),
+        name: attr("name"),
+        text: element.text_input_data().map(|data| {
+            let range = data.editor.raw_selection().text_range();
+            (data.editor.raw_text().to_string(), range.start, range.end)
+        }),
+    };
+    if snapshot.id.is_none() && snapshot.data_misty.is_none() && snapshot.name.is_none() {
+        return None;
+    }
+    Some(snapshot)
+}
+
+fn find_focus_target(doc: &BaseDocument, snapshot: &FocusSnapshot) -> Option<NodeId> {
+    let mut stack = vec![doc.root_node().id];
+    while let Some(id) = stack.pop() {
+        let Some(node) = doc.get_node(id) else {
+            continue;
+        };
+        if let Some(element) = node.element_data() {
+            let attr = |name: &str| {
+                element
+                    .attr(LocalName::from(name))
+                    .filter(|value| !value.is_empty())
+            };
+            let matches = if let Some(wanted) = snapshot.id.as_deref() {
+                attr("id") == Some(wanted)
+            } else if let Some(wanted) = snapshot.data_misty.as_deref() {
+                attr("data-misty") == Some(wanted)
+            } else if let Some(wanted) = snapshot.name.as_deref() {
+                attr("name") == Some(wanted)
+            } else {
+                false
+            };
+            if matches {
+                return Some(id);
+            }
+        }
+        for child in node.children.iter().rev() {
+            stack.push(*child);
+        }
+    }
+    None
+}
+
+/// Restore focus and text input state in a freshly created document when an
+/// element with the same identity (`id` / `data-misty` / `name`) exists.
+fn restore_focus_snapshot(doc: &mut BaseDocument, snapshot: &FocusSnapshot) -> bool {
+    let Some(target) = find_focus_target(doc, snapshot) else {
+        return false;
+    };
+    if let Some((text, start, end)) = snapshot.text.as_ref() {
+        let start = (*start).min(text.len());
+        let end = (*end).min(text.len());
+        if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            return false;
+        }
+        doc.with_text_input(target, |mut driver| {
+            driver.editor.set_text(text);
+            driver.select_byte_range(start, end);
+        });
+    }
+    doc.set_focus_to(target);
+    actual_focus_id(doc).is_some()
+}
+
 /// focus中かつenabledなテキスト入力node。
 fn focused_enabled_text_input_id(doc: &BaseDocument) -> Option<NodeId> {
     let id = actual_focus_id(doc)?;
@@ -834,6 +922,10 @@ fn focused_enabled_text_input_id(doc: &BaseDocument) -> Option<NodeId> {
 impl UiEngine for BlitzEngine {
     fn set_html(&mut self, html: &str, width: u32, height: u32, scale: f64) -> anyhow::Result<()> {
         let (width, height) = (width.max(1), height.max(1));
+        let focus_snapshot = self
+            .doc
+            .as_ref()
+            .and_then(|doc| capture_focus_snapshot(doc));
         // Blitzはbetaのため、パース/解決のpanicを隔離する。
         let roots = self.resolve_asset_roots();
         // document を作り直すので、前の読み込み失敗記録は引き継がない。
@@ -872,18 +964,24 @@ impl UiEngine for BlitzEngine {
                 ));
                 inner.resolve(0.0);
             }
+            if let Some(snapshot) = focus_snapshot {
+                if restore_focus_snapshot(&mut doc, &snapshot) {
+                    doc.resolve(0.0);
+                }
+            }
             doc
         }))
         .map_err(|_| anyhow::anyhow!("blitz: set_html panicked"))?;
+        let restored_focus = actual_focus_id(&doc);
         self.doc = Some(doc);
         self.width = width;
         self.height = height;
         self.scale = scale;
         self.start = std::time::Instant::now();
         self.last_html = Some(html.to_string());
-        // 新しい文書では以前の NodeId は無効。
+        // 新しい文書では以前の NodeId は無効。focusは同一identityが残れば復元する。
         self.hover = None;
-        self.focus = None;
+        self.focus = restored_focus;
         self.pending_key_events.clear();
         Ok(())
     }
@@ -1933,6 +2031,48 @@ mod tests {
             .and_then(|el| el.text_input_data())
             .map(|td| td.editor.raw_text().to_string())
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn document_rebuild_restores_focus_and_text_input_state() {
+        use crate::ui::UiEngine as _;
+        let mut eng = BlitzEngine::new();
+        let html = r#"<style>body{margin:0}input{display:block;font-size:16px;width:80px;height:24px}</style>
+            <input id="i" data-misty="field"><button id="b" data-misty="button">B</button>"#;
+        eng.render_html(html, 200, 64, 1.0).expect("base");
+        assert!(eng.focus_at(8.0, 8.0).iter().any(|e| e.kind == "focus"));
+        for text in ["a", "b"] {
+            assert!(eng.handle_key(&UiKey {
+                text: Some(text.into()),
+                named: None,
+                mods: UiMods::default(),
+            }));
+        }
+        assert_eq!(focused_text(&eng), "ab");
+
+        // A theme change invalidates `last_html`; the next render rebuilds the
+        // document, but focus, text input value and selection survive by identity.
+        assert!(eng.set_theme_css("<style>html{--misty-accent:#123456}</style>"));
+        eng.render_html(html, 200, 64, 1.0).expect("themed render");
+        assert!(eng.has_focus());
+        assert!(eng.wants_keyboard());
+        assert_eq!(focused_text(&eng), "ab");
+        assert_eq!(eng.surrounding_text(), Some(("ab".to_string(), 2, 2)));
+
+        // Focus on a non-text control is restored too.
+        assert!(eng.dom_focus("#b"));
+        assert!(eng.set_theme_css("<style>html{--misty-accent:#654321}</style>"));
+        eng.render_html(html, 200, 64, 1.0)
+            .expect("button themed render");
+        assert!(eng.has_focus());
+        assert!(!eng.wants_keyboard());
+        assert!(eng.wants_activation());
+
+        // If the identity disappears from the new document, focus is released.
+        assert!(eng.set_theme_css("<style>html{--misty-accent:#000000}</style>"));
+        eng.render_html("<div>replaced</div>", 200, 64, 1.0)
+            .expect("replaced render");
+        assert!(!eng.has_focus());
     }
 
     #[test]

@@ -64,8 +64,9 @@ Compositor が **Blitz** で解釈し、**CPUでオフスクリーン描画**し
     browser-standard DOM APIは別物です。
   - 動画/WebGL/WebSocket などは対象外 (必要なら外部ブラウザ経路 or 将来の WPE)。
   - Blitz は beta のため、失敗時はオーバーレイをスキップしてCompositorは継続します。
-  - 部分再描画 (dirty領域のみの再ラスタ) は未対応です。詳細は
-    [`partial-redraw.md`](partial-redraw.md) を参照。
+  - Blitz の再ラスタは全面ラスタが基本です。R-1 で前回フレームとの pixmap 差分 bbox を
+    求め、未変化時の texture 再 import を省略し、DRM へは差分矩形だけを damage として
+    渡します。詳細は [`partial-redraw.md`](partial-redraw.md) を参照。
 
 ### 例 (本物のCSS)
 

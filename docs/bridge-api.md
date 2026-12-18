@@ -83,6 +83,53 @@ if (v.deprecated.includes("/api/notify")) {
 `/ui/<path>` はテンプレート配布物の静的配信で、API 契約の対象外
 (テンプレート側の資産構成は [templates.md](templates.md))。
 
+### 3.1 イベント契約 (`/events` / `Misty.on`)
+
+`/events` は SSE で、各 `data:` に 1 個の JSON オブジェクトを流す。設定 JS の
+`Misty.on(type, cb)` には同じオブジェクトが配送される。**未知の `type` と未知の
+フィールドは無視する**こと (前方互換)。イベントはメインループの状態遷移に対して
+発火し、再接続時のリプレイは無い。初期状態は必ず `GET /api/state` / `Misty.*()` で
+取得してから購読する。
+
+| `type` | 主なフィールド | 発火条件 |
+|---|---|---|
+| `window-opened` | `id,title,appId,pid,cmd` | toplevel 生成時 |
+| `window-updated` | `id,title,appId,maximized,fullscreen` | タイトル/app_id/状態の変化時 |
+| `window-closed` | `id` | toplevel 破棄時 |
+| `window-focused` | `id` | キーボードフォーカス変更時 |
+| `window-tagged` | `id,tag` | `xdg-toplevel-tag` タグ設定時 |
+| `window-described` | `id,description` | `xdg-toplevel-tag` 説明設定時 |
+| `window-drag-drop` | `id,x,y` | Ctrl+Alt+左ドラッグ終了時 (global logical 座標) |
+| `key` | `name` | キーバインド `emit:<name>` 発火時 |
+| `mark` | `name` | Mark ホットスポット押下時 |
+| `timeline-done` | `id` | `Misty.timeline` の完了時 |
+| `theme-changed` | `scope,theme` | テーマ patch 適用時 (`scope` は `"global"` または出力名) |
+| `bridge-ready` | `{}` | 外部 bridge クライアントの接続完了を JS クライアント側で通知するローカルイベント (compositor からは送らない) |
+
+イベントの `type` 名と既存フィールドの意味は stable 契約。イベントの追加と
+フィールド追加はマイナー。ハンドラが例外を投げても compositor は継続し、エラーは
+`/api/errors` / ログに記録される。
+
+### 3.2 `/api/state` の監視フィールド契約
+
+`/api/state` は安定性ティア上は **debug** (追加のみ保証) だが、外部クライアントが
+待機・監視に使う次のフィールドは意味を固定する。
+
+- `appliedSeq`: JS/HTTP 由来の状態変更を適用するたびに単調増加する整数。クライアントは
+  変更要求後に増加を待って適用完了を判定できる (要求ごとの ID ではない)。
+- `js`: JS ランタイムが起動済みか。`configPath`: 現在の設定パス (無ければ null)。
+- `workspace`, `windows` (表示中の窓数), `hiddenWindows` (除外中の窓数), `activeWindow`。
+- `uiScenes[]`: `output`, `sceneId`, `layer`, `decoration`, `tile`, `focused`,
+  `hovered`, `wantsKeyboard`, `hasDocument`, `animating`, `viewport`, `focusedTextLen`,
+  `focusedSemantics`, `images`。配列要素の一部フィールドは null になり得る。
+- `accessibility.highContrast`: boolean。
+- `overlaySources` / `layerSources` / `tileSources`: source policy の観測値。
+- `overlayIme`, `theme` (`{global,perOutput,effective}`), `inputDevices`, `assetCache`,
+  `animation`: 診断用の構造化情報。`pointer` は `{x,y}` (global logical)。
+
+`/api/stats/*` と `/api/errors` も既存フィールドの意味を維持し、追加のみ行う。
+UI 診断の詳細は [js-api.md](js-api.md) の `/api/state` 節を参照。
+
 ## 4. 転送と認証
 
 - TCP: `127.0.0.1:3939` (`MISTY_BRIDGE_PORT`)。`/api/*` と `/events` は**読み取りも含めて**
@@ -105,10 +152,25 @@ if (v.deprecated.includes("/api/notify")) {
 - エラー文字列は人間向け。**機械判定には HTTP ステータスを使う**
   (文言は予告なく改善される)。
 
-## 6. API を変更するときの手順
+## 6. 契約回帰テストと変更手順
+
+現行の契約テスト:
+
+- unit: `src/js.rs` の `version_json_exposes_a_stable_compatibility_contract` /
+  `check_template_validates_a_fixture_config` / `check_template_validates_requires_contract`、
+  `src/config.rs` の schema parity テスト、`src/layout.rs` の `layout_output_v1_and_v2`。
+- headless E2E: `tests/e2e.sh` の `stage1 api` (`/api/version` の
+  `api`/`apiVersion`/`deprecated`、`/api/capabilities`、`/api/state` の監視フィールド、
+  `/api/stats/frame`、`/api/outputs`)、`template check`、未知キー 400、auth/SSE 検査。
+- 実機: [device-testing.md](device-testing.md) の bundle 同期 + DRM/headless smoke +
+  E2E を参照。
+
+API を変更する手順:
 
 1. `src/schema.rs` の受理キー / 型を更新する (設定キーの場合)。
-2. `docs/js-api.md` を更新する (エンドポイント・ペイロード)。
+2. `docs/js-api.md` を更新する (エンドポイント・ペイロード)。レイアウト/タイル/
+   イベントの契約に関わる場合は [layout-contract.md](layout-contract.md) /
+   [tile-contract.md](tile-contract.md) / 本ドキュメントも更新する。
 3. 互換性の判断:
    - 追加のみ → `API_VERSION` の**マイナー**を上げる。
    - 削除・意味変更 → `API_MAJOR` を上げ、旧メジャーを並走させる期間を決める。

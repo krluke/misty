@@ -23,6 +23,12 @@ Wayland compositor。Niri や Hyprland がレイアウトアルゴリズムを�
 バー・通知・ブラウザ・クリップボード・IME は、標準プロトコルや既存
 プロジェクト（Waybar / mako / Firefox / fcitx5 等）で置き換え可能であるべき。
 
+ここでいう「借用」は、**ユーザーが個人のデマンドに合わせて他の Repository や
+クライアントを選んで導入し、Misty 上で動かすこと**を意味する。Misty の
+Repository がそれらのソース・バイナリ・submodule を直接取り込んだり同梱したり
+する方針ではない。コアは標準プロトコル・bridge API・layer / overlay / scene 等の
+受け口と利用手順だけを提供する。
+
 ### 1.2 境界の基準
 
 > **コアに残す = Wayland サーバの内側でしか実現できないもの**
@@ -306,11 +312,15 @@ WAYLAND_DISPLAY=wayland-misty-0 foot
 - [変更履歴 (CHANGELOG)](CHANGELOG.md)
 - [ロードマップ（統合版）](docs/roadmap.md)
 - [JS API リファレンス](docs/js-api.md)
+- [レイアウト契約](docs/layout-contract.md)
+- [シーン / タイル内容契約](docs/tile-contract.md)
 - [ブリッジ API 契約 (バージョン・互換ポリシー)](docs/bridge-api.md)
 - [HTML/CSS の使い方（Blitz と外部ブラウザ）](docs/html-css.md)
 - [テンプレート](docs/templates.md)
 - [外部 notifier (mako / dunst 等) の利用](docs/external-notifier.md)
 - [実機テスト手順 (git bundle)](docs/device-testing.md)
+- [セキュリティと権限モデル](docs/security.md)
+- [Third-Party Notices](THIRD_PARTY_NOTICES.md)
 - [リリースチャネルと回帰 bisect 手順](docs/bisect.md)
 - [Atlas タイルウィンドウ設計](docs/atlas-tile-window.md)
 - [実機入力検証手順](docs/input-verification.md)

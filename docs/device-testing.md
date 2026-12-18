@@ -136,8 +136,9 @@ ssh luke@192.168.3.3 'cd ~/Compositor && nix develop .#runtime --command bash -c
   送ると `/api/layers` が `[]` になり、クリック dismiss が完了した。
 - 注意: `dbus-send` の mako への引数は `dict:string:variant:` (`a{sv}`) を使う。
   `dict:string:string:` は `InvalidArgs` になる。
-- `grim -o` による DRM 画面キャプチャはこの環境では失敗したため、表示の客観確認は
-  layer surface の登録とクリック dismiss で行った。
+- 表示の客観確認は layer surface の登録とクリック dismiss で行った。DRM の
+  `grim -o <出力名>` (PNG / `-t ppm`) は 2026-12-19 の再検証で 1920x1080 の画像を
+  取得できた。
 
 ### 3.5 実機入力検証スクリプト
 

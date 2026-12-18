@@ -12,9 +12,11 @@ pub(crate) fn reset_applied_state(state: &mut MistyState) {
     state.overlay.reset();
     state.layers.reset();
     state.tiles.reset();
-    state.ui_scenes.clear_all_focus();
+    // Keep focus/bookkeeping until the new config requests are applied in the
+    // same pump. If the new document keeps the focused element identity,
+    // BlitzEngine restores focus/text/selection/IME; otherwise document
+    // reconciliation clears focus naturally (including a failed reload).
     state.ui_scenes.mark_dirty();
-    state.sync_overlay_ime();
     state.grid_config = GridConfig::default();
     state.tex.grid_tex.clear();
     state.tex.mark_tex.clear();
