@@ -213,23 +213,136 @@ fn update_output_overlay(
         tracing::warn!("overlay render failed");
         return None;
     };
+    let sig = content_sig(pixmap.data());
+    let width = pixmap.width() as usize;
+    let height = pixmap.height() as usize;
+    let diff = match ov.last_pixels.as_deref() {
+        Some(previous) => pixel_diff_bbox(previous, pixmap.data(), width, height),
+        None => {
+            if width > 0 && height > 0 {
+                Some((0, 0, width as i32, height as i32))
+            } else {
+                None
+            }
+        }
+    };
+    ov.html_hash = hash;
+    // アニメ検出: フレーム間で内容が変わっていればアニメ扱い (連続描画)。
+    // HUDは別engineで描画するため、interactive DOMのdocumentを奪わない。
+    let changed = sig != ov.framesig;
+    ov.animating = hud_present || changed;
+    ov.framesig = sig;
+    ov.dirty = ov.animating;
+    if diff.is_some() {
+        ov.last_pixels = Some(pixmap.data().to_vec());
+        ov.last_diff = diff;
+    } else {
+        ov.last_diff = None;
+    }
+    // Periodic wakeups and no-op dirty marks that produce identical pixels do not
+    // need a texture re-import. The cached texture is still valid (when disabled,
+    // callers reset `last_pixels` so re-enabling starts with a full diff).
+    if !hud_present && diff.is_none() {
+        return None;
+    }
     tracing::debug!(
-        "overlay render: size={}x{} scale={} pixmap={}x{} html={:?}",
+        "overlay render: size={}x{} scale={} pixmap={}x{} diff={:?} html={:?}",
         size.w,
         size.h,
         scale,
         pixmap.width(),
         pixmap.height(),
+        ov.last_diff,
         &html[..html.len().min(120)]
     );
-    ov.html_hash = hash;
-    // アニメ検出: フレーム間で内容が変わっていればアニメ扱い (連続描画)。
-    // HUDは別engineで描画するため、interactive DOMのdocumentを奪わない。
-    let sig = content_sig(pixmap.data());
-    ov.animating = hud_present || sig != ov.framesig;
-    ov.framesig = sig;
-    ov.dirty = ov.animating;
     Some(pixmap)
+}
+
+/// Bounding box of differing RGBA pixels between two frames.
+///
+/// Returns `None` when the frames are identical. A size mismatch conservatively
+/// returns the full frame rectangle.
+pub(crate) fn pixel_diff_bbox(
+    previous: &[u8],
+    current: &[u8],
+    width: usize,
+    height: usize,
+) -> Option<(i32, i32, i32, i32)> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let row_bytes = width.saturating_mul(4);
+    if previous.len() != row_bytes.saturating_mul(height)
+        || current.len() != row_bytes.saturating_mul(height)
+    {
+        return Some((0, 0, width as i32, height as i32));
+    }
+    let mut min_x = width;
+    let mut min_y = height;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    let mut changed = false;
+    for y in 0..height {
+        let row = y * row_bytes;
+        if previous[row..row + row_bytes] == current[row..row + row_bytes] {
+            continue;
+        }
+        for x in 0..width {
+            let offset = row + x * 4;
+            if previous[offset..offset + 4] != current[offset..offset + 4] {
+                changed = true;
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    if !changed {
+        return None;
+    }
+    Some((
+        min_x as i32,
+        min_y as i32,
+        (max_x - min_x + 1) as i32,
+        (max_y - min_y + 1) as i32,
+    ))
+}
+
+fn rect_covers(outer: &Rectangle<i32, Physical>, inner: &Rectangle<i32, Physical>) -> bool {
+    inner.size.w > 0
+        && inner.size.h > 0
+        && outer.loc.x <= inner.loc.x
+        && outer.loc.y <= inner.loc.y
+        && outer.loc.x + outer.size.w >= inner.loc.x + inner.size.w
+        && outer.loc.y + outer.size.h >= inner.loc.y + inner.size.h
+}
+
+/// Compute which elements are still visible when opaque upper elements fully
+/// cover lower elements. Returns a `true` (keep) flag per element.
+fn visible_element_mask(
+    geometries: &[Rectangle<i32, Physical>],
+    opaque: &[Vec<Rectangle<i32, Physical>>],
+    alpha: &[f32],
+) -> Vec<bool> {
+    let mut keep = vec![true; geometries.len()];
+    let mut occluders: Vec<Rectangle<i32, Physical>> = Vec::new();
+    for index in (0..geometries.len()).rev() {
+        let geometry = geometries[index];
+        let covered = occluders.iter().any(|rect| rect_covers(rect, &geometry));
+        keep[index] = !covered;
+        if !covered && alpha.get(index).copied().unwrap_or(1.0) >= 0.999 {
+            if let Some(regions) = opaque.get(index) {
+                occluders.extend(
+                    regions
+                        .iter()
+                        .copied()
+                        .filter(|rect| rect.size.w > 0 && rect.size.h > 0),
+                );
+            }
+        }
+    }
+    keep
 }
 
 /// premultiplied RGBA8 を source-over で `dst` に重ねる (インスペクタ HUD 合成用)。
@@ -653,6 +766,9 @@ struct Prepared {
     /// (winitは全描画のため未使用)
     #[allow(dead_code)]
     decoration_damage: Vec<Rectangle<i32, Physical>>,
+    /// Localized damage for the main HTML overlay and layer textures (R-1).
+    #[allow(dead_code)]
+    overlay_damage: Vec<Rectangle<i32, Physical>>,
     /// Top/OverlayレイヤーとIME候補 (カーソルの背面)。
     cursor_elements: Vec<NexusRenderElement>,
     /// カーソル要素 (最前面)。DRMではHWカーソル面へ渡す。
@@ -890,6 +1006,8 @@ fn prepare_scene(
     } else {
         // オーバーレイ無効化中は古いテクスチャを破棄する。
         ov.tex = None;
+        ov.last_pixels = None;
+        ov.last_diff = None;
     }
 
     // この出力で扱うウィンドウ一覧 (描画・frame callback・presentationで共用)。
@@ -1360,6 +1478,38 @@ fn prepare_scene(
             }
         }
 
+        // R-6: skip drawing elements completely covered by opaque upper elements.
+        let geometries: Vec<Rectangle<i32, Physical>> = elements
+            .iter()
+            .map(|element| element.geometry(scale))
+            .collect();
+        let alphas: Vec<f32> = elements.iter().map(|element| element.alpha()).collect();
+        let opaque: Vec<Vec<Rectangle<i32, Physical>>> = elements
+            .iter()
+            .zip(&geometries)
+            .map(|(element, geometry)| {
+                if element.alpha() < 0.999 {
+                    return Vec::new();
+                }
+                element
+                    .opaque_regions(scale)
+                    .into_iter()
+                    .map(|region| Rectangle::new(geometry.loc + region.loc, region.size))
+                    .collect()
+            })
+            .collect();
+        let keep = visible_element_mask(&geometries, &opaque, &alphas);
+        let occluded = keep.iter().filter(|visible| !**visible).count();
+        state.stats.occluded_elements = occluded;
+        if occluded > 0 {
+            let mut filtered = Vec::with_capacity(elements.len() - occluded);
+            for (element, visible) in elements.into_iter().zip(keep) {
+                if visible {
+                    filtered.push(element);
+                }
+            }
+            elements = filtered;
+        }
         scene_cache.elements = elements;
         scene_cache.key = if scene_time_dependent {
             None
@@ -1436,12 +1586,24 @@ fn prepare_scene(
 
     // 内蔵HTMLオーバーレイのテクスチャ化 (frame生成前にimportを済ませる)
     let mut overlay_changed = false;
+    let mut overlay_damage: Vec<Rectangle<i32, Physical>> = Vec::new();
     if let Some(pixmap) = new_overlay {
         let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
+        let diff_rect = ov
+            .last_diff
+            .map(|(x, y, w, h)| Rectangle::new((x, y).into(), (w, h).into()));
         match renderer.import_memory(pixmap.data(), Fourcc::Abgr8888, (pw, ph).into(), false) {
             Ok(tex) => {
                 ov.tex = Some(tex);
-                overlay_changed = true;
+                if hud.is_none() && transform == Transform::Normal {
+                    if let Some(rect) = diff_rect {
+                        overlay_damage.push(rect);
+                    } else {
+                        overlay_changed = true;
+                    }
+                } else {
+                    overlay_changed = true;
+                }
                 state.stats.overlay_ms = ui_scene.engine.last_render_ms();
                 state.stats.overlay_renders += 1;
             }
@@ -1478,13 +1640,15 @@ fn prepare_scene(
             );
         } else {
             layer_ov.tex = None;
+            layer_ov.last_pixels = None;
+            layer_ov.last_diff = None;
         }
         if let Some(pixmap) = new_pixmap {
             let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
             match renderer.import_memory(pixmap.data(), Fourcc::Abgr8888, (pw, ph).into(), false) {
                 Ok(tex) => {
                     layer_ov.tex = Some(tex);
-                    overlay_changed = true;
+                    overlay_damage.push(rect);
                     state.stats.overlay_ms += layer_scene.engine.last_render_ms();
                     state.stats.overlay_renders += 1;
                 }
@@ -1684,6 +1848,7 @@ fn prepare_scene(
         layer_draws,
         mark_draws,
         decoration_damage,
+        overlay_damage,
         cursor_elements,
         cursor,
         needs_capture,
@@ -2224,6 +2389,9 @@ pub(crate) fn render_drm_frame(
         } else {
             content_damage
         };
+    if !prepared.overlay_changed {
+        extend_damage(&mut damage, &prepared.overlay_damage);
+    }
     // 窓装飾テクスチャの再importは commit 差分を持たないため、要素単位の
     // damage収集では検出できない。書き換わる矩形を明示して再描画する。
     extend_damage(&mut damage, &prepared.decoration_damage);
@@ -2472,6 +2640,88 @@ pub(crate) fn render(
         .scenes
         .insert(output.name().to_string(), prepared.scene_cache);
     Ok(())
+}
+
+#[cfg(test)]
+mod overlay_and_occlusion_tests {
+    use super::*;
+    use crate::overlay::OutputOverlay;
+    use crate::ui::blitz::BlitzEngine;
+    use crate::ui::UiEngine;
+    use smithay::utils::Size;
+
+    #[test]
+    fn pixel_diff_bbox_reports_identical_and_changed_regions() {
+        let a = vec![0_u8; 8 * 8 * 4];
+        assert_eq!(pixel_diff_bbox(&a, &a, 8, 8), None);
+        let mut b = a.clone();
+        let offset = (2 * 8 + 3) * 4;
+        b[offset..offset + 4].copy_from_slice(&[255, 0, 0, 255]);
+        assert_eq!(pixel_diff_bbox(&a, &b, 8, 8), Some((3, 2, 1, 1)));
+        let mut c = a.clone();
+        for y in 1..4 {
+            for x in 2..6 {
+                let offset = (y * 8 + x) * 4;
+                c[offset..offset + 4].fill(9);
+            }
+        }
+        assert_eq!(pixel_diff_bbox(&a, &c, 8, 8), Some((2, 1, 4, 3)));
+        assert_eq!(pixel_diff_bbox(&a, &a[..4], 8, 8), Some((0, 0, 8, 8)));
+    }
+
+    #[test]
+    fn visible_element_mask_skips_fully_covered_lower_elements() {
+        let rect = |x, y, w, h| Rectangle::new((x, y).into(), (w, h).into());
+        let geometries = vec![
+            rect(0, 0, 100, 100), // bottom, covered by middle
+            rect(0, 0, 100, 100), // middle, opaque full output
+            rect(10, 10, 10, 10), // top, transparent, covered but visible itself
+        ];
+        let opaque = vec![Vec::new(), vec![rect(0, 0, 100, 100)], Vec::new()];
+        assert_eq!(
+            visible_element_mask(&geometries, &opaque, &[1.0, 1.0, 1.0]),
+            vec![false, true, true]
+        );
+
+        // Partial coverage and transparent upper elements do not hide a window.
+        let geometries = vec![rect(0, 0, 100, 100), rect(0, 0, 50, 100)];
+        let opaque = vec![Vec::new(), vec![rect(0, 0, 50, 100)]];
+        assert_eq!(
+            visible_element_mask(&geometries, &opaque, &[1.0, 1.0]),
+            vec![true, true]
+        );
+        assert_eq!(
+            visible_element_mask(&geometries, &opaque, &[1.0, 0.5]),
+            vec![true, true]
+        );
+    }
+
+    #[test]
+    fn unchanged_overlay_frames_do_not_require_texture_reimport() {
+        let html = "<style>html,body{margin:0;background:#000}</style><div>static</div>";
+        let mut ui = BlitzEngine::new();
+        ui.set_html(html, 32, 32, 1.0).expect("set html");
+        let mut ov = OutputOverlay::default();
+        let size = Size::<i32, Physical>::from((32, 32));
+        assert!(update_output_overlay(&mut ov, &mut ui, html, size, 1.0, false, false).is_some());
+        assert_eq!(ov.last_diff, Some((0, 0, 32, 32)));
+        // Periodic redraw with identical pixels must not re-import the texture.
+        assert!(update_output_overlay(&mut ov, &mut ui, html, size, 1.0, true, false).is_none());
+        assert!(!ov.dirty);
+        // A dirty mark that renders identical pixels is also a no-op.
+        ov.dirty = true;
+        assert!(update_output_overlay(&mut ov, &mut ui, html, size, 1.0, false, false).is_none());
+        // A real visual change reports only the changed rectangle.
+        let changed_html = "<style>html,body{margin:0;background:#000}#b{position:absolute;left:8px;top:4px;width:6px;height:5px;background:#f00}</style><div id=b></div>";
+        ui.set_html(changed_html, 32, 32, 1.0)
+            .expect("set changed html");
+        ov.dirty = true;
+        assert!(
+            update_output_overlay(&mut ov, &mut ui, changed_html, size, 1.0, false, false)
+                .is_some()
+        );
+        assert_eq!(ov.last_diff, Some((8, 4, 6, 5)));
+    }
 }
 
 #[cfg(all(test, feature = "drm"))]

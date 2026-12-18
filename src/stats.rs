@@ -20,6 +20,8 @@ pub(crate) struct FrameStats {
     pub(crate) overlay_ms: f64,
     /// オーバーレイを再描画した回数
     pub(crate) overlay_renders: u64,
+    /// Elements skipped by the occlusion short-circuit on the last rebuilt scene (R-6).
+    pub(crate) occluded_elements: usize,
     /// FPSの指数移動平均 (描画実行フレーム基準)
     pub(crate) fps_ema: f64,
     /// 直前フレームの変化領域が画面全体だったか (damage把握用)
@@ -70,6 +72,7 @@ impl NexusState {
             "last_frame_ms": (self.stats.last_frame_ms * 100.0).round() / 100.0,
             "overlay_ms": (self.stats.overlay_ms * 100.0).round() / 100.0,
             "overlay_renders": self.stats.overlay_renders,
+            "occluded_elements": self.stats.occluded_elements,
             "overlay_animating": self.ui_scenes.any_animating(),
             "fps": (self.stats.fps_ema * 10.0).round() / 10.0,
             "textures": textures,

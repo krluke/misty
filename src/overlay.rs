@@ -37,6 +37,10 @@ pub(crate) struct OutputOverlay {
     pub(crate) frame: u64,
     /// CSSアニメ/トランジション等で内容が変化し続けているか。
     pub(crate) animating: bool,
+    /// Previous pixmap bytes for dirty-rectangle detection (R-1).
+    pub(crate) last_pixels: Option<Vec<u8>>,
+    /// Bounding box of pixels differing from the previous frame (physical px).
+    pub(crate) last_diff: Option<(i32, i32, i32, i32)>,
 }
 
 impl OverlayState {

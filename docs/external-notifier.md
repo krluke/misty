@@ -107,5 +107,20 @@ curl -s -X POST -H "X-Nexus-Token: $NEXUS_BRIDGE_TOKEN" \
   - 左ボタン押下で surface を破棄するクライアント (mako の click dismiss 相当) の
     破棄がサーバー側へ反映され、`/api/layers` から消えること
 
+## 実機確認結果 (2026-12-18, 2画面 DRM)
+
+実機 (`luke@192.168.3.3`, eDP + HDMI) で release DRM build + 既存 session bus 上で
+`mako` を起動し、`dbus-send` で `org.freedesktop.Notifications.Notify` を送った。
+
+- mako は **eDP 出力** (`nexus-drm-EmbeddedDisplayPort-1`) に
+  `namespace: "notifications"`, `layer: "top"`, `anchor: top+right`,
+  `320x64` の layer surface を作成した。
+- `/api/layers` で layer の存在を確認後、通知中心へ `/api/input` の
+  `forward:true` pointer-motion + pointer-button (左ボタン press/release) を送ると
+  `/api/layers` が `[]` になり、クリック dismiss が完了した。
+- `dbus-send` を使う場合、引数の辞書型は `dict:string:variant:` (`a{sv}`) が必要。
+  `dict:string:string:` は `InvalidArgs` になる。
+- 詳細な実行手順は [device-testing.md](device-testing.md) を参照。
+
 mako 実機での確認手順は [two-screen-check.md](two-screen-check.md) と
 [input-verification.md](input-verification.md) を参照。

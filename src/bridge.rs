@@ -19,6 +19,7 @@
 //! - `POST /api/input` `{"type":"pointer-motion",...}` (疑似入力・テスト用)
 //! - `POST /api/hit-test` `{"x":n,"y":n}` → 最前面の窓/Mark
 //! - `GET /api/ime` → IME (text-input-v3 / input-method-v2) の状態
+//! - `GET /api/accessibility` → scene の AccessKit semantics snapshot (read-only)
 //! - `GET /api/layers` → wlr-layer-shell 面の一覧 (namespace/レイヤー/矩形)
 //! - `GET /events` → Server-Sent Events (window-opened/closed等)
 //! - `GET /ui/<path>` → アクティブなテンプレートの `ui/` と `_shared/` の静的配信
@@ -1041,6 +1042,7 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
         ("GET", "/api/version") => respond_json(stream, cors, js::version_json()),
         ("GET", "/api/capabilities") => respond_json(stream, cors, js::capabilities_json()),
         ("GET", "/api/ime") => respond_json(stream, cors, js::ime_json()),
+        ("GET", "/api/accessibility") => respond_json(stream, cors, js::accessibility_json()),
         ("GET", "/api/templates") => respond_json(stream, cors, js::templates_json()),
         ("GET", "/api/layers") => respond_json(stream, cors, js::layers_json()),
         ("GET", "/api/apps") => respond_json(stream, cors, js::apps_json()),

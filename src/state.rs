@@ -5,6 +5,19 @@
 
 use super::*;
 
+/// CSS injected for the accessibility high-contrast preference.
+///
+/// It always exposes `--nexus-high-contrast` (0 or 1) so templates can react
+/// with CSS, and in high-contrast mode overrides the standard theme variables
+/// with maximum-contrast colors.
+pub(crate) fn accessibility_css(high_contrast: bool) -> &'static str {
+    if high_contrast {
+        "<style>html{--nexus-high-contrast:1;--nexus-accent:#ffff00;--nexus-text:#ffffff;--nexus-muted:#ffffff;--nexus-background:#000000;--nexus-panel:#000000;--nexus-panel-alt:#000000;--nexus-border:#ffffff;}</style>"
+    } else {
+        "<style>html{--nexus-high-contrast:0;}</style>"
+    }
+}
+
 /// window rule の `fullscreen` を適用する。既に同じ状態なら何もしない。
 fn apply_rule_fullscreen(state: &mut NexusState, id: u32, fullscreen: bool) {
     let Some((window, _surface)) = crate::layout::window_by_id(state, id) else {
@@ -753,6 +766,7 @@ impl NexusState {
             style_dirty: true,
             decoration_dirty: true,
             hovered_window: None,
+            high_contrast: crate::env_flag("NEXUS_HIGH_CONTRAST"),
             marks: Vec::new(),
             grid_config: GridConfig::default(),
             running: Arc::new(AtomicBool::new(true)),
@@ -769,7 +783,11 @@ impl NexusState {
     /// document を持つ scene model が per-output テーマの土台になる。
     /// 戻り値は「どこかの scene でテーマが変化したか」。
     pub(crate) fn apply_theme_to_output(&mut self, output: &Output) -> bool {
-        let css = self.theme.effective(output.name().as_str()).css_variables();
+        let css = format!(
+            "{}{}",
+            self.theme.effective(output.name().as_str()).css_variables(),
+            accessibility_css(self.high_contrast)
+        );
         let changed = self.ui_scenes.set_theme_css_for_output(output, &css);
         if changed {
             self.redraw_dirty = true;
@@ -790,7 +808,11 @@ impl NexusState {
         match scope {
             // 出力別パッチ: その出力だけへ適用する。
             Some(name) => {
-                let css = self.theme.effective(name).css_variables();
+                let css = format!(
+                    "{}{}",
+                    self.theme.effective(name).css_variables(),
+                    accessibility_css(self.high_contrast)
+                );
                 changed |= self.ui_scenes.set_theme_css_for_output_name(name, &css);
             }
             // global テーマ: 全 scene へ、その出力の有効テーマを適用する。
@@ -799,11 +821,19 @@ impl NexusState {
                 for output in self.space.outputs() {
                     css_by_output.insert(
                         output.name().to_string(),
-                        self.theme.effective(output.name().as_str()).css_variables(),
+                        format!(
+                            "{}{}",
+                            self.theme.effective(output.name().as_str()).css_variables(),
+                            accessibility_css(self.high_contrast)
+                        ),
                     );
                 }
                 // 出力名が未知の scene (切断済みなど) には global を当てる。
-                let fallback = self.theme.global().css_variables();
+                let fallback = format!(
+                    "{}{}",
+                    self.theme.global().css_variables(),
+                    accessibility_css(self.high_contrast)
+                );
                 changed |= self
                     .ui_scenes
                     .set_theme_css_by_output(&css_by_output, &fallback);

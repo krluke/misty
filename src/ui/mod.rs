@@ -66,6 +66,11 @@ pub trait UiEngine {
         None
     }
 
+    /// Read-only accessibility snapshot for external bridges (AccessKit tree).
+    fn accessibility_tree_json(&self) -> Option<serde_json::Value> {
+        None
+    }
+
     /// IME (変換) イベントを文書へ渡す。Tier 2 (外部IME連携) で使用。
     fn handle_ime(&mut self, event: UiImeEvent) {
         let _ = event;

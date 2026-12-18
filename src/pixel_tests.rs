@@ -165,6 +165,26 @@ fn theme_change_rebuilds_the_document_and_updates_the_pixels() {
     );
 }
 
+/// Accessibility high-contrast CSS overrides the standard theme variables.
+#[test]
+fn accessibility_high_contrast_css_overrides_theme_variables() {
+    let mut eng = ui::blitz::BlitzEngine::new();
+    let theme = crate::theme::Theme::default();
+    let css = format!(
+        "{}{}",
+        theme.css_variables(),
+        crate::state::accessibility_css(true)
+    );
+    assert!(eng.set_theme_css(&css));
+    let html = r#"<style>html,body{margin:0}
+        .a{position:absolute;left:0;top:0;width:8px;height:8px;background:var(--nexus-accent)}
+        .b{position:absolute;left:8px;top:0;width:8px;height:8px;background:var(--nexus-background)}
+        </style><div class="a"></div><div class="b"></div>"#;
+    let pm = eng.render_html(html, 16, 8, 1.0).expect("blitz render");
+    assert_eq!(golden_pixel(&pm, 4, 4), [255, 255, 0, 255]);
+    assert_eq!(golden_pixel(&pm, 12, 4), [0, 0, 0, 255]);
+}
+
 /// 窓装飾 scene の frame HTML。
 const DECORATION_FRAME_HTML: &str = r#"<style>html,body{margin:0;background:transparent}
     .frame{position:absolute;inset:0;border:6px solid #ff8800;border-radius:8px}</style>

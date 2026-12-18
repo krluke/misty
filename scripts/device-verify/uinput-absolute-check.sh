@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Verify that the DRM compositor discovers absolute input devices (IV-1/IV-2).
+#
+# Requires write access to /dev/uinput. On the reference device /dev/uinput is
+# root-only; add a udev rule (for example:
+#   KERNEL=="uinput", GROUP="input", MODE="0660"
+# ) and re-login, or run this script as root. Without access it exits 0 with
+# SKIP so automated callers can record the environment limitation.
+set -u
+
+TOKEN="${NEXUS_TOKEN:-nexus-ime-test-87efd17}"
+BASE="${NEXUS_BASE:-http://127.0.0.1:3940}"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+HELPER="$ROOT/scripts/device-verify/uinput_emit.py"
+
+if [ ! -e /dev/uinput ] || [ ! -w /dev/uinput ]; then
+    echo "SKIP: /dev/uinput is not writable; grant access via udev rule (KERNEL==\"uinput\", GROUP=\"input\", MODE=\"0660\") or run as root"
+    exit 0
+fi
+
+get_state() {
+    curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$BASE/api/state" 2>/dev/null
+}
+
+state="$(get_state)" || {
+    echo "FAIL: /api/state unavailable at $BASE" >&2
+    exit 1
+}
+if ! echo "$state" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if isinstance(d.get("inputDevices"), list) else 1)' 2>/dev/null; then
+    echo "FAIL: /api/state has no inputDevices (DRM build required)" >&2
+    exit 1
+fi
+
+pass() { PASS=$((PASS + 1)); echo "PASS: $1"; }
+fail() { FAIL=$((FAIL + 1)); echo "FAIL: $1"; }
+PASS=0
+FAIL=0
+
+NAME1="nexus-uinput-abs-1-$$"
+NAME2="nexus-uinput-abs-2-$$"
+python3 "$HELPER" --name "$NAME1" --x 0.25 --y 0.25 --hold 8 &
+PID1=$!
+python3 "$HELPER" --name "$NAME2" --x 0.75 --y 0.5 --hold 8 &
+PID2=$!
+cleanup() {
+    kill "$PID1" "$PID2" 2>/dev/null || true
+    wait "$PID1" "$PID2" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+found=0
+for _ in $(seq 1 80); do
+    state="$(get_state || true)"
+    if echo "$state" | NAME1="$NAME1" NAME2="$NAME2" python3 -c 'import json,os,sys; d=json.load(sys.stdin); names={x.get("name") for x in d.get("inputDevices") or []}; absdevs={x.get("name") for x in d.get("inputDevices") or [] if x.get("absolute") is True and x.get("connector")}; ok=(os.environ["NAME1"] in names and os.environ["NAME2"] in names and os.environ["NAME1"] in absdevs and os.environ["NAME2"] in absdevs); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        found=1
+        break
+    fi
+    sleep 0.1
+done
+if [ "$found" = 1 ]; then
+    pass "uinput: two absolute devices discovered with connector mapping"
+else
+    fail "uinput absolute devices not discovered (state=$state)"
+fi
+
+if [ "$FAIL" -gt 0 ]; then
+    echo "uinput-absolute-check: PASS=$PASS FAIL=$FAIL"
+    exit 1
+fi
+echo "uinput-absolute-check: PASS=$PASS FAIL=$FAIL"

@@ -988,6 +988,31 @@ impl UiEngine for BlitzEngine {
         })
     }
 
+    fn accessibility_tree_json(&self) -> Option<serde_json::Value> {
+        let doc = self.doc.as_ref()?;
+        let tree = doc.build_accessibility_tree();
+        let nodes: Vec<serde_json::Value> = tree
+            .nodes
+            .iter()
+            .map(|(id, node)| {
+                let children: Vec<u64> = node.children().iter().map(|child| child.0).collect();
+                serde_json::json!({
+                    "id": id.0,
+                    "role": format!("{:?}", node.role()),
+                    "label": node.label(),
+                    "description": node.description(),
+                    "disabled": node.is_disabled(),
+                    "hidden": node.is_hidden(),
+                    "children": children,
+                })
+            })
+            .collect();
+        Some(serde_json::json!({
+            "focus": tree.focus.0,
+            "nodes": nodes,
+        }))
+    }
+
     fn handle_key(&mut self, key: &UiKey) -> bool {
         let is_tab = key.named == Some(UiNamedKey::Tab);
         // Enter/Space は focus 中の非テキスト操作要素 (`data-nexus`) の
@@ -1958,6 +1983,39 @@ mod tests {
                 let _ = eng.render_html(&html, 64, 64, 1.0);
             }));
             assert!(outcome.is_ok(), "scene corpus {name} panicked");
+            // Deterministic mutation fuzzing of the HTML/CSS corpus.
+            let bytes = html.as_bytes();
+            let mut seed = 0x243f6a8885a308d3_u64 ^ (count as u64 + 1);
+            for iteration in 0..8_u64 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let mut mutated = bytes.to_vec();
+                if !mutated.is_empty() {
+                    match (seed + iteration) % 3 {
+                        0 => mutated.truncate((seed as usize) % mutated.len()),
+                        1 => {
+                            let index = (seed as usize) % mutated.len();
+                            let alphabet = b"<>/\"'{};:&";
+                            mutated[index] = alphabet[((seed >> 8) as usize) % alphabet.len()];
+                        }
+                        _ => {
+                            let index = (seed as usize) % (mutated.len() + 1);
+                            mutated.insert(index, b'<');
+                        }
+                    }
+                }
+                let mutated_html = String::from_utf8_lossy(&mutated).into_owned();
+                let mut mutated_engine = BlitzEngine::new();
+                mutated_engine.set_asset_roots(Some(vec![std::env::temp_dir()]));
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = mutated_engine.render_html(&mutated_html, 64, 64, 1.0);
+                }));
+                assert!(
+                    outcome.is_ok(),
+                    "scene corpus {name} mutation {iteration} panicked"
+                );
+            }
             count += 1;
         }
         assert!(count >= 3, "expected scene corpus files, got {count}");

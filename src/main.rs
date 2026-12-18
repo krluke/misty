@@ -383,6 +383,15 @@ json_schema! {
         input: Option<InputDeviceJson> => "input",
         /// `Nexus.configure({theme:{...}})` のテーマ patch。
         theme: Option<serde_json::Value> => "theme",
+        accessibility: Option<AccessibilityJson> => "accessibility",
+    }
+}
+
+json_schema! {
+    /// `Nexus.configure({accessibility})` options.
+    #[derive(Debug, Default, serde::Deserialize)]
+    struct AccessibilityJson {
+        high_contrast: Option<bool> => "highContrast",
     }
 }
 
@@ -1329,6 +1338,8 @@ struct NexusState {
     decoration_dirty: bool,
     /// 現在 pointer が hovering している窓の ID (装飾の hover 連動用)。
     hovered_window: Option<u32>,
+    /// Accessibility high-contrast preference (configure or env override).
+    high_contrast: bool,
     /// 画面注釈/ホットスポット (`Nexus.setMarks`)
     marks: Vec<Mark>,
     /// 方眼グリッド設定 (`Nexus.configure({grid})`)
@@ -2057,6 +2068,9 @@ fn state_status_json(
             (state.active_window.as_ref().and_then(window_wl_surface).as_ref() == Some(s)).then_some(*id)
         }),
         "uiScenes": ui_scenes,
+        "accessibility": {
+            "highContrast": state.high_contrast,
+        },
         "decorations": decorations,
         "pointer": {
             "x": state.pointer_pos.x,
@@ -2884,6 +2898,7 @@ impl CoreLoop {
             ));
             js::set_config_status(config_snapshot_json(state, cfg_path));
             js::set_ime_status(ime::status_json(state).to_string());
+            js::set_accessibility_status(state.ui_scenes.accessibility_snapshot_json());
             js::set_layers_status(layer_shell::status_json(state));
             js::set_tiles_snapshot(js::tile_specs_json(state));
         }

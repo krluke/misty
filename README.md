@@ -294,6 +294,7 @@ WAYLAND_DISPLAY=wayland-nexus-0 foot
 - [HTML/CSS の使い方（Blitz と外部ブラウザ）](docs/html-css.md)
 - [テンプレート](docs/templates.md)
 - [外部 notifier (mako / dunst 等) の利用](docs/external-notifier.md)
+- [実機テスト手順 (git bundle)](docs/device-testing.md)
 - [リリースチャネルと回帰 bisect 手順](docs/bisect.md)
 - [Atlas タイルウィンドウ設計](docs/atlas-tile-window.md)
 - [実機入力検証手順](docs/input-verification.md)

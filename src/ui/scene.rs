@@ -1906,6 +1906,37 @@ impl UiSceneRegistry {
         );
     }
 
+    /// Serialize read-only accessibility snapshots for all scenes with documents.
+    pub(crate) fn accessibility_snapshot_json(&self) -> String {
+        let mut scenes: Vec<serde_json::Value> = self
+            .scenes
+            .iter()
+            .filter_map(|(key, scene)| {
+                let tree = scene.engine.accessibility_tree_json()?;
+                Some(serde_json::json!({
+                    "output": scene.output_name,
+                    "sceneId": scene.id.value(),
+                    "layer": scene.slot.layer_id(),
+                    "decoration": match &scene.slot {
+                        SceneSlot::Decoration(id) => Some(*id),
+                        _ => None,
+                    },
+                    "tile": scene.slot.tile_id(),
+                    "focused": self.focused.as_ref() == Some(key),
+                    "tree": tree,
+                }))
+            })
+            .collect();
+        scenes.sort_by(|a, b| {
+            a["output"]
+                .as_str()
+                .cmp(&b["output"].as_str())
+                .then_with(|| a["sceneId"].as_u64().cmp(&b["sceneId"].as_u64()))
+        });
+        serde_json::to_string(&serde_json::json!({ "scenes": scenes }))
+            .unwrap_or_else(|_| r#"{"scenes":[]}"#.to_string())
+    }
+
     /// 診断用 scene summary。
     pub(crate) fn debug_scenes(&self) -> Vec<UiSceneDebug> {
         let mut scenes: Vec<_> =

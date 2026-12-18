@@ -382,6 +382,27 @@ pub fn status_json(state: &NexusState) -> serde_json::Value {
         .values()
         .filter(|p| p.alive())
         .count();
+    let popup_list: Vec<serde_json::Value> = state
+        .protocols
+        .input_popups
+        .values()
+        .filter(|popup| popup.alive())
+        .map(|popup| {
+            let global = popup_global_location(state, popup);
+            let rect = popup.text_input_rectangle();
+            serde_json::json!({
+                "x": global.x,
+                "y": global.y,
+                "has_parent": popup.get_parent().is_some(),
+                "text_input_rectangle": {
+                    "x": rect.loc.x,
+                    "y": rect.loc.y,
+                    "width": rect.size.w,
+                    "height": rect.size.h,
+                },
+            })
+        })
+        .collect();
     let focused = state
         .seat
         .get_keyboard()
@@ -397,6 +418,7 @@ pub fn status_json(state: &NexusState) -> serde_json::Value {
         "popup_role": INPUT_POPUP_SURFACE_ROLE,
         "keyboard_grabbed": keyboard_grabbed,
         "popups": popups,
+        "popup_list": popup_list,
         "focused_window": focused,
     })
 }

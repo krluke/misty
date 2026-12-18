@@ -1,0 +1,37 @@
+name: DRM CI spike
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: probe DRM and vkms availability
+        run: |
+          uname -a
+          ls -l /dev/dri 2>&1 || true
+          lsmod | grep -E 'vkms|drm' | head -20 || true
+          (modinfo vkms 2>&1 | head -20) || true
+          sudo modprobe vkms 2>&1 || true
+          ls -l /dev/dri 2>&1 || true
+          if ls /dev/dri/card* >/dev/null 2>&1; then
+            echo "spike: DRM card device present"
+          else
+            echo "spike: no DRM card device after vkms probe"
+          fi
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+        with:
+          use-flakehub: false
+      - name: attempt DRM smoke on hosted runner
+        continue-on-error: true
+        run: |
+          if ls /dev/dri/card* >/dev/null 2>&1; then
+            nix develop --command bash -c 'NEXUS_DRM_REQUIRE=1 ./scripts/drm-smoke.sh'
+          else
+            echo "spike: skipping DRM smoke (no /dev/dri/card device)"
+            exit 2
+          fi

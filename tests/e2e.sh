@@ -484,6 +484,10 @@ cargo build --example fake-pointer-constraints --quiet || exit 2
 cargo build --example fake-layer-shell --quiet || exit 2
 # XDG popup 親子 (menu + submenu) の configure / z-order / 入力 / 破棄検証用。
 cargo build --example fake-xdg-popup --quiet || exit 2
+# IME input popup position tracking verification client.
+cargo build --example fake-ime-popup --quiet || exit 2
+# Client drag-and-drop protocol regression client.
+cargo build --example fake-dnd --quiet || exit 2
 cargo build --example fake-pointer-leaf --quiet || exit 2
 cargo build --example fake-close-stack --quiet || exit 2
 cargo build --example fake-session-lock --quiet || exit 2
@@ -503,6 +507,8 @@ FAKE_OUTPUT_MGMT_BIN="$ROOT/target/debug/examples/fake-output-mgmt"
 FAKE_POINTER_CONSTRAINTS_BIN="$ROOT/target/debug/examples/fake-pointer-constraints"
 FAKE_LAYER_CLIENT_BIN="$ROOT/target/debug/examples/fake-layer-shell"
 FAKE_XDG_POPUP_BIN="$ROOT/target/debug/examples/fake-xdg-popup"
+FAKE_IME_POPUP_BIN="$ROOT/target/debug/examples/fake-ime-popup"
+FAKE_DND_BIN="$ROOT/target/debug/examples/fake-dnd"
 FAKE_POINTER_LEAF_BIN="$ROOT/target/debug/examples/fake-pointer-leaf"
 FAKE_CLOSE_STACK_BIN="$ROOT/target/debug/examples/fake-close-stack"
 FAKE_INVALID_XDG_ROLE_BIN="$ROOT/target/debug/examples/fake-invalid-xdg-role"
@@ -1585,6 +1591,33 @@ if echo "$ka_state" | python3 -c 'import json,sys; s=(json.load(sys.stdin).get("
 else
     fail "keyboard activation: focused input exposes AccessKit role and label ($ka_state)"
 fi
+ka_a11y=$(ka_get "$KA_BASE/api/accessibility")
+for _ in $(seq 1 40); do
+    ka_a11y=$(ka_get "$KA_BASE/api/accessibility")
+    if echo "$ka_a11y" | python3 -c 'import json,sys; d=json.load(sys.stdin); scenes=d.get("scenes") or []; ok=False
+for scene in scenes:
+    if not scene.get("focused"): continue
+    tree=scene.get("tree") or {}; focus=tree.get("focus"); nodes=tree.get("nodes") or []
+    for node in nodes:
+        if node.get("id")==focus and node.get("role")=="TextInput" and node.get("label")=="Name field":
+            ok=True
+sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$ka_a11y" | python3 -c 'import json,sys; d=json.load(sys.stdin); scenes=d.get("scenes") or []; ok=False
+for scene in scenes:
+    if not scene.get("focused"): continue
+    tree=scene.get("tree") or {}; focus=tree.get("focus"); nodes=tree.get("nodes") or []
+    for node in nodes:
+        if node.get("id")==focus and node.get("role")=="TextInput" and node.get("label")=="Name field":
+            ok=True
+sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "accessibility: /api/accessibility exposes the focused text input tree"
+else
+    fail "accessibility: /api/accessibility exposes the focused text input tree ($ka_a11y)"
+fi
 # Tab (XKB 23) で data-nexus button へ focus が移る。
 ka_key 23
 ka_tabbed=0
@@ -1605,6 +1638,48 @@ if echo "$ka_state" | python3 -c 'import json,sys; s=(json.load(sys.stdin).get("
     pass "keyboard activation: focused button exposes AccessKit role and label"
 else
     fail "keyboard activation: focused button exposes AccessKit role and label ($ka_state)"
+fi
+for _ in $(seq 1 40); do
+    ka_a11y=$(ka_get "$KA_BASE/api/accessibility")
+    if echo "$ka_a11y" | python3 -c 'import json,sys; d=json.load(sys.stdin); scenes=d.get("scenes") or []; ok=False
+for scene in scenes:
+    if not scene.get("focused"): continue
+    tree=scene.get("tree") or {}; focus=tree.get("focus"); nodes=tree.get("nodes") or []
+    for node in nodes:
+        if node.get("id")==focus and node.get("role")=="Button" and node.get("label")=="Action button":
+            ok=True
+sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$ka_a11y" | python3 -c 'import json,sys; d=json.load(sys.stdin); scenes=d.get("scenes") or []; ok=False
+for scene in scenes:
+    if not scene.get("focused"): continue
+    tree=scene.get("tree") or {}; focus=tree.get("focus"); nodes=tree.get("nodes") or []
+    for node in nodes:
+        if node.get("id")==focus and node.get("role")=="Button" and node.get("label")=="Action button":
+            ok=True
+sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "accessibility: /api/accessibility follows focus to the button"
+else
+    fail "accessibility: /api/accessibility follows focus to the button ($ka_a11y)"
+fi
+# High-contrast preference is exposed via configure and /api/state.
+ka_post -d '{"accessibility":{"highContrast":true}}' "$KA_BASE/api/configure"
+ka_hc=""
+for _ in $(seq 1 40); do
+    ka_state=$(ka_get "$KA_BASE/api/state")
+    if echo "$ka_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if (d.get("accessibility") or {}).get("highContrast") is True else 1)' 2>/dev/null; then
+        ka_hc=1
+        break
+    fi
+    sleep 0.1
+done
+if [ "$ka_hc" = 1 ]; then
+    pass "accessibility: configure highContrast updates /api/state"
+else
+    fail "accessibility: configure highContrast updates /api/state ($ka_state)"
 fi
 # Enter (XKB 36) で button の click イベントが JS へ届く。
 ka_key 36
@@ -1796,6 +1871,252 @@ stop_pid "$FUZZ_PID"
 FUZZ_PID=""
 rm -f "$RUNTIME_DIR/$FUZZ_SOCK" "$RUNTIME_DIR/$FUZZ_SOCK.lock" "$FUZZ_BRIDGE_SOCK" \
     "$FUZZ_LOG" "$FUZZ_RESP" "$FUZZ_PAYLOAD"
+sleep 1
+
+echo "== IME popup position tracking (headless) =="
+# IV-7: text-input-v3 cursor rectangle changes are forwarded to the IME's
+# zwp_input_popup_surface_v2 popup surface and the compositor places the popup
+# at the focused window origin + cursor rectangle. Destroying the popup removes
+# it from /api/ime; disabling text input deactivates the IME and also removes it.
+IMP_SOCK="wayland-nexus-imp-$$-$RANDOM"
+IMP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+IMP_BASE="http://127.0.0.1:$IMP_PORT"
+IMP_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-imp-$$-$RANDOM.sock"
+IMP_LOG=$(mktemp /tmp/nexus-imp-XXXXXX.log)
+IMP_STATE=$(mktemp /tmp/nexus-imp-state-XXXXXX.json)
+IMP_APP_CONTROL=$(mktemp /tmp/nexus-imp-app-control-XXXXXX.json)
+IMP_IME_CONTROL=$(mktemp /tmp/nexus-imp-ime-control-XXXXXX.json)
+rm -f "$IMP_STATE" "$IMP_APP_CONTROL" "$IMP_IME_CONTROL" \
+    "$RUNTIME_DIR/$IMP_SOCK" "$RUNTIME_DIR/$IMP_SOCK.lock" "$IMP_BRIDGE_SOCK"
+imp_get() {
+    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+}
+imp_post() {
+    command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+}
+NEXUS_IME_CLIENTS="$FAKE_IME_POPUP_BIN" NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 \
+    NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
+    NEXUS_CONFIG="$ROOT/examples/grid.js" \
+    NEXUS_SOCKET="$IMP_SOCK" NEXUS_BRIDGE_PORT="$IMP_PORT" \
+    NEXUS_BRIDGE_SOCK="$IMP_BRIDGE_SOCK" \
+    "$BIN" >"$IMP_LOG" 2>&1 &
+IMP_PID=$!
+IMP_CLIENT_PID=""
+imp_booted=0
+for _ in $(seq 1 100); do
+    if imp_get "$IMP_BASE/api/outputs" >/dev/null 2>&1; then
+        imp_booted=1
+        break
+    fi
+    if ! kill -0 "$IMP_PID" 2>/dev/null; then break; fi
+    sleep 0.1
+done
+if [ "$imp_booted" = 1 ]; then pass "IME popup: headless boot"; else fail "IME popup: headless boot"; fi
+WAYLAND_DISPLAY="$IMP_SOCK" FAKE_IME_POPUP_STATE="$IMP_STATE" \
+    FAKE_IME_POPUP_APP_CONTROL="$IMP_APP_CONTROL" \
+    FAKE_IME_POPUP_IME_CONTROL="$IMP_IME_CONTROL" \
+    "$FAKE_IME_POPUP_BIN" >"$IMP_LOG.client" 2>&1 &
+IMP_CLIENT_PID=$!
+imp_state=""
+for _ in $(seq 1 120); do
+    imp_state=$(cat "$IMP_STATE" 2>/dev/null || true)
+    if echo "$imp_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("ready") is True and d.get("cursorRect")==[24,14,2,18] and [24,14,2,18] in (d.get("popupRectEvents") or []) and d.get("imeActive") is True); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    kill -0 "$IMP_CLIENT_PID" 2>/dev/null || break
+    sleep 0.1
+done
+if echo "$imp_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("ready") is True and d.get("popupCreated") is True and d.get("cursorRect")==[24,14,2,18] and [24,14,2,18] in (d.get("popupRectEvents") or []) and d.get("imeActive") is True and d.get("activateCount")==1 and not d.get("appError") and not d.get("imeError")); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "IME popup: cursor rectangle reaches the popup surface and IME activates"
+else
+    fail "IME popup: cursor rectangle reaches the popup surface and IME activates ($imp_state)"
+fi
+imp_windows=$(imp_get "$IMP_BASE/api/windows")
+imp_ime=$(imp_get "$IMP_BASE/api/ime")
+if echo "$imp_ime" | IMP_WIN="$imp_windows" python3 -c 'import json,os,sys; ime=json.load(sys.stdin); ws=json.loads(os.environ["IMP_WIN"]); w=ws[0] if ws else {}; pl=ime.get("popup_list") or []; ok=(ime.get("popups")==1 and len(pl)==1 and pl[0].get("has_parent") is True and pl[0].get("x")==int(w.get("x",0))+24 and pl[0].get("y")==int(w.get("y",0))+14 and (pl[0].get("text_input_rectangle") or {}).get("x")==24 and (pl[0].get("text_input_rectangle") or {}).get("y")==14 and (pl[0].get("text_input_rectangle") or {}).get("width")==2 and (pl[0].get("text_input_rectangle") or {}).get("height")==18); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "IME popup: /api/ime exposes popup at window origin plus caret rectangle"
+else
+    fail "IME popup: /api/ime exposes popup at window origin plus caret rectangle ($imp_ime / $imp_windows)"
+fi
+printf '{"id":1,"command":"move","x":80,"y":40,"width":2,"height":20}\n' >"$IMP_APP_CONTROL"
+imp_state=""
+for _ in $(seq 1 80); do
+    imp_state=$(cat "$IMP_STATE" 2>/dev/null || true)
+    if echo "$imp_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("cursorRect")==[80,40,2,20] and [80,40,2,20] in (d.get("popupRectEvents") or [])); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+imp_ime=""
+for _ in $(seq 1 60); do
+    imp_ime=$(imp_get "$IMP_BASE/api/ime")
+    if echo "$imp_ime" | IMP_WIN="$imp_windows" python3 -c 'import json,os,sys; ime=json.load(sys.stdin); ws=json.loads(os.environ["IMP_WIN"]); w=ws[0] if ws else {}; pl=ime.get("popup_list") or []; ok=(ime.get("popups")==1 and len(pl)==1 and pl[0].get("x")==int(w.get("x",0))+80 and pl[0].get("y")==int(w.get("y",0))+40 and (pl[0].get("text_input_rectangle") or {}).get("x")==80 and (pl[0].get("text_input_rectangle") or {}).get("y")==40 and (pl[0].get("text_input_rectangle") or {}).get("height")==20); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$imp_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("cursorRect")==[80,40,2,20] and [80,40,2,20] in (d.get("popupRectEvents") or [])); sys.exit(0 if ok else 1)' 2>/dev/null && \
+   echo "$imp_ime" | IMP_WIN="$imp_windows" python3 -c 'import json,os,sys; ime=json.load(sys.stdin); ws=json.loads(os.environ["IMP_WIN"]); w=ws[0] if ws else {}; pl=ime.get("popup_list") or []; ok=(ime.get("popups")==1 and len(pl)==1 and pl[0].get("x")==int(w.get("x",0))+80 and pl[0].get("y")==int(w.get("y",0))+40 and (pl[0].get("text_input_rectangle") or {}).get("x")==80 and (pl[0].get("text_input_rectangle") or {}).get("y")==40 and (pl[0].get("text_input_rectangle") or {}).get("height")==20); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "IME popup: moving the caret updates the popup geometry"
+else
+    fail "IME popup: moving the caret updates the popup geometry ($imp_state / $imp_ime)"
+fi
+printf '{"id":1,"command":"destroy-popup"}\n' >"$IMP_IME_CONTROL"
+imp_state=""
+for _ in $(seq 1 80); do
+    imp_state=$(cat "$IMP_STATE" 2>/dev/null || true)
+    if echo "$imp_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("popupDestroyed") is True else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+imp_ime=""
+for _ in $(seq 1 60); do
+    imp_ime=$(imp_get "$IMP_BASE/api/ime")
+    if echo "$imp_ime" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("popups")==0 and (d.get("popup_list") or [])==[]); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$imp_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("popupDestroyed") is True and not d.get("imeError")); sys.exit(0 if ok else 1)' 2>/dev/null && \
+   echo "$imp_ime" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("popups")==0 and (d.get("popup_list") or [])==[]); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "IME popup: destroying the popup removes it from /api/ime"
+else
+    fail "IME popup: destroying the popup removes it from /api/ime ($imp_state / $imp_ime)"
+fi
+printf '{"id":2,"command":"disable"}\n' >"$IMP_APP_CONTROL"
+imp_state=""
+for _ in $(seq 1 80); do
+    imp_state=$(cat "$IMP_STATE" 2>/dev/null || true)
+    if echo "$imp_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("disabled") is True and d.get("imeActive") is False and d.get("deactivateCount",0)>=1); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+imp_ime=$(imp_get "$IMP_BASE/api/ime")
+if echo "$imp_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("disabled") is True and d.get("imeActive") is False and d.get("deactivateCount",0)>=1 and not d.get("appError") and not d.get("imeError")); sys.exit(0 if ok else 1)' 2>/dev/null && \
+   echo "$imp_ime" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("popups")==0 and (d.get("popup_list") or [])==[]); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "IME popup: disabling text input deactivates the IME and clears popups"
+else
+    fail "IME popup: disabling text input deactivates the IME and clears popups ($imp_state / $imp_ime)"
+fi
+stop_pid "$IMP_CLIENT_PID"
+IMP_CLIENT_PID=""
+stop_pid "$IMP_PID"
+IMP_PID=""
+if [ -s "$IMP_LOG" ]; then cp "$IMP_LOG" /tmp/nexus-imp-last.log; fi
+rm -f "$RUNTIME_DIR/$IMP_SOCK" "$RUNTIME_DIR/$IMP_SOCK.lock" "$IMP_BRIDGE_SOCK" \
+    "$IMP_LOG" "$IMP_STATE" "$IMP_APP_CONTROL" "$IMP_IME_CONTROL" "$IMP_LOG.client"
+sleep 1
+
+echo "== client drag-and-drop (IV-4) =="
+# IV-4: a client starts a DnD with the pointer button serial while the implicit
+# click grab is active. Pointer motion to another client's window offers the
+# drag, the target accepts and negotiates a Copy action, and button release
+# delivers drop + finish (source dnd_finished) without deadlocking.
+DND_SOCK="wayland-nexus-dnd-$$-$RANDOM"
+DND_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+DND_BASE="http://127.0.0.1:$DND_PORT"
+DND_BRIDGE_SOCK="$RUNTIME_DIR/nexus-bridge-dnd-$$-$RANDOM.sock"
+DND_LOG=$(mktemp /tmp/nexus-dnd-XXXXXX.log)
+DND_STATE=$(mktemp /tmp/nexus-dnd-state-XXXXXX.json)
+rm -f "$DND_STATE" "$RUNTIME_DIR/$DND_SOCK" "$RUNTIME_DIR/$DND_SOCK.lock" "$DND_BRIDGE_SOCK"
+dnd_get() {
+    command curl -sf --max-time 3 -H "X-Nexus-Token: $TOKEN" "$1" 2>/dev/null
+}
+dnd_post() {
+    command curl -sf --max-time 5 -X POST -H 'Content-Type: text/plain' \
+        -H "X-Nexus-Token: $TOKEN" "$@" 2>/dev/null
+}
+NEXUS_BACKEND=headless NEXUS_HEADLESS_OUTPUTS=1 NEXUS_HEADLESS_SIZE=800x600 NEXUS_NO_XWAYLAND=1 \
+    NEXUS_CONFIG="$ROOT/examples/grid.js" \
+    NEXUS_SOCKET="$DND_SOCK" NEXUS_BRIDGE_PORT="$DND_PORT" \
+    NEXUS_BRIDGE_SOCK="$DND_BRIDGE_SOCK" \
+    "$BIN" >"$DND_LOG" 2>&1 &
+DND_PID=$!
+DND_CLIENT_PID=""
+dnd_booted=0
+for _ in $(seq 1 100); do
+    if dnd_get "$DND_BASE/api/outputs" >/dev/null 2>&1; then
+        dnd_booted=1
+        break
+    fi
+    if ! kill -0 "$DND_PID" 2>/dev/null; then break; fi
+    sleep 0.1
+done
+if [ "$dnd_booted" = 1 ]; then pass "client DnD: headless boot"; else fail "client DnD: headless boot"; fi
+WAYLAND_DISPLAY="$DND_SOCK" FAKE_DND_STATE="$DND_STATE" "$FAKE_DND_BIN" >"$DND_LOG.client" 2>&1 &
+DND_CLIENT_PID=$!
+dnd_state=""
+for _ in $(seq 1 120); do
+    dnd_state=$(cat "$DND_STATE" 2>/dev/null || true)
+    if echo "$dnd_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("sourceConfigured") is True and d.get("targetConfigured") is True else 1)' 2>/dev/null; then
+        break
+    fi
+    kill -0 "$DND_CLIENT_PID" 2>/dev/null || break
+    sleep 0.1
+done
+dnd_win=$(dnd_get "$DND_BASE/api/windows")
+dnd_coords=$(W="$dnd_win" python3 -c 'import json,os,sys; ws=json.loads(os.environ["W"]); by={w.get("appId"):w for w in ws}; s=by.get("nexus.fake.dnd.source"); t=by.get("nexus.fake.dnd.target"); sys.exit(1) if s is None or t is None else print(s["x"]+s["w"]//2, s["y"]+s["h"]//2, t["x"]+t["w"]//2, t["y"]+t["h"]//2)' 2>/dev/null || true)
+if [ -n "$dnd_coords" ]; then
+    set -- $dnd_coords
+    DND_SX=$1; DND_SY=$2; DND_TX=$3; DND_TY=$4
+    dnd_post -d "{\"type\":\"pointer-motion\",\"x\":$DND_SX,\"y\":$DND_SY,\"forward\":true}" "$DND_BASE/api/input"
+    dnd_post -d "{\"type\":\"pointer-motion\",\"x\":$DND_SX,\"y\":$DND_SY,\"forward\":true}" "$DND_BASE/api/input"
+    dnd_post -d "{\"type\":\"pointer-button\",\"button\":272,\"pressed\":true,\"forward\":true,\"x\":$DND_SX,\"y\":$DND_SY}" "$DND_BASE/api/input"
+    dnd_state=""
+    for _ in $(seq 1 80); do
+        dnd_state=$(cat "$DND_STATE" 2>/dev/null || true)
+        if echo "$dnd_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("dragStarted") is True else 1)' 2>/dev/null; then
+            break
+        fi
+        sleep 0.05
+    done
+    if echo "$dnd_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("buttonPressCount",0)>=1 and d.get("dragStarted") is True and not d.get("sourceError") and not d.get("targetError")); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        pass "client DnD: start_drag accepts the pointer button serial"
+    else
+        fail "client DnD: start_drag accepts the pointer button serial ($dnd_state)"
+    fi
+    dnd_post -d "{\"type\":\"pointer-motion\",\"x\":$DND_TX,\"y\":$DND_TY,\"forward\":true}" "$DND_BASE/api/input"
+    dnd_post -d "{\"type\":\"pointer-motion\",\"x\":$DND_TX,\"y\":$DND_TY,\"forward\":true}" "$DND_BASE/api/input"
+    dnd_state=""
+    for _ in $(seq 1 80); do
+        dnd_state=$(cat "$DND_STATE" 2>/dev/null || true)
+        if echo "$dnd_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("targetEnterCount",0)>=1 and d.get("targetAcceptedMime")=="text/plain;charset=utf-8" and d.get("targetAction")=="dndaction(copy)"); sys.exit(0 if ok else 1)' 2>/dev/null; then
+            break
+        fi
+        sleep 0.05
+    done
+    if echo "$dnd_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("targetEnterCount",0)>=1 and d.get("targetMotionCount",0)>=1 and d.get("targetAcceptedMime")=="text/plain;charset=utf-8" and d.get("targetAction")=="dndaction(copy)" and d.get("sourceAction")=="dndaction(copy)" and not d.get("sourceError") and not d.get("targetError")); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        pass "client DnD: target receives offer, accepts mime and negotiates Copy"
+    else
+        fail "client DnD: target receives offer, accepts mime and negotiates Copy ($dnd_state)"
+    fi
+    dnd_post -d "{\"type\":\"pointer-button\",\"button\":272,\"pressed\":false,\"forward\":true,\"x\":$DND_TX,\"y\":$DND_TY}" "$DND_BASE/api/input"
+    dnd_state=""
+    for _ in $(seq 1 80); do
+        dnd_state=$(cat "$DND_STATE" 2>/dev/null || true)
+        if echo "$dnd_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("targetDropCount",0)==1 and d.get("targetFinished") is True and d.get("sourceDropPerformedCount",0)==1 and d.get("sourceFinishedCount",0)==1); sys.exit(0 if ok else 1)' 2>/dev/null; then
+            break
+        fi
+        sleep 0.05
+    done
+    if echo "$dnd_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("targetDropCount",0)==1 and d.get("targetFinished") is True and d.get("sourceDropPerformedCount",0)==1 and d.get("sourceFinishedCount",0)==1 and d.get("sourceCancelledCount",0)==0 and not d.get("sourceError") and not d.get("targetError")); sys.exit(0 if ok else 1)' 2>/dev/null; then
+        pass "client DnD: release drops and finishes the drag session"
+    else
+        fail "client DnD: release drops and finishes the drag session ($dnd_state)"
+    fi
+else
+    fail "client DnD: source and target windows are mapped ($dnd_win / $dnd_state)"
+fi
+stop_pid "$DND_CLIENT_PID"
+DND_CLIENT_PID=""
+stop_pid "$DND_PID"
+DND_PID=""
+if [ -s "$DND_LOG" ]; then cp "$DND_LOG" /tmp/nexus-dnd-last.log; fi
+rm -f "$RUNTIME_DIR/$DND_SOCK" "$RUNTIME_DIR/$DND_SOCK.lock" "$DND_BRIDGE_SOCK" \
+    "$DND_LOG" "$DND_STATE" "$DND_LOG.client"
 sleep 1
 
 echo "== screencopy =="

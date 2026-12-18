@@ -146,6 +146,15 @@ pub(crate) fn apply_render_config(state: &mut NexusState, json: &str) {
             if let Some(input) = cfg.input {
                 apply_input_device_config(state, input);
             }
+            if let Some(accessibility) = cfg.accessibility {
+                if let Some(high_contrast) = accessibility.high_contrast {
+                    if state.high_contrast != high_contrast {
+                        state.high_contrast = high_contrast;
+                        state.apply_theme(None);
+                        tracing::info!("accessibility: highContrast={high_contrast}");
+                    }
+                }
+            }
             if let Some(grid) = cfg.grid {
                 if let Some(v) = grid.show {
                     state.grid_config.show = v;
@@ -568,6 +577,14 @@ pub(crate) fn validate_config_json(raw: &str) -> serde_json::Value {
         if let Some(v) = cfg.get("keyboard") {
             check_unknown_keys(v, KeyboardJson::KEYS, "configure.keyboard", &mut errors);
         }
+        if let Some(v) = cfg.get("accessibility") {
+            check_unknown_keys(
+                v,
+                AccessibilityJson::KEYS,
+                "configure.accessibility",
+                &mut errors,
+            );
+        }
         if let Some(v) = cfg.get("input") {
             check_unknown_keys(v, InputDeviceJson::KEYS, "configure.input", &mut errors);
             if let Some(p) = v.get("accelProfile") {
@@ -835,7 +852,8 @@ mod tests {
                         "leftHanded": true,
                         "middleEmulation": true
                     },
-                    "theme": {"accent": "#ff8a3d"}
+                    "theme": {"accent": "#ff8a3d"},
+                    "accessibility": {"highContrast": true}
                 }),
                 RenderConfigJson::KEYS.to_vec(),
                 vec![],
@@ -1124,6 +1142,44 @@ mod tests {
             if !raw.trim().starts_with("{\"configure\"") {
                 // 不正 JSON やトップレベル形が違う場合はエラー配列で返る。
                 let _ = errors.len();
+            }
+            // Deterministic mutation fuzzing: flip/truncate/insert bytes with a
+            // small fixed-seed PRNG and verify the parser never panics.
+            let bytes = raw.as_bytes();
+            let mut seed = 0x9e3779b97f4a7c15_u64 ^ (count as u64 + 1);
+            for iteration in 0..16_u64 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let mut mutated = bytes.to_vec();
+                match (seed + iteration) % 4 {
+                    0 if !mutated.is_empty() => {
+                        let len = (seed as usize) % mutated.len();
+                        mutated.truncate(len);
+                    }
+                    1 if !mutated.is_empty() => {
+                        let index = (seed as usize) % mutated.len();
+                        let alphabet = b"{}\"[],:\\u0";
+                        mutated[index] = alphabet[((seed >> 8) as usize) % alphabet.len()];
+                    }
+                    2 => {
+                        let index = (seed as usize) % (mutated.len() + 1);
+                        mutated.insert(index, b'{');
+                    }
+                    _ if !mutated.is_empty() => {
+                        let index = (seed as usize) % mutated.len();
+                        mutated[index] ^= 0x5a;
+                    }
+                    _ => {}
+                }
+                let text = String::from_utf8_lossy(&mutated);
+                let res = validate_config_json(&text);
+                assert!(res.get("ok").is_some(), "{name}: {res}");
+                assert!(
+                    res.get("errors").and_then(|v| v.as_array()).is_some(),
+                    "{name}: errors must be an array: {res}"
+                );
+                let _ = super::validate_section_errors("configure", &text);
             }
             count += 1;
         }

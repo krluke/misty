@@ -245,6 +245,8 @@ struct JsBridge {
     hit_scene_json: String,
     /// `/api/ime` が返すIME状態JSON (compositorが更新)
     ime_json: String,
+    /// `/api/accessibility` が返すAccessKit semantics snapshot (compositor updates).
+    accessibility_json: String,
     /// `/api/layers` が返すlayer-shell面の一覧JSON (compositorが更新)
     layers_json: String,
     /// `/api/stats/frame` が返すフレーム統計JSON (compositorが更新)
@@ -1580,6 +1582,21 @@ pub(crate) fn set_hit_scene(json: String) {
 /// `/api/ime` が返すIME状態を更新する。
 pub(crate) fn set_ime_status(json: String) {
     bridge().ime_json = json;
+}
+
+/// Update the cached `/api/accessibility` snapshot.
+pub(crate) fn set_accessibility_status(json: String) {
+    bridge().accessibility_json = json;
+}
+
+/// Latest accessibility snapshot (empty scene list before initialization).
+pub fn accessibility_json() -> String {
+    let b = bridge();
+    if b.accessibility_json.is_empty() {
+        r#"{"scenes":[]}"#.to_string()
+    } else {
+        b.accessibility_json.clone()
+    }
 }
 
 /// 直近のIME状態 (未初期化時は空オブジェクト)。

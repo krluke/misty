@@ -138,6 +138,16 @@ click grab を使うclient の両方。
 - D&D 対象の surface を開始surfaceとする grab だけが解除される。
 - どちらの client も固まらない。
 
+**自動検証結果 (2026-12-18, protocol E2E)**:
+
+`tests/e2e.sh` の `== client drag-and-drop (IV-4) ==` と
+`examples/fake-dnd.rs` で、source client が pointer button press の serial を使って
+implicit click grab 中に `wl_data_device.start_drag` を発行し、target client の別窓へ
+pointer motion で drag offer を届かせ、offer の accept / Copy action 交渉 / button
+release による drop / `dnd_drop_performed` / `dnd_finished` まで完了することを確認する。
+cleanup の開始 surface 別判定は `src/pointer.rs` の unit test
+`target_cleanup_only_releases_a_grab_started_on_the_target` で固定済み。
+
 ---
 
 ## IV-5: XDG popup 親子 menu (F2)
@@ -234,6 +244,18 @@ CPU scene render 遅延で IME 内部 auto-repeat が誤発火し、誤診する
 - transform 出力 でも位置が一致する。
 - 確定後に候補窓と preedit が消える。
 
+**自動検証結果 (2026-12-18, headless E2E)**:
+
+`examples/fake-ime-popup.rs` と `tests/e2e.sh` の
+`== IME popup position tracking (headless) ==` で、text-input-v3 の cursor
+rectangle `(24,14,2,18)` が `zwp_input_popup_surface_v2.text_input_rectangle` へ
+届くこと、`/api/ime` の `popup_list` が focused window の origin +
+rectangle 位置 (`window.x+24, window.y+14`) と rectangle を返すこと、cursor を
+`(80,40,2,20)` へ移すと popup geometry が追従すること、popup 破棄で
+`/api/ime.popups=0` になること、text-input disable で IME が deactivate し
+popup が消えることを確認した。実機 fcitx5 での確認は手順
+[device-testing.md](device-testing.md) と `scripts/ime-verify.sh` を参照。
+
 **関連**: [実機IMEの自動検証](../scripts/ime-verify.sh) (自動検証側)
 
 ---
@@ -250,13 +272,13 @@ tablet-tool pen events は **対象外**。実装・広告しておらず、本�
 
 | ID | 項目 | 期待 | 状態 |
 |---|---|---|---|
-| IV-1 | absolute device → connector関連付け | 関連付くconnectorと一致・カーソル位置一致 | 未実施 (device無しの場合「対象外deviceなし」と記録) |
-| IV-2 | 複数absolute device | device별履歴分離・初回delta 0 | 未実施 (device2つ以上必要) |
-| IV-3 | pointer-constraints × absolute | motion抑止・relative維持・解除後復帰 | 未実施 |
-| IV-4 | click grab × client DnD | 開始surface別cleanupでgrab維持/解除 | 未実施 |
+| IV-1 | absolute device → connector関連付け | 関連付くconnectorと一致・カーソル位置一致 | **自動化スクリプト追加 (2026-12-18)**: `scripts/device-verify/uinput-absolute-check.sh`。実機 `/dev/uinput` は root 0600 のため現状 SKIP (udev rule 追加または root 実行が必要)。`ydotool` virtual device は `absolute=false` で代替不可 |
+| IV-2 | 複数absolute device | device별履歴分離・初回delta 0 | **自動化スクリプト追加 (2026-12-18)**: 同スクリプトで 2 台の uinput absolute device を登録。実機では `/dev/uinput` 権限制約で SKIP |
+| IV-3 | pointer-constraints × absolute | motion抑止・relative維持・解除後復帰 | 未実施 (absolute device 権限待ち。uinput 環境が整い次第 IV-1/2 と併せて実施) |
+| IV-4 | click grab × client DnD | 開始surface別cleanupでgrab維持/解除 | **自動検証済み (2026-12-18)**: headless protocol E2E (`examples/fake-dnd.rs`, `== client drag-and-drop (IV-4) ==`) で click grab serial の start_drag、offer accept / Copy 交渉、drop / finish を確認。cleanup 開始 surface 別判定は unit test で固定 |
 | IV-5 | XDG popup 親子menu | 子が親より前面・入力が子へ届く | **自動検証済み (2026-12-17)**: headless protocol E2E (configure / child 入力 / parent 入力 / close 連鎖破棄) と winit pixel E2E (root<parent<child)。実機目視は未実施 |
 | IV-6 | layer-shell 出力別配置 | anchor配置・座標一致・z-order | **自動検証済み (2026-12-17)**: 2出力 anchor / 90・270度回転の再配置 / pointer local座標 / 復元を headless E2E で確認。overlay との実ピクセル z-order は別テストに委譲 |
-| IV-7 | IME 候補窓 追従 | キャレット位置へ表示・確定後消える | 未実施 (release build) |
+| IV-7 | IME 候補窓 追従 | キャレット位置へ表示・確定後消える | **自動検証済み (2026-12-18, headless)**: `examples/fake-ime-popup.rs` で cursor rectangle 通知・window origin+rectangle 位置・move 追従・popup 破棄・disable 時の deactivate を確認。実機 fcitx5 は手順記載 |
 | IV-8 | tablet-tool pen | 対象外 (対象外宣言) | 対象外 |
 
 項目ごとの実施日・実機・connector・所見を追記して更新する。

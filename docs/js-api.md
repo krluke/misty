@@ -425,6 +425,7 @@ recipientは自動復元されません。再度クリックするか `Nexus.dom
 | `animations.zoom.duration` | 240 | ズームの期間ms (上限2000) |
 | `animations.zoom.easing` | `cubic-out` | ズームのイージング |
 | `animations.reduceMotion` | — | trueで全体無効 (設定時のみ) |
+| `accessibility.highContrast` | — | trueで高コントラスト用 CSS 変数 (`--nexus-high-contrast:1`, accent/text/background 等の最大コントラスト値) を注入。`NEXUS_HIGH_CONTRAST=1` が既定値 |
 | `animations.marks` | `medium` | カメラ移動時のタイル基盤アニメ品質 `low`/`medium`/`high` |
 | `effects.enabled` | true | エフェクト全体 |
 | `effects.shadows` | true | 窓背後のドロップシャドウ |
@@ -1932,6 +1933,7 @@ semver で、クライアントは `api` だけで互換性を判定する。
 | POST | `/api/launch` `{"id"}` | アプリID指定起動 |
 | POST | `/api/keybinds` `[...]` | `Nexus.setKeybinds` 相当 |
 | POST | `/api/input` `{"type":...}` | 疑似入力 (`key`/`pointer-*`/`gesture-swipe-*`/`gesture-pinch-*`/`gesture-hold-*`)。`__nexus_on_input` と最小WM挙動、ジェスチャは `PointerHandle` へも配送。`pointer-motion` と `pointer-button` に `forward:true` を付けるとclientへ配送する実入力相当の経路を使う (`pointer-button` は現在のポインタ位置を focus として確定してから press/release を送出する。`x`/`y` を指定するとその位置・省略時は現在位置)。`forward` は「protocol client へも流すか」だけを制御し、compositor 内部の状態 (scene の hover、装飾の hovered フラグ) は forward 無しでも実入力と同じ条件で更新される。`relative:true` + `dx`/`dy` はrelative motion、既定の `x`/`y` はabsolute motionで、absolute入力由来deltaもrelative-pointer eventとして検証できる (テスト・自動化用) |
+| GET | `/api/accessibility` | Scene DOM の AccessKit semantics snapshot (read-only)。`{scenes:[{output,sceneId,layer,decoration,tile,focused,tree:{focus,nodes:[{id,role,label,description,disabled,hidden,children}]}}]}`。外部の AT-SPI bridge 等が参照する用途 (`configure.accessibility.highContrast` と CSS 変数 `--nexus-high-contrast` も参照) |
 | POST | `/api/hit-test` `{"x","y"}` | `Nexus.hitTest` 相当 |
 | POST | `/api/overlay` `{"html"}` | `Nexus.setOverlay` 相当 |
 | POST | `/api/overlay-for` `{"output","html"}` | `Nexus.setOverlayFor` 相当 (`html` 空文字で解除) |
@@ -1953,7 +1955,8 @@ semver で、クライアントは `api` だけで互換性を判定する。
 
 - `uiScenes[]`: `output`, `sceneId`, `layer`, `decoration`, `focused`, `hovered`,
   `wantsKeyboard`, `hasDocument`, `animating`, `viewport {width,height,scale}`,
-  `focusedTextLen`, `focusedSemantics`, `images[]`。
+  `focusedTextLen`, `focusedSemantics`, `images[]`。`/api/state` の
+  `accessibility.highContrast` で高コントラスト設定を観測できる。
   `focusedSemantics`は focus 中要素のアクセシビリティ情報
   `{role, label, description, disabled}` (role は AccessKit の Role 名、
   label は `aria-label` / 要素テキスト / `placeholder` / `title` の順で解決)。
