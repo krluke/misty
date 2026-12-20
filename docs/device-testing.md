@@ -169,7 +169,32 @@ ssh luke@192.168.3.3 'cd ~/Compositor && nix develop .#runtime --command bash -c
 - 実機 DRM の `scripts/drm-smoke.sh` / `scripts/headless-smoke.sh` / `tests/e2e.sh` は
   3.1〜3.3 の手順で実行し、結果は [roadmap.md](roadmap.md) に記録する。
 
-## 4. 実機検証結果 (最新: 2026-12-20, `876894c`)
+## 4. 実機検証結果 (最新: 2026-12-20, `9ff237a`)
+
+### 2026-12-20: Ly セッション Exec 修正と一時 wrapper 撤去 (`9ff237a`)
+
+- 一時回避策 (`MISTY_LAUNCHER` を store-path wrapper にする設定) を撤去して
+  通常値へ戻したところ、Ly から `Misty (standard)` を選んでも即座にログイン画面へ
+  戻った。xsession ログに `env: '--show': No such file or directory` が記録されていた。
+- 原因は Ly が `.desktop` の `Exec=` 内で二重引用符付きの
+  `"MISTY_LAUNCHER=/run/current-system/sw/bin/wofi --show drun"` を空白で分割して
+  しまうことだった。`Settings` / `configFile` / `extraArgs` を Exec に直接書く方式を
+  やめ、`9ff237a` で NixOS module が空白を含まない store-path の
+  `misty-session-<template>` ランチャースクリプトを生成し、`.desktop` の `Exec=` は
+  そのパスだけを指すように修正した。
+- 実機を `9ff237a` へ更新し、一時 wrapper を撤去した
+  `MISTY_LAUNCHER = "/run/current-system/sw/bin/wofi --show drun";` の設定で Ly から
+  `Misty (standard)` が起動することを確認した。生成された
+  `misty-standard.desktop` の `Exec=` は
+  `/nix/store/...-misty-session-standard` を指し、ランチャー内では
+  `env 'MISTY_LAUNCHER=/run/current-system/sw/bin/wofi --show drun' ... \
+  misty-compositor --template standard` として1引数にクォートされていた。
+- 起動後のプロセス環境変数は
+  `MISTY_LAUNCHER=/run/current-system/sw/bin/wofi --show drun` を1つの値として保持し、
+  `GET /api/templates` は `active:"standard"`、`GET /api/errors` は `count:0`、
+  `GET /api/version` は `apiVersion:"1.0.0"` を返した。
+- 不要になった実機上の一時スクリプト (`fix-ly-standard-start.sh` /
+  `remove-ly-launcher-workaround.sh` / `recover-ly-session.sh`) を削除した。
 
 ### 2026-12-20: 再起動後の Ly Standard / CSD 修正・crane 反映確認 (`876894c`)
 
