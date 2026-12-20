@@ -109,6 +109,10 @@
 
 ### Fixed
 
+- NixOS module が生成する display-manager 用 `.desktop` の `Exec=` で、
+  `settings` の値に空白を含む場合 (例: `MISTY_LAUNCHER="wofi --show drun"`) に
+  シェル用の単引用符を使ってしまい Ly 等のセッション起動が即失敗する問題を修正した。
+  Desktop Entry の二重引用符規則で引数をエスケープする。
 - wlr-layer-shell の `keyboard_interactivity=exclusive` 面 (wofi/fuzzel 等の
   ランチャー) が map 時にポインタクリックなしでキーボードフォーカスを取得しない
   問題を修正した。exclusive 面が最初のバッファを commit した時点でフォーカスを
