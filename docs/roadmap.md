@@ -137,12 +137,16 @@ Stage 1 の契約の上で、参照実機での daily driver としての穴を�
 
 **Stage 2 の現状 (2026-12-20)**: 実機 uinput / NixOS module 実ログイン起動・自動再起動 /
 physical HDMI hotplug / 2画面 30 分 soak は完了。外部クライアントは mako、Atlas + foot +
-wofi + fcitx5 IME、Firefox + host、Waybar (**PASS=9/0**: exclusive zone の commit/destroy
-による usable 更新・2画面 local 座標・layout hook 再配置・click) まで実機確認済み。
-Waybar の P0 互換性修正 (`81f3a19`)、NixOS session 設定修正 (`b322b03`)、
-exclusive layer の自動キーボードフォーカス修正 (`795ac34`) と実クライアント向け
-`client-compat-check.sh` (**PASS=22 / SKIP=6**) も完了し、残る作業は §0.7 P0 の
-追加検証 (Waybar popup/tooltip、実アプリ IME、swaylock 手動) と `v1.0.0` リリース。
+wofi + fcitx5 IME、Firefox + host、Waybar (exclusive zone の commit/destroy による usable
+更新・2画面 local 座標・layout hook 再配置・click、tooltip/context menu popup、出力別
+設定/margin、fractional scale、`keyboard_interactivity=none`) に加え、wofi/fuzzel の
+候補選択キーボード・クリック起動、fcitx5 + mozc の kitty/GTK (zenity)/Firefox 通常
+text-input-v3 IME まで実機確認済み。Waybar の P0 互換性修正 (`81f3a19`)、NixOS session
+設定修正 (`b322b03`)、exclusive layer の自動キーボードフォーカス修正 (`795ac34`) と
+`client-compat-check.sh` の拡充 (隔離 headless 2 出力で **PASS=36 / FAIL=0 / SKIP=4**)
+も完了した。残る P0 は swaylock の実機 DRM 手動ロック・解除確認 (現行 DRM session は
+`MISTY_SESSION_LOCK_CLIENTS` 未設定で fail-closed、隔離 headless/winit は描画・present
+evidence 制約のため確定不能) と `v1.0.0` リリース。
 
 **Stage 2 でやらないこと**: 通知 API の復活、UX テンプレートの同梱、単一 Ecosystem の
 育成・公開、plugin ABI、blur/3D、multi-seat、tablet protocol、特定クライアント専用 IPC、
@@ -217,19 +221,24 @@ Core 1.0 の完了条件を満たしたら `v1.0.0` を公開し、コアは保�
    multi-output local usable 1 項目、計 **457 passed / 0 failed**)、実機 Waybar v0.15.0
    2 出力で **PASS=9 / FAIL=0** (commit/destroy の usable 更新、local usable、foot の
    y=8→40→8 再配置、click、`/api/errors` 0)。
-2. **Waybar の追加機能**: popup/tooltip/context menu、複数出力設定、layer-shell の
-   keyboard interactivity の実クライアント検証は未実施。Waybar の workspaces モジュールは
-   `ext-workspace-v1` または compositor 固有 IPC を要求するため、現状の標準 Wayland
-   プロトコルだけでは動的 workspace 表示はできない (必要なら標準 protocol を汎用 primitive
-   として検討し、コア固有 IPC は追加しない)。
-3. **クライアントマトリクスの未検証範囲**: `client-compat-check.sh` により Waybar / mako /
-   foot / kitty / wofi / fuzzel / swaybg / swayidle / grim / wl-clipboard / Xwayland の
-   起動・基本動作を自動確認できるようになった (2026-12-20, headless 新 binary で
-   **PASS=22 / SKIP=6**)。あわせて wlr-layer-shell の `keyboard_interactivity=exclusive`
-   (wofi/fuzzel) が map 時に自動でキーボードフォーカスを取得しない互換性バグを発見し、
-   `795ac34` で修正・E2E 化した。一方で Waybar tooltip/popup/context menu、launcher の
-   候補選択 click、Firefox/kitty/GTK の通常 text-input IME、swaylock の実クライアント、
-   GTK/Qt の一般アプリ、portal/screencast は追加検証が必要。
+2. **Waybar の追加機能**: tooltip/context menu の xdg_popup、出力別設定/margin、
+   fractional scale は実機の実クライアントで確認済み (2026-12-20)。Waybar 自身は
+   `keyboard_interactivity=none` を要求するためバー/メニューへキーボード入力は届かない
+   (キーボード操作は wofi/fuzzel の exclusive layer と Waybar menu の pointer 操作で確認)。
+   Waybar の workspaces モジュールは `ext-workspace-v1` または compositor 固有 IPC を
+   要求するため、現状の標準 Wayland プロトコルだけでは動的 workspace 表示はできない
+   (必要なら標準 protocol を汎用 primitive として検討し、コア固有 IPC は追加しない)。
+3. **クライアントマトリクスの検証済み範囲と残り**: `client-compat-check.sh` により
+   Waybar / mako / foot / kitty / wofi / fuzzel / swaybg / swayidle / grim / wl-clipboard /
+   Xwayland の起動・基本動作に加え、Waybar tooltip/context menu popup/出力別設定/margin/
+   fractional scale、wofi/fuzzel の候補選択 click/キーボード起動、fcitx5 + mozc の
+   kitty/GTK (zenity)/Firefox 通常 text-input-v3 を自動確認できるようになった
+   (2026-12-20, 隔離 headless 新 binary で **PASS=36 / FAIL=0 / SKIP=4**)。あわせて
+   wlr-layer-shell の `keyboard_interactivity=exclusive` (wofi/fuzzel) が map 時に自動で
+   キーボードフォーカスを取得しない互換性バグを発見し、`795ac34` で修正・E2E 化した。
+   一方で swaylock の実 DRM 手動ロック・解除 (実 PAM 入力と allowlist 設定が必要;
+   隔離 headless/winit では確定できない)、GTK/Qt の一般アプリ、portal/screencast、
+   Waybar workspaces (`ext-workspace-v1`) は未検証または対象外として残る。
 4. **NixOS module の Ly セッション設定**: `programs.misty.settings` / `configFile` /
    `extraArgs` を `autoStart` の systemd サービスだけでなく `templates` から生成する
    `sessionPackages` の Exec にも渡すよう修正済み。外部クライアントの起動手順も
@@ -268,9 +277,16 @@ Core 1.0 の完了条件を満たしたら `v1.0.0` を公開し、コアは保�
      同梱しない。mako の複数通知スタック/クリック dismiss と、wofi/fuzzel の Esc 終了も
      自動検証済み (前者は実クライアント、後者は `795ac34` の exclusive layer フォーカス
      修正が前提)。
-   - **残り**: Waybar tooltip/context menu の popup・出力別設定/margin・fractional scale
-     の実 client 確認、launcher の候補選択 click、実アプリ IME (fcitx5 を kitty /
-     Firefox / GTK の通常 text-input 経路で確認)、swaylock の実クライアント手動検証。
+   - **追加検証済み (2026-12-20)**: Waybar tooltip/context menu popup、出力別設定/margin、
+     fractional scale、`keyboard_interactivity=none` の動作、wofi/fuzzel の候補選択
+     click/キーボード起動、fcitx5 + mozc の kitty / GTK (zenity) / Firefox 通常
+     text-input-v3 を実クライアントで確認し、`client-compat-check.sh` に反映した
+     (隔離 headless 2 出力で **PASS=36 / FAIL=0 / SKIP=4**)。
+   - **残り**: swaylock の実機 DRM での手動ロック・解除確認。現行ユーザー DRM session は
+     `MISTY_SESSION_LOCK_CLIENTS` 未設定で session-lock global が fail-closed で無効の
+     ため、設定追加と rebuild/reboot、実パスワード入力による手動確認が必要。
+     `client-compat-check.sh` に `MISTY_COMPAT_SWAYLOCK_MANUAL=1` の手動チェックを
+     実装済み (未実行)。
 3. **NixOS module / session 起動の仕上げ**
    - `templates` の Ly sessionPackages にも `settings` / `configFile` / `extraArgs` を渡す: **完了**。
      ユーザーが借用クライアント (Waybar / mako / wofi 等) を自分の systemd user service や
@@ -284,7 +300,7 @@ Core 1.0 の完了条件を満たしたら `v1.0.0` を公開し、コアは保�
 - 2画面・バー + ブラウザ + 端末を含む実利用ワークロードで性能を計測し、60fps 基準を
   明文化する。基準を満たさない場合のみ R-2 GPU migration を再評価する。
 - layer-shell / xdg-shell / fractional-scale の実クライアント由来の不整合を修正する
-  (popup の pointer/keyboard routing、Waybar の display scale、mako の anchor/margin 等)。
+  (残: Waybar の scale 組合せ、mako の anchor/margin、popup の追加 keyboard routing 等)。
 - 標準プロトコルの追加は、具体的な外部クライアントが必要とする汎用 primitive に限る:
   `ext-workspace-v1` は Waybar 等の workspace 表示需要が実証された場合に検討。
   portal / screencast は外部 portal との組合せで必要なプロトコルだけを提供する。

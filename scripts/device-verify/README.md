@@ -55,8 +55,14 @@ export WAYLAND_DISPLAY=wayland-misty-0
 | `tile-check.sh` / `tile-check.py` | カスタムタイル (E-1c) を実ピクセルで検証 | global は各出力の指定矩形に出る / per-output はその出力だけ / 窓より背面 / DOM変更はタイルだけ / 入力奪取なし / 削除でscene破棄 / overlayより背面 |
 | `uinput-absolute-check.sh` / `uinput_emit.py` | uinput absolute device の検出・座標マッピングを検証 (IV-1/IV-2) | 2 台の virtual device が `absolute: true` + connector 付きで検出 / absolute pointer が出力 logical 座標へ一致。`/dev/uinput` 書き込み不可時は SKIP |
 | `uinput-constraint-check.sh` | absolute pointer × pointer-constraints を検証 (IV-3) | locked / confined で absolute motion 抑止・relative delta 維持・unmap/終了後の release 復帰。`fake-pointer-constraints` の region 指定に対応 |
-| `client-compat-check.sh` | 外部インストール済みクライアントの非破壊互換性チェック (未導入は SKIP) | Waybar (exclusive zone/usable/click)、mako (複数通知/stack dismiss)、foot、kitty、wofi/fuzzel (layer/Esc)、swaybg、swayidle、grim、wl-clipboard、Xwayland。新規窓が focus を得られる通常レイアウトで実行する |
+| `client-compat-check.sh` | 外部インストール済みクライアントの非破壊互換性チェック (未導入/対話操作は SKIP) | Waybar (exclusive zone/usable/click、tooltip/context menu popup、出力別設定/margin、fractional scale (`MISTY_BIN`)、`keyboard_interactivity=none`)、mako (複数通知/stack dismiss)、foot、kitty、wofi/fuzzel (layer/Esc、候補のキーボード・クリック起動)、swaybg、swayidle、grim、wl-clipboard、Xwayland。`MISTY_COMPAT_IME=1` で fcitx5 + mozc の kitty/GTK zenity/Firefox 通常 text-input-v3 (`MISTY_ZENITY` で GTK binary 指定可)。`MISTY_COMPAT_SWAYLOCK_MANUAL=1` は DRM session で `MISTY_SESSION_LOCK_CLIENTS` と実パスワード入力が必要。新規窓が focus を得られる通常レイアウトで実行する |
 | `sigterm-measure.sh` | SIGTERM → 終了までの時間 | 10秒未満 (graceful 終了) |
+
+`client-compat-check.sh` の隔離 headless 2 出力 (1920x1080) での 2026-12-20 final 結果は
+**PASS=36 / FAIL=0 / SKIP=4** (SKIP: grim/swaybg の headless 描画なし、swaylock の実 DRM
+手動確認待ち、slurp 対話操作)。実アプリ IME は private `dbus-run-session` と隔離
+`XDG_CONFIG_HOME` で実行し、`MISTY_IME_CLIENTS` に fcitx5 の実 ELF を指定する。
+fractional scale チェックは `MISTY_BIN` を指定したときだけ隔離 compositor を起動して実行する。
 
 `deco-dom-check.sh` は基準キャプチャを「2枚連続が一致するまで」(ring の focus
 色の遷移アニメーションを待つ) 撮る。安定前に測ると色遷移を DOM 反映の差分と

@@ -23,15 +23,26 @@
 ### Added
 
 - `scripts/device-verify/client-compat-check.sh`: 外部インストール済みクライアントの
-  非破壊互換性チェックを追加 (Waybar / mako / foot / kitty / wofi / fuzzel / swaybg /
-  swayidle / grim / wl-clipboard / Xwayland)。未導入バイナリと対話操作
-  (swaylock / slurp / Firefox / fcitx5) は SKIP。実機 headless 新 binary で
-  **PASS=22 / FAIL=0 / SKIP=6** を確認 (mako 複数通知、wofi/fuzzel Esc を含む)。
+  非破壊互換性チェックを追加・拡充 (Waybar / mako / foot / kitty / wofi / fuzzel /
+  swaybg / swayidle / grim / wl-clipboard / Xwayland)。未導入バイナリと対話操作は SKIP。
+  Waybar の tooltip/context menu xdg_popup と menu action click、出力別設定/margin、
+  `MISTY_BIN` による隔離 fractional scale 確認 (`1.5` で logical `1280x720`・2x
+  `2560x64` buffer)、wofi/fuzzel の候補選択キーボード/クリック起動、任意の実アプリ IME
+  (`MISTY_COMPAT_IME=1` で fcitx5 を kitty / GTK zenity / Firefox の通常 text-input-v3
+  で確認、`MISTY_ZENITY` で GTK entry binary 指定)、DRM session 用の手動 swaylock
+  チェック (`MISTY_COMPAT_SWAYLOCK_MANUAL=1`、`MISTY_SESSION_LOCK_CLIENTS` と実パスワード
+  入力が必要) を追加した。隔離 headless 2 出力の final 実行で
+  **PASS=36 / FAIL=0 / SKIP=4** (SKIP は grim/swaybg の headless 描画なし、swaylock の
+  DRM 手動確認待ち、slurp 対話操作)。
 - [docs/client-compatibility.md](docs/client-compatibility.md): 外部クライアント互換性
-  マトリクスを追加。mako (**PASS=3/0**)、foot、wofi、Firefox + host (**PASS=10/0**)、
-  fcitx5 (overlay, **PASS=6/0**)、Waybar v0.15.0 (両画面 `top`/`1920x32` layer surface と
-  click は動作) を実機記録し、Waybar の exclusive zone 反映漏れ・`Misty.outputs()[].usableX`
-  の global 座標・layout hook の usable 未伝達を P0 互換性バグとして記録した。
+  マトリクスを追加。mako (**PASS=3/0**)、foot、wofi/fuzzel (候補のキーボード・クリック
+  起動含む)、Firefox + host (**PASS=10/0**) と通常 text-input-v3 IME、fcitx5 (overlay
+  **PASS=6/0** + kitty/GTK/Firefox **3/0**)、Waybar v0.15.0 (両画面 `top`/`1920x32`
+  layer surface、click、tooltip/context menu popup、出力別設定/margin、fractional scale、
+  `keyboard_interactivity=none`)、swaylock-effects の隔離調査結果 (winit の present
+  evidence 制約・headless の screencopy 制約・実 DRM 手動確認待ち) を実機記録した。
+  Waybar の exclusive zone 反映漏れ・`Misty.outputs()[].usableX` の global 座標・layout
+  hook の usable 未伝達を P0 互換性バグとして記録した。
 - Stage 1 公開契約: [docs/layout-contract.md](docs/layout-contract.md) /
   [docs/tile-contract.md](docs/tile-contract.md) / [docs/bridge-api.md](docs/bridge-api.md)
   のイベント・`/api/state` 監視フィールド契約 / [docs/templates.md](docs/templates.md) の

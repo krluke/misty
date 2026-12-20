@@ -171,6 +171,69 @@ ssh luke@192.168.3.3 'cd ~/Compositor && nix develop .#runtime --command bash -c
 
 ## 4. 実機検証結果 (最新: 2026-12-20, `9ff237a`)
 
+### 2026-12-20: 外部クライアント追加互換性検証 (Waybar popup / launcher / 実アプリ IME / swaylock 調査)
+
+- 稼働中の Ly DRM セッションは停止・ロックせず、実機の system profile release binary
+  (`/run/current-system/sw/bin/misty-compositor`) を 2 出力 1920x1080 の隔離 headless
+  セッションで起動し、実クライアントを接続して検証した。IME 検証は private
+  `dbus-run-session` と隔離 `XDG_CONFIG_HOME` を使い、ユーザーの fcitx5 profile を変更
+  しないようにした。`MISTY_IME_CLIENTS` には実 ELF
+  `/nix/store/iwsqpszillk2zaaw4458gvs35kj0gxkp-fcitx5-5.1.23/bin/fcitx5` を指定し、
+  実体 wrapper `/run/current-system/sw/bin/fcitx5` を起動した。
+- 更新後の `scripts/device-verify/client-compat-check.sh` の最終結果:
+  **PASS=36 / FAIL=0 / SKIP=4**。SKIP は grim/swaybg (headless は描画出力なし)、
+  swaylock (実 DRM 手動確認待ち)、slurp (対話操作)。`/api/errors` 0 件、終了後
+  windows/layers 0。Waybar 12 項目・launcher 新規 4 項目・実アプリ IME 3 項目を含む。
+- Waybar 0.15.0: tooltip の hover で `get_popup` → `xdg_popup.configure` (例 `137x46`)
+  が発生し leave で破棄、右クリックで context menu の `xdg_popup.configure` (例
+  `191x38`) が発生して項目クリックが `menu-actions` のコマンドを実行し Waybar は生存。
+  出力別 JSON 配列で出力ごとに異なる height/margin を設定でき、例: top
+  `height=32,margin-top=4` → layer y=4/h=32/exclusive=32/usableY=36、bottom
+  `height=40,margin-bottom=10` → y=1030/h=40/exclusive=40/usableH=1030。隔離
+  `MISTY_SCALE=1.5` compositor で出力 logical `1280x720/scale=1.5`、Waybar layer
+  `1280x32`、`wl_output.scale(2)` / `set_buffer_scale(2)` / buffer `2560x64` を確認し
+  errors 0。Waybar 自身は `keyboard_interactivity=none` を要求しバー/メニューは
+  ポインタ駆動 (キーボード入力はバーに届かない; キーボード操作は wofi/fuzzel の
+  exclusive layer 側で確認)。
+- ランチャー: wofi 1.5.3 は隔離 `XDG_DATA_*` に置いた一時 `.desktop` に対し `Enter`
+  (keycode 36) で起動、候補のダブルクリック (既定 `single_click=false` のため単クリックは
+  選択のみ、layer local y=45 付近) で起動し layer が消滅。fuzzel 1.15.0 は `.desktop`
+  2 件で `Down` (116) + `Enter` が 2 件目のみ起動し、候補クリックでも起動して layer が
+  消滅した。
+- 実アプリ IME (fcitx5 5.1.23 + mozc): kitty 0.49.2 の通常 text-input-v3 は `a` の後
+  mozc `あ` + Enter で子プロセス stdin に `b'\xe3\x81\x82\n'` (Enter 2 回: preedit
+  commit と改行)。GTK entry (zenity 4.2.2、`GTK_IM_MODULE` / `QT_IM_MODULE` /
+  `XMODIFIERS` を unset) は `あ\n` 出力。Firefox 157.0.1 は `WAYLAND_DEBUG=1` ログで
+  `commit_string("あ")` と `set_surrounding_text("aあ", 4, 4)` を確認した
+  (document.title は入力値を反映しなかったため DOM title ではなく protocol ログで判定)。
+  実行時は `MISTY_COMPAT_IME=1` と
+  `MISTY_ZENITY=/nix/store/j8j81lch43wxm82h2nskcy0hxfmrf042-zenity-4.2.2/bin/zenity`
+  を使用した。
+- swaylock-effects 1.7.0.0 (`/nix/store/1kkjijzp05zfm2kiqd5k7vai0rds2sw8-swaylock-effects-1.7.0.0/bin/swaylock`)
+  の調査結果: 隔離 winit + `MISTY_SESSION_LOCK_CLIENTS` + 検証専用 PAM mock
+  (`LD_PRELOAD`) では `session_lock pending` → `get_lock_surface` →
+  `configure(1280,800)` → ack/attach/commit まで進んだが、Misty の winit locked render は
+  意図的に物理 present evidence を追加しない設計のため 2 秒で
+  `locked frame deadline expired` となり `finished` が送られ、`session_locked=true` は
+  確定しなかった。隔離 headless は描画・present がなく、swaylock-effects が lock 前に
+  `zwlr_screencopy_manager_v1.capture_output` を待つため lock 要求まで到達しない。
+- 実機の現行 Ly DRM session は `/etc/nixos/configuration.nix` に
+  `MISTY_SESSION_LOCK_CLIENTS` が無く session-lock global が fail-closed で無効であり、
+  稼働中セッションを守るためロックしなかった。実クライアントの手動ロック・解除確認は
+  次の root 作業をユーザーが行ったうえで DRM session 上で実施する必要がある:
+  1. `/etc/nixos/configuration.nix` の `MISTY_SESSION_LOCK_CLIENTS` に実 swaylock 実行
+     ファイル (例: 上記 store path の `.../bin/swaylock`、実運用では Nix package の
+     該当バイナリ) を追加する。
+  2. `sudo nix flake update` と `sudo nixos-rebuild boot` (または `switch`) の後、
+     再起動して DRM Misty session へログインする。
+  3. その session の端末で `MISTY_COMPAT_SWAYLOCK_MANUAL=1` を付けて
+     `client-compat-check.sh` を実行する (または `swaylock` を直接起動する)。ロック中に
+     実パスワードを入力して解除し、`/api/stats/frame` の `session_locked` /
+     `session_lock_confirmed` が false→true、解除後 false / `session_lock_owner=none`
+     へ戻ることを確認する。script は `MISTY_COMPAT_SWAYLOCK_TIMEOUT` (既定 180 秒) で
+     解除待ち時間を変更できる。
+- 検証終了後、隔離 headless compositor と一時 socket / bridge socket を停止・削除した。
+
 ### 2026-12-20: Ly セッション Exec 修正と一時 wrapper 撤去 (`9ff237a`)
 
 - 一時回避策 (`MISTY_LAUNCHER` を store-path wrapper にする設定) を撤去して
