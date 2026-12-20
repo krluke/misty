@@ -36,6 +36,9 @@ Misty は「レイアウトアルゴリズム」を Rust に固定せず、設�
 - 出力の追加・削除・リサイズ・transform 変更、出力構成の切り替え
 - 出力に紐づく layout / window 設定の変更、設定 JS のリロード
 - `Misty.relayout()` (カメラ移動など JS 側の状態変化を反映する明示要求)
+- layer-shell の排他ゾーン (`exclusive_zone`) 変更 (Waybar 等のバー起動・停止・
+  リサイズ)。commit / ack_configure / destroy で usable area が変わると自動で
+  再レイアウトされる
 - window rule 適用、セッション復元、XWayland の状態変化
 
 フックは毎フレーム呼ばれない。アニメーション中の補間は compositor の
@@ -73,8 +76,12 @@ Misty は「レイアウトアルゴリズム」を Rust に固定せず、設�
 
 ### 3.2 `output`
 
-フォーカス出力の `{w, h}` (logical px)。ポインタ直下 > アクティブ窓の出力 >
-先頭出力の順で選ばれる。通常の初期配置はこの出力の `usable` 系を使う。
+フォーカス出力の `OutputInfo` (logical px)。ポインタ直下 > アクティブ窓の出力 >
+先頭出力の順で選ばれる。`name`, `x`, `y`, `w`, `h`, `active`, `scale`,
+`usableX`, `usableY`, `usableW`, `usableH`, `sceneId` を持ち、`outputs` の
+1 要素と同じフィールド形状。`w`/`h` は出力全体のサイズで、排他ゾーン
+(Waybar 等のバー) を避ける場合は `usableX/Y/W/H`
+(出力 local 座標) を使う。例: `const x = output.usableX ?? 0;`。
 
 ### 3.3 `outputs`
 
@@ -173,8 +180,10 @@ Misty は「レイアウトアルゴリズム」を Rust に固定せず、設�
 | `Misty.layout.cell(col, row, opts, output)` | `{x,y,w,h}`。`cols`/`rows` 既定 1、`gap`/`margin` 既定 0 |
 | `Misty.layout.cells(opts, output)` | 全セルの配列 `[{col,row,x,y,w,h}]` |
 
-- 入力 `windows` は通常の窓配列、`output` は `{w,h}` (または `usable*` を
-  使う場合は呼び出し側が渡す出力オブジェクト)。
+- 入力 `windows` は通常の窓配列、`output` は `OutputInfo` または `{w,h}`。
+  `output` に `usable` (nested `{x,y,w,h}`) または `usableX/Y/W/H` (flat) が
+  あれば、各ヘルパは排他ゾーンを除いた利用可能領域を配置基準にする。
+  `{w,h}` だけの場合は従来どおり `(0,0)` から出力全体を使う。
 - 各ヘルパは `window.margin` 等の compositor 側設定を適用しない。
   compositor が §4.4 の順序で補正する。
 - ヘルパはスナップショット参照。非同期処理や状態更新は行わない。
@@ -182,7 +191,8 @@ Misty は「レイアウトアルゴリズム」を Rust に固定せず、設�
 ## 6. 代表例
 
 ```js
-// v1: 全窓を出力全面に
+// v1: 全窓を利用可能領域 (排他ゾーン除外) 全面に。ヘルパは output の
+// usable* を自動で使うため、Waybar 等のバーの上に重ならない。
 globalThis.__misty_on_layout = (windows, output) =>
   Misty.layout.fullscreen(windows, output, { margin: 8 });
 
@@ -213,9 +223,12 @@ globalThis.__misty_on_layout = (windows) =>
 ## 7. 回帰テストと変更手順
 
 - unit: `src/layout.rs` の `layout_output_v1_and_v2` / `presets_tile_without_overlap`、
-  `src/js.rs` のレイアウトヘルパ検証 (`js_layout_helpers`)。
+  `src/js.rs` のレイアウトヘルパ検証 (`js_layout_helpers`)。`src/outputs.rs` の
+  usable 座標テスト。
 - E2E: `tests/e2e.sh` の layout helpers / `__misty_on_layout` v1/v2 / `relayout` /
-  per-output / optical zoom / hidden 復帰の各セクション。
+  per-output / optical zoom / hidden 復帰の各セクション。layer-shell の
+  exclusive zone commit/destroy による usable 更新・再レイアウトと、focused
+  `output` 引数の `usable*` 検証も含む。
 - 契約を変える場合は、まず本ドキュメントを更新し、`src/js.rs` の
   `Placement` / `OutputInfo` と互換テスト、`docs/js-api.md` を同じコミットで更新する。
   既存フィールドの削除・意味変更はメジャー変更として扱う。

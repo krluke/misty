@@ -4010,6 +4010,31 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
             cols.contains("\"id\":1") && cols.contains("\"id\":2"),
             "{cols}"
         );
+        // Output objects with usable* (layout hook / Misty.output()) place
+        // windows inside the non-exclusive region by default.
+        let usable_cell = js
+            .eval_expr(
+                "Misty.layout.cell(0,0,{cols:2,rows:2,margin:0,gap:0},\
+                 {w:800,h:600,usableX:0,usableY:32,usableW:800,usableH:568})",
+            )
+            .expect("usable cell");
+        assert_eq!(
+            usable_cell, r#"{"x":0,"y":32,"w":400,"h":284}"#,
+            "{usable_cell}"
+        );
+        let usable_cols = js
+            .eval_expr(
+                "Misty.layout.columns([{id:1}],\
+                 {w:800,h:600,usable:{x:0,y:40,w:792,h:560}},{gap:0,margin:0})",
+            )
+            .expect("usable columns");
+        assert!(
+            usable_cols.contains("\"x\":0")
+                && usable_cols.contains("\"y\":40")
+                && usable_cols.contains("\"w\":792")
+                && usable_cols.contains("\"h\":560"),
+            "{usable_cols}"
+        );
         // `Misty.ui` はテンプレート側の関心事で、コアには同梱しない。
         let ui = js.eval_expr("typeof Misty.ui").expect("typeof Misty.ui");
         assert_eq!(ui, "\"undefined\"", "Misty.ui must not be bundled in core");

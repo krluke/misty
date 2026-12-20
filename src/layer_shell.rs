@@ -56,15 +56,29 @@ impl WlrLayerShellHandler for MistyState {
 
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
         crate::pointer::on_target_unavailable(self, surface.wl_surface());
-        for output in self.space.outputs().cloned().collect::<Vec<_>>() {
-            let mut map = layer_map_for_output(&output);
-            let found = map
-                .layers()
-                .find(|l| l.wl_surface() == surface.wl_surface())
-                .cloned();
-            if let Some(layer) = found {
-                map.unmap_layer(&layer);
+        let targets = self
+            .space
+            .outputs()
+            .filter(|output| {
+                layer_map_for_output(output)
+                    .layers()
+                    .any(|l| l.wl_surface() == surface.wl_surface())
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for output in targets {
+            let before = usable_area(&output);
+            {
+                let mut map = layer_map_for_output(&output);
+                let found = map
+                    .layers()
+                    .find(|l| l.wl_surface() == surface.wl_surface())
+                    .cloned();
+                if let Some(layer) = found {
+                    map.unmap_layer(&layer);
+                }
             }
+            sync_usable_change(self, &output, before);
         }
         self.redraw_dirty = true;
     }
@@ -75,7 +89,9 @@ impl WlrLayerShellHandler for MistyState {
         }
         // 面が載っている出力だけをarrangeする (マルチ出力で先頭出力を誤操作しない)。
         if let Some(output) = output_for_surface(self, &surface) {
+            let before = usable_area(&output);
             layer_map_for_output(&output).arrange();
+            sync_usable_change(self, &output, before);
         }
         self.redraw_dirty = true;
     }
@@ -102,6 +118,19 @@ pub fn usable_area(output: &Output) -> Rectangle<i32, Logical> {
 /// 出力のモード/scale変更後にレイヤー面を再配置し、排他ゾーンを再計算する。
 pub fn arrange_output(output: &Output) {
     layer_map_for_output(output).arrange();
+}
+
+/// 排他ゾーン由来の usable area が変化していたら、通常窓の再レイアウトと
+/// JS/HTTP スナップショット更新を要求する。Waybar 等のバーは起動直後に
+/// exclusive_zone 付き surface を commit するため、ここで即時反映しないと
+/// `Misty.output().usable` / `/api/outputs` が古いまま残る。
+fn sync_usable_change(state: &mut MistyState, output: &Output, before: Rectangle<i32, Logical>) {
+    if usable_area(output) == before {
+        return;
+    }
+    state.layout_dirty = true;
+    state.redraw_dirty = true;
+    crate::layout::refresh_snapshot(state);
 }
 
 /// レイヤー面を載せている出力を返す。
@@ -206,14 +235,18 @@ pub fn on_commit(state: &mut MistyState, surface: &WlSurface) {
         return;
     };
     state.redraw_dirty = true;
-    let mut map = layer_map_for_output(&output);
-    map.arrange();
-    // 初期configureはspecに従いinitial commitへの応答として送る。
-    // arrange後も未送信 (initial_configure_sent == false) ならここで送信され、
-    // 2回目以降は保留変更がある場合だけ送信される。
-    if let Some(layer) = map.layer_for_surface(surface, WindowSurfaceType::TOPLEVEL) {
-        layer.layer_surface().send_pending_configure();
+    let before = usable_area(&output);
+    {
+        let mut map = layer_map_for_output(&output);
+        map.arrange();
+        // 初期configureはspecに従いinitial commitへの応答として送る。
+        // arrange後も未送信 (initial_configure_sent == false) ならここで送信され、
+        // 2回目以降は保留変更がある場合だけ送信される。
+        if let Some(layer) = map.layer_for_surface(surface, WindowSurfaceType::TOPLEVEL) {
+            layer.layer_surface().send_pending_configure();
+        }
     }
+    sync_usable_change(state, &output, before);
 }
 
 /// 指定レイヤーの描画要素を出力座標で返す。

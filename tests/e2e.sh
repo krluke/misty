@@ -992,8 +992,9 @@ WLC_BRIDGE_SOCK="$RUNTIME_DIR/misty-bridge-wlc-$$-$RANDOM.sock"
 WLC_LOG=$(mktemp /tmp/misty-wlc-XXXXXX.log)
 WLC_STATE=$(mktemp /tmp/misty-wlc-state-XXXXXX.json)
 WLC_STATE2=$(mktemp /tmp/misty-wlc-state2-XXXXXX.json)
-rm -f "$WLC_STATE" "$WLC_STATE2" "$RUNTIME_DIR/$WLC_SOCK" "$RUNTIME_DIR/$WLC_SOCK.lock" \
-    "$WLC_BRIDGE_SOCK"
+WLC_STATE3=$(mktemp /tmp/misty-wlc-state3-XXXXXX.json)
+rm -f "$WLC_STATE" "$WLC_STATE2" "$WLC_STATE3" \
+    "$RUNTIME_DIR/$WLC_SOCK" "$RUNTIME_DIR/$WLC_SOCK.lock" "$WLC_BRIDGE_SOCK"
 wlclient_get() {
     command curl -sf --max-time 3 -H "X-Misty-Token: $TOKEN" "$1" 2>/dev/null
 }
@@ -1152,13 +1153,99 @@ else
 fi
 stop_pid "$WLC_CLIENT_PID"
 WLC_CLIENT_PID=""
+
+# Waybar-style top bar with an exclusive zone. A layer surface commit/destroy
+# must refresh usable area and re-layout windows without an explicit relayout,
+# and the focused output argument must expose usableX/Y/W/H.
+WLC_CLIENT_PID=""
+wlclient_post -d '{"code":"globalThis.__exclusiveProbe=null; globalThis.__misty_on_layout=(windows,output)=>{const ux=Number.isFinite(output.usableX)?output.usableX:0;const uy=Number.isFinite(output.usableY)?output.usableY:0;const uw=Number.isFinite(output.usableW)?output.usableW:output.w;const uh=Number.isFinite(output.usableH)?output.usableH:output.h;globalThis.__exclusiveProbe={w:output.w,h:output.h,usableX:output.usableX,usableY:output.usableY,usableW:output.usableW,usableH:output.usableH};return windows.map(w=>({id:w.id,x:ux+7,y:uy+11,w:Math.max(1,uw-14),h:Math.max(1,uh-22)}));}; Misty.relayout(); 1"}' "$WLC_BASE/api/eval" >/dev/null
+wlclient_post -d '{"cmd":"foot"}' "$WLC_BASE/api/spawn" >/dev/null
+wlc_win=""
+for _ in $(seq 1 80); do
+    wlc_win=$(wlclient_get "$WLC_BASE/api/windows" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("%s %s %s %s" % (d[0].get("x"),d[0].get("y"),d[0].get("w"),d[0].get("h"))) if len(d)==1 else sys.exit(1)' 2>/dev/null || true)
+    [ "$wlc_win" = "7 11 786 578" ] && break
+    sleep 0.1
+done
+if [ "$wlc_win" = "7 11 786 578" ]; then
+    pass "layer-shell exclusive zone: window starts in the full output before the bar"
+else
+    fail "layer-shell exclusive zone: baseline window geometry ($wlc_win)"
+fi
+WAYLAND_DISPLAY="$WLC_SOCK" \
+    FAKE_LAYER_STATE="$WLC_STATE3" \
+    FAKE_LAYER_ANCHOR="top,left,right" FAKE_LAYER_WIDTH=800 FAKE_LAYER_HEIGHT=32 \
+    FAKE_LAYER_LAYER=top FAKE_LAYER_NAMESPACE="exclusive-bar" \
+    FAKE_LAYER_EXCLUSIVE_ZONE=32 FAKE_LAYER_TIMEOUT_SECONDS=30 \
+    "$FAKE_LAYER_CLIENT_BIN" >"$WLC_LOG.client3" 2>&1 &
+WLC_CLIENT_PID=$!
+wlc_outputs=""
+for _ in $(seq 1 80); do
+    wlc_outputs=$(wlclient_get "$WLC_BASE/api/outputs")
+    if echo "$wlc_outputs" | python3 -c 'import json,sys; d=json.load(sys.stdin); o=d[0] if d else {}; sys.exit(0 if o.get("usableX")==0 and o.get("usableY")==32 and o.get("usableW")==800 and o.get("usableH")==568 else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$wlc_outputs" | python3 -c 'import json,sys; d=json.load(sys.stdin); o=d[0] if d else {}; sys.exit(0 if o.get("usableX")==0 and o.get("usableY")==32 and o.get("usableW")==800 and o.get("usableH")==568 else 1)' 2>/dev/null; then
+    pass "layer-shell exclusive zone: /api/outputs usable area updates on commit without relayout"
+else
+    fail "layer-shell exclusive zone: /api/outputs usable area on commit ($wlc_outputs)"
+fi
+wlc_out=""
+for _ in $(seq 1 40); do
+    wlc_out=$(wlclient_get "$WLC_BASE/api/output")
+    if echo "$wlc_out" | python3 -c 'import json,sys; d=json.load(sys.stdin); u=d.get("usable") or {}; sys.exit(0 if u.get("x")==0 and u.get("y")==32 and u.get("w")==800 and u.get("h")==568 else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$wlc_out" | python3 -c 'import json,sys; d=json.load(sys.stdin); u=d.get("usable") or {}; sys.exit(0 if u.get("x")==0 and u.get("y")==32 and u.get("w")==800 and u.get("h")==568 else 1)' 2>/dev/null; then
+    pass "layer-shell exclusive zone: Misty.output().usable snapshot updates on commit"
+else
+    fail "layer-shell exclusive zone: output snapshot usable ($wlc_out)"
+fi
+wlc_win=""
+for _ in $(seq 1 80); do
+    wlc_win=$(wlclient_get "$WLC_BASE/api/windows" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("%s %s %s %s" % (d[0].get("x"),d[0].get("y"),d[0].get("w"),d[0].get("h"))) if len(d)==1 else sys.exit(1)' 2>/dev/null || true)
+    [ "$wlc_win" = "7 43 786 546" ] && break
+    sleep 0.1
+done
+if [ "$wlc_win" = "7 43 786 546" ]; then
+    pass "layer-shell exclusive zone: layout hook usable fields re-layout windows below the bar"
+else
+    fail "layer-shell exclusive zone: window re-layout below bar ($wlc_win)"
+fi
+exclusive_probe=$(wlclient_post -d '{"code":"globalThis.__exclusiveProbe"}' "$WLC_BASE/api/eval")
+if echo "$exclusive_probe" | python3 -c 'import json,sys; r=(json.load(sys.stdin).get("result") or {}); sys.exit(0 if r.get("w")==800 and r.get("h")==600 and r.get("usableX")==0 and r.get("usableY")==32 and r.get("usableW")==800 and r.get("usableH")==568 else 1)' 2>/dev/null; then
+    pass "layout: focused output argument includes usable* fields"
+else
+    fail "layout: focused output argument usable* fields ($exclusive_probe)"
+fi
+stop_pid "$WLC_CLIENT_PID"
+WLC_CLIENT_PID=""
+for _ in $(seq 1 80); do
+    wlc_outputs=$(wlclient_get "$WLC_BASE/api/outputs")
+    wlc_win=$(wlclient_get "$WLC_BASE/api/windows" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("%s %s %s %s" % (d[0].get("x"),d[0].get("y"),d[0].get("w"),d[0].get("h"))) if len(d)==1 else sys.exit(1)' 2>/dev/null || true)
+    if echo "$wlc_outputs" | python3 -c 'import json,sys; d=json.load(sys.stdin); o=d[0] if d else {}; sys.exit(0 if o.get("usableY")==0 and o.get("usableH")==600 else 1)' 2>/dev/null && \
+       [ "$wlc_win" = "7 11 786 578" ]; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$wlc_outputs" | python3 -c 'import json,sys; d=json.load(sys.stdin); o=d[0] if d else {}; sys.exit(0 if o.get("usableY")==0 and o.get("usableH")==600 else 1)' 2>/dev/null && \
+   [ "$wlc_win" = "7 11 786 578" ]; then
+    pass "layer-shell exclusive zone: destroy clears usable area and restores window layout"
+else
+    fail "layer-shell exclusive zone: destroy restores usable/layout (outputs=$wlc_outputs window=$wlc_win)"
+fi
+
 stop_pid "$WLC_PID"
 WLC_PID=""
 if [ -s "$WLC_LOG" ]; then
     cp "$WLC_LOG" /tmp/misty-wlc-last.log
 fi
 rm -f "$RUNTIME_DIR/$WLC_SOCK" "$RUNTIME_DIR/$WLC_SOCK.lock" "$WLC_BRIDGE_SOCK" \
-    "$WLC_LOG" "$WLC_STATE" "$WLC_STATE2" "$WLC_LOG.client1" "$WLC_LOG.client2"
+    "$WLC_LOG" "$WLC_STATE" "$WLC_STATE2" "$WLC_STATE3" "$WLC_LOG.client1" "$WLC_LOG.client2" "$WLC_LOG.client3"
 sleep 1
 
 echo "== XDG popup parent/child menu (headless) =="
@@ -1394,6 +1481,12 @@ if echo "$mls_layers" | python3 -c 'import json,sys; d=json.load(sys.stdin); x=d
     pass "layer-shell multi-output: layer is anchored on the second output"
 else
     fail "layer-shell multi-output: layer is anchored on the second output ($mls_layers)"
+fi
+mls_outputs=$(mls_get "$MLS_BASE/api/outputs")
+if echo "$mls_outputs" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(len(d)==2 and all(o.get("usableX")==0 and o.get("usableY")==0 and o.get("usableW")==o.get("w") and o.get("usableH")==o.get("h") for o in d)); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "multi-output: usable area coordinates are output-local"
+else
+    fail "multi-output: usable area coordinates are output-local ($mls_outputs)"
 fi
 
 # 2番目の出力 (origin x=800) の layer (local x=400, w=400) 上の点を送る。

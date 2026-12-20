@@ -931,13 +931,16 @@ pub(crate) fn layout_step(state: &mut MistyState, js: &mut js::MistyJs) {
     entries.sort_by_key(|(id, _)| *id);
     let wins: Vec<serde_json::Value> = entries.into_iter().map(|(_, v)| v).collect();
     let wins_json = serde_json::to_string(&wins).unwrap_or_else(|_| "[]".into());
-    let out_json = active_output(state)
-        .map(|o| {
-            let (w, h) = crate::outputs::logical_size(&o);
-            format!(r#"{{"w":{w},"h":{h}}}"#)
-        })
+    // The focused output carries the same OutputInfo fields as an `outputs`
+    // entry, including usableX/Y/W/H, so layouts can avoid exclusive zones
+    // (for example a Waybar bar) without an extra Misty.outputs() lookup.
+    let output_infos = state.output_infos();
+    let out_json = output_infos
+        .iter()
+        .find(|info| info.active)
+        .and_then(|info| serde_json::to_string(info).ok())
         .unwrap_or_else(|| r#"{"w":0,"h":0}"#.into());
-    let outputs_json = serde_json::to_string(&state.output_infos()).unwrap_or_else(|_| "[]".into());
+    let outputs_json = serde_json::to_string(&output_infos).unwrap_or_else(|_| "[]".into());
     let (placements, remove, source) = js
         .request_layout(&wins_json, &out_json, &outputs_json)
         .and_then(|s| {

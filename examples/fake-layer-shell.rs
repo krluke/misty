@@ -19,6 +19,8 @@
 //! - `FAKE_LAYER_LAYER`: `overlay` / `top` / `bottom` / `background` (既定 `overlay`)
 //! - `FAKE_LAYER_NAMESPACE`: namespace (既定 `fake-layer-shell`)
 //! - `FAKE_LAYER_WIDTH` / `FAKE_LAYER_HEIGHT`: 要求サイズ (既定 400x100)
+//! - `FAKE_LAYER_EXCLUSIVE_ZONE`: 排他ゾーン px (既定 0。負値は layer-shell の
+//!   `-1` 等をそのまま渡す)
 //! - `FAKE_LAYER_DISMISS_ON_CLICK`: `1` で左ボタン押下時に surface を破棄
 //! - `FAKE_LAYER_TIMEOUT_SECONDS`: 自動終了までの秒数 (既定 30)
 
@@ -72,6 +74,7 @@ struct State {
     namespace: String,
     width: u32,
     height: u32,
+    exclusive_zone: i32,
     dismiss_on_click: bool,
 
     configured: bool,
@@ -162,6 +165,10 @@ impl State {
                 .unwrap_or_else(|_| "fake-layer-shell".to_string()),
             width: env_u32("FAKE_LAYER_WIDTH", 400),
             height: env_u32("FAKE_LAYER_HEIGHT", 100),
+            exclusive_zone: std::env::var("FAKE_LAYER_EXCLUSIVE_ZONE")
+                .ok()
+                .and_then(|value| value.trim().parse::<i32>().ok())
+                .unwrap_or(0),
             dismiss_on_click,
             configured: false,
             configured_width: 0,
@@ -203,7 +210,7 @@ impl State {
         layer_surface.set_anchor(self.anchor);
         layer_surface.set_size(self.width, self.height);
         layer_surface.set_keyboard_interactivity(KeyboardInteractivity::None);
-        layer_surface.set_exclusive_zone(0);
+        layer_surface.set_exclusive_zone(self.exclusive_zone);
         // Configure なしで commit して role を確定する。
         surface.commit();
         self.surface = Some(surface);

@@ -153,8 +153,13 @@ await Misty.spawn("foot");
 
 出力一覧。`active` は現在フォーカスされている出力 (ポインタ直下 >
 アクティブ窓 > 先頭)。`scale` は fractional scale (通常1.0)。
-`usableX/Y/W/H` は各出力の利用可能領域。内蔵グリッド (`compute_rust_grid`) は
-出力ごとに独立してこの領域を基準に配置する。
+`usableX/Y/W/H` は各出力の利用可能領域 (出力 local logical px。排他ゾーンを
+除いた領域)。内蔵グリッド (`compute_rust_grid`) は出力ごとに独立してこの領域を
+基準に配置する。layer-shell の commit / ack_configure / destroy で排他ゾーンが
+変化すると、`/api/outputs`・`Misty.output().usable`・レイアウトが自動更新される。
+`__misty_on_layout` の第 2 引数 `output` も同じ `OutputInfo` 形状で
+`usableX/Y/W/H` を持つ。`Misty.layout.*` ヘルパは `output` の usable が
+あれば自動でそれを基準にする。
 
 `sceneId` は内蔵HTML UIのscene instance ID (scene lifecycle ID)。起動時にlive出力へ正のunique IDを
 割り当て、JavaScript設定の評価時から`Misty.outputs()`へ公開します。各live出力は

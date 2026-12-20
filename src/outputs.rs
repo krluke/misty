@@ -319,7 +319,9 @@ pub(crate) fn infos(state: &MistyState) -> Vec<js::OutputInfo> {
                 .output_geometry(o)
                 .map(|g| (g.loc.x, g.loc.y))
                 .unwrap_or((0, 0));
-            let usable = usable_area(state, o);
+            // The layout contract exposes usable* in output-local logical px.
+            // Keep global coordinates only for internal global layout helpers.
+            let usable = layer_shell::usable_area(o);
             js::OutputInfo {
                 name: o.name(),
                 x,
