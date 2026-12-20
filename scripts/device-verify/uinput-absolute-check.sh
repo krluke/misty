@@ -79,7 +79,7 @@ o=(json.load(sys.stdin) or [{}])[0]
 print("%s %s %s %s" % (int(o.get("w",0)), int(o.get("h",0)), float(o.get("x",0)), float(o.get("y",0))))' 2>/dev/null || true)"
     read -r OUT_W OUT_H OUT_X OUT_Y <<<"${out_info:-0 0 0 0}"
     PNAME="misty-uinput-ptr-$$"
-    python3 "$HELPER" --mode pointer --name "$PNAME" --points "0.75,0.5" --hold 0.2 \
+    python3 "$HELPER" --mode pointer --name "$PNAME" --points "0.75,0.5" --hold 1.5 \
         --wait-api-url "$BASE" --wait-api-token "$TOKEN" &
     PID3=$!
     pointer_ok=0
