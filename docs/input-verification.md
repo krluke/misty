@@ -80,6 +80,19 @@ device追加/削除・connector関連付けは debug レベルで記録されて
 - 同じ device で2回目のタッチ位置も前回位置から連続 (初回 delta 0)。
 **記録**: `scripts/input-devices.sh` の出力、connector名、cursor 位置の観察結果。
 
+**自動検証結果 (2026-12-20, 実機 DRM / uinput)**:
+
+`/dev/uinput` に `input` グループ書き込み権限を付与した実機で、
+`scripts/device-verify/uinput-absolute-check.sh` を実行した。
+
+- 2 台の virtual absolute device が `inputDevices` に現れ、どちらも
+  `absolute: true` かつ `connector: "eDP-1"` として関連付いた。
+- absolute pointer を正規化座標 `(0.75, 0.5)` へ動かすと、1920x1080 の先頭出力
+  (`misty-drm-EmbeddedDisplayPort-1`) で `/api/state.pointer` は
+  `(1438.56, 539.46)` となり、期待値 `(1440, 540)` と 1.5px 以内で一致した。
+- 結果: **PASS=2 / FAIL=0**。`ydotool` の virtual device は従来どおり
+  `absolute=false` で代替にならない。
+
 ---
 
 ## IV-2: 複数 absolute device の同時使用 (F3)
@@ -97,6 +110,16 @@ device追加/削除・connector関連付けは debug レベルで記録されて
 - device ごとに前回位置の履歴が分離される (B→A の切替時に A のカーソルが
   B の最終位置へ飛ばない)。
 - 各deviceの初回サンプルは delta 0 (初回位置への跳躍なし)。
+
+**自動検証結果 (2026-12-20, 実機 DRM / uinput)**:
+
+- 上記 IV-1 のスクリプトで 2 台の virtual absolute device を同時登録し、両方が
+  `inputDevices` に `absolute: true` + connector 付きで現れることを確認した
+  (**PASS=2 / FAIL=0**)。
+- device 別の絶対座標履歴分離と最初のサンプル delta 0 は
+  `src/input.rs` の `absolute_delta_is_isolated_per_device_and_first_sample_is_zero` /
+  `synthetic_absolute_history_is_separate_from_physical_devices` と
+  `src/backend_drm.rs` の device 削除時履歴クリア unit test で固定済み。
 
 ---
 
@@ -118,6 +141,30 @@ absolute device。
 - confined: 領域外でもabsolute位置は保持され、motion は抑止される。
   領域境界へ **clip される前の relative motion は drop しない**。
 - 制約の解除後は通常どおり absolute motion が効く。
+
+**自動検証結果 (2026-12-20, 実機 DRM / uinput)**:
+
+`scripts/device-verify/uinput-constraint-check.sh` を実機 (eDP 1920x1080,
+DRM release build) で実行し、**PASS=4 / FAIL=0** を確認した。
+`scripts/device-verify/uinput_emit.py` は absolute pointer device
+(`BTN_LEFT` + `ABS_X/Y` + `INPUT_PROP_POINTER`) を生成し、compositor の
+`inputDevices` に登録されたことを確認してからイベントを送る。
+
+- **locked**: 1 回目の絶対座標で full-screen layer surface に focus し persistent
+  lock が発動。2 回目の絶対座標は `wl_pointer.motion` を送らず、`/api/state.pointer`
+  も 1 回目の位置のまま保持された。一方 `zwp_relative_pointer_v1` には出力 aspect
+  と一致する相対 delta が届いた。surface を null-buffer commit で unmap すると
+  `unlocked` が 1 回届き、解除後の absolute pointer 移動で通常どおり pointer が
+  移動した。
+- **confined**: layer surface 上の絶対座標制約領域を
+  `FAKE_POINTER_CONSTRAINTS_REGION=0,0,960,540` (上記出力の左上 1/4) とし、
+  領域内 `(0.2, 0.2)` から領域外 `(0.75, 0.75)` へ移動。領域外では
+  `motion_after_confined` が増えず absolute 位置を保持したまま、clip 前の相対
+  delta が維持された。client 終了で拘束が解除されると、次の absolute pointer
+  移動は通常どおり反映された。
+- 回帰 client `examples/fake-pointer-constraints.rs` に任意の制約領域を指定する
+  `FAKE_POINTER_CONSTRAINTS_REGION=x,y,w,h` を追加した (未指定時は従来の surface
+  全体)。
 
 ---
 
@@ -272,9 +319,9 @@ tablet-tool pen events は **対象外**。実装・広告しておらず、本�
 
 | ID | 項目 | 期待 | 状態 |
 |---|---|---|---|
-| IV-1 | absolute device → connector関連付け | 関連付くconnectorと一致・カーソル位置一致 | **自動化スクリプト追加 (2026-12-18)**: `scripts/device-verify/uinput-absolute-check.sh`。実機 `/dev/uinput` は root 0600 のため現状 SKIP (udev rule 追加または root 実行が必要)。`ydotool` virtual device は `absolute=false` で代替不可 |
-| IV-2 | 複数absolute device | device별履歴分離・初回delta 0 | **自動化スクリプト追加 (2026-12-18)**: 同スクリプトで 2 台の uinput absolute device を登録。実機では `/dev/uinput` 権限制約で SKIP |
-| IV-3 | pointer-constraints × absolute | motion抑止・relative維持・解除後復帰 | 未実施 (absolute device 権限待ち。uinput 環境が整い次第 IV-1/2 と併せて実施) |
+| IV-1 | absolute device → connector関連付け | 関連付くconnectorと一致・カーソル位置一致 | **実機検証済み (2026-12-20)**: `scripts/device-verify/uinput-absolute-check.sh` PASS=2/0。2 台の uinput absolute device が connector 付きで検出、absolute pointer `(0.75,0.5)` が期待座標と 1.5px 以内で一致 |
+| IV-2 | 複数absolute device | device別履歴分離・初回delta 0 | **実機検証済み (2026-12-20)**: 同スクリプトで 2 台同時登録と connector 関連付けを確認。device 別履歴分離・初回 delta 0 は unit test で固定 |
+| IV-3 | pointer-constraints × absolute | motion抑止・relative維持・解除後復帰 | **実機検証済み (2026-12-20)**: `scripts/device-verify/uinput-constraint-check.sh` PASS=4/0。locked / confined とも absolute motion 抑止・relative delta 維持・unmap/終了後の復帰を確認 |
 | IV-4 | click grab × client DnD | 開始surface別cleanupでgrab維持/解除 | **自動検証済み (2026-12-18)**: headless protocol E2E (`examples/fake-dnd.rs`, `== client drag-and-drop (IV-4) ==`) で click grab serial の start_drag、offer accept / Copy 交渉、drop / finish を確認。cleanup 開始 surface 別判定は unit test で固定 |
 | IV-5 | XDG popup 親子menu | 子が親より前面・入力が子へ届く | **自動検証済み (2026-12-17)**: headless protocol E2E (configure / child 入力 / parent 入力 / close 連鎖破棄) と winit pixel E2E (root<parent<child)。実機目視は未実施 |
 | IV-6 | layer-shell 出力別配置 | anchor配置・座標一致・z-order | **自動検証済み (2026-12-17)**: 2出力 anchor / 90・270度回転の再配置 / pointer local座標 / 復元を headless E2E で確認。overlay との実ピクセル z-order は別テストに委譲 |

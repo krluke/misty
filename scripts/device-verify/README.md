@@ -53,6 +53,8 @@ export WAYLAND_DISPLAY=wayland-misty-0
 | `xwayland-hidpi-check.sh` | XWayland HiDPI scaling (D-5) を客観検証 | API が hidpi/clientScale/dpi を公開 / X11 screen px が logical×scale / X11 DPI が 96×scale / `Xft/DPI` がスケール済みDPI・`Gdk/UnscaledDPI`=96・`Gdk/WindowScalingFactor` が scale に一致 / runtime scale 変更で DPI が追随し元へ戻せる |
 | `xwayland-hidpi-manual.sh` | XWayland HiDPI scaling (D-5) を **目視** 検証 (1コマンド) | scale=1 と scale=2 で X11 クライアント (xterm) の文字が **2倍** になることを確認し、scale を元へ戻す |
 | `tile-check.sh` / `tile-check.py` | カスタムタイル (E-1c) を実ピクセルで検証 | global は各出力の指定矩形に出る / per-output はその出力だけ / 窓より背面 / DOM変更はタイルだけ / 入力奪取なし / 削除でscene破棄 / overlayより背面 |
+| `uinput-absolute-check.sh` / `uinput_emit.py` | uinput absolute device の検出・座標マッピングを検証 (IV-1/IV-2) | 2 台の virtual device が `absolute: true` + connector 付きで検出 / absolute pointer が出力 logical 座標へ一致。`/dev/uinput` 書き込み不可時は SKIP |
+| `uinput-constraint-check.sh` | absolute pointer × pointer-constraints を検証 (IV-3) | locked / confined で absolute motion 抑止・relative delta 維持・unmap/終了後の release 復帰。`fake-pointer-constraints` の region 指定に対応 |
 | `sigterm-measure.sh` | SIGTERM → 終了までの時間 | 10秒未満 (graceful 終了) |
 
 `deco-dom-check.sh` は基準キャプチャを「2枚連続が一致するまで」(ring の focus

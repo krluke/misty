@@ -140,20 +140,50 @@ ssh luke@192.168.3.3 'cd ~/Compositor && nix develop .#runtime --command bash -c
   `grim -o <出力名>` (PNG / `-t ppm`) は 2026-12-19 の再検証で 1920x1080 の画像を
   取得できた。
 
-### 3.5 実機入力検証スクリプト
+### 3.5 実機入力検証スクリプト (uinput)
 
-- `scripts/device-verify/uinput-absolute-check.sh`: `/dev/uinput` が書き込み可能なら
-  virtual absolute touch device を 2 台作り、実機 compositor の `inputDevices` に
-  `absolute: true` + connector 付きで現れることを確認する (IV-1/IV-2)。
-  実機では `/dev/uinput` が `root:root 0600` で `sudo` にパスワードが必要なため、
-  現状は環境制約で SKIP になる。恒久的に有効化する場合は udev rule
-  `KERNEL=="uinput", GROUP="input", MODE="0660"` を追加して再ログインする。
+- 前提: `/dev/uinput` が書き込み可能であること。参照実機では既定で
+  `root:root 0600` のため、検証前に一時的に
+  `sudo chgrp input /dev/uinput && sudo chmod 0660 /dev/uinput` を実行する
+  (`luke` は `input` グループ所属)。恒久的には udev rule
+  `KERNEL=="uinput", GROUP="input", MODE="0660"` を NixOS 設定へ追加して再ログインする。
+  権限が無い場合、スクリプトは SKIP 理由を表示して rc=0 で終了する。
+- `scripts/device-verify/uinput-absolute-check.sh`: virtual absolute touch device を
+  2 台と absolute pointer を 1 台作り、実機 compositor の `inputDevices` に
+  `absolute: true` + connector 付きで現れること、および pointer の正規化座標
+  `(0.75, 0.5)` が出力 logical 座標へ写像されることを確認する (IV-1/IV-2)。
+  実行には DRM compositor 起動中の `MISTY_TOKEN` / `MISTY_BASE` が必要。
+- `scripts/device-verify/uinput-constraint-check.sh`: `examples/fake-pointer-constraints.rs`
+  と absolute pointer を組み合わせ、locked / confined 制約中に absolute motion が
+  抑止されること、relative motion が維持されること、解除後は absolute motion が
+  再び効くことを確認する (IV-3)。`WAYLAND_DISPLAY` も compositor の socket を指すこと。
+- `scripts/device-verify/uinput_emit.py`: `--mode touch|pointer` と `--points` で
+  uinput device を生成する。`--wait-api-url` を指定すると compositor の
+  `inputDevices` に登録されたことを確認してからイベントを送る。
 - `ydotool` の virtual device は `absolute=false` として登録され、`ydotool mousemove -a`
   でもカーソルが移動しないことを実機で確認した (uinput の代替にはならない)。
 - 実機 DRM の `scripts/drm-smoke.sh` / `scripts/headless-smoke.sh` / `tests/e2e.sh` は
   3.1〜3.3 の手順で実行し、結果は [roadmap.md](roadmap.md) に記録する。
 
-## 4. 実機検証結果 (最新: 2026-12-19, `5aa7c6d` / release DRM build)
+## 4. 実機検証結果 (最新: 2026-12-20, `3cbe2e0`)
+
+### 2026-12-20: uinput IV-1/2/3
+
+- 実機 `/dev/uinput` に `input` グループ書き込み権限を付与して実行。
+- `scripts/device-verify/uinput-absolute-check.sh`:
+  **PASS=2 / FAIL=0**。2 台の virtual absolute device が `absolute: true` +
+  `connector: "eDP-1"` で検出され、absolute pointer `(0.75, 0.5)` は
+  1920x1080 出力で `(1438.56, 539.46)` (期待 `(1440, 540)`) へ移動した。
+- `scripts/device-verify/uinput-constraint-check.sh`:
+  **PASS=4 / FAIL=0**。locked / confined の各ケースで absolute motion 抑止・
+  relative delta 維持・unmap/終了後の release 復帰を確認。confined は
+  `FAKE_POINTER_CONSTRAINTS_REGION=0,0,960,540` の領域外移動で検証した。
+- 既存バグ修正: `uinput_emit.py` の `ctypes.byref` ioctl 引数エラーを修正し、
+  pointer mode / `--points` / device 登録待ちを追加。`nix/package.nix` の
+  check phase に runtime library path を追加 (Nix sandbox の unit test で
+  `NoWaylandLib` になっていた問題)。
+
+### 2026-12-19: コア検証 (`4c9a663` / release DRM build)
 
 - `git bundle` 同期: `deployed` を fast-forward。実機の未追跡
   (`docs/atlas/`, `samples/`, `scripts/dpms-test.sh`, `scripts/partial-test.sh`) は保持。

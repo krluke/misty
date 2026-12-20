@@ -64,6 +64,13 @@
   `tests/e2e.sh` に IME popup / client DnD / `/api/accessibility` / high-contrast の
   回帰 E2E を追加。
 - DRM CI スパイク用 `.github/workflows/drm-spike.yml` を追加。
+- IV-3 実機自動検証 `scripts/device-verify/uinput-constraint-check.sh` を追加。absolute
+  pointer × pointer-constraints の locked / confined で motion 抑止・relative 維持・
+  release 復帰を確認し、`uinput-absolute-check.sh` に absolute pointer の座標マッピング
+  検証を追加。`examples/fake-pointer-constraints.rs` は
+  `FAKE_POINTER_CONSTRAINTS_REGION=x,y,w,h` で任意の制約領域を指定できる。
+  2026-12-20 の実機結果は `uinput-absolute-check.sh` **PASS=2/0**、
+  `uinput-constraint-check.sh` **PASS=4/0**。
 
 ### Changed
 
@@ -76,6 +83,11 @@
 
 ### Fixed
 
+- `scripts/device-verify/uinput_emit.py` が `fcntl.ioctl` に `ctypes.byref` を渡して
+  失敗する問題を修正し、pointer mode / `--points` / compositor 登録待ち
+  (`--wait-api-url`) を追加。
+- Nix package の check phase で sandbox に Wayland/EGL 実行時ライブラリパスが無く
+  unit test が `NoWaylandLib` で失敗する問題を修正 (`nix/package.nix`)。
 - `--check-template` が不正な `requires` (非 object / 不正な `minVersion` 形式) を
   見逃す問題を修正。
 - wlr-layer-shell の初期 configure を client の initial commit 後に `arrange()` 後の
