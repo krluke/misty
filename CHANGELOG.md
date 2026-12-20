@@ -109,6 +109,12 @@
 
 ### Fixed
 
+- Wayland 窓の描画が CSD の影マージンを含むルート surface 全体のサイズを基準に
+  表示矩形へ非一様スケールされ、Firefox 等で内容が縦横別に縮小されて右・下に
+  余白が出る問題を修正した。XDG window geometry の内容サイズを基準にし、通常窓は
+  1:1 等倍、光学ズーム (`bufW`/`bufH`) とズームアニメーション時だけ表示サイズへ
+  スケールする。クライアントが端末セル境界等で configure とわずかに異なるサイズを
+  commit した場合も引き伸ばさない。
 - NixOS module が生成する display-manager 用 `.desktop` の `Exec=` で、
   `settings` の値に空白を含む場合 (例: `MISTY_LAUNCHER="wofi --show drun"`) に
   シェル用の単引用符を使ってしまい Ly 等のセッション起動が即失敗する問題を修正した。

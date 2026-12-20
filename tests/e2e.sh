@@ -7659,11 +7659,13 @@ if [ "$p0_booted" -eq 1 ] && [ -x "$FAKE_POINTER_LEAF_BIN" ]; then
         sleep 0.05
     done
     if [ "$p0_leaf_ready" -eq 1 ]; then
-        # APIのwindow geometryからsubsurface中心のglobal座標を算出する。
+        # APIのwindow originはXDG window geometryの内容原点。通常窓は内容を
+        # 1:1で描画するため、root surface-local (200,200) にあるsubsurface中心は
+        # content-local座標をそのまま足したglobal座標になる。
         p0_leaf_point=""
         for _ in $(seq 1 100); do
             p0_leaf_point=$(command curl -sf --max-time 2 "$P0_BASE/api/windows" 2>/dev/null | \
-                python3 -c 'import json,sys; d=json.load(sys.stdin); w=d[0] if d else {}; x=int(w.get("x",0)); y=int(w.get("y",0)); ww=int(w.get("w",0)); hh=int(w.get("h",0)); print(f"{x + round(ww * 200 / 800)} {y + round(hh * 200 / 600)}") if ww > 0 and hh > 0 else None' 2>/dev/null || true)
+                python3 -c 'import json,sys; d=json.load(sys.stdin); w=d[0] if d else {}; x=int(w.get("x",0)); y=int(w.get("y",0)); ww=int(w.get("w",0)); hh=int(w.get("h",0)); print(f"{x + 200} {y + 200}") if ww > 0 and hh > 0 else None' 2>/dev/null || true)
             if [ -n "$p0_leaf_point" ]; then
                 break
             fi

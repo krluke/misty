@@ -165,7 +165,21 @@ ssh luke@192.168.3.3 'cd ~/Compositor && nix develop .#runtime --command bash -c
 - 実機 DRM の `scripts/drm-smoke.sh` / `scripts/headless-smoke.sh` / `tests/e2e.sh` は
   3.1〜3.3 の手順で実行し、結果は [roadmap.md](roadmap.md) に記録する。
 
-## 4. 実機検証結果 (最新: 2026-12-20, `81f3a19`)
+## 4. 実機検証結果 (最新: 2026-12-20, `88b3696`)
+
+### 2026-12-20: CSD 影マージンによる Firefox の非一様スケール修正 (`88b3696`)
+
+- 実機で Standard セッションの Firefox を確認すると、内容が縦横別に縮小されて
+  右・下に黒い余白が出ていた。原因は `window_geometry_for_display` が Firefox の
+  ルート surface 全体 (`1952x1112`、CSD 影マージン込み) を基準に
+  `display_size` (`1904x1064`) へスケールしていたこと。XDG window geometry
+  (`24,21,1904x1064`) の内容サイズを基準にし、通常窓は等倍描画、光学ズーム時だけ
+  表示サイズへスケールするよう修正した。
+- 実機の隔離した weston headless + 新 release winit セッションで Firefox を起動し、
+  CSD 影マージン込みでも内容が 1904x1064 で等倍描画され、右・下の余白が解消する
+  ことを確認した。unit test (`pointer_tests`) は **19 passed**、E2E は通常窓 1:1
+  描画に合わせて P0 XDG subsurface leaf の click 座標を更新し
+  **458 passed / 0 failed** を確認した。
 
 ### 2026-12-20: GitHub flake input 検証 (`2133887`)
 
