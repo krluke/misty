@@ -44,6 +44,7 @@ pub(crate) struct Protocols {
     pub(crate) data_control_state: DataControlState,
     pub(crate) ext_data_control_state: ExtDataControlState,
     pub(crate) tearing_state: tearing::TearingControlState,
+    pub(crate) workspace_state: ext_workspace::WorkspaceState,
     pub(crate) screencopy_state: screencopy::ScreencopyState,
     pub(crate) session_lock_state: SessionLockManagerState,
     pub(crate) security_context_state: SecurityContextState,

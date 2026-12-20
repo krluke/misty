@@ -56,6 +56,7 @@ export WAYLAND_DISPLAY=wayland-misty-0
 | `uinput-absolute-check.sh` / `uinput_emit.py` | uinput absolute device の検出・座標マッピングを検証 (IV-1/IV-2) | 2 台の virtual device が `absolute: true` + connector 付きで検出 / absolute pointer が出力 logical 座標へ一致。`/dev/uinput` 書き込み不可時は SKIP |
 | `uinput-constraint-check.sh` | absolute pointer × pointer-constraints を検証 (IV-3) | locked / confined で absolute motion 抑止・relative delta 維持・unmap/終了後の release 復帰。`fake-pointer-constraints` の region 指定に対応 |
 | `client-compat-check.sh` | 外部インストール済みクライアントの非破壊互換性チェック (未導入/対話操作は SKIP) | Waybar (exclusive zone/usable/click、tooltip/context menu popup、出力別設定/margin、fractional scale (`MISTY_BIN`)、`keyboard_interactivity=none`)、mako (複数通知/stack dismiss)、foot、kitty、wofi/fuzzel (layer/Esc、候補のキーボード・クリック起動)、swaybg、swayidle、grim、wl-clipboard、Xwayland。`MISTY_COMPAT_IME=1` で fcitx5 + mozc の kitty/GTK zenity/Firefox 通常 text-input-v3 (`MISTY_ZENITY` で GTK binary 指定可)。`MISTY_COMPAT_SWAYLOCK_MANUAL=1` は DRM session で `MISTY_SESSION_LOCK_CLIENTS` と実パスワード入力が必要。新規窓が focus を得られる通常レイアウトで実行する |
+| `performance-check.sh` | 実機 DRM の性能計測 (bridge のみ・一時 per-output overlay) | idle skip、daily pointer-motion workload (bar + 開いている window) の `last_frame_ms` p95 <= 8ms、full-screen CSS animation stress の `last_frame_ms` p95 <= 20ms / max <= 30ms と `overlay_ms` p95 <= 4ms (gate) / <= 5ms (stress)。詳細は [docs/performance.md](../../docs/performance.md) |
 | `sigterm-measure.sh` | SIGTERM → 終了までの時間 | 10秒未満 (graceful 終了) |
 
 `client-compat-check.sh` の隔離 headless 2 出力 (1920x1080) での 2026-12-20 final 結果は

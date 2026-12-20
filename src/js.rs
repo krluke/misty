@@ -637,6 +637,7 @@ pub(crate) fn capabilities_json() -> String {
         "data-control",
         "ext-data-control",
         "tearing-control",
+        "ext-workspace",
         "session-lock",
         "xdg-foreign",
         "security-context",

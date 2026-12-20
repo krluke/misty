@@ -150,7 +150,11 @@ impl XdgActivationHandler for MistyState {
 }
 impl ClientDndGrabHandler for MistyState {}
 impl ServerDndGrabHandler for MistyState {}
-impl OutputHandler for MistyState {}
+impl OutputHandler for MistyState {
+    fn output_bound(&mut self, _output: Output, wl_output: WlOutput) {
+        crate::ext_workspace::on_output_bound(self, &wl_output);
+    }
+}
 
 impl DataDeviceHandler for MistyState {
     fn data_device_state(&self) -> &DataDeviceState {

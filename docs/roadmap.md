@@ -18,6 +18,7 @@
 - [IME 統合スコープ](ime.md) — 入力表現の契約
 - [外部 notifier の利用](external-notifier.md) — mako / dunst 等を layer-shell client として動かす手順
 - [実機テスト手順 (git bundle)](device-testing.md) — bundle 同期・実機ビルド・smoke/E2E/uinput の手順
+- [性能基準と実機計測](performance.md) — Core 1.0 の性能判定基準・`performance-check.sh`・実測結果
 - [2画面 実機検証チェックリスト](two-screen-check.md) — 実機確認手順
 - [Atlas タイルウィンドウ設計](atlas-tile-window.md) — 表現力の実例
 - [外部クライアント互換性マトリクス](client-compatibility.md) — Waybar / mako / foot / wofi / Firefox / fcitx5 等の実機検証と未検証項目
@@ -221,13 +222,16 @@ Core 1.0 の完了条件を満たしたら `v1.0.0` を公開し、コアは保�
    multi-output local usable 1 項目、計 **457 passed / 0 failed**)、実機 Waybar v0.15.0
    2 出力で **PASS=9 / FAIL=0** (commit/destroy の usable 更新、local usable、foot の
    y=8→40→8 再配置、click、`/api/errors` 0)。
-2. **Waybar の追加機能**: tooltip/context menu の xdg_popup、出力別設定/margin、
-   fractional scale は実機の実クライアントで確認済み (2026-12-20)。Waybar 自身は
+2. **Waybar の追加機能 / workspaces**: tooltip/context menu の xdg_popup、出力別設定/
+   margin、fractional scale は実機の実クライアントで確認済み (2026-12-20)。Waybar 自身は
    `keyboard_interactivity=none` を要求するためバー/メニューへキーボード入力は届かない
    (キーボード操作は wofi/fuzzel の exclusive layer と Waybar menu の pointer 操作で確認)。
-   Waybar の workspaces モジュールは `ext-workspace-v1` または compositor 固有 IPC を
-   要求するため、現状の標準 Wayland プロトコルだけでは動的 workspace 表示はできない
-   (必要なら標準 protocol を汎用 primitive として検討し、コア固有 IPC は追加しない)。
+   Waybar の workspaces module 向けに標準プロトコル `ext-workspace-v1` を実装した
+   (2026-12-20: 固定 index 0..9 + 使用中/active index を公開、workspace group への
+   output 紐付け、`activate` 要求による workspace 切替、fake client E2E 回帰。隔離
+   headless の実 Waybar 0.15.0 でも manager bind・0..9 の workspace 受信・ボタン click
+   の `activate` → `/api/state.workspace` 切替と bar 再描画を確認)。compositor 固有
+   IPC は追加しない。
 3. **クライアントマトリクスの検証済み範囲と残り**: `client-compat-check.sh` により
    Waybar / mako / foot / kitty / wofi / fuzzel / swaybg / swayidle / grim / wl-clipboard /
    Xwayland の起動・基本動作に加え、Waybar tooltip/context menu popup/出力別設定/margin/
@@ -237,16 +241,24 @@ Core 1.0 の完了条件を満たしたら `v1.0.0` を公開し、コアは保�
    wlr-layer-shell の `keyboard_interactivity=exclusive` (wofi/fuzzel) が map 時に自動で
    キーボードフォーカスを取得しない互換性バグを発見し、`795ac34` で修正・E2E 化した。
    一方で swaylock の実 DRM 手動ロック・解除 (実 PAM 入力と allowlist 設定が必要;
-   隔離 headless/winit では確定できない)、GTK/Qt の一般アプリ、portal/screencast、
-   Waybar workspaces (`ext-workspace-v1`) は未検証または対象外として残る。
+   隔離 headless/winit では確定できない)、GTK/Qt の一般アプリ、portal/screencast は
+   未検証または対象外として残る。Waybar workspaces は `ext-workspace-v1` を実装して
+   標準プロトコル経路で対応した (上記)。
 4. **NixOS module の Ly セッション設定**: `programs.misty.settings` / `configFile` /
    `extraArgs` を `autoStart` の systemd サービスだけでなく `templates` から生成する
    `sessionPackages` の Exec にも渡すよう修正済み。外部クライアントの起動手順も
    [getting-started.md](getting-started.md) に追記した。
-5. **性能基準の曖昧さ**: 2画面同時フルスクリーンアニメーション + 2窓の soak で
-   `last_frame_ms` は平均約 25.5ms / 最大 28.37ms (約 38fps 相当) だった。通常の静止・
-   単画面操作は `last_frame_ms` 1.5〜3ms 台だが、Core 1.0 の「60fps」をどのワークロード
-   基準で判定するかを定め、必要なら R-2 (GPU migration) を再評価する。
+5. **性能基準の定義 (2026-12-20)**: [performance.md](performance.md) と
+   `scripts/device-verify/performance-check.sh` を追加し、Core 1.0 の 60fps 目標を
+   daily interactive workload (bar + terminal + browser + pointer motion) の
+   `last_frame_ms` p95 <= 8ms (CPU frame budget) と出力 60Hz cadence として明文化した。
+   実測は gate 0.62ms / stress 1.58ms で PASS。full-screen CSS animation stress は
+   `overlay_ms` p95 <= 4ms (gate) / <= 5ms (stress)、`last_frame_ms` p95 <= 20ms /
+   max <= 30ms で PASS (実測 overlay p95 3.5〜4.0ms, last_frame p95 17.9〜18.0ms)。
+   一方、連続フルスクリーンアニメーションの effective fps は 35〜58fps でばらつき、
+   2画面同時 soak では平均約 25.5ms / 最大 28.37ms (約 38fps) と 60fps を安定維持
+   できていない。R-2 (GPU migration) は v1.0.0 の blocker にはせず P1 の再評価項目として
+   保留し、既知の制限を [performance.md](performance.md) に記録した。
 6. **ドキュメント/配布の前提**: 一部の記述が `Misty-Ecosystem` の存在を前提にしているが、
    これはユーザーが外部ソフトウェアを借用して自分の環境を組む方針と合わない。コアの
    ドキュメントは「ユーザーが任意の外部クライアント・テンプレートを選ぶ」形へ整理する。
@@ -297,12 +309,15 @@ Core 1.0 の完了条件を満たしたら `v1.0.0` を公開し、コアは保�
 
 #### P1 — 互換性と性能の継続改善 (1.0 後)
 
-- 2画面・バー + ブラウザ + 端末を含む実利用ワークロードで性能を計測し、60fps 基準を
-  明文化する。基準を満たさない場合のみ R-2 GPU migration を再評価する。
+- 性能基準と実機計測: **完了 (2026-12-20)** — [performance.md](performance.md) と
+  `performance-check.sh` で daily interactive 60fps frame budget (p95 <= 8ms; 実測
+  0.62〜1.58ms) と full-screen animation stress の CPU raster / pacing 基準を明文化。
+  連続フルスクリーンアニメーションの実効 fps (35〜58fps; 2画面 soak 約 38fps) は
+  既知の制限として記録し、R-2 GPU migration は v1.0.0 blocker にせず P1 で継続監視する。
 - layer-shell / xdg-shell / fractional-scale の実クライアント由来の不整合を修正する
   (残: Waybar の scale 組合せ、mako の anchor/margin、popup の追加 keyboard routing 等)。
 - 標準プロトコルの追加は、具体的な外部クライアントが必要とする汎用 primitive に限る:
-  `ext-workspace-v1` は Waybar 等の workspace 表示需要が実証された場合に検討。
+  `ext-workspace-v1` は Waybar の workspace 表示需要に対して実装済み (2026-12-20)。
   portal / screencast は外部 portal との組合せで必要なプロトコルだけを提供する。
 - 診断・エラー可視化・ドキュメントを「ユーザーが自分のクライアントを組み合わせる」
   視点で整備する。
@@ -394,16 +409,17 @@ Core 1.0 の完了条件を満たしたら `v1.0.0` を公開し、コアは保�
 
 - IV-1/IV-2/IV-3 の実機 uinput 検証、NixOS module の実ログイン起動/自動再起動、
   physical HDMI hotplug、2画面 30 分 soak は 2026-12-20 に完了。
-- 外部クライアント実機検証は 2026-12-20 に mako / foot / wofi / Firefox (host) /
-  fcitx5 (overlay) / Waybar 基本描画まで完了。Waybar の exclusive zone 反映に未修正の
-  互換性バグがあり、§0.6 / §0.7 の P0 として修正・回帰テストする。単一の
-  `Misty-Ecosystem` の Git リポジトリ化・公開は不要で、Core 1.0 完了条件に含めない。
-  `v1.0.0` タグは P0 修正と互換性マトリクス検証後。`grim -o` は 2026-12-19 再検証で
-  PNG/PPM とも成功。
+- 外部クライアント実機検証は 2026-12-20 に mako / foot / wofi / fuzzel / Firefox /
+  fcitx5 (overlay + 実アプリ) / Waybar (exclusive zone・popup・出力別設定・
+  `ext-workspace-v1` workspaces 等) / kitty まで完了。Waybar の exclusive zone バグは
+  修正・回帰テスト済み。単一の `Misty-Ecosystem` の Git リポジトリ化・公開は不要で、
+  Core 1.0 完了条件に含めない。`v1.0.0` タグは残る P0 (swaylock 実 DRM 手動確認) と
+  最終検証後。`grim -o` は 2026-12-19 再検証で PNG/PPM とも成功。
 - 基本機能 (D-1〜D-8、E-1〜E-5、E-8、A-1〜A-5、Q-4/Q-6、R-1/R-6) は実装・実機検証済み。
 - 未着手・保留: R-3 explicit-sync、R-4 direct scanout、R-5 GPU テキスト、R-2 GPU migration
-  (CPU 性能が十分なため保留)、汎用 protocol 拡張 (ext-workspace 等)、portal / multi-seat /
-  tablet。いずれも §0 の基準で必要が実証されるまで着手しない。
+  (CPU 性能が十分なため保留。連続フルスクリーンアニメーションの実効 fps 制限は
+  [performance.md](performance.md) を参照)、portal / multi-seat / tablet。
+  いずれも §0 の基準で必要が実証されるまで着手しない。
 - Q-2 DRM 自動 CI は hosted runner では不成立 (2026-12-18 スパイク)。参照実機の
   `drm-smoke.sh` と nightly release build を実機検証の主軸とする。Q-3 は corpus + mutation
   fuzz で運用し、本格 cargo-fuzz harness は任意の将来課題とする。

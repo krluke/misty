@@ -156,6 +156,7 @@ mod config;
 mod cursor;
 mod decoration;
 mod effects;
+mod ext_workspace;
 mod handlers;
 mod ime;
 mod ime_overlay;
@@ -2855,6 +2856,7 @@ impl CoreLoop {
         // producerが「control file/udev stateを更新 → /api/inputをenqueue」した
         // 順では、この線形化点より前へ古いoutput/documentへinputをrouteしない。
         reconcile_outputs(state);
+        crate::ext_workspace::sync(state);
 
         // JSがoverlay sourceを変更した直後にもregistryへdocument更新を反映する。
         // physical renderは準備済みdocumentだけを描くため、source/size lifecycleを

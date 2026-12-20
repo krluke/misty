@@ -254,15 +254,18 @@ daily driver」** に集中する。コアは Wayland サーバの内側でし�
 再検証、theme / config reload 時の focus・入力値・IME target 連続性、配布/安全文書、
 [Third-Party Notices](THIRD_PARTY_NOTICES.md)、実機 uinput による IV-1/IV-2/IV-3 検証、
 NixOS module の実ログイン起動・自動再起動、physical HDMI hotplug、2画面 30 分 soak
-(**PASS**) まで実施済み。外部クライアントは mako / foot / wofi / Firefox /
-fcitx5 (overlay) / Waybar 基本描画を実機確認した。
+(**PASS**) まで実施済み。外部クライアントは mako / foot / kitty / wofi / fuzzel /
+Firefox / fcitx5 (overlay + 実アプリ text-input) / Waybar (exclusive zone・popup・
+出力別設定・fractional scale・`ext-workspace-v1` workspaces) を実機確認し、互換性検証は
+[docs/client-compatibility.md](docs/client-compatibility.md)、性能基準と実測は
+[docs/performance.md](docs/performance.md) に記録している。
 
 **再評価 (2026-12-20)**: Waybar の実機検証で exclusive zone の動的反映と usable 座標の
 不整合が見つかり、外部ソフトウェア互換の P0 項目として [ロードマップ §0.6/§0.7](docs/roadmap.md)
 に記録した。`Misty-Ecosystem` のような単一外部リポジトリはコアの成果物・卒業条件にせず、
 ユーザーが各 Repository からクライアントを借用して組めることを重視する。Core 1.0 は
 P0 修正と互換性マトリクス ([client-compatibility.md](docs/client-compatibility.md)) の
-検証後に `v1.0.0` をタグ付けする。
+検証後に `v1.0.0` をタグ付けする。現在の残 P0 は swaylock の実 DRM 手動ロック・解除確認。
 
 ### 8.1 コアが提供するもの / 借りるもの
 
@@ -348,6 +351,7 @@ WAYLAND_DISPLAY=wayland-misty-0 foot
 - [テンプレート](docs/templates.md)
 - [外部 notifier (mako / dunst 等) の利用](docs/external-notifier.md)
 - [実機テスト手順 (git bundle)](docs/device-testing.md)
+- [性能基準と実機計測](docs/performance.md)
 - [セキュリティと権限モデル](docs/security.md)
 - [Third-Party Notices](THIRD_PARTY_NOTICES.md)
 - [リリースチャネルと回帰 bisect 手順](docs/bisect.md)

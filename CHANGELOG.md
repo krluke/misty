@@ -22,6 +22,24 @@
 
 ### Added
 
+- `ext-workspace-v1` (staging) を追加し、Waybar の `ext/workspaces` モジュール向けに
+  workspace group / workspace handle を公開するようにした。固定 index 0..9 と使用中・
+  active index を通知し、group へクライアントの `wl_output` を紐付け、workspace handle の
+  `activate` 要求で `Misty.setWorkspace()` 相当の切り替えを行う。`examples/fake-ext-workspace.rs`
+  と headless E2E (manager/group/workspaces 広告、activate、HTTP 切替の通知、stop の
+  `finished`) を追加した。実 Waybar 0.15.0 の `ext/workspaces` でも隔離 headless
+  session にて manager bind、workspace 0..9/active state の受信、ボタンクリックの
+  `activate` による `/api/state.workspace` 切替と bar 再描画を確認した。
+- `scripts/device-verify/performance-check.sh` と
+  [docs/performance.md](docs/performance.md): Core 1.0 の性能判定基準を追加。bridge のみで
+  一時 per-output CSS animation overlay を設定して `last_frame_ms` / `overlay_ms` /
+  frames を計測し、idle skip、daily interactive workload (bar + terminal + browser +
+  pointer motion) の `last_frame_ms` p95 <= 8ms、full-screen animation stress の
+  `last_frame_ms` p95 <= 20ms / max <= 30ms、`overlay_ms` p95 <= 4ms (gate) / <= 5ms
+  (stress) を判定する。実機 1080p の実測は daily p95 0.62〜1.58ms、overlay p95
+  3.5〜4.0ms。連続フルスクリーンアニメーションの実効 fps は 35〜58fps (2画面 soak 約
+  38fps) で 60fps を安定維持できない既知の制限として記録し、R-2 GPU migration は
+  v1.0.0 blocker にせず P1 で継続監視する。
 - `scripts/device-verify/client-compat-check.sh`: 外部インストール済みクライアントの
   非破壊互換性チェックを追加・拡充 (Waybar / mako / foot / kitty / wofi / fuzzel /
   swaybg / swayidle / grim / wl-clipboard / Xwayland)。未導入バイナリと対話操作は SKIP。

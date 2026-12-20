@@ -171,6 +171,49 @@ ssh luke@192.168.3.3 'cd ~/Compositor && nix develop .#runtime --command bash -c
 
 ## 4. 実機検証結果 (最新: 2026-12-20, `9ff237a`)
 
+### 2026-12-20: ext-workspace-v1 実装と性能基準 (`performance-check.sh`)
+
+- **ext-workspace-v1 (staging)** を追加 (`src/ext_workspace.rs`)。
+  - 固定 workspace index 0..9 + WM で使用中の index + active index を
+    `ext_workspace_manager_v1` / `ext_workspace_group_handle_v1` /
+    `ext_workspace_handle_v1` で公開する。workspace の `id` は `workspace-<n>`、
+    `name` は `<n>`、座標は 1 次元 (`[n]`)、`Activate` capability を広告する。
+  - クライアントの `wl_output` bind を `OutputHandler::output_bound` で受け、
+    workspace group へ `output_enter` を送る。workspace handle の `activate` 要求で
+    `state.wm.set_workspace()` + `restore_wm_visible()` + relayout を実行し、
+    active state を bound client へ通知する。
+  - 回帰: `examples/fake-ext-workspace.rs` を追加し、headless E2E に
+    manager/group/workspaces 広告 (output 紐付け・0..9・active=0)、activate 要求 →
+    `/api/state.workspace` 更新、HTTP workspace 変更の state 通知、stop の
+    `finished` の 4 項目を追加した。E2E の `capabilities` に `ext-workspace` を追加。
+  - 実機の隔離 headless session で実 Waybar 0.15.0 の `ext/workspaces` モジュールを
+    確認した: Waybar が `ext_workspace_manager_v1` を bind し、group の
+    `output_enter`、workspace 0..9 (`id="workspace-N"`, `name="N"`, 座標 `[N]`,
+    active state) を受信。workspace ボタン click で Waybar が
+    `ext_workspace_handle_v1.activate()` + `manager.commit()` を送り、
+    `/api/state.workspace` が 0→1 へ切り替わり、server からの active state 更新と
+    bar の damage 再描画を確認した (`/api/errors` 0)。
+- **性能基準と計測** ([performance.md](performance.md)): `scripts/device-verify/performance-check.sh`
+  を追加。公開 bridge のみで対象出力へ一時的な per-output 全画面 CSS animation
+  overlay を設定し、idle 2s / daily pointer-motion 3s / animation 5s を計測する
+  (`/api/eval` 不使用、既存 per-output overlay があれば SKIP)。
+  - 実機 DRM eDP 1920x1080 (Waybar layer のみ、window 0、gate):
+    idle `frames_total_delta=2` / `frames_skipped_delta=116`、daily `frames=172` /
+    `last_frame_ms` p95=0.62ms、animation 5s `frames=176` / `overlay_renders=176` /
+    `last_frame_ms` p95=17.95ms max=19.46ms / `overlay_ms` p95=3.51ms max=3.61ms、
+    effective fps=35.20 (diagnostic)。**PASS=6 / FAIL=0**。
+  - 実機 DRM eDP 1920x1080 (Waybar + foot + Firefox、window 2、stress):
+    idle `frames_total_delta=17` / `frames_skipped_delta=41`、daily `frames=172` /
+    `last_frame_ms` p95=1.58ms max=13.23ms、animation 5s `frames=259` /
+    `overlay_renders=259` / `last_frame_ms` p95=17.86ms max=18.29ms /
+    `overlay_ms` p95=3.99ms max=4.64ms、effective fps=51.79 (diagnostic)。
+    **PASS=6 / FAIL=0**。
+  - 連続フルスクリーンアニメーションの effective fps は反復実行で 35〜58fps と
+    ばらつき、60fps を安定維持できなかった (2画面同時 soak は平均約 25.5ms /
+    最大 28.37ms で約 38fps)。Core 1.0 は daily interactive workload の
+    `last_frame_ms` p95 <= 8ms を 60fps frame budget の判定基準とし、R-2 GPU
+    migration は v1.0.0 blocker にせず P1 再評価項目として保留した。
+
 ### 2026-12-20: 外部クライアント追加互換性検証 (Waybar popup / launcher / 実アプリ IME / swaylock 調査)
 
 - 稼働中の Ly DRM セッションは停止・ロックせず、実機の system profile release binary

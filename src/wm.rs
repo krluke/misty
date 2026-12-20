@@ -155,6 +155,18 @@ impl WmState {
         self.active_workspace = index;
     }
 
+    /// 窓に割り当てられているワークスペース index (昇順・重複なし)。
+    pub(crate) fn used_workspaces(&self) -> Vec<u32> {
+        let mut out: Vec<u32> = self
+            .flags
+            .values()
+            .filter_map(|flags| flags.workspace)
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// フロート中の窓の位置を更新する (タイル窓は何もしない)。
     pub(crate) fn set_floating_rect(&mut self, id: u32, rect: FloatRect) -> bool {
         match self.flags.get_mut(&id) {

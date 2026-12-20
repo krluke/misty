@@ -618,6 +618,7 @@ impl MistyState {
             data_control_state,
             ext_data_control_state,
             tearing_state: tearing::TearingControlState::new(&display_handle),
+            workspace_state: ext_workspace::WorkspaceState::new(&display_handle),
             screencopy_state: screencopy::ScreencopyState::new(&display_handle),
             // 任意クライアントがロック画面を出せる (DoS/フィッシング)。
             // 実行ファイルのcanonical path + device/inode + metadata許可リスト制

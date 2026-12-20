@@ -478,6 +478,8 @@ cargo build --example fake-text-input-lifecycle --quiet || exit 2
 cargo build --example fake-keyboard-listener --quiet || exit 2
 # output-management 検証用クライアント (zwlr_output_manager_v1)。
 cargo build --example fake-output-mgmt --quiet || exit 2
+# ext-workspace-v1 検証用クライアント。
+cargo build --example fake-ext-workspace --quiet || exit 2
 # pointer-constraints / session-lock のprotocol lifecycle検証用クライアント。
 cargo build --example fake-pointer-constraints --quiet || exit 2
 # wlr-layer-shell クライアントの frame callback / 合成 click forward 検証用。
@@ -504,6 +506,7 @@ FAKE_IME_BIN="$ROOT/target/debug/examples/fake-ime"
 FAKE_TEXT_INPUT_LIFECYCLE_BIN="$ROOT/target/debug/examples/fake-text-input-lifecycle"
 FAKE_KEYBOARD_LISTENER_BIN="$ROOT/target/debug/examples/fake-keyboard-listener"
 FAKE_OUTPUT_MGMT_BIN="$ROOT/target/debug/examples/fake-output-mgmt"
+FAKE_EXT_WORKSPACE_BIN="$ROOT/target/debug/examples/fake-ext-workspace"
 FAKE_POINTER_CONSTRAINTS_BIN="$ROOT/target/debug/examples/fake-pointer-constraints"
 FAKE_LAYER_CLIENT_BIN="$ROOT/target/debug/examples/fake-layer-shell"
 FAKE_XDG_POPUP_BIN="$ROOT/target/debug/examples/fake-xdg-popup"
@@ -2370,7 +2373,7 @@ else
 fi
 caps=$(curl -sf --max-time 5 "$BASE/api/capabilities" 2>/dev/null)
 missing=""
-for c in windows spawn apps theme stats animations effects keybinds keyboard drag style input-policy window-flags workspaces window-close state errors eval config input hit-test ime layer-shell screencopy pointer-gestures pointer-constraints keyboard-shortcuts-inhibit data-control ext-data-control tearing-control session-lock xdg-foreign security-context touch multi-output output-focus output-management keybind-conditions; do
+for c in windows spawn apps theme stats animations effects keybinds keyboard drag style input-policy window-flags workspaces window-close state errors eval config input hit-test ime layer-shell screencopy pointer-gestures pointer-constraints keyboard-shortcuts-inhibit data-control ext-data-control tearing-control ext-workspace session-lock xdg-foreign security-context touch multi-output output-focus output-management keybind-conditions; do
     echo "$caps" | grep -q "\"$c\"" || missing="$missing $c"
 done
 if [ -z "$missing" ]; then pass "capabilities (all present)"; else fail "capabilities (missing:$missing)"; fi
@@ -2736,6 +2739,114 @@ for _ in $(seq 1 50); do
     sleep 0.2
 done
 if [ "$ok" = "True" ]; then pass "wm: clear floating returns to tile"; else fail "wm: clear floating returns to tile ($(wmget 'w'))"; fi
+
+echo "== ext-workspace-v1 =="
+EXTWS_STATE="/tmp/misty-ext-workspace-$$-$RANDOM.state"
+EXTWS_CONTROL="/tmp/misty-ext-workspace-$$-$RANDOM.control"
+EXTWS_LOG="/tmp/misty-ext-workspace-$$-$RANDOM.log"
+rm -f "$EXTWS_STATE" "$EXTWS_CONTROL"
+post -d '{"index":0}' "$BASE/api/workspace" >/dev/null 2>&1
+WAYLAND_DISPLAY="$SOCK" \
+    FAKE_EXT_WORKSPACE_STATE="$EXTWS_STATE" \
+    FAKE_EXT_WORKSPACE_CONTROL="$EXTWS_CONTROL" \
+    FAKE_EXT_WORKSPACE_TIMEOUT_SECONDS=30 \
+    "$FAKE_EXT_WORKSPACE_BIN" >"$EXTWS_LOG" 2>&1 &
+EXTWS_PID=$!
+EXTWS_READY=""
+for _ in $(seq 1 100); do
+    if [ -s "$EXTWS_STATE" ] && python3 - "$EXTWS_STATE" <<'PY' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1]))
+workspaces = d.get("workspaces", [])
+names = {w.get("name") for w in workspaces}
+active = [w.get("name") for w in workspaces if w.get("active")]
+assigned = set(d.get("assigned_workspaces", []))
+ok = (d.get("manager_bound") and d.get("group_created")
+      and len(d.get("outputs", [])) >= 1
+      and len(assigned) >= 10
+      and {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"}.issubset(names)
+      and active == ["0"])
+sys.exit(0 if ok else 1)
+PY
+    then
+        EXTWS_READY=1
+        break
+    fi
+    sleep 0.1
+done
+if [ "$EXTWS_READY" = "1" ]; then
+    pass "ext-workspace: manager/group advertises outputs and workspaces"
+else
+    fail "ext-workspace: initial advertisement ($(cat "$EXTWS_STATE" 2>/dev/null))"
+fi
+printf 'activate:2\n' > "$EXTWS_CONTROL"
+EXTWS_ACTIVATED=""
+for _ in $(seq 1 80); do
+    if [ -s "$EXTWS_STATE" ] && python3 - "$EXTWS_STATE" <<'PY' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1]))
+active = [w.get("name") for w in d.get("workspaces", []) if w.get("active")]
+sys.exit(0 if d.get("activated") == "2" and active == ["2"] else 1)
+PY
+    then
+        EXTWS_ACTIVATED=1
+        break
+    fi
+    sleep 0.1
+done
+ws_state=""
+for _ in $(seq 1 30); do
+    ws_state=$(curl -sf --max-time 2 "$BASE/api/state" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("workspace",-1))' 2>/dev/null)
+    [ "$ws_state" = "2" ] && break
+    sleep 0.1
+done
+if [ "$EXTWS_ACTIVATED" = "1" ] && [ "$ws_state" = "2" ]; then
+    pass "ext-workspace: activate request switches workspace and updates state"
+else
+    fail "ext-workspace: activate request (activated=$EXTWS_ACTIVATED workspace=$ws_state state=$(cat "$EXTWS_STATE" 2>/dev/null))"
+fi
+post -d '{"index":4}' "$BASE/api/workspace" >/dev/null 2>&1
+EXTWS_FOLLOW=""
+for _ in $(seq 1 80); do
+    if [ -s "$EXTWS_STATE" ] && python3 - "$EXTWS_STATE" <<'PY' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1]))
+active = [w.get("name") for w in d.get("workspaces", []) if w.get("active")]
+sys.exit(0 if active == ["4"] else 1)
+PY
+    then
+        EXTWS_FOLLOW=1
+        break
+    fi
+    sleep 0.1
+done
+if [ "$EXTWS_FOLLOW" = "1" ]; then
+    pass "ext-workspace: HTTP workspace change publishes active state"
+else
+    fail "ext-workspace: HTTP workspace publish ($(cat "$EXTWS_STATE" 2>/dev/null))"
+fi
+printf 'stop\n' > "$EXTWS_CONTROL"
+EXTWS_STOPPED=""
+for _ in $(seq 1 60); do
+    if [ -s "$EXTWS_STATE" ] && python3 - "$EXTWS_STATE" <<'PY' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1]))
+sys.exit(0 if d.get("manager_finished") else 1)
+PY
+    then
+        EXTWS_STOPPED=1
+        break
+    fi
+    sleep 0.1
+done
+if [ "$EXTWS_STOPPED" = "1" ]; then
+    pass "ext-workspace: stop emits manager finished"
+else
+    fail "ext-workspace: manager stop ($(cat "$EXTWS_STATE" 2>/dev/null))"
+fi
+post -d '{"index":0}' "$BASE/api/workspace" >/dev/null 2>&1
+stop_pid "$EXTWS_PID"
+rm -f "$EXTWS_STATE" "$EXTWS_CONTROL" "$EXTWS_LOG"
 
 echo "== window rules / layout v2 =="
 stop_pid "$MISTY_PID"

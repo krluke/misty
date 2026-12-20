@@ -1587,6 +1587,7 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
 | `zwlr_data_control_v1` | クリップボードマネージャ (wl-clipboard等) 向け。primary選択も可 | `data-control` |
 | `ext_data_control_v1` | wlr-data-controlの後継。クリップボードマネージャ向け。primary選択も可 | `ext-data-control` |
 | `wp_tearing_control_v1` | ヒントを受理 (winitのため描画には未反映) | `tearing-control` |
+| `ext_workspace_manager_v1` (staging) | workspace group / workspace handle を広告。固定 index 0..9 と使用中・active index を通知し、group へクライアントの `wl_output` を紐付ける。workspace handle の `activate` で `Misty.setWorkspace()` 相当の切り替えを行う (Waybar `ext/workspaces` 向け) | `ext-workspace` |
 | `ext_session_lock_v1` | lock要求直後から通常描画/入力を停止。pendingはopaque blackのみ表示し、全出力のblack frame present後だけ`locked`を送出、その次frameからlock contentを表示。surface破棄時はblack fallback、denied objectはactive lockから隔離 | `session-lock` |
 | `zwlr_output_manager_v1` | 全headをちょうど一度ずつ設定するconfiguration状態機械。test/apply、stale serial、protocol error、apply後・hotplug時のmanager通知を実装。DRM hardware mode切替は opt-in (`MISTY_DRM_HARDWARE_MODESET=1`)、physical output disableも opt-in (`MISTY_DRM_PHYSICAL_OUTPUT_DISABLE=1`)、monitor transform変更も opt-in (`MISTY_DRM_HARDWARE_TRANSFORM=1`) | `output-management` |
 | `zwlr_screencopy_manager_v1` | 出力を wl_shm バッファへコピー (grim等)。`capture_output`/`capture_output_region`、`copy`/`copy_with_damage` (ready前に全画面 `damage`)、`flags`(y-invert)/`ready`/`failed`。dmabuf コピーとカーソル除外は未対応 | `screencopy` |
