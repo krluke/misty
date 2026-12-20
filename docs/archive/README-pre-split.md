@@ -1037,7 +1037,7 @@ flake は `packages` / `apps` / `overlays` / `nixosModules` を同梱する。
 
 ```nix
 # flake 入力
-inputs.misty.url = "github:krluke/Compositor";
+inputs.misty.url = "github:krluke/misty";
 inputs.misty.inputs.nixpkgs.follows = "nixpkgs";
 
 # configuration.nix
@@ -1065,7 +1065,7 @@ inputs.misty.inputs.nixpkgs.follows = "nixpkgs";
   解放し、復帰時に再取得する。lid の挙動は
   `services.logind.settings.Login.HandleLidSwitch = "suspend";` 等で設定する。
 
-`nix run github:krluke/Compositor` でもDRMセッションとして起動できる。CLI:
+`nix run github:krluke/misty` でもDRMセッションとして起動できる。CLI:
 
 ```sh
 misty-compositor --backend drm --config ./misty.js --scale 1.5

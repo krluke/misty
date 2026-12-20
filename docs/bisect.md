@@ -7,7 +7,7 @@
 
 | チャネル | トリガ | 内容 |
 |---|---|---|
-| release tag | `vX.Y.Z` の annotated tag (例: `v0.1.0`) | 安定版。`CHANGELOG.md` の該当節が契約。`nix run github:krluke/Compositor` は既定で main を使うため、固定する場合は `github:krluke/Compositor/vX.Y.Z` を指定する |
+| release tag | `vX.Y.Z` の annotated tag (例: `v0.1.0`) | 安定版。`CHANGELOG.md` の該当節が契約。`nix run github:krluke/misty` は既定で main を使うため、固定する場合は `github:krluke/misty/vX.Y.Z` を指定する |
 | nightly | 毎日 03:00 UTC (`.github/workflows/nightly.yml`、`workflow_dispatch` でも手動実行可) | main 先端の release build (default / `--features drm`) を 2 種類ビルドし、artifact として 7 日保存する。失敗は main のビルド回帰として扱う |
 | CI (push / PR) | `.github/workflows/ci.yml` | fmt / clippy (default + drm) / test (default + drm) / headless smoke / e2e |
 

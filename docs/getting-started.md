@@ -7,7 +7,7 @@ Wayland セッション (ネスト起動用) です。実機の TTY/DRM で動�
 ## 1. ソースからビルドして起動 (最短)
 
 ```sh
-git clone https://github.com/krluke/Compositor.git
+git clone https://github.com/krluke/misty.git
 cd Compositor
 nix develop
 cargo build --locked
@@ -34,19 +34,19 @@ flake は `packages.x86_64-linux.misty-compositor` と `apps.x86_64-linux.misty`
 ```sh
 # ビルドせず直接実行。Nix package の既定バックエンドは drm (実機 TTY 用)。
 # 親 Wayland 上のネスト実行なら --backend winit を指定する。
-nix run github:krluke/Compositor -- --backend winit
+nix run github:krluke/misty -- --backend winit
 
 # プロファイルへインストール
-nix profile install github:krluke/Compositor#misty-compositor
+nix profile install github:krluke/misty#misty-compositor
 misty-compositor --version
 
 # ヘッドレスでの簡易確認 (実画面なし)
 nix run . -- --backend headless
 ```
 
-> この GitHub Repository が private の場合、`github:krluke/Compositor` は Nix の
+> この GitHub Repository が private の場合、`github:krluke/misty` は Nix の
 > HTTPS fetcher が未認証となり失敗します。SSH 認証が使える環境では
-> `git+ssh://git@github.com/krluke/Compositor?ref=main` を指定するか、Nix の
+> `git+ssh://git@github.com/krluke/misty?ref=main` を指定するか、Nix の
 > `access-tokens` を設定してください。
 
 実機 (DRM/GBM/libinput) で使うバイナリは `--features drm` 付きでビルドします
@@ -95,16 +95,16 @@ MISTY_CONFIG=~/my-templates/atlas/config.js \
 ログイン画面 (Ly 等) 用のセッションとして使えます。
 
 NixOS 側の flake から input として追加し、`nixosModules.default` を import します。
-公開 Repository では `github:krluke/Compositor` を使えます:
+公開 Repository では `github:krluke/misty` を使えます:
 
 ```nix
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     misty = {
-      url = "github:krluke/Compositor";
+      url = "github:krluke/misty";
       # private Repository の場合は SSH 認証を使う:
-      # url = "git+ssh://git@github.com/krluke/Compositor?ref=main";
+      # url = "git+ssh://git@github.com/krluke/misty?ref=main";
       # または Nix の access-tokens を設定して github: を使う。
       inputs.nixpkgs.follows = "nixpkgs";
     };

@@ -169,9 +169,10 @@ ssh luke@192.168.3.3 'cd ~/Compositor && nix develop .#runtime --command bash -c
 
 ### 2026-12-20: GitHub flake input 検証 (`2133887`)
 
-- Repository は private のため、実機から `github:krluke/Compositor` の HTTPS
-  fetcher は 404 になる。実機には GitHub SSH 認証があるので
+- 検証当時 Repository は private (旧名 `krluke/Compositor`) だったため、実機から
+  `github:` の HTTPS fetcher は 404 になった。実機には GitHub SSH 認証があるので
   `git+ssh://git@github.com/krluke/Compositor?ref=main` を使用した。
+  (その後 Repository は public `github:krluke/misty` へ変更された。)
 - `/etc/nixos` をコピーした検証用 flake (`/home/luke/misty-github-flake-test`) で
   `misty.url` を GitHub SSH URL に変更し、`nix flake update misty` が
   `2133887becc2d49ddb222d4d31d3d771884025b2` を取得すること、および

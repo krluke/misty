@@ -95,9 +95,11 @@
 ### Changed
 
 - [docs/getting-started.md](docs/getting-started.md) の NixOS flake 導入手順を、
-  公開 Repository の `github:krluke/Compositor` と private Repository 向けの
-  `git+ssh://git@github.com/krluke/Compositor?ref=main` の両方、および
+  公開 Repository の `github:krluke/misty` と private fork 向けの
+  `git+ssh://git@github.com/krluke/misty?ref=main` の両方、および
   `nix flake update` / `nixos-rebuild switch|boot` の手順が分かる形に更新した。
+  Repository の公開名変更 (`krluke/Compositor` → `krluke/misty`) をドキュメントの
+  GitHub URL 参照へ反映した。
 - 部分再描画の現状文書 ([docs/partial-redraw.md](docs/partial-redraw.md)) と
   [docs/html-css.md](docs/html-css.md) / [docs/js-api.md](docs/js-api.md) の記述を
   R-1 実装・フォーカス復元・見出し構成に合わせて更新した。
