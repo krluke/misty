@@ -71,6 +71,10 @@
   `FAKE_POINTER_CONSTRAINTS_REGION=x,y,w,h` で任意の制約領域を指定できる。
   2026-12-20 の実機結果は `uinput-absolute-check.sh` **PASS=2/0**、
   `uinput-constraint-check.sh` **PASS=4/0**。
+- NixOS module (`programs.misty`) の実ログイン起動・systemd 自動再起動、実機 physical
+  HDMI hotplug、2画面 30 分 soak (**1801.54s / PASS**, failures 0) を確認し、
+  [docs/device-testing.md](docs/device-testing.md) / [docs/roadmap.md](docs/roadmap.md)
+  に記録した。
 
 ### Changed
 

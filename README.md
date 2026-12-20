@@ -240,10 +240,11 @@ daily driver」** に集中する。コアは Wayland サーバの内側でし�
 [security](docs/security.md)) と契約回帰テストは完了。Stage 2 は screencopy (`grim -o`)
 再検証、theme / config reload 時の focus・入力値・IME target 連続性、配布/安全文書、
 [Third-Party Notices](THIRD_PARTY_NOTICES.md)、実機 uinput による IV-1/IV-2/IV-3 検証
-(`uinput-absolute-check` 2/0、`uinput-constraint-check` 4/0) まで実施済み。分離プロジェクトは
-ローカルで `Misty-Ecosystem` へ改名し `misty-ui` E2E 73/0 を確認済み。残る外部条件は
-physical hotplug / NixOS module 実ログイン起動・自動再起動 / 2画面長時間運用の実機検証、
-flagship シナリオ検証、`v0.2.0` / `v1.0.0` のリリースタグ付け。
+(`uinput-absolute-check` 2/0、`uinput-constraint-check` 4/0)、NixOS module の実ログイン
+起動・自動再起動、physical HDMI hotplug、2画面 30 分 soak (**PASS**) まで実施済み。
+分離プロジェクトはローカルで `Misty-Ecosystem` へ改名し `misty-ui` E2E 73/0 を確認済み。
+残る外部条件は分離プロジェクトの flagship シナリオ検証と `v0.2.0` / `v1.0.0` の
+リリースタグ付け。
 
 ### 8.1 コアが提供するもの / 借りるもの
 

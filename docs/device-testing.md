@@ -183,6 +183,41 @@ ssh luke@192.168.3.3 'cd ~/Compositor && nix develop .#runtime --command bash -c
   check phase に runtime library path を追加 (Nix sandbox の unit test で
   `NoWaylandLib` になっていた問題)。
 
+### 2026-12-20: NixOS module 実ログイン起動 / physical hotplug / 2画面 30 分 soak
+
+- NixOS module 検証用ドラフト (`programs.misty`: `user="luke"`, `autoStart=true`,
+  `template="standard"`, `templateDir="/home/luke/Misty-Ecosystem/misty-ui/templates"`,
+  `MISTY_DRM_DEVICE=/dev/dri/card1`, `/dev/uinput` udev rule) を実機で
+  `nixos-rebuild boot` 後再起動して確認。`misty-tty1.service` が tty1 / logind
+  `seat0` セッション (`c1`) で active、`--template standard` を読み込み、bridge は
+  既定 port `3939`、2 出力 (eDP/HDMI 1920x1080) を認識、`/api/errors` 0 件。
+- 自動再起動: `MainPID` を `kill -9` すると systemd が約 2 秒後に新しい PID で
+  再起動 (`965 -> 1467`, `NRestarts=1`)、bridge・2 出力とも復帰した。
+- physical connector hotplug (HDMI ケーブルを手動で抜き差し):
+  - UNPLUG 21:41:59: 出力数 1 (eDP のみ、HDMI 消失)
+  - REPLUG 21:42:01: 出力数 2 へ復帰
+  - eDP は sceneId `1` のまま document を維持。HDMI は旧 sceneId `2` から新しい
+    正の sceneId へ再作成され (リンク再確立中の再接続で複数回再作成後、最終的に
+    soak 開始時点で `5` に安定)、専用 per-output overlay source も保持・復元。
+  - 両出力 1920x1080、`grim -o` キャプチャ成功 (画素色でも左右の専用オーバーレイ
+    `#102a43` / `#4a1f2b` を確認)。`/api/errors` 0 件、service active、
+    `NRestarts=1` 不変、journal に panic/render エラーなし。
+- 2画面 30 分 soak (`/tmp/misty-soak-run`, 1801.54s, **PASS**):
+  - 358 samples で出力数・解像度・sceneId (`eDP=1`, `HDMI=5`)・service・
+    `/api/errors` 0 件を継続確認。failures 0。
+  - 2 ウィンドウを生成し 2 分ごとに 1 つ閉じて再生成 (計 16 spawn / 14 rotate
+    close、終了後は全ウィンドウ 0)。1.5 秒ごとに eDP/HDMI 境界を跨ぐ absolute
+    pointer 移動を 1120 回送信。
+  - 両出力に一時 CSS アニメーションオーバーレイを表示して連続描画:
+    `frames_total` 712→69864、`overlay_renders` 1229→138389。
+    `last_frame_ms` は最大 28.37ms (2 画面同時フルアニメーション負荷、平均約
+    25.5ms)、`last_frame_ms` の静止/単画面基準とは別枠の計測値。
+  - 5 分ごとに eDP/HDMI を `grim -o` キャプチャして各 5 回とも 1920x1080 を
+    確認。service の MainPID/`NRestarts` 不変、FD 数 83〜93 で推移、
+    `MemoryCurrent` 一定、エラーなし。
+  - 終了後は一時オーバーレイ解除 (`overlaySources` 空)、ウィンドウ 0、
+    最終キャプチャ両出力 1920x1080、`/api/errors` 0 件を確認。
+
 ### 2026-12-19: コア検証 (`4c9a663` / release DRM build)
 
 - `git bundle` 同期: `deployed` を fast-forward。実機の未追跡

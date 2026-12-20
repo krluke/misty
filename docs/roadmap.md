@@ -153,12 +153,14 @@ Stage 1 の契約の上で、参照実機での daily driver としての穴を�
 `THIRD_PARTY_NOTICES.md` (526 crates) を整備。**追記 (2026-12-20)**: IV-1/IV-2/IV-3 の
 実機 uinput 検証を完了 (`uinput-absolute-check.sh` 2/0、`uinput-constraint-check.sh` 4/0)。
 `uinput_emit.py` の ioctl 修正と pointer mode、任意制約領域の検証、Nix package check の
-runtime library path 修正も実施。分離プロジェクトはローカルで `Misty-Ecosystem` へ改名し
-`misty-ui` E2E 73/0 を確認済み (Git リポジトリ化は未実施)。残 (環境・外部依存):
-physical connector hotplug・NixOS module 経由の実ログイン起動/自動再起動・2画面長時間運用
-の実機実施、分離プロジェクトの flagship シナリオ検証、`v1.0.0` タグ付け。卒業条件 1 は
-環境制約を除き緑、2 は満たし、3 は外部プロジェクトの実機検証待ち、4 は notice/手順整備済み
-でタグ付け待ち。
+runtime library path 修正も実施。**追記 (2026-12-20)**: NixOS module の実ログイン起動・
+自動再起動 (`misty-tty1.service`, PID 965→1467, `NRestarts=1`)、physical HDMI hotplug
+(eDP scene 維持・HDMI 新 scene 再作成・overlay source 保持・エラー 0)、2画面 30 分 soak
+(1801.54s, **PASS**、16 windows rotate、1120 pointer moves、5 分ごとの両出力キャプチャ、
+failures 0) を実機で確認。分離プロジェクトはローカルで `Misty-Ecosystem` へ改名し
+`misty-ui` E2E 73/0 を確認済み (Git リポジトリ化は未実施)。残 (外部依存): 分離プロジェクトの
+flagship シナリオ実機検証、`v1.0.0` タグ付け。卒業条件 1 は緑、2 は満たし、3 は外部
+プロジェクトの実機検証待ち、4 は notice/手順整備済みでタグ付け待ち。
 
 **Stage 2 でやらないこと**: 通知 API の復活、UX テンプレートの同梱、plugin ABI、blur/3D、
 multi-seat、tablet protocol、ext-workspace、portal 実装、generic な shell 機能の追加。
@@ -268,6 +270,7 @@ Core 1.0 は次の 4 条件をすべて満たした時点で「十分な段階�
 | 実機 objective 計測 | `scripts/device-verify/` (点滅・ring 幾何・layer/装飾 DOM・SIGTERM・**クリック/hover 6判定**・**テーマ 7判定**・**タイル 7判定**・**カーソル拘束 7判定**)。通知系 2 スクリプトは削除済み API のため obsolete (SKIP) |
 | 実機 mako eDP | eDP に `namespace=notifications` / `layer=top` / `320x64` / anchor top+right の layer surface を確認し、`forward:true` click で `/api/layers=[]` (dismiss) を確認 (`grim -o` は 2026-12-19 再検証で PNG/PPM とも成功) |
 | 実機 uinput | 2026-12-20 完了: `/dev/uinput` に `input` グループ書き込み権限を付与して実行。`uinput-absolute-check.sh` **PASS=2/0** (2 台の absolute device 検出 + absolute pointer 座標一致)、`uinput-constraint-check.sh` **PASS=4/0** (locked/confined の absolute 抑止・relative 維持・release 復帰)。`ydotool` virtual device は `absolute=false` で代替不可 |
+| 実機 NixOS module / hotplug / soak | 2026-12-20 完了: `misty-tty1.service` が tty1/logind seat0 で起動 (`--template standard`)、`kill -9` 後 2 秒で自動再起動 (`965→1467`, `NRestarts=1`)。physical HDMI unplug/replug で eDP scene 維持・HDMI 新 scene 再作成・per-output overlay source 保持・errors 0・service 再起動なし。2画面 30 分 soak **PASS** (1801.54s、failures 0、eDP/HDMI 各 5 回キャプチャ 1920x1080、MainPID/NRestarts 不変、FD 83–93)。詳細は [device-testing.md](device-testing.md) |
 
 **達成済み (WS-1〜5 の土台)**
 
@@ -281,11 +284,10 @@ Core 1.0 は次の 4 条件をすべて満たした時点で「十分な段階�
 
 **未達・残課題 (2026-12-20 時点 / 今後の扱いは §0 を正とする)**
 
-- IV-1/IV-2/IV-3 の実機 uinput 検証は 2026-12-20 に完了 (`uinput-absolute-check.sh` 2/0、
-  `uinput-constraint-check.sh` 4/0)。`grim -o` は 2026-12-19 再検証で PNG/PPM とも成功。
-- physical connector hotplug・NixOS module/systemd の実ログイン起動と自動再起動・2画面
-  長時間運用は実機実施待ち。分離プロジェクトの flagship シナリオ検証と `v0.2.0`/`v1.0.0`
-  タグ付けも未実施。
+- IV-1/IV-2/IV-3 の実機 uinput 検証、NixOS module の実ログイン起動/自動再起動、
+  physical HDMI hotplug、2画面 30 分 soak は 2026-12-20 に完了。
+- 残る外部条件: 分離プロジェクト `Misty-Ecosystem` の flagship シナリオ実機検証、
+  `v0.2.0` / `v1.0.0` のタグ付け。`grim -o` は 2026-12-19 再検証で PNG/PPM とも成功。
 - 基本機能 (D-1〜D-8、E-1〜E-5、E-8、A-1〜A-5、Q-4/Q-6、R-1/R-6) は実装・実機検証済み。
 - 未着手・保留: R-3 explicit-sync、R-4 direct scanout、R-5 GPU テキスト、R-2 GPU migration
   (CPU 性能が十分なため保留)、汎用 protocol 拡張 (ext-workspace 等)、portal / multi-seat /
@@ -632,8 +634,6 @@ watchdog 発火を検証) と `tests/e2e.sh` の `sigterm: exits within 20s` |
 
 ### 10.5 残課題
 
-- physical connector hotplug・NixOS module/systemd の実ログイン起動と自動再起動・
-  2画面長時間運用の実機実施 (準備中)。
 - 分離プロジェクト `Misty-Ecosystem` の flagship シナリオ実機検証と Git リポジトリ化
   (改名自体は 2026-12-20 にローカル実施、`misty-ui` E2E 73/0)。
 - `v0.2.0` / `v1.0.0` の版番号更新とタグ付け。
@@ -653,6 +653,22 @@ watchdog 発火を検証) と `tests/e2e.sh` の `sigterm: exits within 20s` |
   `fake-pointer-constraints` の任意制約領域、`nix/package.nix` の check phase への
   runtime library path 追加。詳細は [device-testing.md](device-testing.md) /
   [input-verification.md](input-verification.md)。
+
+### 10.7 追記 — 2026-12-20 NixOS module / physical hotplug / 2画面 soak
+
+- NixOS module ドラフトを実機で適用・再起動し、`programs.misty` (tty1, `user=luke`,
+  `autoStart=true`, `template=standard`) が `misty-tty1.service` として起動。logind
+  `seat0` の tty1 セッション、bridge port 3939、eDP+HDMI 2 出力、`/api/errors` 0 件を確認。
+- `MainPID` 965 を `kill -9` → 約 2 秒後に PID 1467 で自動再起動 (`NRestarts=1`)。
+  bridge と 2 出力も復帰。Nix package の closure ビルドも成功。
+- physical HDMI unplug/replug: UNPLUG で eDP のみ残存、REPLUG で 2 出力復帰。
+  eDP sceneId 1 維持、HDMI 旧 2 → 新 sceneId 再作成、per-output overlay source 保持、
+  errors 0、service 再起動なし、`grim -o` 両出力 1920x1080、panic なし。
+- 2画面 30 分 soak: **1801.54s / PASS**。358 samples、failures 0、sceneId 安定、
+  16 windows spawn / 14 rotate close (終了後 0)、1120 pointer moves、5 分ごとの両出力
+  キャプチャ各 5 回、`frames_total` 712→69864、`overlay_renders` 1229→138389、
+  `last_frame_ms` 最大 28.37ms (両出力フルアニメーション負荷)、FD 83〜93、
+  service 再起動なし。終了後は一時オーバーレイ・ウィンドウを片付け、errors 0。
 
 ---
 
