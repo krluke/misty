@@ -34,6 +34,10 @@ ssh luke@192.168.3.3 '
 `deployed` ブランチを fast-forward する。未追跡ファイルはそのまま残る。
 `git status --short` で意図しない追跡ファイルの変更が無いことを確認する。
 
+NixOS の rebuild では crane の `misty-compositor-deps` が依存クレートをキャッシュする。
+crane 移行後の初回と `Cargo.lock` / `nix/package.nix` 変更時は全依存クレートをビルドし、
+それ以外の `src/` 変更は Misty 本体とローカル patch の `smithay` のみ再ビルドする。
+
 ## 3. 実機でテストする
 
 ### 3.1 実機 DRM スモーク (2画面ハードウェア)

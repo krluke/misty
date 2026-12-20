@@ -149,6 +149,12 @@ sudo nixos-rebuild switch --flake /etc/nixos#my-host
 `packages.x86_64-linux.misty-compositor` が使われます。ローカル checkout を input に
 する場合は `url = "git+file:///path/to/Compositor?ref=main";` も利用できます。
 
+Misty の Nix パッケージは crane で依存クレートを `misty-compositor-deps` として
+別 derivation にキャッシュします。`Cargo.lock` やビルド設定を変更しないソース更新
+では、初回ビルド後は依存クレートを再コンパイルせず、Misty 本体とローカル patch の
+`smithay` だけを再ビルドします。初回と `Cargo.lock` / `nix/package.nix` の変更時は
+従来どおり全依存クレートのビルドが必要です。
+
 - `package` の既定は flake の `misty-compositor` (DRM feature 込み) です。
 - `templateDir` を省略すると、パッケージ同梱の雛形 (`_template`) だけが見えます。
 - `autoStart = false` の場合は `services.displayManager.sessionPackages` に

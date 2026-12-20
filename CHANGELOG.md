@@ -94,6 +94,14 @@
 
 ### Changed
 
+- Nix パッケージのビルドを `crane` に移行し、依存クレートを
+  `misty-compositor-deps` として別 derivation にキャッシュするようにした。
+  `src/` だけを変更した場合は依存クレートを再ビルドせず、Misty 本体とローカル
+  patch の `smithay` だけを再コンパイルする。toolchain (rustc/cargo 1.98.1)、
+  `--locked --features drm`、テスト実行、V8 プリビルド静的ライブラリ、runtime
+  wrapper、テンプレート同梱は従来どおり維持する。ローカルで
+  `misty-compositor` のビルド成功と、`src/main.rs` 変更時に
+  `misty-compositor-deps` の derivation が不変であることを確認した。
 - [docs/getting-started.md](docs/getting-started.md) の NixOS flake 導入手順を、
   公開 Repository の `github:krluke/misty` と private fork 向けの
   `git+ssh://git@github.com/krluke/misty?ref=main` の両方、および

@@ -4,9 +4,10 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
+    crane.url = "github:ipetkov/crane";
   };
 
-  outputs = { self, nixpkgs, flake-utils }:
+  outputs = { self, nixpkgs, flake-utils, crane }:
     let
       # v8 のプリビルド静的ライブラリと実機検証の都合で x86_64-linux に限定する。
       perSystem = flake-utils.lib.eachSystem [ "x86_64-linux" ] (system:
@@ -42,7 +43,9 @@
           export LIBGL_DRIVERS_PATH="${pkgs.mesa}/lib/dri''${LIBGL_DRIVERS_PATH:+:$LIBGL_DRIVERS_PATH}"
         '';
 
-        misty-compositor = pkgs.callPackage ./nix/package.nix { };
+        misty-compositor = pkgs.callPackage ./nix/package.nix {
+          craneLib = crane.mkLib pkgs;
+        };
 
         apps = {
           misty = {
@@ -144,7 +147,9 @@
     in
     perSystem // {
       overlays.default = final: prev: {
-        misty-compositor = final.callPackage ./nix/package.nix { };
+        misty-compositor = final.callPackage ./nix/package.nix {
+          craneLib = crane.mkLib final;
+        };
       };
       nixosModules = {
         misty = mistyModule;
