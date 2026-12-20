@@ -252,8 +252,10 @@ ssh luke@192.168.3.3 'cd ~/Compositor && nix develop .#runtime --command bash -c
     mozc Japanese tap `1 -> 4` UTF-8 bytes (+3, 「あ」) を確認 (**PASS=6 / FAIL=0**)。
   - 終了後クリーンアップ: 一時 per-output overlay 解除 (`perOutput=[]`)、
     windows/layers 0、Atlas menu 復帰、`/api/errors` 0、service active 維持。
-- 残る外部側の実務: `Misty-Ecosystem` の Git repository 化/公開、`v0.2.0`/`v1.0.0`
-  タグ付け。ローカル `Misty-Ecosystem` はまだ `.git` を持たない。
+- この検証で使ったテンプレート/クライアント (ローカルの `Misty-Ecosystem` 等) は
+  ユーザーが借用した外部の検証素材であり、コアの成果物・公開条件ではない。
+  残るコア側の実務は Waybar exclusive zone の P0 修正と互換性マトリクス検証、
+  `v1.0.0` タグ付け ([roadmap.md](roadmap.md) §0.7)。
 
 ### 2026-12-19: コア検証 (`4c9a663` / release DRM build)
 

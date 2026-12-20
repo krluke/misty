@@ -4,9 +4,8 @@ compositor設定ファイル (`$MISTY_CONFIG` > `$MISTY_TEMPLATE` / 既定 `stan
 `config.js` > `./misty.js` > `~/.config/misty/compositor.js` > `./templates/standard/config.js`。
 既定テンプレートは実行時読込で、設定が無ければ Rust フォールバックで起動する。
 `MISTY_CONFIG` 明示時に存在しなければフォールバックしない。
-UX テンプレート (`standard` / `atlas` / `_shared`) はコア非同梱で、
-`Misty-Ecosystem/misty-ui/templates` に配布する)
-から使えるAPI。
+UX テンプレートはコア非同梱で、ユーザーが外部 Repository 等から用意した
+ディレクトリを `MISTY_TEMPLATE_DIR` 等で指定する) から使えるAPI。
 
 設計原則:
 - 操作系はすべて非同期 (Promise)。スナップショット参照系 (`windows()` /
@@ -877,8 +876,8 @@ Misty.setThemeFor("HDMI-1", {});
   `_shared/` からPNGを読み込む。`width/height` 未指定なら画像の実寸。
   収め方は `data-fit="contain|cover|fill"` (既定 contain)。
 - 部品集 `Misty.ui` (col/row/text/button/panel/bar/menu/spacer/progress,
-  theme, style) はテンプレート配布物側のアセットで、コアには同梱しません。
-  詳細は `Misty-Ecosystem/misty-ui/templates/_shared/ui/README.md`。
+  theme, style) を使う場合はテンプレート/外部ライブラリ側のアセットで、
+  コアには同梱しません。詳細は利用するテンプレート側のドキュメントを参照。
 
 ## 画像・SVG アセット (`<img>` / `background-image` / `/ui/`)
 

@@ -6,22 +6,22 @@ Misty Compositor は「Compositor は最小限」に保ち、見た目・操作�
 
 ## 構造
 
-UX テンプレート (**standard / atlas / _shared**) はコアへ同梱せず、
-`Misty-Ecosystem/misty-ui/templates` で配布します。コア repo に残るのは
-雛形 (`_template`) と、探索・検証・`/ui/` 配信の機構だけです。
+UX テンプレートはコアへ同梱しません。ユーザーが他の Repository やローカルで用意した
+テンプレートディレクトリを `MISTY_TEMPLATE_DIR` 等で読み込みます。コア repo に残るのは
+雛形 (`_template`) と、探索・検証・`/ui/` 配信の機構だけです。単一の ecosystem
+リポジトリを同梱・公開・前提にしません。
 
 ```
-Misty-Ecosystem/misty-ui/
-  templates/
-    standard/         # 既定テンプレート (最小タイリング + 外部ランチャー)
+ユーザーが用意する外部テンプレート (例):
+  my-templates/
+    standard/         # 例: 最小タイリング + 外部ランチャー
       config.js
       README.md
-    atlas/            # 例: 白黒ダッシュボード + ワークスペース
+    atlas/            # 例: ダッシュボード + ワークスペース
       config.js
       README.md
       ui/             # 任意: `/ui/` で配信される資産 (ブラウザUI用)
-    _shared/          # 全テンプレート共有 (taskbar/launcher, misty-bridge.js 等)
-  tests/e2e.sh        # standard / atlas の E2E
+    _shared/          # 任意: テンプレート間の共有資産 (taskbar/launcher 等)
 
 Compositor/ (コア)
   templates/_template/  # `--new-template` の雛形 (UX ではない)
@@ -49,13 +49,13 @@ MISTY_TEMPLATE=atlas misty-compositor       # 環境変数
 MISTY_CONFIG=examples/grid.js misty-compositor  # 任意ファイル (最優先)
 ```
 
-標準/Atlas を使う場合は `MISTY_TEMPLATE_DIR` に配布物の templates を指定します:
+外部テンプレートを使う場合は `MISTY_TEMPLATE_DIR` にその templates ディレクトリを指定します:
 
 ```sh
-MISTY_TEMPLATE_DIR=../Misty-Ecosystem/misty-ui/templates misty-compositor --template atlas
+MISTY_TEMPLATE_DIR=~/my-templates misty-compositor --template atlas
 ```
 
-NixOS (`programs.misty`) では `templateDir = ./misty-ui/templates;` と
+NixOS (`programs.misty`) では `templateDir = ./templates;` と
 `templates = [ "atlas" "standard" ];` を設定すると、テンプレートごとの `.desktop` が
 `services.displayManager.sessionPackages` に追加され、
 **ログイン画面 (Ly/greetd 等) で選べます** (既定の `templates` は空。コアは
@@ -105,7 +105,7 @@ misty-compositor --new-template my-theme
 
 ## テンプレート契約 (公開契約)
 
-この節は外部配布テンプレート (`misty-ui` 等) とコアの間の契約。
+この節は外部テンプレートとコアの間の契約。
 
 ### 構成とエントリ
 
@@ -211,8 +211,8 @@ misty-compositor --check-template ./my/config.js # ファイルパス
 - **共通JSヘルパ** (`Misty.layout.*`) の動作 (`js_layout_helpers`)。deno CLI 不要で
   CI に乗ります。`Misty.ui` はコア非同梱で、テンプレート配布物側の API です。
 
-配布テンプレート (`standard` / `atlas`) 自体の検証は `misty-ui` 側で行います
-(`--check-template` と `misty-ui/tests/e2e.sh`)。
+外部テンプレートの検証は、そのテンプレートの提供元で `--check-template` と
+その独自 E2E を行います。コア Repository は特定のテンプレートを同梱・検証しません。
 
 ## HTML/CSS をどこまで使えるか
 
@@ -228,9 +228,8 @@ misty-compositor --check-template ./my/config.js # ファイルパス
   `Misty.setOverlay` による差替え自体は即時反映 (画面全体のクロスフェードはしない)。
 - 見た目: 内蔵は **本物のCSS** (Blitz/Stylo)。`ui/index.html` に `<style>` や
   class で自由にデザインできます。
-- 部品: `Misty.ui` (col/row/text/button/panel/bar/menu/spacer/progress, theme) は
-  テンプレート配布物側のアセットで、コアには同梱しません。ブラウザプレビューは
-  `Misty-Ecosystem/misty-ui/templates/_shared/ui/demo.html` です。
+- 部品: `Misty.ui` を使う場合はユーザーが借用したテンプレート/ライブラリ側の
+  アセットで、コアには同梱しません。
 
 ## 作る (手動)
 
@@ -239,13 +238,13 @@ misty-compositor --check-template ./my/config.js # ファイルパス
    キーバインド (`Misty.setKeybinds`)・HTML オーバーレイ (`Misty.setOverlay`) を記述。
    API は [`docs/js-api.md`](../docs/js-api.md) を参照。
 3. 見た目は `ui/index.html` (+ `ui/*.css`/画像) に置く。共有資産は
-   `misty-ui/templates/_shared/` を参照 (`/ui/taskbar/taskbar.html` 等)。
+   ユーザーが用意した `_shared/` 等を参照する (`/ui/taskbar/taskbar.html` 等)。
 
 ### 注意
 
 - 内蔵レンダラは **Blitz** (`src/ui/blitz.rs`)。本物のCSSが使えます。
   ただし `<script>` は実行せず、資産は `/ui/` 配下のみ (外部URLは拒否)。
-- `/ui/` の資産はブラウザUI (`misty-ui/templates/_shared/taskbar` 等) 用です。
+- `/ui/` の資産はユーザー側のブラウザUI (taskbar / dashboard 等) 用です。
 - 設定が例外で失敗しても Compositor は Rust フォールバックで動作を継続し、
   既定 overlay にエラーバナーを表示します。
 - 通知 API・通知 UI・通知キューはコアから削除済みです。通知表示は将来、外部

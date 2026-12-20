@@ -20,8 +20,9 @@ let
   cfg = config.programs.misty;
   system = pkgs.stdenv.hostPlatform.system;
   unitName = "misty-${cfg.tty}";
-  # UX テンプレートはコアへ同梱しない。外部配布 (misty-ui 等) の
-  # `templates/` を `templateDir` で指定する。未指定なら雛形だけがある。
+  # UX templates are not bundled with the core. Point templateDir at a
+  # user-provided (externally borrowed) templates directory; when unset only
+  # the scaffold template exists.
   templateDirValue =
     if cfg.templateDir != null then
       "${cfg.templateDir}"
@@ -88,12 +89,12 @@ in
     templateDir = mkOption {
       type = types.nullOr types.path;
       default = null;
-      example = literalExpression "./misty-ui/templates";
+      example = literalExpression "./templates";
       description = ''
-        Directory containing UI templates (for example the `templates/`
-        directory of Misty-Ecosystem/misty-ui). The compositor no longer
-        bundles UX templates; when null, only the package's `_template`
-        scaffold is available.
+        Directory containing user-provided UI templates (borrowed from an
+        external repository or kept locally). The compositor does not bundle
+        UX templates; when null, only the package's `_template` scaffold is
+        available.
       '';
     };
 

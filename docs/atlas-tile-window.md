@@ -3,7 +3,8 @@
 実アプリ (foot 等) を**タイルの中身**として表示するための設計。
 現状は窓配置 (`spots`) とタイルが独立しており、両者を統合する。
 
-対象は `Misty-Ecosystem/misty-ui/templates/atlas/config.js` (JS側) と Misty API の不足分。
+対象は外部テンプレート側の Atlas 実装 (例: ローカルで借用した
+`templates/atlas/config.js`、コア非同梱) と Misty API の不足分。
 Misty 本体 (Rust) は「窓ID と配置の適用」だけを担い、**タイルの意味論は JS が持つ**
 という現在の方針を維持する。
 
@@ -139,7 +140,7 @@ Misty 本体 (Rust) は「窓ID と配置の適用」だけを担い、**タイ�
    - 空きタイルへ移動、占有タイルとは窓を交換、無ければ1x1タイル生成
 5. [完了] e2e: 合成整合・窓割当・フォーカス往復の検証
 6. [完了] E-1c: Atlas のタイル内容を **HTML scene** (カスタムタイル) として描画
-   - `Misty-Ecosystem/misty-ui/templates/atlas/lib/menu.js` の `updateBar()` が各タイルの矩形から
+   - 外部テンプレート側の `atlas/lib/menu.js` の `updateBar()` が各タイルの矩形から
      `Misty.setTileFor(出力, "tile:<i>", {html, rect, input:false})` を呼ぶ
    - タイル主要内容 (番号バッジ) が tile scene として描画される
    - クリック/選択は従来どおり Marks (`tile:<i>`) が担う (tile scene は

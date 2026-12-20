@@ -1,4 +1,4 @@
-# Misty Compositor ロードマップ (2026-11-28 統合版 / 2026-12-19 改定)
+# Misty Compositor ロードマップ (2026-11-28 統合版 / 2026-12-20 改定)
 
 > **この文書が Misty Compositor の canonical roadmap です。**
 > README の「表現力の拡張計画」「開発ロードマップ」「現状評価」「総合レビューと改善計画」を
@@ -20,35 +20,44 @@
 - [実機テスト手順 (git bundle)](device-testing.md) — bundle 同期・実機ビルド・smoke/E2E/uinput の手順
 - [2画面 実機検証チェックリスト](two-screen-check.md) — 実機確認手順
 - [Atlas タイルウィンドウ設計](atlas-tile-window.md) — 表現力の実例
+- [外部クライアント互換性マトリクス](client-compatibility.md) — Waybar / mako / foot / wofi / Firefox / fcitx5 等の実機検証と未検証項目
 
 ---
 
-## 0. Misty の重心と今後のロードマップ (2026-12-19 決定)
+## 0. Misty の重心と今後のロードマップ (2026-12-20 改定)
 
 > この節は旧 Wave / Sprint 計画より優先する。旧計画は 2026-12-18 までの実施履歴として
-> 残す。新規項目の採否・優先順位はまずこの節の境界と卒業条件で判断する。
+> 残す。新規項目の採否・優先順位はまずこの節の境界と Core 1.0 完了条件で判断する。
 
 ### 0.1 目指すもの
 
 Misty は Niri / Hyprland の汎用代替を目指さない。目指すのは、**「日常のデスクトップの
-見せ方・配置・情報の置き方を、Misty ならではの形で変えられる daily driver」** である。
-日常利用で必要な正しさと操作感は妥協しないが、機能数を汎用コンポジタと競わない。
+見せ方・配置・情報の置き方を、Misty ならではの形で変えられる daily driver」** であり、
+同時に **「ユーザーが他の Repository から借用したソフトウェアをそのまま動かせる Wayland
+compositor」** である。日常利用で必要な正しさと操作感は妥協しないが、機能数を汎用
+コンポジタと競わない。
 
 開発の重心は次の 3 点に置く。
 
 1. **コアが提供すべきものを確実に提供する**: programmable layout、統合 Blitz scene、
    daily driver に必要な Wayland / 入力 / IME / DRM / bridge の正しさ、公開契約と検証。
-2. **必要のないものは借りる**: バー・通知・ブラウザ監督・IME エンジン・壁紙・
-   portal 等は、標準プロトコルや既存クライアント、または分離済みの外部プロジェクトに任せる。
-3. **Core 1.0 である程度完成させ、分離プロジェクトへ移る**: ソフトウェア開発に終わりは
-   ないため、コアは「十分に使える完成形」を定義して卒業する。卒業後は新機能開発を
-   `Misty-Ecosystem` 側へ移し、コアは保守・標準追従・実機検証の維持に徹する。
+2. **ユーザーが外部ソフトウェアを借用して組めるようにする**: バー (Waybar)、通知
+   (mako / dunst)、ランチャー (wofi / fuzzel)、端末 (foot / kitty)、ブラウザ (Firefox 等)、
+   IME (fcitx5)、壁紙 (swaybg)、スクリーンショット (grim / slurp) 等は、標準プロトコルと
+   文書化された受け口で動くことを検証する。Misty の Repository がそれらを同梱・転載・
+   submodule 化することはない。
+3. **Core 1.0 を安定した土台として保守する**: コアは「ユーザーが自分のデスクトップを
+   組むための土台」であり、単一の `Misty-Ecosystem` リポジトリや同梱 UX を公開・維持する
+   ことは目的にしない。ユーザーは個人のデマンドに合わせて複数の Repository から必要な
+   クライアント・テンプレートを選ぶ。Core 1.0 後はバグ修正・セキュリティ・標準プロトコル
+   追従・外部クライアント互換性の維持を中心にする。
 
 > **借用の意味**: ここでいう借用は、ユーザーが個人のデマンドに合わせて他の Repository /
 > クライアントを選んで導入し、Misty 上で動かすこと。Misty リポジトリがそれらの
 > ソース・バイナリ・submodule を直接取り込むことではない。コアは標準プロトコル・
 > bridge API・layer / overlay / scene 等の受け口と手順だけを提供し、外部ソフトウェアの
-> 選択・導入はユーザーまたは外部プロジェクトに委ねる。
+> 選択・導入・組み合わせはユーザーに委ねる。外部 UX テンプレートも同じく、ユーザーが
+> 任意のリポジトリから `MISTY_TEMPLATE_DIR` 等で読み込むものとして扱う。
 
 ### 0.2 コアが提供するもの / 借りるもの
 
@@ -59,60 +68,41 @@ Misty は Niri / Hyprland の汎用代替を目指さない。目指すのは、
 | 提供する | 日常利用の正しさ: DRM 2画面、xdg-shell、wlr-layer-shell、XWayland、IME、入力、DnD、session-lock、output-management、screencopy、idle、data-control、bridge の認証 | Misty core |
 | 提供する | 外部契約: `/api/*`、`/events`、`/ui/*`、window rule、template 探索・検証、`Misty.*` JS 契約、観測 API | Misty core |
 | 提供する | 配布・安全網: Rust フォールバック、失敗隔離、Nix flake / NixOS module、実機検証手順と回帰テスト | Misty core |
-| 借りる | 通知 UI・キュー・D-Bus 通知デーモン | mako / dunst 等 (必要が実証された場合のみ `misty-notifyd` を薄い任意アダプタとして検討) |
-| 借りる | バー / パネル / ランチャー / dashboard の UX | `misty-ui` テンプレート配布物、または Waybar 等の標準クライアント |
-| 借りる | ブラウザ起動監督・Web dashboard・リッチ Web コンテンツ | `misty-web` + Wayland client としてのブラウザ |
-| 借りる | IME エンジン / 壁紙 / クリップボードマネージャ | fcitx5 + mozc、swaybg、data-control クライアント等 |
+| 借りる | 通知 UI・キュー・D-Bus 通知デーモン | mako / dunst 等の標準通知デーモン (D-Bus `org.freedesktop.Notifications`) |
+| 借りる | バー / パネル / ランチャー | Waybar / wofi / fuzzel 等の標準 layer-shell クライアント。UX テンプレートが必要ならユーザーが任意の外部 Repository から用意する |
+| 借りる | ブラウザ・Web dashboard・リッチ Web コンテンツ | Firefox / Chromium 等の Wayland クライアント + 任意の静的配信。監督が必要ならユーザー側の外部スクリプト (bridge API クライアント) |
+| 借りる | 端末 / 日常 CLI (make 等) | foot / kitty 等の Wayland 端末クライアント |
+| 借りる | IME エンジン / 壁紙 / ロック / アイドル / スクリーンショット / クリップボード | fcitx5 + mozc、swaybg、swaylock、swayidle、grim / slurp、wl-clipboard 等 |
 | 借りる | screen sharing / portal / AT-SPI bridge | 外部 daemon / portal / bridge。コアは必要なプロトコル・API・accessibility 公開だけを持つ |
-| 借りない | 汎用 compositor 機能の網羅 | plugin ABI、blur/3D、multi-seat、tablet、ext-workspace、explicit-sync、direct scanout、GPU migration 等は目標の daily experience に必要と実証されるまで着手しない |
+| 借りない | ユーザー配置のための単一 Ecosystem リポジトリ、同梱 UX、コア固有のバー IPC、通知 API の復活 | コアは受け口と契約だけを提供する |
+| 借りない | 汎用 compositor 機能の網羅 | plugin ABI、blur/3D、multi-seat、tablet、explicit-sync、direct scanout、GPU migration 等は目標の daily experience に必要と実証されるまで着手しない |
 
 ### 0.3 採否の判断ルール
 
-- 標準プロトコルまたは既存クライアント（Waybar / mako / fcitx5 / swaybg / Firefox 等）で
-  実現できるものをコアに実装しない。
-- コアへ追加するのは、**Wayland サーバ内の状態なしには実現できず、複数の外部プロジェクトで
+- 標準プロトコルまたは既存クライアント（Waybar / mako / wofi / foot / fcitx5 / swaybg /
+  Firefox 等）で実現できるものをコアに実装しない。
+- コアへ追加するのは、**Wayland サーバ内の状態なしには実現できず、複数の外部クライアントで
   必要になる汎用 primitive** だけにする。単一テンプレート専用の API・scene slot・
-  notification 経路は追加しない（通知削除の原則を維持）。
-- 汎用性のための追加は「その機能がないと flagship の daily 体験が成立しない」ことを
-  実機またはプロトタイプで示せた場合のみ許可する。性能系は計測結果を条件にする。
-- 分離プロジェクトからコアへの変更要求は、汎用 primitive・複数利用者・回帰テスト
+  notification 経路・特定クライアント向け IPC は追加しない。
+- 汎用性のための追加は「その機能がないと、ユーザーが外部ソフトウェアを組み合わせた
+  daily 体験を成立させられない」ことを実機またはプロトタイプで示せた場合のみ許可する。
+  性能系は計測結果を条件にする。
+- 外部クライアント・利用者からコアへの変更要求は、汎用 primitive・複数利用者・回帰テスト
   （unit / headless E2E / 必要なら実機）の 3 点を満たすものだけを受理する。
+- **`Misty-Ecosystem` のような単一の外部リポジトリをコアの成果物・卒業条件にしない**。
+  外部クライアントはユーザーが別 Repository から借りる前提で、コアはそれらが動くことを
+  実機で検証し、必要な汎用 primitive と文書を提供する。
 
 ### 0.4 これからのステージ
 
-#### Stage 1 — Misty Core v0.2「名前と公開契約の確定」(最優先)
+#### Stage 1 — Misty Core v0.2「名前と公開契約の確定」(完了)
 
 目的は、外部プロジェクトとユーザーがコアに安心して依存できる形を先に固めること。
-新機能の追加より契約・文書・移行を優先する。
-
-- **改名と移行**: バイナリ `misty-compositor`、環境変数 `MISTY_*`、JS `Misty.*`、
-  NixOS `programs.misty`、socket/token/state path、scripts を `misty` 系に統一する
-  (旧名の別名は残さない)。CHANGELOG に破壊的変更と移行手順を記録する。
-- **layout contract の文書化**: `__misty_on_layout(windows, output, outputs)` の入力、
-  placement (v1/v2) の意味、座標・hidden/visible・エラー時の fallback、re-layout の
-  契機、per-output の扱い、サンプルと回帰テストを `docs/` に固定する。
-- **tile content contract の文書化**: `setTile` / `setTileFor` の矩形単位、z-order、
-  input、上限、source policy、DOM 操作・イベント、テーマ/アセット解決、再読込時の
-  挙動を固定し、テンプレート側がコア内部実装に依存しないようにする。
-- **bridge / template 契約の完成**: `/api/version` の stable/experimental/debug ティア、
-  event schema、エラー形式、互換テスト、template `requires` (`api` / `minVersion`) の
-  検証を文書と CI で固定する。`/api/state` の公開フィールドのうち外部が依存するものは
-  明示的に契約化する。
-- **ドキュメント整合**: 実装と食い違う記述（例: 部分再描画の現状）を除去し、JS API の
-  章構成・用語・リンクを整理する。README / `docs/roadmap.md` / `docs/js-api.md` /
-  `docs/html-css.md` / `docs/templates.md` の境界記述を同期する。
-- **契約回帰テスト**: 上記文書の例が実際の E2E と一致することを CI で確認する。
-
-**進捗 (2026-12-19)**: 改名・移行メモ、公開契約文書 (`layout-contract.md` /
-`tile-contract.md` / `bridge-api.md` の event・state 契約 / `templates.md` の構成・
-`requires` 契約 / `security.md`)、契約回帰テスト (unit + headless E2E の `/api/state`
-監視フィールド・`requires.api` 拒否)、document drift の修正 (`partial-redraw.md` /
-`html-css.md` / `js-api.md`) を実装済み。`--check-template` は `requires` の
-object / `api` / `minVersion` semver を厳密に検証する。残: `v0.2.0` の版番号更新と
-リリースタグ付け。
-
-**Stage 1 exit**: 第三者がドキュメントと契約テストだけを頼りに layout / tile / template /
-外部クライアントを実装でき、コアの未文書な内部挙動に依存しなくてよい。v0.2 をリリースする。
+改名 (`misty-compositor` / `MISTY_*` / `Misty.*` / `programs.misty` 等)、公開契約
+([layout-contract.md](layout-contract.md) / [tile-contract.md](tile-contract.md) /
+[bridge-api.md](bridge-api.md) / [templates.md](templates.md) / [security.md](security.md))、
+文書 drift 修正、契約回帰テストを実装済み。旧 `v0.2.0` タグは独立リリースせず、Core 1.0
+の安定版タグへ統合する (必要なら履歴上のタグ付けは別途判断)。
 
 #### Stage 2 — Misty Core 1.0「日常の見せ方を変える最小十分」
 
@@ -120,94 +110,184 @@ Stage 1 の契約の上で、参照実機での daily driver としての穴を�
 行わない。対象は次の 4 領域に限定する。
 
 1. **実機 daily-driver の blocker 解消**:
-   - IV-1/IV-2/IV-3 の uinput absolute / 複数デバイス / pointer constraints 併用検証。
-   - physical connector hotplug（挿抜）、NixOS module / systemd 経由の実ログイン起動と
-     自動再起動、2画面での長時間運用。
-   - DRM screencopy (`grim -o`) の再検証: 2026-12-19 に PNG/PPM とも 1920x1080 で
-     成功することを確認し、既存手順書の誤記を修正した。
-   - session-lock recovery、IME popup、DnD などの既存実機検証を Core 1.0 でも再確認する。
+   - IV-1/IV-2/IV-3 の uinput absolute / 複数デバイス / pointer constraints 併用検証: **完了 (2026-12-20)**。
+   - physical connector hotplug、NixOS module / systemd 経由の実ログイン起動と自動再起動、
+     2画面 30 分 soak: **完了 (2026-12-20)**。
+   - DRM screencopy (`grim -o`) の再検証: **完了 (2026-12-19)**。
+   - session-lock recovery、IME popup、DnD などの既存実機検証を Core 1.0 でも再確認する
+     (既存の実機検証記録あり。クライアント互換性マトリクスで再実行する)。
 2. **UX 継続性の仕上げ**:
-   - theme/config reload 時に scene document が作り直されても、可能な範囲で DOM focus・
-     入力状態・IME 対象を維持または明示的に復元する（現在は focus が落ちる経路がある）。
+   - theme/config reload 時に scene document が作り直されても、同一 `id` / `data-misty` /
+     `name` 要素の DOM focus・入力値・selection・IME 対象を復元する: **完了 (2026-12-19/20)**。
    - 失敗時フォールバック、エラーバナー、高コントラスト、キーボード操作、accessibility
      semantics の契約が実利用で破綻しないことを確認する。
 3. **性能とリソースの維持**:
-   - 参照環境 1080p で 60fps・CPU renderer の予算内を維持する。
+   - 参照環境 1080p で 60fps・CPU renderer の予算内を維持する。2画面同時フルアニメーション
+     soak では `last_frame_ms` 最大 28.37ms / 平均約 25.5ms を記録しており、実利用ワークロード
+     での評価基準を §0.7 で整理する。
    - 4K / 高アニメーションで `overlay_ms` がフレーム予算の 20% (または 4ms) を超えるなど、
      計測で必要が示された場合のみ R-2 (GPU migration) の spike を再評価する。
      explicit-sync / direct scanout / GPU テキストは Core 1.0 の必須条件にしない。
 4. **配布・安全・説明責任**:
-   - `v1.0.0` リリース、Nix flake / NixOS module / getting-started の再現手順、対応ハードと
-     既知の制限、破壊的変更の移行手順を整備する。
+   - Core 1.0 リリース (`v1.0.0`)、Nix flake / NixOS module / getting-started の再現手順、
+     対応ハードと既知の制限、破壊的変更の移行手順を整備する。
    - bridge 認証・`/api/eval` 既定無効・`/api/spawn` のリスク・allowlist の fail-closed を
      文書化し、既定で安全な構成を維持する。
    - 依存ライセンス一覧 / third-party notice を整備する。
 
-**進捗 (2026-12-19, コア検証 `5aa7c6d`)**: 2画面 DRM の `drm-smoke.sh` 6/6、
-`headless-smoke.sh` 5/5、実機 `tests/e2e.sh` 449 passed / 0 failed。DRM の
-`screencopy` (`grim -o`, PNG/PPM 1920x1080) は再検証で成功し、手順書の誤記を修正した。
-テーマ CSS / viewport / config reload の過渡 document rebuild で、同一 `id` /
-`data-misty` / `name` の focus・text 入力値・selection・IME target を復元する
-(unit + E2E 回帰テスト追加。明示的な source 差し替えで identity が消えた場合は従来どおり
-解除)。`getting-started.md` (対応環境・制限・移行)、`security.md`、
-`THIRD_PARTY_NOTICES.md` (526 crates) を整備。**追記 (2026-12-20)**: IV-1/IV-2/IV-3 の
-実機 uinput 検証を完了 (`uinput-absolute-check.sh` 2/0、`uinput-constraint-check.sh` 4/0)。
-`uinput_emit.py` の ioctl 修正と pointer mode、任意制約領域の検証、Nix package check の
-runtime library path 修正も実施。**追記 (2026-12-20)**: NixOS module の実ログイン起動・
-自動再起動 (`misty-tty1.service`, PID 965→1467, `NRestarts=1`)、physical HDMI hotplug
-(eDP scene 維持・HDMI 新 scene 再作成・overlay source 保持・エラー 0)、2画面 30 分 soak
-(1801.54s, **PASS**、16 windows rotate、1120 pointer moves、5 分ごとの両出力キャプチャ、
-failures 0) を実機で確認。分離プロジェクトはローカルで `Misty-Ecosystem` へ改名し
-`misty-ui` E2E 73/0 を確認済み (Git リポジトリ化は未実施)。**追記 (2026-12-20, flagship)**:
-Atlas セッションで `foot` タイル・`wofi` launcher・fcitx5 IME (English/Japanese) を実機確認し、
-`misty-web` host + Firefox dashboard **PASS=10/0**、`mako` **PASS=3/0**、fcitx5 **PASS=6/0**。
-外部プロジェクトの現行 core 契約への追従 (dashboard port 3939/`?base=`、旧 `/api/notify` 削除) と
-端末/ランチャー差し替え env を適用。卒業条件 1〜3 は満たし、残るは
-`Misty-Ecosystem` の Git リポジトリ化/公開と `v0.2.0`/`v1.0.0` タグ付け。
+**Stage 2 の現状 (2026-12-20)**: 実機 uinput / NixOS module 実ログイン起動・自動再起動 /
+physical HDMI hotplug / 2画面 30 分 soak は完了。外部クライアントは mako、Atlas + foot +
+wofi + fcitx5 IME、Firefox + host、Waybar の基本描画まで実機確認済み。ただし
+**Waybar の exclusive zone 反映に未修正の互換性バグ**があり (§0.6)、Core 1.0 完了条件 3 を
+満たす前に修正・回帰テストが必要。残る作業は §0.7 の P0。
 
-**Stage 2 でやらないこと**: 通知 API の復活、UX テンプレートの同梱、plugin ABI、blur/3D、
-multi-seat、tablet protocol、ext-workspace、portal 実装、generic な shell 機能の追加。
+**Stage 2 でやらないこと**: 通知 API の復活、UX テンプレートの同梱、単一 Ecosystem の
+育成・公開、plugin ABI、blur/3D、multi-seat、tablet protocol、特定クライアント専用 IPC、
+portal 実装、generic な shell 機能の追加。
 
-#### Stage 3 — Misty-Ecosystem へ卒業
+#### Stage 3 — Core 1.0 公開後の保守・相互運用
 
-Core 1.0 の卒業条件を満たしたら、新機能開発の主戦場を分離プロジェクトへ移す。
-開発時間の配分も ecosystem 側を主にする。コアはバグ修正・セキュリティ・標準プロトコル
-追従・依存更新・実機検証の維持という保守モードに入る。
+Core 1.0 の完了条件を満たしたら `v1.0.0` を公開し、コアは保守モードへ移る。ここでの
+「卒業」は単一の Misty-Ecosystem へ移ることではなく、**ユーザーが他の Repository から
+借用したソフトウェアで自分自身のデスクトップを組める土台として安定させること**を意味する。
 
-優先順位:
+- コアの責務: bugfix、セキュリティ、標準プロトコル追従、依存更新、実機検証と外部クライアント
+  互換性マトリクスの維持、公開契約の互換性管理。
+- コアは `Misty-Ecosystem` のような単一の外部リポジトリを同梱・公開・維持しない。ユーザーが
+  個人のデマンドに応じて Waybar / mako / wofi / fuzzel / foot / kitty / swaybg / swaylock /
+  swayidle / grim / slurp / wl-clipboard / fcitx5 / Firefox 等を別 Repository から借用する。
+- 将来の機能追加は、外部クライアントの実利用で汎用 primitive の不足が実証された場合だけ、
+  §0.3 の基準でコアへ入れる。単一テンプレートや単一 UX の都合をコアへ持ち込まない。
 
-1. **`misty-ui`**: daily flagship テンプレート（少なくとも standard / atlas を日常利用に
-   耐える形へ）。バー・ランチャー・タイル dashboard・テーマ・アクセシビリティを、
-   `Misty.*` / layer / bridge 契約の上で育てる。新しい見せ方の実験もここで行う。
-2. **`misty-web`**: browser host / dashboard / 外部 Web コンテンツ連携。Wayland
-   client として browser を起動し、window rule と bridge で監督する。リッチな表現は
-   browser 側に置く。
-3. **`misty-notifyd` (任意)**: mako / dunst で足りる部分は作らない。通知を dashboard や
-   テンプレートの体験へ統合する必要が実証された場合だけ、薄い D-Bus→bridge アダプタとして
-   実装するかを判断する。
-4. **外部アダプタ (必要時のみ)**: AT-SPI bridge、portal / screencast 連携などはコア外の
-   別プロセスとして実装する。コアは標準プロトコル / API の受け口だけを提供する。
-
-コアへの変更要求は §0.3 の基準を満たすものだけをレビューする。コアに UX 固有機能を
-戻さず、ecosystem 側の要望が汎用 primitive に分解できる場合のみコアへ追加する。
-
-### 0.5 Core 1.0 卒業条件 (Ecosystem handoff gate)
-
-Core 1.0 は次の 4 条件をすべて満たした時点で「十分な段階」とみなし、§0.4 Stage 3 へ移る。
+### 0.5 Core 1.0 完了条件
 
 1. **実機品質**: 参照 2画面 DRM 環境で P0 daily blocker が無く、drm-smoke / headless-smoke /
    E2E / unit (default + drm) / CI が緑。uinput 等の環境制約は手順と残存制約が明記されている。
+   物理ホットプラグ、NixOS 起動、長時間運用の記録がある。
 2. **契約の完成**: layout / tile / bridge / template / JS API の公開契約が文書化・
    バージョン管理され、契約回帰テストが CI にある。未文書の内部挙動への依存がない。
-3. **外部成立**: daily flagship シナリオ（2画面、テンプレート、外部ブラウザ/dashboard、
-   通知、IME、bar/launcher）が、外部プロジェクトと標準クライアントだけで動作し、
-   コアの場当たり修正を要求しない。実運用で見つかった要望は汎用 primitive か
-   ecosystem 側の変更へ分解できる。
+3. **外部ソフトウェア互換**: ユーザーが外部 Repository から借りる標準クライアント
+   (Waybar / mako / wofi / fuzzel / foot / kitty / fcitx5 / swaybg / swaylock / swayidle /
+   grim / slurp / wl-clipboard / Firefox / XWayland アプリ等) を、コア固有の改造なしに
+   設定・公開契約・標準プロトコルだけで動かせる。[client-compatibility.md](client-compatibility.md)
+   の公開マトリクスで実機検証済みであり、**Waybar の layer-shell exclusive zone 対応を含む
+   P0 互換性項目が緑**であること。実運用の要望は汎用 primitive かユーザー側クライアントの
+   変更へ分解できる。
 4. **配布と持続性**: 性能目標を満たし、NixOS module / flake / 移行手順 / 対応ハード・
    既知制限 / third-party notice が整い、再現可能にリリースできる。`v1.0.0` をタグ付けする。
+   **単一の外部 Ecosystem リポジトリの公開は条件ではない**。
 
-卒業後もコアの保守は続ける（新機能は原則 ecosystem 側）。次の大きな変更は、実運用で
-必要が実証された場合に限り、この文書の §0 を改定してから行う。
+### 0.6 現状評価 (2026-12-20)
+
+**強み**
+
+- プロトコル面・検証面は既に「しっかりした compositor」と言える範囲にある: DRM 2画面、
+  wlr-layer-shell、xdg-shell、XWayland、IME (text-input-v3 / input-method-v2)、
+  pointer-constraints / relative-pointer、session-lock / recovery、shortcuts-inhibit、
+  output-management、screencopy (grim -o)、fractional-scale / viewport / xdg-output、
+  idle-inhibit、data-control / primary-selection、DnD、foreign-toplevel、pointer-gestures、
+  tearing-control、security-context、bridge 認証等を実装・回帰テスト化している。
+- 実機基準値: unit 521 (default) / 540 (`--features drm`)、実機 E2E 449、DRM smoke 6/6、
+  headless smoke 5/5、CI green。uinput IV-1/2/3 (**2/0, 4/0**)、NixOS module 実ログイン起動・
+  自動再起動、physical HDMI hotplug、2画面 30 分 soak (**PASS**) を実機確認済み。
+- 外部クライアント実績: mako (**3/0**)、Atlas + foot タイル + wofi ランチャー + fcitx5 IME
+  (**6/0**)、Firefox dashboard + host (**10/0**)、Waybar v0.15.0 の両画面バー描画・
+  クリック入力は実際に動作した。
+- アーキテクチャ面: core は Rust のプロトコル/状態機械、見た目とレイアウトは JS/HTML/CSS、
+  外部連携は HTTP/SSE と標準プロトコル、失敗隔離と Rust フォールバック、既定 fail-closed
+  認証を持ち、外部ソフトウェアを同梱せずに組み合わせる方向に適している。
+
+**弱点・未解決の互換性ギャップ (ロードマップの根拠)**
+
+1. **Waybar / layer-shell exclusive zone (P0)**: Waybar 実機起動で、両画面の
+   `waybar` layer surface (`top`, `1920x32`, `exclusive_zone=32`, anchor top+left+right) と
+   クリック (`on-click`) は動作したが、
+   - layer surface の commit / destroy が `refresh_snapshot` と `layout_dirty` を呼ばないため、
+     `/api/outputs` と `Misty.output().usable` が Waybar 起動・停止後に古いままになる
+     (実際に `/api/relayout` を叩くまで `usableY=0`, `usableH=1080` のままだった)。
+   - `Misty.outputs()[].usableX/Y` は現状、出力原点を加えたグローバル座標を返しており、
+     契約 ([layout-contract.md](layout-contract.md)) の「出力 local」および
+     `Misty.output().usable` の local 座標と食い違う (HDMI の `usableX=1920`)。
+   - JS レイアウトフックの第2引数 `output` は `{w,h}` のみで usable を渡さず、既存の
+     テンプレートの多くは `usable` を使っていないため、Waybar の上に窓が重なる。
+   これらは core 側で修正・回帰テストし、実際の Waybar で「バー表示中に窓が 32px 下から
+   始まる」「バー削除で元に戻る」「2画面とも local usable が正しい」ことを確認する必要がある。
+2. **Waybar の追加機能**: popup/tooltip/context menu、複数出力設定、layer-shell の
+   keyboard interactivity の実クライアント検証は未実施。Waybar の workspaces モジュールは
+   `ext-workspace-v1` または compositor 固有 IPC を要求するため、現状の標準 Wayland
+   プロトコルだけでは動的 workspace 表示はできない (必要なら標準 protocol を汎用 primitive
+   として検討し、コア固有 IPC は追加しない)。
+3. **クライアントマトリクスの未検証範囲**: 実機では mako / Waybar / foot / wofi / Firefox /
+   fcitx5 (overlay) を確認したが、fuzzel、kitty、swaybg、swaylock、swayidle、grim/slurp
+   の組み合わせ、wl-clipboard と XWayland の実操作、GTK/Qt クライアント、Firefox/kitty 内の
+   外部 IME 入力、portal/screencast 等は追加検証が必要。mako の複数通知や Waybar tooltip も
+   未確認。
+4. **NixOS module の Ly セッション設定**: `programs.misty.settings` / `configFile` は
+   `autoStart` の systemd サービスには反映されるが、`templates` から生成する
+   `sessionPackages` の Exec には渡されない。Ly 等のログインセッション経由で
+   `MISTY_SUPER` や IME allowlist を設定したい場合の不整合を修正する必要がある。
+5. **性能基準の曖昧さ**: 2画面同時フルスクリーンアニメーション + 2窓の soak で
+   `last_frame_ms` は平均約 25.5ms / 最大 28.37ms (約 38fps 相当) だった。通常の静止・
+   単画面操作は `last_frame_ms` 1.5〜3ms 台だが、Core 1.0 の「60fps」をどのワークロード
+   基準で判定するかを定め、必要なら R-2 (GPU migration) を再評価する。
+6. **ドキュメント/配布の前提**: 一部の記述が `Misty-Ecosystem` の存在を前提にしているが、
+   これはユーザーが外部ソフトウェアを借用して自分の環境を組む方針と合わない。コアの
+   ドキュメントは「ユーザーが任意の外部クライアント・テンプレートを選ぶ」形へ整理する。
+   リリース版番号・タグはまだ `0.1.0` のままで、Core 1.0 タグは P0 修正後に切る。
+
+### 0.7 今後のロードマップ (2026-12-20 決定)
+
+優先順位は **実行時のユーザー体験 (外部ソフトウェアが普通に動く) > コアの新機能**。
+各項目は unit / headless E2E / 実機の回帰テストと [client-compatibility.md](client-compatibility.md)
+の更新を伴う。
+
+#### P0 — Core 1.0 の blocker (外部ソフトウェア互換)
+
+1. **Waybar / layer-shell exclusive zone 修正 (最優先)**
+   - layer surface の commit / ack_configure / destroy / map で `LayerMap::arrange` 前後の
+     usable area を比較し、変化時に `layout_dirty` と `refresh_snapshot` を更新する。
+   - `Misty.outputs()[].usableX/Y` を契約どおり出力 local 座標へ統一し、
+     `Misty.output().usable` と一致させる。`__misty_on_layout` の `output` 引数にも
+     usable 情報を追加するか、`Misty.outputs()` を使う契約を明確化する。
+   - 回帰テスト: fake-layer-shell に exclusive zone を付けて出力 usable と snapshot 更新を
+     検証、Waybar 実機で「バー表示中は窓が下から配置」「バー停止で復帰」「2画面とも正しい
+     local usable」。既存の内蔵グリッド/JS レイアウト双方で確認する。
+2. **外部クライアント互換性マトリクスの自動化と拡充**
+   - `scripts/device-verify/` に、インストール済みバイナリだけを検査し未導入は SKIP する
+     非破壊的な compatibility check を追加 (Waybar / mako / wofi / fuzzel / foot / kitty /
+     swaybg / swaylock / swayidle / grim / slurp / wl-copy / wl-paste / Firefox / fcitx5 /
+     Xwayland 等)。クライアントを Repository に同梱しない。
+   - Waybar: tooltip/context menu の popup、複数通知 (mako)、launcher の Esc/click、
+     出力別設定・margin・exclusive zone、fractional scale の実 client 確認。
+   - 実アプリの IME: fcitx5 を kitty / Firefox / GTK の入力欄で確認 (overlay だけでなく
+     通常の text-input-v3 クライアント経路)。clipboard / XWayland / session-lock (swaylock) /
+     idle (swayidle) の実機確認も行う。
+3. **NixOS module / session 起動の仕上げ**
+   - `templates` の Ly sessionPackages にも `settings` / `configFile` を渡す。
+     ユーザーが借用クライアント (Waybar / mako / wofi 等) を自分の systemd user service や
+     起動スクリプトで起動する手順を getting-started に明記する。
+4. **Core 1.0 リリース**
+   - P0 の Waybar 修正と互換性マトリクスが緑になった後、版番号を `1.0.0` に更新し、
+     CHANGELOG / release notes / tag `v1.0.0` を付ける。`Misty-Ecosystem` の公開は行わない。
+
+#### P1 — 互換性と性能の継続改善 (1.0 後)
+
+- 2画面・バー + ブラウザ + 端末を含む実利用ワークロードで性能を計測し、60fps 基準を
+  明文化する。基準を満たさない場合のみ R-2 GPU migration を再評価する。
+- layer-shell / xdg-shell / fractional-scale の実クライアント由来の不整合を修正する
+  (popup の pointer/keyboard routing、Waybar の display scale、mako の anchor/margin 等)。
+- 標準プロトコルの追加は、具体的な外部クライアントが必要とする汎用 primitive に限る:
+  `ext-workspace-v1` は Waybar 等の workspace 表示需要が実証された場合に検討。
+  portal / screencast は外部 portal との組合せで必要なプロトコルだけを提供する。
+- 診断・エラー可視化・ドキュメントを「ユーザーが自分のクライアントを組み合わせる」
+  視点で整備する。
+
+#### P2 — 保守・将来判断
+
+- Core 1.0 タグ後の定期リリース、依存・ライセンス・サードパーティ notice 更新、CI /
+  実機検証の維持。
+- 新しい daily UX や大型機能はユーザー側の外部クライアント/設定で検証し、コアに入れるのは
+  §0.3 を満たす汎用 primitive だけにする。コアを単一 Ecosystem の母体にしない。
 
 ---
 
@@ -227,7 +307,7 @@ Core 1.0 は次の 4 条件をすべて満たした時点で「十分な段階�
 | 8 | **自動検証優先** | unit / headless E2E で判定できるものは自動化する。実操作が必要なものはスクリプト化し、ユーザー実施の手順は check list に残す |
 | 9 | **破壊的変更は logical commit 単位** | 1 commit = 1 意味。公開済み API/UiScene の commit は書き換えず、修正は追加 commit にする |
 | 10 | **汎用性より「日常の見せ方」に集中** | Niri / Hyprland との機能数競争をしない。コアは Wayland サーバ内でしか実現できない能力と Misty の差別化に限定する |
-| 11 | **Core 1.0 で卒業し、分離プロジェクトへ移る** | 卒業条件 (§0.5) を満たしたらコアは保守中心へ移り、新機能開発は `misty-ui` / `misty-web` 等へ進める |
+| 11 | **Core 1.0 後は保守・相互運用へ移る** | 完了条件 (§0.5) を満たしたらコアは保守中心へ移る。単一 Ecosystem へ卒業せず、ユーザーが外部 Repository からクライアントを借用して組める土台を維持する |
 
 ---
 
@@ -289,9 +369,11 @@ Core 1.0 は次の 4 条件をすべて満たした時点で「十分な段階�
 
 - IV-1/IV-2/IV-3 の実機 uinput 検証、NixOS module の実ログイン起動/自動再起動、
   physical HDMI hotplug、2画面 30 分 soak は 2026-12-20 に完了。
-- 分離プロジェクト `Misty-Ecosystem` の flagship シナリオ実機検証は 2026-12-20 に完了
-  (Atlas / foot / wofi / fcitx5 / misty-web / mako)。残る外部条件は同プロジェクトの
-  Git リポジトリ化/公開と `v0.2.0` / `v1.0.0` のタグ付け。`grim -o` は 2026-12-19 再検証で
+- 外部クライアント実機検証は 2026-12-20 に mako / foot / wofi / Firefox (host) /
+  fcitx5 (overlay) / Waybar 基本描画まで完了。Waybar の exclusive zone 反映に未修正の
+  互換性バグがあり、§0.6 / §0.7 の P0 として修正・回帰テストする。単一の
+  `Misty-Ecosystem` の Git リポジトリ化・公開は不要で、Core 1.0 完了条件に含めない。
+  `v1.0.0` タグは P0 修正と互換性マトリクス検証後。`grim -o` は 2026-12-19 再検証で
   PNG/PPM とも成功。
 - 基本機能 (D-1〜D-8、E-1〜E-5、E-8、A-1〜A-5、Q-4/Q-6、R-1/R-6) は実装・実機検証済み。
 - 未着手・保留: R-3 explicit-sync、R-4 direct scanout、R-5 GPU テキスト、R-2 GPU migration
@@ -347,7 +429,7 @@ ID 体系: `D` = daily driver、`E` = expression (表現力)、`R` = renderer/pl
 > E-9 は「ブラウザ機能をCompositorに移植する」ではない。**ブラウザを起動して Wayland
 > socket に繋ぐ**だけで、Canvas/WebGL/Three.js の表現力は browser 側の責任のまま維持する。
 > 2026-12-16 にコアから分離し、汎用 window rule (`output`/`fullscreen`/`consumeCloseKeys`)
-> と外部プロジェクト `../Misty-Ecosystem/misty-web`（host + dashboard）で実現している。
+> とユーザー側の外部ブラウザ監督クライアント（例: ローカルで借用した host + dashboard）で実現する。
 
 ### WS-3 Renderer / Platform (P2)
 
@@ -515,8 +597,8 @@ E-9 (外部 browser content) → X-1〜X-6。いずれも optional。
 | tablet protocol/event の広告 | 保留 | 実装と実機検証が未。F1/F3 対象外として明示済み |
 | Niri / Hyprland 級の汎用機能網羅 | 却下 | Misty は日常の「見せ方・配置・情報の置き方」を変える daily driver に集中する (§0) |
 | 通知 UI / 通知 API のコア回帰 | 却下 | 通知は mako / dunst 等の外部クライアントに任せる。コアへ UX 専用 API を戻さない |
-| テンプレート / UX のコア同梱 | 却下 | UX は外部配布物 (`misty-ui`) とし、コアは探索・検証・実行基盤のみを持つ |
-| Core 1.0 後の汎用機能追加 | 却下 (保守除く) | 卒業後は bugfix / security / 標準プロトコル追従 / 実機検証維持を優先し、新機能は分離プロジェクトへ移す (§0.4) |
+| テンプレート / UX のコア同梱 | 却下 | UX はユーザーが外部 Repository 等から用意し、コアは探索・検証・実行基盤のみを持つ |
+| Core 1.0 後の汎用機能追加 | 却下 (保守除く) | 1.0 後は bugfix / security / 標準プロトコル追従 / 実機検証維持を優先し、新機能はユーザー側の外部クライアント/設定で検証する。コアへ入れるのは §0.3 を満たす汎用 primitive のみ |
 
 ---
 
@@ -639,9 +721,9 @@ watchdog 発火を検証) と `tests/e2e.sh` の `sigterm: exits within 20s` |
 
 ### 10.5 残課題
 
-- 分離プロジェクト `Misty-Ecosystem` の Git リポジトリ化/公開 (改名・flagship 実機検証は
-  2026-12-20 完了、ローカルに `.git` なし)。
-- `v0.2.0` / `v1.0.0` の版番号更新とタグ付け。
+- 外部クライアント互換の P0 (Waybar exclusive zone 修正、互換性マトリクス自動化、
+  NixOS Ly session の settings 反映) と `v1.0.0` の版番号更新・タグ付け (§0.7)。
+  単一 `Misty-Ecosystem` の公開は行わない。
 - Q-3 の本格 cargo-fuzz harness/CI job (optional)。
 - Q-2 の self-hosted / privileged DRM CI 化。
 
@@ -690,8 +772,10 @@ watchdog 発火を検証) と `tests/e2e.sh` の `sigterm: exits within 20s` |
   (**PASS=10 / FAIL=0**)。
 - mako: D-Bus 通知、eDP `notifications` layer surface、forwarded click dismiss を確認
   (**PASS=3 / FAIL=0**)。
-- 結果: Stage 2 卒業条件 3 (外部 flagship シナリオ) を満たした。残るは外部 Git リポジトリ化と
-  `v0.2.0`/`v1.0.0` タグ付け。詳細は [device-testing.md](device-testing.md)。
+- 結果: 外部クライアントの主要シナリオは実機で成立した。ただし 2026-12-20 の再評価で
+  Waybar exclusive zone の互換性バグを発見し、Core 1.0 の P0 とした (§0.6 / §0.7)。
+  単一 Ecosystem の公開は不要。詳細は [device-testing.md](device-testing.md) /
+  [client-compatibility.md](client-compatibility.md)。
 
 ---
 

@@ -13,13 +13,20 @@
   `data-misty` / `__misty_on_*` フック、NixOS module (`programs.misty`)、
   Wayland socket / bridge socket / token / state path、script 名、ドキュメントと
   テストの識別子をすべて `misty` 系へ変更した。旧識別子の別名は提供しない。
-  外部の分離プロジェクト参照も `Misty-Ecosystem` / `misty-ui` / `misty-web` に更新した。
-- [docs/roadmap.md](docs/roadmap.md) に Misty の重心 (コアが提供するもの・借りるもの)、
-  Stage 1〜3 (公開契約確定 → Core 1.0 → Misty-Ecosystem へ卒業)、Core 1.0 の卒業条件、
-  コアに持ち込まない非目標を追加した。README のロードマップも同じ方針へ更新した。
+- [docs/roadmap.md](docs/roadmap.md) §0 を再評価に基づき改訂した。単一の
+  `Misty-Ecosystem` をコアの成果物・卒業条件にせず、ユーザーが他の Repository から
+  Waybar / mako / wofi / fuzzel / foot / kitty / Firefox / fcitx5 / swaybg / swaylock /
+  swayidle / grim / slurp / wl-clipboard 等を借用して Misty 上で動かせることを重視する。
+  Stage 1〜3 (公開契約確定 → Core 1.0 → Core 1.0 後の保守・相互運用)、Core 1.0 完了条件、
+  現状評価 (§0.6)、P0/P1/P2 ロードマップ (§0.7) を記載した。
 
 ### Added
 
+- [docs/client-compatibility.md](docs/client-compatibility.md): 外部クライアント互換性
+  マトリクスを追加。mako (**PASS=3/0**)、foot、wofi、Firefox + host (**PASS=10/0**)、
+  fcitx5 (overlay, **PASS=6/0**)、Waybar v0.15.0 (両画面 `top`/`1920x32` layer surface と
+  click は動作) を実機記録し、Waybar の exclusive zone 反映漏れ・`Misty.outputs()[].usableX`
+  の global 座標・layout hook の usable 未伝達を P0 互換性バグとして記録した。
 - Stage 1 公開契約: [docs/layout-contract.md](docs/layout-contract.md) /
   [docs/tile-contract.md](docs/tile-contract.md) / [docs/bridge-api.md](docs/bridge-api.md)
   のイベント・`/api/state` 監視フィールド契約 / [docs/templates.md](docs/templates.md) の

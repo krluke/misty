@@ -54,19 +54,20 @@ cargo build --locked --release --features drm
 ./target/release/misty-compositor -b drm
 ```
 
-## 3. UX テンプレート (standard / atlas)
+## 3. UX テンプレート (任意の外部ディレクトリ)
 
-UX テンプレート (`standard` / `atlas` / `_shared`) はコアに同梱せず、
-`Misty-Ecosystem/misty-ui/templates` で配布します。コアが同梱するのは雛形
-`templates/_template` のみです。
+UX テンプレートはコアに同梱しません。ユーザーが他の Repository やローカルで用意した
+テンプレートディレクトリ (`<name>/config.js` と任意の `template.json` / `ui/`) を
+`MISTY_TEMPLATE_DIR` で指定して読み込みます。コアが同梱するのは雛形
+`templates/_template` のみで、特定の ecosystem リポジトリを前提にしません。
 
 ```sh
-# 同じ親ディレクトリに Misty-Ecosystem を clone している場合
-MISTY_TEMPLATE_DIR=../Misty-Ecosystem/misty-ui/templates \
+# 任意のテンプレートディレクトリ (~/my-templates/<name>/config.js) を使う
+MISTY_TEMPLATE_DIR=~/my-templates \
   ./target/debug/misty-compositor --template standard
 
 # 直接 config.js を指定してもよい
-MISTY_CONFIG=../Misty-Ecosystem/misty-ui/templates/atlas/config.js \
+MISTY_CONFIG=~/my-templates/atlas/config.js \
   ./target/debug/misty-compositor
 ```
 
@@ -97,7 +98,7 @@ MISTY_CONFIG=../Misty-Ecosystem/misty-ui/templates/atlas/config.js \
     enable = true;
     autoStart = true;          # tty1 で systemd サービスとして起動
     template = "standard";
-    templateDir = ./misty-ui/templates; # misty-ui の templates ディレクトリ
+    templateDir = ./templates; # ユーザーが用意/借用したテンプレートディレクトリ
     templates = [ "standard" "atlas" ]; # ログイン画面に出すセッション
   };
 }
@@ -108,6 +109,8 @@ MISTY_CONFIG=../Misty-Ecosystem/misty-ui/templates/atlas/config.js \
 - `autoStart = false` の場合は `services.displayManager.sessionPackages` に
   `templates` の各項目が追加されます (display manager が必要)。
 - 出力先やプロトコル設定は `settings` (環境変数 `MISTY_*`) で渡せます。
+  現状 `settings` / `configFile` は `autoStart` の systemd サービスには渡りますが、
+  ログイン画面の session `.desktop` には反映されません (roadmap P0 の修正対象です)。
 
 ## 5. 検証
 
@@ -131,10 +134,11 @@ nix develop
 - 実装済みの主な範囲と残課題は [roadmap.md](roadmap.md) を参照してください。
   `MISTY_*` の既定は安全側 (bridge token 必須・`/api/eval` 無効・特権 global の
   allowlist は fail-closed) です。詳細は [security.md](security.md)。
-- 本格的な UX (bar / launcher / dashboard 等) はコアに同梱しません。
-  `Misty-Ecosystem/misty-ui` などの外部テンプレート/クライアントを
-  `MISTY_TEMPLATE_DIR` 等で読み込んで使います。設定なしでも Rust フォールバックで
-  起動します。
+- 本格的な UX (bar / launcher / dashboard 等) はコアに同梱しません。Waybar / mako /
+  wofi / foot / Firefox / fcitx5 などの外部クライアントや、任意の外部テンプレートを
+  別 Repository から借用し、標準プロトコル・`MISTY_TEMPLATE_DIR`・window rule・bridge API
+  で組み合わせます。設定なしでも Rust フォールバックで起動します。検証状況は
+  [client-compatibility.md](client-compatibility.md) を参照してください。
 - `wlr-screencopy` は wl_shm (Xrgb8888/Argb8888) のみ対応で dmabuf コピーは未対応、
   XWayland は PATH に `Xwayland` がある場合のみ自動起動します。
 
@@ -166,5 +170,6 @@ nix develop
 | テンプレート探索 | `~/.config/misty/templates` 等 |
 
 既存の設定ファイルやスクリプトは上表に合わせて書き換えてください。
-外部の分離プロジェクトも `Misty-Ecosystem` / `misty-ui` / `misty-web` の名前に
-合わせて更新する必要があります。変更点の詳細は [CHANGELOG.md](../CHANGELOG.md) を参照してください。
+変更点の詳細は [CHANGELOG.md](../CHANGELOG.md) を参照してください。
+外部クライアントはコア Repository に同梱されません。ユーザーが各 Repository から
+導入し、Misty 上で標準プロトコル・設定 JS・bridge API を通じて利用します。

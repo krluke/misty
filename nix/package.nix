@@ -91,9 +91,9 @@ pkgs.rustPlatform.buildRustPackage {
   '';
 
   postInstall = ''
-    # 雛形 (`_template`) のみ同梱する。UX テンプレート (standard / atlas / _shared)
-    # は外部配布 (Misty-Ecosystem/misty-ui) 側にあり、MISTY_TEMPLATE_DIR か
-    # NixOS module の templateDir で指定する。
+    # Ship only the `_template` scaffold. UX templates are user-provided
+    # (borrowed from external repositories) and loaded via MISTY_TEMPLATE_DIR
+    # or the NixOS module's templateDir option.
     mkdir -p $out/share/misty/templates
     cp -r ${src}/templates/_template $out/share/misty/templates/
 

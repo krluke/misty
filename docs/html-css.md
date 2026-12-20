@@ -85,7 +85,7 @@ Compositor が **Blitz** で解釈し、**CPUでオフスクリーン描画**し
 - レイアウトが動く画面では `Misty.onFrame(cb)` で `Misty.setOverlay(...)` を
   呼び直すか、CSSアニメーションに任せます。
 - 部品集 `Misty.ui` はテンプレート配布物側のアセットで、コアには同梱しません
-  (`Misty-Ecosystem/misty-ui/templates/_shared/ui/README.md`)。
+  (テンプレート側のドキュメントを参照)。
 
 ### テーマの CSS custom property (`--misty-*`)
 
@@ -194,17 +194,17 @@ env -u LD_LIBRARY_PATH WAYLAND_DISPLAY=wayland-misty-0 firefox \
 
 `misty-bridge.js` が `globalThis.Misty`（`windows()` は同期キャッシュ、
 `on("window-opened"…)` はSSE）を提供します。ブラウザUIは通常のウィンドウ/
-全画面クライアントとして表示されます。`Misty-Ecosystem/misty-ui/templates/_shared/{taskbar,launcher}` が実例。
+全画面クライアントとして表示されます。外部テンプレート側の taskbar / launcher
+実装が実例になります (コアは同梱しない)。
 
-外部ブラウザの起動監督・出力固定・自動再起動・dashboard 例は、コアから分離した
-`../Misty-Ecosystem/misty-web`（`host/misty_web_host.py`）を参照。クライアント側は
-`POST /api/rules` の汎用 window rule（`output`/`fullscreen`/`consumeCloseKeys`）を
-使う。
+外部ブラウザの起動監督・出力固定・自動再起動・dashboard は、ユーザー側の
+外部スクリプト/クライアントが担当します。クライアント側は `POST /api/rules` の
+汎用 window rule（`output`/`fullscreen`/`consumeCloseKeys`）を使います。
 
 ### プレビュー
 
 ```
-firefox Misty-Ecosystem/misty-ui/templates/_shared/ui/demo.html   # mock-misty.js でAPI模倣
+firefox <template-dir>/_shared/ui/demo.html   # mock-misty.js でAPI模倣
 ```
 
 ---

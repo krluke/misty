@@ -59,19 +59,24 @@ bridge HTTP API が公開契約であり、失敗時は Rust の内蔵フォー�
 | **M5 bridge（公開契約）** | `/api/*`, `/events`(SSE), `/ui/*` | Rust（`bridge.rs`） |
 | 安全網 | 設定が無い/壊れた時の Rust フォールバック（グリッド＋最小 UI） | Rust |
 
-### 2.2 コアに含めないもの（外部プロジェクトへ）
+### 2.2 コアに含めないもの（ユーザーが他の Repository から借用）
 
-| 機能 | 移行先 | 代替 |
+| 機能 | ユーザーが借用する例 | コアが提供する受け口 |
 |---|---|---|
-| バー（bar/panel）の UI | テンプレート配布物 / Waybar | `wlr-layer-shell`（実装済み） |
-| 通知の UI・キュー | `misty-notifyd` または mako/dunst | D-Bus `org.freedesktop.Notifications` |
-| 外部ブラウザの監督 | `misty-web-host` | bridge API のクライアント + 汎用 window rule |
-| Web dashboard / 体験コンテンツ | 別リポジトリ | 任意の静的配信 + bridge |
-| セッション起動（バーと同時起動等） | session launcher / systemd user unit | — |
+| バー（bar/panel）の UI | Waybar 等 | `wlr-layer-shell` + 排他ゾーン / `exclusive_zone`（実装済み、Waybar 互換修正は roadmap P0） |
+| 通知の UI・キュー | mako / dunst 等 | D-Bus `org.freedesktop.Notifications` + `wlr-layer-shell` |
+| ランチャー | wofi / fuzzel 等 | `wlr-layer-shell` + `keyboard_interactivity` |
+| 端末 / 日常 CLI | foot / kitty 等 | `xdg-shell`（端末内で make 等の CLI をそのまま実行可能） |
+| ブラウザ / Web dashboard | Firefox / Chromium 等 | `xdg-shell` + 汎用 window rule（`POST/DELETE /api/rules`）+ bridge API |
+| IME エンジン | fcitx5 + mozc 等 | `text-input-v3` / `input-method-v2` + allowlist |
+| 壁紙 / ロック / アイドル / スクリーンショット / クリップボード | swaybg / swaylock / swayidle / grim / slurp / wl-clipboard 等 | 標準プロトコル + 観測 API |
+| UX テンプレート / デスクトップ設定 | ユーザーが任意の外部 Repository から用意 | `$MISTY_TEMPLATE_DIR` / `--template` / `--check-template` の探索・検証機構 |
 
 > **重要**: 外に出すのは「Misty が同梱する UX」であって「能力」ではない。
 > `setLayer` / `setTile` / `setOverlay` / layer-shell はコアの能力として残す。
 > 能力まで削ると Niri と同じ「何も見せない土台」になり、差別化が消える。
+> コア Repository は、単一の `Misty-Ecosystem` や外部ソフトウェアのソース・バイナリを
+> 同梱・公開・維持しない。ユーザーが個人のデマンドに合わせて各 Repository から借用する。
 
 > **通知の現状 (2026-12-17)**: コアの通知モジュール (`notification.rs`) と通知 API
 > (`/api/notify*` / `/api/notifications` / `/api/notification-zone`、`Misty.notify` 等) は
@@ -80,14 +85,15 @@ bridge HTTP API が公開契約であり、失敗時は Rust の内蔵フォー�
 > 手順は [docs/external-notifier.md](docs/external-notifier.md) を参照
 > (mako 等のバイナリ・設定は Repository に同梱しない)。
 
-> **テンプレート**: 既定名は `standard` だが、UX テンプレート (`standard` / `atlas` /
-> `_shared`) はコアへ同梱しない (2026-12-17 に `../Misty-Ecosystem/misty-ui/templates`
-> へ移管)。バイナリへの `include_str!` 同梱も行わない。探索は実行時で、
+> **テンプレート**: 既定名は `standard` だが、UX テンプレートはコアへ同梱しない。
+> テンプレートはユーザーが任意の外部 Repository から `$MISTY_TEMPLATE_DIR` 等で
+> 読み込む設定 JS/HTML のディレクトリであり、特定の ecosystem repo を前提にしない。
+> バイナリへの `include_str!` 同梱も行わない。探索は実行時で、
 > `$MISTY_TEMPLATE_DIR` > `./templates` > `~/.config/misty/templates` >
 > `/usr/share/misty/templates` の順。コアが持つのは雛形 `templates/_template` と
 > 探索・検証機構のみ。設定が無い場合は Rust のグリッド配置と内蔵キーバインドで
 > 起動し、既定 overlay は設定エラーバナーのみを表示する。
-> `Misty.ui` はテンプレート配布物側のアセットで、コアには同梱しない。
+> `Misty.ui` はテンプレート側のアセットで、コアには同梱しない。
 
 ---
 
@@ -105,11 +111,11 @@ bridge HTTP API が公開契約であり、失敗時は Rust の内蔵フォー�
 └───────────────┬──────────────────────────────────────────────┘
                 │ HTTP + SSE（bridge 契約）
 ┌───────────────▼──────────────────────────────────────────────┐
-│ 外部プロジェクト（クライアント / デーモン）                   │
-│  misty-web-host … browser 起動・監督・出力固定                │
-│  misty-notifyd … D-Bus 通知 → bridge イベント                 │
-│  templates     … bar / OSD / dashboard 等の UI 設定           │
-│  Waybar / mako / Firefox … 標準ツールをそのまま利用可         │
+│ ユーザーが借用する外部クライアント / デーモン                 │
+│  Waybar / mako / wofi / fuzzel / foot / kitty / Firefox …     │
+│  fcitx5 / swaybg / swaylock / swayidle / grim / slurp …       │
+│  任意の外部テンプレート (MISTY_TEMPLATE_DIR)                   │
+│  ユーザー作の bridge クライアント / browser 監督スクリプト     │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -151,22 +157,27 @@ bridge HTTP API が公開契約であり、失敗時は Rust の内蔵フォー�
 
 ## 5. 目標とするプロジェクト構成
 
+この Repository は **Misty Compositor のコア 1 プロジェクト**として完結させる。
+コアが他のソフトウェアを同梱したり、単一の `Misty-Ecosystem` / companion repository を
+公開したりはしない。ユーザーが個人のデマンドに応じて Waybar / mako / foot / wofi /
+fcitx5 / Firefox 等を別 Repository から借用し、`MISTY_TEMPLATE_DIR`・window rule・
+bridge API で組み合わせる。
+
 ```
-crates/
-  misty-compositor/   # コア（M1〜M5 + フォールバック）
-  misty-notifyd/      # D-Bus 通知 → bridge（任意）
-  misty-web-host/     # browser 起動・監督（E-9 の後継）
-Misty-Ecosystem/
-  misty-ui/           # standard / atlas / _shared テンプレート（UI 設定・例）
+この Repository:
+  Cargo crate misty-compositor  # コア (M1〜M5 + Rust フォールバック)
+  templates/_template/          # --new-template の雛形のみ
+  examples/                     # 機能単位のサンプル (配布 UX ではない)
+  nix/                          # flake / package / NixOS module
+
+ユーザー環境 (任意・外部 Repository から借用):
+  Waybar / mako / wofi / fuzzel / foot / kitty / Firefox / fcitx5 / ...
+  ユーザー作/外部配布の templates ディレクトリ
+  必要ならユーザー作の bridge クライアント / 起動スクリプト
 ```
 
-まず Cargo workspace で論理分割し、API が安定してからリポジトリ分割する。
 bridge API はバージョンを固定済み (`api: "1"` / `apiVersion: "1.0.0"`、
-互換ポリシーは [docs/bridge-api.md](docs/bridge-api.md))。
-
-現在のリポジトリは単一の Cargo クレートのまま。UX テンプレートは実行時に
-`MISTY_TEMPLATE_DIR` / `./templates` 等から読み込み、`Misty.ui` もコア非同梱。
-コアが持つのは雛形 `templates/_template` と探索・検証機構のみ。設定が無ければ
+互換ポリシーは [docs/bridge-api.md](docs/bridge-api.md))。設定が無ければ
 Rust フォールバック (グリッド配置 + 内蔵キーバインド、既定 overlay は設定エラー
 バナーのみ) で起動する。
 
@@ -174,29 +185,30 @@ Rust フォールバック (グリッド配置 + 内蔵キーバインド、既�
 
 ## 6. 移行計画
 
-1. **分離の地ならし (済 2026-12-16)**: `external_client.rs` を `misty-web-host`
-   相当へ移し、コアには汎用の window rule（`output` / `fullscreen` /
-   `consumeCloseKeys`）と `POST /api/rules` / `DELETE /api/rules` を残した。
+1. **分離の地ならし (済 2026-12-16)**: 旧内蔵 browser client を削除し、汎用の
+   window rule (`output` / `fullscreen` / `consumeCloseKeys`) と
+   `POST /api/rules` / `DELETE /api/rules` を公開契約にした。browser の監督が
+   必要ならユーザー側の bridge クライアントが担当する。
 2. **通知の分離 (済 2026-12-16 / 外部 notifier 受け入れ 2026-12-17)**: コアから
    `notification.rs` と通知 API・通知ゾーン・通知 scene slot を削除した。
    `/api/notify` 経路はない。通知表示は mako / dunst 等の外部 notifier
    (D-Bus `org.freedesktop.Notifications`) を標準 layer-shell client として動かす
    ([docs/external-notifier.md](docs/external-notifier.md))。描画・キューは
    クライアント側の責務。
-3. **テンプレートの外出し (完了 2026-12-17)**: `standard` / `atlas` / `_shared` を
-   `../Misty-Ecosystem/misty-ui/templates` へ移管し、コア repo からは同梱 UX を
-   削除した。コアに残るのは雛形 `templates/_template` と探索・検証機構、
-   `/api/templates` / `/ui/` 配信のみ。標準/Atlas の E2E は misty-ui 側
-   (`misty-ui/tests/e2e.sh`) へ移設した。コアは設定なしでも Rust フォールバック
-   (グリッド + 最小 overlay) で起動する。
-4. **契約の文書化**: bridge API は固定済み ([docs/bridge-api.md](docs/bridge-api.md))。
-   layout contract / tile content contract / template 契約は Stage 1
-   ([docs/roadmap.md](docs/roadmap.md#0-misty-の重心と今後のロードマップ-2026-12-19-決定))
-   で確定し、Core 1.0 の公開契約とする。
-5. **分離プロジェクトへの卒業**: Core 1.0 の卒業条件を満たしたら新機能開発の主戦場を
-   `misty-ui` / `misty-web` 等へ移す。Cargo workspace 分割は必要になった時点で行う。
+3. **テンプレートの外界化 (完了 2026-12-17)**: UX テンプレート (`standard` / `atlas` /
+   `_shared`) をコア repo から削除し、ユーザーが任意の外部 Repository / ローカル
+   ディレクトリから `MISTY_TEMPLATE_DIR` 等で読み込む方式にした。コアに残るのは雛形
+   `templates/_template` と探索・検証機構、`/api/templates` / `/ui/` 配信のみ。
+   コアは設定なしでも Rust フォールバック (グリッド + 最小 overlay) で起動する。
+4. **契約の文書化 (完了 2026-12-19/20)**: bridge API は固定済み
+   ([docs/bridge-api.md](docs/bridge-api.md))。layout / tile / template / security の
+   公開契約は Stage 1 で確定し、Core 1.0 の公開契約とする。
+5. **Core 1.0 と外部互換性の維持**: P0 の外部クライアント互換修正 (Waybar の
+   exclusive zone 等) と互換性マトリクスを緑にした後、`v1.0.0` を公開し、コアは
+   バグ修正・セキュリティ・標準プロトコル追従・外部クライアント互換性の維持へ移る。
+   単一の外部 Ecosystem や companion repository の公開は行わない。
 
-各フェーズで自動回帰テストを移設し、カバレッジを落とさない。
+各フェーズで自動回帰テストを維持し、カバレッジを落とさない。
 
 ---
 
@@ -207,10 +219,11 @@ Rust フォールバック (グリッド配置 + 内蔵キーバインド、既�
 | コア（M1/M4/M5） | 稼働（2画面 DRM・実機確認済み） |
 | M2 programmable layout | `__misty_on_layout` + `Misty.layout.*` 実装済。契約の文書化は残 |
 | M3 tile / decoration | E-1a/b/c 実装済（実機確認済み） |
-| バー | **テンプレート/config 側**（コアは `setLayer` 能力のみ） |
-| 通知 | **コアから削除済み**: 通知 API・通知 scene は無い。mako / dunst 等の標準 layer-shell client を動かすコア能力と [利用手順](docs/external-notifier.md) を整備。headless と実機 eDP の両方で表示・クリック dismiss を確認済み |
-| テンプレート | **UX テンプレートは外出し済み**: `standard` / `atlas` / `_shared` は `../Misty-Ecosystem/misty-ui/templates`。コアは雛形 `templates/_template` と探索・検証機構のみ。`Misty.ui` はコア非同梱 |
-| 外部ブラウザ | **外出し済み**: 汎用 window rule（`output`/`fullscreen`/`consumeCloseKeys`）+ `POST /api/rules`。監督は `../Misty-Ecosystem/misty-web` |
+| バー / パネル | **ユーザーが外部から借用** (Waybar 等)。コアは `wlr-layer-shell` / `exclusive_zone` / `setLayer` を提供。Waybar v0.15.0 の基本描画・クリックは実機確認済みだが、exclusive zone 反映の P0 修正が残る ([client-compatibility.md](docs/client-compatibility.md)) |
+| 通知 | **コアから削除済み**: 通知 API・通知 scene は無い。mako / dunst 等の標準 layer-shell client をそのまま動かせる。mako 実機 PASS=3/0。手順は [docs/external-notifier.md](docs/external-notifier.md) |
+| テンプレート | **ユーザーが任意の外部ディレクトリから読み込み**: コアは雛形 `templates/_template` と探索・検証機構のみ。特定の ecosystem repo を同梱・公開・前提にしない。`Misty.ui` はテンプレート側の任意アセット |
+| 外部ブラウザ / Web dashboard | **ユーザーが借用**: Firefox / Chromium 等 + 汎用 window rule (`POST/DELETE /api/rules`) + bridge API。host 検証は実機 PASS=10/0 |
+| 外部クライアント互換 | mako / foot / wofi / Firefox / fcitx5 (overlay) / Waybar 基本描画を実機確認済み。Waybar exclusive zone、popup/tooltip、実アプリ IME、kitty/fuzzel/swaylock/swayidle 等の追加検証は [ロードマップ P0/P1](docs/roadmap.md) |
 | ブリッジ API | **契約固定済み**: `GET /api/version` は `{api:"1", apiVersion:"1.0.0", compositor, deprecated:[]}`。互換ポリシーは [docs/bridge-api.md](docs/bridge-api.md) |
 | リリース / 検証 | `v0.1.0` タグ、CHANGELOG、導入手順、Nightly release build workflow、bisect 補助 (`scripts/bisect.sh`)、回帰 fuzz corpus (`tests/fuzz-corpus/`) と mutation fuzz、CI (fmt / clippy default+drm / build drm / headless smoke / unit default+drm / E2E) が green。実機は unit 521/540・E2E 449 passed・DRM smoke 6/6・headless smoke 5/5 |
 | アクセシビリティ | reducedMotion、Tab/Shift+Tab focus 巡回、Enter/Space によるコントロール活性化、AccessKit semantics の focus 要素公開、`GET /api/accessibility` の semantics tree 公開、高コントラスト (`configure.accessibility.highContrast` / `MISTY_HIGH_CONTRAST` / CSS 変数) を実装済み |
@@ -239,23 +252,26 @@ daily driver」** に集中する。コアは Wayland サーバの内側でし�
 [シーン・タイル](docs/tile-contract.md) / [bridge](docs/bridge-api.md) / template /
 [security](docs/security.md)) と契約回帰テストは完了。Stage 2 は screencopy (`grim -o`)
 再検証、theme / config reload 時の focus・入力値・IME target 連続性、配布/安全文書、
-[Third-Party Notices](THIRD_PARTY_NOTICES.md)、実機 uinput による IV-1/IV-2/IV-3 検証
-(`uinput-absolute-check` 2/0、`uinput-constraint-check` 4/0)、NixOS module の実ログイン
-起動・自動再起動、physical HDMI hotplug、2画面 30 分 soak (**PASS**) まで実施済み。
-分離プロジェクトはローカルで `Misty-Ecosystem` へ改名し、Atlas セッションでの
-`foot` タイル・`wofi` launcher・fcitx5 IME、`misty-web` host + Firefox dashboard
-(**PASS=10/0**)、`mako` (**PASS=3/0**) の flagship シナリオまで実機確認済み。
-残る外部条件は `Misty-Ecosystem` の Git リポジトリ化/公開と `v0.2.0` / `v1.0.0` の
-リリースタグ付け。
+[Third-Party Notices](THIRD_PARTY_NOTICES.md)、実機 uinput による IV-1/IV-2/IV-3 検証、
+NixOS module の実ログイン起動・自動再起動、physical HDMI hotplug、2画面 30 分 soak
+(**PASS**) まで実施済み。外部クライアントは mako / foot / wofi / Firefox /
+fcitx5 (overlay) / Waybar 基本描画を実機確認した。
+
+**再評価 (2026-12-20)**: Waybar の実機検証で exclusive zone の動的反映と usable 座標の
+不整合が見つかり、外部ソフトウェア互換の P0 項目として [ロードマップ §0.6/§0.7](docs/roadmap.md)
+に記録した。`Misty-Ecosystem` のような単一外部リポジトリはコアの成果物・卒業条件にせず、
+ユーザーが各 Repository からクライアントを借用して組めることを重視する。Core 1.0 は
+P0 修正と互換性マトリクス ([client-compatibility.md](docs/client-compatibility.md)) の
+検証後に `v1.0.0` をタグ付けする。
 
 ### 8.1 コアが提供するもの / 借りるもの
 
 | コアが提供する | コアに持たせない (外部から借りる) |
 |---|---|
 | JS レイアウト契約 (`__misty_on_layout` / `Misty.layout.*` / live reload / fallback) | 通知 UI・キュー (mako / dunst 等) |
-| 統合 Blitz scene (overlay / layer / tile / decoration、DOM・入力・IME・a11y・テーマ・アセット) | バー / ランチャー / dashboard (misty-ui テンプレートまたは Waybar 等) |
-| daily driver に必要なプロトコル・入力・IME・DRM・XWayland・session-lock・bridge の正しさ | ブラウザ監督・Web dashboard (`misty-web`) |
-| bridge API (`/api/*`, `/events`, `/ui/*`)、window rule、テンプレート探索・検証、Rust フォールバック | IME エンジン (fcitx5 等)、壁紙 (swaybg)、クリップボードマネージャ、portal |
+| 統合 Blitz scene (overlay / layer / tile / decoration、DOM・入力・IME・a11y・テーマ・アセット) | バー / ランチャー / dashboard (Waybar / wofi / fuzzel 等、またはユーザー側テンプレート) |
+| daily driver に必要なプロトコル・入力・IME・DRM・XWayland・session-lock・bridge の正しさ | ブラウザ / Web dashboard (Firefox / Chromium 等 + ユーザー側の監督スクリプト) |
+| bridge API (`/api/*`, `/events`, `/ui/*`)、window rule、テンプレート探索・検証、Rust フォールバック | IME エンジン (fcitx5 等)、壁紙 (swaybg)、ロック/アイドル (swaylock/swayidle)、スクリーンショット (grim/slurp)、クリップボード (wl-clipboard)、portal |
 | 公開契約の互換テスト、観測 API、既定で安全な認証、NixOS module、実機検証手順 | 汎用 compositor 機能の網羅 (plugin ABI、blur/3D、multi-seat、explicit-sync 等は必要が実証されるまで保留) |
 
 判断ルール: 標準プロトコルや既存クライアントで実現できるものはコアに実装しない。
@@ -264,25 +280,26 @@ daily driver」** に集中する。コアは Wayland サーバの内側でし�
 
 ### 8.2 これからのステージ
 
-1. **Stage 1 — Misty Core v0.2「名前と公開契約の確定」**: 改名の完了と移行メモ、
-   layout contract / tile content contract / bridge 安定性 / template `requires` の文書化、
-   「コアが提供するもの・借りるもの・提供しないもの」の固定、契約回帰テスト。
-   第三者がドキュメントだけで設定・レイアウト・タイル・外部クライアントを書ける状態にする。
-2. **Stage 2 — Misty Core 1.0「日常の見せ方を変える最小十分」**: 参照 2 画面実機での
-   daily operator の blocker 解消 (uinput absolute/pointer constraints、physical hotplug、
-   DM/NixOS セッション起動、theme/config reload の focus 連続性、実機検証の残り)、
-   性能維持 (1080p 60fps、4K は計測して閾値超過時だけ R-2 再評価)、配布・セキュリティ・
-   移行手順の確定、`v1.0.0` リリース。
-3. **Stage 3 — Misty-Ecosystem へ卒業**: Core 1.0 の卒業条件を満たしたら新機能開発の
-   主戦場を分離プロジェクトへ移す。優先は `misty-ui` (daily flagship テンプレート) →
-   `misty-web` (browser host / dashboard) → 必要が実証された場合のみ `misty-notifyd`
-   等。コアは bugfix・security・標準プロトコル追従・実機検証維持の保守モードに入る。
+1. **Stage 1 — Misty Core v0.2「名前と公開契約の確定」 (完了)**: 改名・公開契約
+   (layout / tile / bridge / template / security)・文書整合・契約回帰テストを確定。
+2. **Stage 2 — Misty Core 1.0「日常の見せ方を変える最小十分」**: 実機 uinput / hotplug /
+   NixOS module 起動 / 2画面 soak / focus 連続性は完了。外部ソフトウェア互換の P0
+   (Waybar exclusive zone 修正、クライアント互換性マトリクス、Waybar popup・実アプリ IME・
+   Ly session 設定等) を閉じた後に `v1.0.0` をリリースする。
+3. **Stage 3 — Core 1.0 公開後の保守・相互運用**: `v1.0.0` 後はコアを保守モードにし、
+   bugfix・security・標準プロトコル追従・外部クライアント互換性マトリクスの維持を行う。
+   コアは単一の `Misty-Ecosystem` を公開・維持せず、ユーザーが個人のデマンドに応じて
+   Waybar / mako / wofi / fuzzel / foot / kitty / Firefox / fcitx5 / swaybg / swaylock /
+   swayidle / grim / slurp / wl-clipboard 等を別 Repository から借用して自分のデスクトップを
+   組めるようにする。
 
-Core 1.0 の卒業条件は、①参照実機で P0 daily blocker がなく、DRM/headless smoke・
+Core 1.0 の完了条件は、①参照実機で P0 daily blocker がなく、DRM/headless smoke・
 E2E・unit・CI が緑、②公開契約が文書化・バージョン管理され互換テストがある、
-③ daily flagship シナリオが外部プロジェクトと標準クライアントだけで動作し、コア修正を
-要求しない、④性能・再現可能なリリース・導入・移行手順が満たされている、の 4 点。
-Sprint 1〜3 の完了内容と詳細な根拠は [docs/roadmap.md](docs/roadmap.md) を参照。
+③外部 Repository から借用した標準クライアントがコア固有の改造なしに動作し、
+[client-compatibility.md](docs/client-compatibility.md) の実機マトリクス (Waybar の
+exclusive zone を含む) が緑、④性能・再現可能なリリース・導入・移行手順が満たされている、
+の 4 点。単一外部 Ecosystem リポジトリの公開は条件に含めない。詳細な評価と P0/P1/P2 は
+[docs/roadmap.md](docs/roadmap.md) §0.6〜§0.7 を参照。
 
 ---
 
@@ -299,9 +316,8 @@ nix develop
 cargo run
 # → テンプレート未配置なら Rust フォールバック (グリッド + 内蔵キーバインド) で起動する
 
-# UX テンプレート (standard / atlas) を使う場合:
-#   ../Misty-Ecosystem/misty-ui/templates を MISTY_TEMPLATE_DIR で指定する
-MISTY_TEMPLATE_DIR=../Misty-Ecosystem/misty-ui/templates \
+# 外部で用意した UX テンプレートを使う場合 (例: ~/my-templates/<name>/config.js):
+MISTY_TEMPLATE_DIR=~/my-templates \
   cargo run -- --template standard
 
 # 任意の設定 JS を直接指定
@@ -337,4 +353,5 @@ WAYLAND_DISPLAY=wayland-misty-0 foot
 - [リリースチャネルと回帰 bisect 手順](docs/bisect.md)
 - [Atlas タイルウィンドウ設計](docs/atlas-tile-window.md)
 - [実機入力検証手順](docs/input-verification.md)
+- [外部クライアント互換性マトリクス](docs/client-compatibility.md)
 - [分割前の詳細リファレンス（アーカイブ）](docs/archive/README-pre-split.md)
