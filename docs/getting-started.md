@@ -44,6 +44,11 @@ misty-compositor --version
 nix run . -- --backend headless
 ```
 
+> この GitHub Repository が private の場合、`github:krluke/Compositor` は Nix の
+> HTTPS fetcher が未認証となり失敗します。SSH 認証が使える環境では
+> `git+ssh://git@github.com/krluke/Compositor?ref=main` を指定するか、Nix の
+> `access-tokens` を設定してください。
+
 実機 (DRM/GBM/libinput) で使うバイナリは `--features drm` 付きでビルドします
 (Nix package は DRM feature 込みでビルドされ、既定バックエンドも drm です)。
 手動ビルドの場合:
@@ -89,11 +94,38 @@ MISTY_CONFIG=~/my-templates/atlas/config.js \
 `programs.misty` を有効にすると、tty1 の自動起動サービスまたは
 ログイン画面 (Ly 等) 用のセッションとして使えます。
 
+NixOS 側の flake から input として追加し、`nixosModules.default` を import します。
+公開 Repository では `github:krluke/Compositor` を使えます:
+
 ```nix
 {
-  inputs.misty.url = "github:krluke/Compositor";
-  # ... flake の nixosConfigurations へ nixosModules.default を import
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    misty = {
+      url = "github:krluke/Compositor";
+      # private Repository の場合は SSH 認証を使う:
+      # url = "git+ssh://git@github.com/krluke/Compositor?ref=main";
+      # または Nix の access-tokens を設定して github: を使う。
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
 
+  outputs = { self, nixpkgs, misty, ... }: {
+    nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        ./configuration.nix
+        misty.nixosModules.default
+      ];
+    };
+  };
+}
+```
+
+`configuration.nix` 側:
+
+```nix
+{
   programs.misty = {
     enable = true;
     autoStart = true;          # tty1 で systemd サービスとして起動
@@ -103,6 +135,19 @@ MISTY_CONFIG=~/my-templates/atlas/config.js \
   };
 }
 ```
+
+初回や更新時は flake input を更新してから rebuild します:
+
+```sh
+sudo nix flake update misty --flake /etc/nixos
+sudo nixos-rebuild switch --flake /etc/nixos#my-host
+# 次回起動にも反映する場合 (または switch の代わりに boot):
+# sudo nixos-rebuild boot --flake /etc/nixos#my-host
+```
+
+`programs.misty.package` を省略すると、import した Misty flake input の
+`packages.x86_64-linux.misty-compositor` が使われます。ローカル checkout を input に
+する場合は `url = "git+file:///path/to/Compositor?ref=main";` も利用できます。
 
 - `package` の既定は flake の `misty-compositor` (DRM feature 込み) です。
 - `templateDir` を省略すると、パッケージ同梱の雛形 (`_template`) だけが見えます。

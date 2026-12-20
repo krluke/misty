@@ -167,6 +167,28 @@ ssh luke@192.168.3.3 'cd ~/Compositor && nix develop .#runtime --command bash -c
 
 ## 4. 実機検証結果 (最新: 2026-12-20, `81f3a19`)
 
+### 2026-12-20: GitHub flake input 検証 (`2133887`)
+
+- Repository は private のため、実機から `github:krluke/Compositor` の HTTPS
+  fetcher は 404 になる。実機には GitHub SSH 認証があるので
+  `git+ssh://git@github.com/krluke/Compositor?ref=main` を使用した。
+- `/etc/nixos` をコピーした検証用 flake (`/home/luke/misty-github-flake-test`) で
+  `misty.url` を GitHub SSH URL に変更し、`nix flake update misty` が
+  `2133887becc2d49ddb222d4d31d3d771884025b2` を取得すること、および
+  `nixosConfigurations.nixos-btw` が `misty.nixosModules.default` 経由で
+  `programs.misty.package = "misty-compositor-0.1.0"`、
+  `misty-tty1.service` の ExecStart を生成することを確認した。
+- `nix build --no-link ...config.system.build.toplevel` が成功 (12m12s、19 derivations)。
+  生成された `/nix/store/prlmhm3d9f2cnf6jh2piwpl95hwrqf97-misty-compositor-0.1.0/bin/misty-compositor`
+  を実際に起動し、`--version` / headless compositor / `/api/version` /
+  `/api/outputs` / `/api/errors` (0件) を確認した。
+- 注意: 実機の `/etc/nixos/flake.nix` 変更・`nixos-rebuild switch|boot`・再起動は
+  root 権限が必要なため、この検証では未適用。適用後に
+  `misty-tty1.service` の MainPID/exe が GitHub input 由来の package を指し、
+  `--template atlas` で 2 出力が起動することを確認する。
+  private Repository のまま root の rebuild で GitHub から取得する場合は、
+  Nix の `access-tokens` 設定または public 化/root 側の SSH 認証が必要。
+
 ### 2026-12-20: 外部クライアント互換性チェック (`client-compat-check.sh`)
 
 - `scripts/device-verify/client-compat-check.sh` を追加。インストール済みバイナリだけを
