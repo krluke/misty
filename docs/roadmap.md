@@ -222,10 +222,10 @@ Core 1.0 の完了条件を満たしたら `v1.0.0` を公開し、コアは保�
    の組み合わせ、wl-clipboard と XWayland の実操作、GTK/Qt クライアント、Firefox/kitty 内の
    外部 IME 入力、portal/screencast 等は追加検証が必要。mako の複数通知や Waybar tooltip も
    未確認。
-4. **NixOS module の Ly セッション設定**: `programs.misty.settings` / `configFile` は
-   `autoStart` の systemd サービスには反映されるが、`templates` から生成する
-   `sessionPackages` の Exec には渡されない。Ly 等のログインセッション経由で
-   `MISTY_SUPER` や IME allowlist を設定したい場合の不整合を修正する必要がある。
+4. **NixOS module の Ly セッション設定**: `programs.misty.settings` / `configFile` /
+   `extraArgs` を `autoStart` の systemd サービスだけでなく `templates` から生成する
+   `sessionPackages` の Exec にも渡すよう修正済み。外部クライアントの起動手順も
+   [getting-started.md](getting-started.md) に追記した。
 5. **性能基準の曖昧さ**: 2画面同時フルスクリーンアニメーション + 2窓の soak で
    `last_frame_ms` は平均約 25.5ms / 最大 28.37ms (約 38fps 相当) だった。通常の静止・
    単画面操作は `last_frame_ms` 1.5〜3ms 台だが、Core 1.0 の「60fps」をどのワークロード
@@ -263,9 +263,9 @@ Core 1.0 の完了条件を満たしたら `v1.0.0` を公開し、コアは保�
      通常の text-input-v3 クライアント経路)。clipboard / XWayland / session-lock (swaylock) /
      idle (swayidle) の実機確認も行う。
 3. **NixOS module / session 起動の仕上げ**
-   - `templates` の Ly sessionPackages にも `settings` / `configFile` を渡す。
+   - `templates` の Ly sessionPackages にも `settings` / `configFile` / `extraArgs` を渡す: **完了**。
      ユーザーが借用クライアント (Waybar / mako / wofi 等) を自分の systemd user service や
-     起動スクリプトで起動する手順を getting-started に明記する。
+     起動スクリプトで起動する手順を getting-started に明記: **完了**。
 4. **Core 1.0 リリース**
    - P0 の Waybar 修正と互換性マトリクスが緑になった後、版番号を `1.0.0` に更新し、
      CHANGELOG / release notes / tag `v1.0.0` を付ける。`Misty-Ecosystem` の公開は行わない。

@@ -28,6 +28,16 @@ let
       "${cfg.templateDir}"
     else
       "${cfg.package}/share/misty/templates";
+  # Display-manager sessions launch via a .desktop Exec line rather than a
+  # systemd unit, so pass the same settings/configFile/extraArgs explicitly.
+  sessionEnv = lib.concatStringsSep " " (
+    lib.mapAttrsToList (name: value: "${name}=${lib.escapeShellArg value}") (
+      cfg.settings // { MISTY_TEMPLATE_DIR = templateDirValue; }
+    )
+    ++ lib.optional (cfg.configFile != null) "MISTY_CONFIG=${
+      lib.escapeShellArg (toString cfg.configFile)
+    }"
+  );
 in
 {
   options.programs.misty = {
@@ -152,7 +162,9 @@ in
           [Desktop Entry]
           Name=Misty (${name})
           Comment=Web-Driven Wayland Compositor (${name})
-          Exec=env MISTY_TEMPLATE_DIR=${templateDirValue} ${cfg.package}/bin/misty-compositor --template ${name}
+          Exec=env ${sessionEnv} ${cfg.package}/bin/misty-compositor --template ${name} ${
+            lib.escapeShellArgs cfg.extraArgs
+          }
           Type=Application
           DesktopNames=misty-${name}
           EOF

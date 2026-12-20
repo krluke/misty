@@ -98,6 +98,11 @@
 
 ### Fixed
 
+- NixOS module (`programs.misty`) の `settings` / `configFile` / `extraArgs` を
+  `autoStart` の systemd サービスだけでなく、`templates` から生成するログイン
+  セッション `.desktop` の `Exec` にも渡すよう修正した。
+  [docs/getting-started.md](docs/getting-started.md) に外部クライアントを
+  systemd user service / 起動スクリプトから組み合わせる手順を追記した。
 - `scripts/device-verify/uinput_emit.py` が `fcntl.ioctl` に `ctypes.byref` を渡して
   失敗する問題を修正し、pointer mode / `--points` / compositor 登録待ち
   (`--wait-api-url`) を追加。

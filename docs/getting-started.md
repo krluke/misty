@@ -109,8 +109,39 @@ MISTY_CONFIG=~/my-templates/atlas/config.js \
 - `autoStart = false` の場合は `services.displayManager.sessionPackages` に
   `templates` の各項目が追加されます (display manager が必要)。
 - 出力先やプロトコル設定は `settings` (環境変数 `MISTY_*`) で渡せます。
-  現状 `settings` / `configFile` は `autoStart` の systemd サービスには渡りますが、
-  ログイン画面の session `.desktop` には反映されません (roadmap P0 の修正対象です)。
+  `settings` / `configFile` / `extraArgs` は `autoStart` の systemd サービスと
+  `templates` のログインセッション `.desktop` の両方に渡されます。
+
+### 外部クライアントを一緒に起動する
+
+Waybar / mako / wofi などの外部クライアントはコアに同梱しません。ユーザーが
+別 Repository やパッケージから導入し、systemd user service や起動スクリプトから
+Misty の Wayland socket (`wayland-misty-0`) へ接続して起動します。NixOS では
+`programs.misty.user` で指定したユーザーの user service にします。
+
+```nix
+# 例: ユーザーが外部から導入した Waybar を Misty 起動後に並べる
+systemd.user.services.misty-waybar = {
+  description = "Waybar on Misty";
+  after = [ "graphical-session.target" ];
+  wantedBy = [ "graphical-session.target" ];
+  serviceConfig = {
+    ExecStart = "${pkgs.waybar}/bin/waybar"; # 利用者が選んだパッケージ
+    Restart = "on-failure";
+  };
+  environment = {
+    WAYLAND_DISPLAY = "wayland-misty-0";
+    XDG_RUNTIME_DIR = "/run/user/1000"; # adjust to the session user's UID
+  };
+};
+```
+
+`programs.misty.autoStart = true` の tty1 構成では graphical-session target を
+経由しないため、ユーザー側の起動スクリプトや `systemd.user.services` の
+`after`/`ExecStartPre` で socket の出現待ちを行ってください。Waybar 等は
+`wlr-layer-shell` の排他ゾーンを利用するため、設定 JS のレイアウトが
+`output.usable*` (または `Misty.layout.*`) を使っていればバーの上に窓が
+重なりません。
 
 ## 5. 検証
 
