@@ -73,6 +73,13 @@ pkgs.rustPlatform.buildRustPackage {
   ];
   preCheck = ''
     export FONTCONFIG_FILE=${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}
+    # Unit tests construct Wayland displays and EGL/libinput objects. The
+    # sandbox has no global ld.so cache, so expose the same runtime library
+    # paths as the wrapped binary on the device.
+    export LD_LIBRARY_PATH="${lib.makeLibraryPath runtimeLibs}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export __EGL_VENDOR_LIBRARY_DIRS="${pkgs.mesa}/share/glvnd/egl_vendor.d''${__EGL_VENDOR_LIBRARY_DIRS:+:$__EGL_VENDOR_LIBRARY_DIRS}"
+    export LIBGL_DRIVERS_PATH="${pkgs.mesa}/lib/dri''${LIBGL_DRIVERS_PATH:+:$LIBGL_DRIVERS_PATH}"
+    export XDG_RUNTIME_DIR="$(mktemp -d)"
   '';
 
   postFixup = ''
