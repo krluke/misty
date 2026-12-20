@@ -28,27 +28,29 @@ let
       "${cfg.templateDir}"
     else
       "${cfg.package}/share/misty/templates";
-  # Quote one argument for a .desktop Exec line. Desktop Entry quoting is
-  # double-quote based (not shell single quotes); in particular values with
-  # spaces such as "wofi --show drun" must stay one argv element for `env`.
-  desktopExecArg = value:
-    let
-      escaped = builtins.replaceStrings
-        [ "\\" "\"" "`" "$" ]
-        [ "\\\\" "\\\"" "\\`" "\\$" ]
-        value;
-    in "\"${escaped}\"";
   # Display-manager sessions launch via a .desktop Exec line rather than a
   # systemd unit, so pass the same settings/configFile/extraArgs explicitly.
-  sessionEnv = lib.concatStringsSep " " (
-    lib.mapAttrsToList (name: value: desktopExecArg "${name}=${value}") (
+  # Some display managers (notably Ly) split quoted values containing spaces
+  # inside Exec=, so never put environment assignments directly in Exec.
+  # Generate a store-path launcher script and reference it with a spaceless
+  # path instead.
+  sessionEnvPairs =
+    lib.mapAttrsToList (name: value: "${name}=${value}") (
       cfg.settings // { MISTY_TEMPLATE_DIR = templateDirValue; }
     )
-    ++ lib.optional (cfg.configFile != null) (
-      desktopExecArg "MISTY_CONFIG=${toString cfg.configFile}"
-    )
-  );
-  sessionExtraArgs = lib.concatMapStringsSep " " desktopExecArg cfg.extraArgs;
+    ++ lib.optional (cfg.configFile != null) "MISTY_CONFIG=${toString cfg.configFile}";
+  mkSessionLauncher = name:
+    let
+      envArgs = lib.concatMapStringsSep " " lib.escapeShellArg sessionEnvPairs;
+      extraArgs = lib.optionalString (cfg.extraArgs != [ ]) (
+        " " + lib.concatMapStringsSep " " lib.escapeShellArg cfg.extraArgs
+      );
+    in
+    pkgs.writeShellScript "misty-session-${name}" ''
+      exec ${lib.escapeShellArg "${pkgs.coreutils}/bin/env"} ${envArgs} \
+        ${lib.escapeShellArg "${cfg.package}/bin/misty-compositor"} \
+        --template ${lib.escapeShellArg name}${extraArgs}
+    '';
 in
 {
   options.programs.misty = {
@@ -167,13 +169,16 @@ in
     services.displayManager.sessionPackages = mkIf cfg.session (
       map (
         name:
+        let
+          launcher = mkSessionLauncher name;
+        in
         (pkgs.runCommand "misty-session-${name}" { } ''
           mkdir -p $out/share/wayland-sessions
           cat > $out/share/wayland-sessions/misty-${name}.desktop <<EOF
           [Desktop Entry]
           Name=Misty (${name})
           Comment=Web-Driven Wayland Compositor (${name})
-          Exec=env ${sessionEnv} ${cfg.package}/bin/misty-compositor --template ${name} ${sessionExtraArgs}
+          Exec=${launcher}
           Type=Application
           DesktopNames=misty-${name}
           EOF
