@@ -137,9 +137,10 @@ Stage 1 の契約の上で、参照実機での daily driver としての穴を�
 
 **Stage 2 の現状 (2026-12-20)**: 実機 uinput / NixOS module 実ログイン起動・自動再起動 /
 physical HDMI hotplug / 2画面 30 分 soak は完了。外部クライアントは mako、Atlas + foot +
-wofi + fcitx5 IME、Firefox + host、Waybar の基本描画まで実機確認済み。ただし
-**Waybar の exclusive zone 反映に未修正の互換性バグ**があり (§0.6)、Core 1.0 完了条件 3 を
-満たす前に修正・回帰テストが必要。残る作業は §0.7 の P0。
+wofi + fcitx5 IME、Firefox + host、Waybar (**PASS=9/0**: exclusive zone の commit/destroy
+による usable 更新・2画面 local 座標・layout hook 再配置・click) まで実機確認済み。
+Waybar の P0 互換性修正 (`81f3a19`) と NixOS session 設定修正 (`b322b03`) も完了し、
+残る作業は §0.7 P0 の互換性マトリクス拡充と `v1.0.0` リリース。
 
 **Stage 2 でやらないこと**: 通知 API の復活、UX テンプレートの同梱、単一 Ecosystem の
 育成・公開、plugin ABI、blur/3D、multi-seat、tablet protocol、特定クライアント専用 IPC、
@@ -199,19 +200,21 @@ Core 1.0 の完了条件を満たしたら `v1.0.0` を公開し、コアは保�
 
 **弱点・未解決の互換性ギャップ (ロードマップの根拠)**
 
-1. **Waybar / layer-shell exclusive zone (P0)**: Waybar 実機起動で、両画面の
-   `waybar` layer surface (`top`, `1920x32`, `exclusive_zone=32`, anchor top+left+right) と
-   クリック (`on-click`) は動作したが、
-   - layer surface の commit / destroy が `refresh_snapshot` と `layout_dirty` を呼ばないため、
-     `/api/outputs` と `Misty.output().usable` が Waybar 起動・停止後に古いままになる
-     (実際に `/api/relayout` を叩くまで `usableY=0`, `usableH=1080` のままだった)。
-   - `Misty.outputs()[].usableX/Y` は現状、出力原点を加えたグローバル座標を返しており、
-     契約 ([layout-contract.md](layout-contract.md)) の「出力 local」および
-     `Misty.output().usable` の local 座標と食い違う (HDMI の `usableX=1920`)。
-   - JS レイアウトフックの第2引数 `output` は `{w,h}` のみで usable を渡さず、既存の
-     テンプレートの多くは `usable` を使っていないため、Waybar の上に窓が重なる。
-   これらは core 側で修正・回帰テストし、実際の Waybar で「バー表示中に窓が 32px 下から
-   始まる」「バー削除で元に戻る」「2画面とも local usable が正しい」ことを確認する必要がある。
+1. **Waybar / layer-shell exclusive zone (P0) — 修正済み (2026-12-20, `81f3a19`)**:
+   Waybar 実機起動で、両画面の `waybar` layer surface (`top`, `1920x32`,
+   `exclusive_zone=32`, anchor top+left+right) とクリック (`on-click`) は動作していたが、
+   次の互換性バグを発見し修正した。
+   - layer surface の commit / ack_configure / destroy が `refresh_snapshot` と
+     `layout_dirty` を呼ばず、`/api/outputs` と `Misty.output().usable` が Waybar
+     起動・停止後に古いままになる → usable area の前後比較で layout と snapshot を即時更新。
+   - `Misty.outputs()[].usableX/Y` が出力原点付きのグローバル座標を返す →
+     契約どおり出力 local 座標へ統一。
+   - JS レイアウトフックの第2引数 `output` が `{w,h}` のみで usable を渡さない →
+     `OutputInfo` 全体 (usableX/Y/W/H 含む) を渡し、`Misty.layout.*` も usable を既定利用。
+   回帰: fake-layer-shell の exclusive zone 対応と headless E2E (`exclusive zone` 6 項目・
+   multi-output local usable 1 項目、計 **457 passed / 0 failed**)、実機 Waybar v0.15.0
+   2 出力で **PASS=9 / FAIL=0** (commit/destroy の usable 更新、local usable、foot の
+   y=8→40→8 再配置、click、`/api/errors` 0)。
 2. **Waybar の追加機能**: popup/tooltip/context menu、複数出力設定、layer-shell の
    keyboard interactivity の実クライアント検証は未実施。Waybar の workspaces モジュールは
    `ext-workspace-v1` または compositor 固有 IPC を要求するため、現状の標準 Wayland
@@ -243,15 +246,14 @@ Core 1.0 の完了条件を満たしたら `v1.0.0` を公開し、コアは保�
 
 #### P0 — Core 1.0 の blocker (外部ソフトウェア互換)
 
-1. **Waybar / layer-shell exclusive zone 修正 (最優先)**
-   - layer surface の commit / ack_configure / destroy / map で `LayerMap::arrange` 前後の
-     usable area を比較し、変化時に `layout_dirty` と `refresh_snapshot` を更新する。
-   - `Misty.outputs()[].usableX/Y` を契約どおり出力 local 座標へ統一し、
-     `Misty.output().usable` と一致させる。`__misty_on_layout` の `output` 引数にも
-     usable 情報を追加するか、`Misty.outputs()` を使う契約を明確化する。
-   - 回帰テスト: fake-layer-shell に exclusive zone を付けて出力 usable と snapshot 更新を
-     検証、Waybar 実機で「バー表示中は窓が下から配置」「バー停止で復帰」「2画面とも正しい
-     local usable」。既存の内蔵グリッド/JS レイアウト双方で確認する。
+1. **Waybar / layer-shell exclusive zone 修正 (最優先)**: **完了 (2026-12-20, `81f3a19`)**
+   - commit / ack_configure / destroy で usable area の前後を比較し、変化時に
+     `layout_dirty` と `refresh_snapshot` を更新する。
+   - `Misty.outputs()[].usableX/Y` を出力 local 座標へ統一し、`Misty.output().usable`
+     と一致させた。`__misty_on_layout` の `output` 引数に `OutputInfo` 全体
+     (`usableX/Y/W/H` 含む) を渡し、`Misty.layout.*` は usable が存在すればそれを基準にする。
+   - 回帰テスト: fake-layer-shell の exclusive zone 付き headless E2E (commit/destroy、
+     layout hook 再配置、multi-output local usable) と実機 Waybar v0.15.0 (**PASS=9/0**)。
 2. **外部クライアント互換性マトリクスの自動化と拡充**
    - `scripts/device-verify/` に、インストール済みバイナリだけを検査し未導入は SKIP する
      非破壊的な compatibility check を追加 (Waybar / mako / wofi / fuzzel / foot / kitty /

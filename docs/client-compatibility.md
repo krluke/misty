@@ -14,7 +14,7 @@ Misty は外部ソフトウェアを同梱・転載・submodule 化しない。�
 
 | クライアント | 種別 / 主なプロトコル | 状態 | 実測・備考 |
 |---|---|---|---|
-| Waybar 0.15.0 | バー / wlr-layer-shell, xdg-output, GTK | **基本動作 PASS / P0 修正待ち** | 両画面に `top` / `1920x32` / `exclusive_zone=32` の layer surface を生成し描画。`forward:true` click で custom module の `on-click` が発火。**未解決**: layer surface の commit/destroy で `/api/outputs` と `Misty.output().usable` が更新されず、Waybar 起動中も `usableY=0` のまま (`/api/relayout` 後は `32` になる)。`Misty.outputs()[].usableX` が HDMI で `1920` (global) を返し local `0` と不整合。popup/tooltip/workspaces は未検証 |
+| Waybar 0.15.0 | バー / wlr-layer-shell, xdg-output, GTK | **PASS (実機 9/0)** | 両画面に `top` / `1920x32` / `exclusive_zone=32` の layer surface を生成し描画。commit で `/api/outputs` と `Misty.output().usable` が即時更新され、2画面とも local 座標 (`usableX=0, usableY=32, usableW=1920, usableH=1048`) になる。`__misty_on_layout` の第2引数 `output.usable*` を使って foot が y=8 → y=40 へ再配置され、Waybar 停止で y=8 に復帰。`forward:true` click で custom module の `on-click` が発火 (`/api/errors` 0)。popup/tooltip/context menu、出力別設定/margin、workspaces module (`ext-workspace-v1`) は未検証 |
 | mako | 通知 / D-Bus `org.freedesktop.Notifications`, wlr-layer-shell | **PASS (3/0)** | D-Bus 通知受理、eDP に `namespace=notifications`, `layer=top`, `320x64`, anchor top+right の layer surface、`/api/input` forwarded click で dismiss (`/api/layers=[]`) |
 | foot 1.28.0 | 端末 / xdg-shell | **PASS** | Atlas の terminal tile (1904x1064, eDP) と standard セッションの soak で多数回生成・タイル配置・削除。CLI (`make` 等) は端末内で通常実行可能 (foundation: 端末自体は Wayland client `foot`) |
 | kitty | 端末 / xdg-shell | 未検証 | 実機に導入済み。client matrix で確認予定 |
@@ -35,9 +35,11 @@ Misty は外部ソフトウェアを同梱・転載・submodule 化しない。�
 
 - `mako`、`wofi`、`foot`、`fcitx5`、`Firefox` は Misty の設定・標準プロトコル・bridge だけで
   動作した。クライアント固有の core hack は追加していない。
-- `Waybar` は基本描画 (layer surface, 2画面, CSS/モジュール, click) まで動作したが、
-  **exclusive zone の動的反映と usable 座標の契約不整合**が見つかった。これは
-  `docs/roadmap.md` §0.6/§0.7 の P0 項目として修正・回帰テストする。
+- `Waybar` で見つかった exclusive zone の動的反映漏れ・`Misty.outputs()[].usableX` の
+  global 座標・layout hook の usable 未伝達は修正済み (`81f3a19`)。fake-layer-shell と
+  headless E2E の回帰テストに加え、実機の Waybar v0.15.0 で 2 画面・commit/destroy・
+  窓の再レイアウト・click を **PASS=9 / FAIL=0** で確認した。残る Waybar の
+  popup/tooltip/workspaces は P0/P1 の追加検証項目。
 - `Misty-Ecosystem` の公開や単一リポジトリの維持は Core 1.0 の条件ではない。ユーザーが
   各クライアントを別 Repository から導入し、`MISTY_TEMPLATE_DIR` や window rule / bridge で
   組み合わせる。コアはそのための標準プロトコル・設定契約・検証結果を提供する。

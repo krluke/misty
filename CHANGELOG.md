@@ -98,6 +98,16 @@
 
 ### Fixed
 
+- wlr-layer-shell の exclusive zone が Waybar 等の起動・停止・ack_configure で
+  `/api/outputs` / `Misty.output().usable` / レイアウトに反映されない問題を修正した。
+  layer surface の commit / ack_configure / destroy で usable area の前後を比較し、
+  変化時に `layout_dirty` と snapshot を即時更新する。`Misty.outputs()[].usableX/Y` を
+  契約どおり出力 local 座標へ統一し、`__misty_on_layout` の第2引数 `output` に
+  `OutputInfo` 全体 (`usableX/Y/W/H` 含む) を渡す。`Misty.layout.*` ヘルパは
+  `output` の usable 領域が存在すればそれを既定の配置基準にする。
+  fake-layer-shell の exclusive zone 対応 headless E2E (commit/destroy/再レイアウト/
+  multi-output local usable) を追加し、ローカル E2E は **457 passed / 0 failed**。
+  実機 Waybar v0.15.0 (2 出力) で **PASS=9 / FAIL=0** を確認した。
 - NixOS module (`programs.misty`) の `settings` / `configFile` / `extraArgs` を
   `autoStart` の systemd サービスだけでなく、`templates` から生成するログイン
   セッション `.desktop` の `Exec` にも渡すよう修正した。

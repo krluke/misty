@@ -165,7 +165,29 @@ ssh luke@192.168.3.3 'cd ~/Compositor && nix develop .#runtime --command bash -c
 - 実機 DRM の `scripts/drm-smoke.sh` / `scripts/headless-smoke.sh` / `tests/e2e.sh` は
   3.1〜3.3 の手順で実行し、結果は [roadmap.md](roadmap.md) に記録する。
 
-## 4. 実機検証結果 (最新: 2026-12-20, `3cbe2e0`)
+## 4. 実機検証結果 (最新: 2026-12-20, `81f3a19`)
+
+### 2026-12-20: Waybar exclusive zone P0 修正 (`81f3a19`)
+
+- `git bundle` 同期後の `cargo build --locked --release --features drm` は成功。
+  実機の稼働中 DRM サービス (`misty-tty1.service`) は停止権限なしで維持したまま、
+  同じ release バイナリを `MISTY_BACKEND=headless` / 2 出力 (1920x1080) で独立起動し、
+  system profile の実 **Waybar v0.15.0** と foot を接続して検証した
+  (Waybar の layer-shell / exclusive zone 経路は backend 非依存)。
+- 結果: **PASS=9 / FAIL=0**。
+  - 1920x1080 2 出力で Waybar が `top` / `1920x32` / `exclusive_zone=32` の
+    layer surface を両出力に登録。
+  - commit 直後に `/api/outputs` が両出力とも `usableX=0, usableY=32, usableW=1920,
+    usableH=1048` へ更新 (明示 relayout なし)。`/api/output` の
+    `Misty.output().usable` も一致。
+  - `__misty_on_layout` の `output.usable*` を使う設定で foot が bar 起動前
+    `(8,8,1904,1064)` → 起動後 `(8,40,1904,1032)` へ自動再配置され、Waybar 停止で
+    `(8,8,1904,1064)` へ復帰。
+  - `forward:true` pointer click で custom module の `on-click` が発火。
+    `/api/errors` は 0 件。
+- 回帰: ローカル headless E2E **457 passed / 0 failed**。Waybar の
+  popup/tooltip/context menu、出力別設定、`ext-workspace-v1` は未検証項目として
+  [client-compatibility.md](client-compatibility.md) に残る。
 
 ### 2026-12-20: uinput IV-1/2/3
 
