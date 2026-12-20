@@ -167,6 +167,21 @@ ssh luke@192.168.3.3 'cd ~/Compositor && nix develop .#runtime --command bash -c
 
 ## 4. 実機検証結果 (最新: 2026-12-20, `81f3a19`)
 
+### 2026-12-20: 外部クライアント互換性チェック (`client-compat-check.sh`)
+
+- `scripts/device-verify/client-compat-check.sh` を追加。インストール済みバイナリだけを
+  検査し、未導入・対話操作は SKIP する非破壊チェック。
+- 実機の新 release DRM build を 2 出力 1920x1080 の headless セッションで起動し、
+  system profile / system の実クライアントを接続して実行:
+  **PASS=19 / FAIL=0 / SKIP=6** (grim / swaybg は headless 描画なしのため SKIP、
+  swaylock/slurp/Firefox/fcitx5 は自動化対象外で SKIP)。Waybar 5 項目 (exclusive zone・
+  local usable・`Misty.output()` 一致・click・停止復帰)、mako 3 項目、foot / kitty の
+  起動・終了、wofi / fuzzel の layer 起動・終了、swayidle 常駐、wl-clipboard
+  round-trip、Xwayland capability を確認。
+- 稼働中の実機 DRM セッション (旧 Nix service binary) でも実行し、Waybar の旧 binary に
+  よる既知 2 失敗を除き、grim 2 出力 screencopy・swaybg wallpaper layer・
+  fuzzel/wofi layer・foot/kitty・mako・Xwayland capability が PASS することを確認した。
+
 ### 2026-12-20: Waybar exclusive zone P0 修正 (`81f3a19`)
 
 - `git bundle` 同期後の `cargo build --locked --release --features drm` は成功。

@@ -55,6 +55,7 @@ export WAYLAND_DISPLAY=wayland-misty-0
 | `tile-check.sh` / `tile-check.py` | カスタムタイル (E-1c) を実ピクセルで検証 | global は各出力の指定矩形に出る / per-output はその出力だけ / 窓より背面 / DOM変更はタイルだけ / 入力奪取なし / 削除でscene破棄 / overlayより背面 |
 | `uinput-absolute-check.sh` / `uinput_emit.py` | uinput absolute device の検出・座標マッピングを検証 (IV-1/IV-2) | 2 台の virtual device が `absolute: true` + connector 付きで検出 / absolute pointer が出力 logical 座標へ一致。`/dev/uinput` 書き込み不可時は SKIP |
 | `uinput-constraint-check.sh` | absolute pointer × pointer-constraints を検証 (IV-3) | locked / confined で absolute motion 抑止・relative delta 維持・unmap/終了後の release 復帰。`fake-pointer-constraints` の region 指定に対応 |
+| `client-compat-check.sh` | 外部インストール済みクライアントの非破壊互換性チェック (未導入は SKIP) | Waybar (exclusive zone/usable/click)、mako、foot、kitty、wofi、fuzzel、swaybg、swayidle、grim、wl-clipboard、Xwayland。新規窓が focus を得られる通常レイアウトで実行する |
 | `sigterm-measure.sh` | SIGTERM → 終了までの時間 | 10秒未満 (graceful 終了) |
 
 `deco-dom-check.sh` は基準キャプチャを「2枚連続が一致するまで」(ring の focus

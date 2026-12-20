@@ -220,11 +220,12 @@ Core 1.0 の完了条件を満たしたら `v1.0.0` を公開し、コアは保�
    `ext-workspace-v1` または compositor 固有 IPC を要求するため、現状の標準 Wayland
    プロトコルだけでは動的 workspace 表示はできない (必要なら標準 protocol を汎用 primitive
    として検討し、コア固有 IPC は追加しない)。
-3. **クライアントマトリクスの未検証範囲**: 実機では mako / Waybar / foot / wofi / Firefox /
-   fcitx5 (overlay) を確認したが、fuzzel、kitty、swaybg、swaylock、swayidle、grim/slurp
-   の組み合わせ、wl-clipboard と XWayland の実操作、GTK/Qt クライアント、Firefox/kitty 内の
-   外部 IME 入力、portal/screencast 等は追加検証が必要。mako の複数通知や Waybar tooltip も
-   未確認。
+3. **クライアントマトリクスの未検証範囲**: `client-compat-check.sh` により Waybar / mako /
+   foot / kitty / wofi / fuzzel / swaybg / swayidle / grim / wl-clipboard / Xwayland の
+   起動・基本動作を自動確認できるようになった (2026-12-20, headless 新 binary で
+   **PASS=19 / SKIP=6**)。一方で Waybar tooltip/popup/context menu、mako 複数通知、
+   launcher の Esc/click と keyboard focus、Firefox/kitty/GTK の通常 text-input IME、
+   swaylock の実クライアント、GTK/Qt の一般アプリ、portal/screencast は追加検証が必要。
 4. **NixOS module の Ly セッション設定**: `programs.misty.settings` / `configFile` /
    `extraArgs` を `autoStart` の systemd サービスだけでなく `templates` から生成する
    `sessionPackages` の Exec にも渡すよう修正済み。外部クライアントの起動手順も
@@ -255,15 +256,15 @@ Core 1.0 の完了条件を満たしたら `v1.0.0` を公開し、コアは保�
    - 回帰テスト: fake-layer-shell の exclusive zone 付き headless E2E (commit/destroy、
      layout hook 再配置、multi-output local usable) と実機 Waybar v0.15.0 (**PASS=9/0**)。
 2. **外部クライアント互換性マトリクスの自動化と拡充**
-   - `scripts/device-verify/` に、インストール済みバイナリだけを検査し未導入は SKIP する
-     非破壊的な compatibility check を追加 (Waybar / mako / wofi / fuzzel / foot / kitty /
-     swaybg / swaylock / swayidle / grim / slurp / wl-copy / wl-paste / Firefox / fcitx5 /
-     Xwayland 等)。クライアントを Repository に同梱しない。
-   - Waybar: tooltip/context menu の popup、複数通知 (mako)、launcher の Esc/click、
-     出力別設定・margin・exclusive zone、fractional scale の実 client 確認。
-   - 実アプリの IME: fcitx5 を kitty / Firefox / GTK の入力欄で確認 (overlay だけでなく
-     通常の text-input-v3 クライアント経路)。clipboard / XWayland / session-lock (swaylock) /
-     idle (swayidle) の実機確認も行う。
+   - `scripts/device-verify/client-compat-check.sh` を追加: インストール済みバイナリだけを
+     検査し未導入・対話操作は SKIP する非破壊チェック。Waybar / mako / foot / kitty /
+     wofi / fuzzel / swaybg / swayidle / grim / wl-clipboard / Xwayland を対象にし、
+     2026-12-20 時点で実機 headless 新 binary **PASS=19 / FAIL=0 / SKIP=6**、実機 DRM では
+     grim/swaybg を含む PASS を確認した。クライアントは Repository に同梱しない。
+   - **残り**: Waybar tooltip/context menu の popup・出力別設定/margin・fractional scale
+     の実 client 確認、mako の複数通知、launcher (wofi/fuzzel) の Esc/click と keyboard
+     focus 検証、実アプリ IME (fcitx5 を kitty / Firefox / GTK の通常 text-input 経路で
+     確認)、swaylock の実クライアント手動検証。
 3. **NixOS module / session 起動の仕上げ**
    - `templates` の Ly sessionPackages にも `settings` / `configFile` / `extraArgs` を渡す: **完了**。
      ユーザーが借用クライアント (Waybar / mako / wofi 等) を自分の systemd user service や

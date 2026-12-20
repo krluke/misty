@@ -22,6 +22,11 @@
 
 ### Added
 
+- `scripts/device-verify/client-compat-check.sh`: 外部インストール済みクライアントの
+  非破壊互換性チェックを追加 (Waybar / mako / foot / kitty / wofi / fuzzel / swaybg /
+  swayidle / grim / wl-clipboard / Xwayland)。未導入バイナリと対話操作
+  (swaylock / slurp / Firefox / fcitx5) は SKIP。実機 headless 新 binary で
+  **PASS=19 / FAIL=0 / SKIP=6** を確認。
 - [docs/client-compatibility.md](docs/client-compatibility.md): 外部クライアント互換性
   マトリクスを追加。mako (**PASS=3/0**)、foot、wofi、Firefox + host (**PASS=10/0**)、
   fcitx5 (overlay, **PASS=6/0**)、Waybar v0.15.0 (両画面 `top`/`1920x32` layer surface と
