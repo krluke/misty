@@ -21,6 +21,7 @@
 //! - `FAKE_LAYER_WIDTH` / `FAKE_LAYER_HEIGHT`: 要求サイズ (既定 400x100)
 //! - `FAKE_LAYER_EXCLUSIVE_ZONE`: 排他ゾーン px (既定 0。負値は layer-shell の
 //!   `-1` 等をそのまま渡す)
+//! - `FAKE_LAYER_KEYBOARD_EXCLUSIVE`: `1` で keyboard interactivity を exclusive にする
 //! - `FAKE_LAYER_DISMISS_ON_CLICK`: `1` で左ボタン押下時に surface を破棄
 //! - `FAKE_LAYER_TIMEOUT_SECONDS`: 自動終了までの秒数 (既定 30)
 
@@ -34,8 +35,8 @@ use std::{
 use wayland_client::{
     delegate_noop,
     protocol::{
-        wl_buffer, wl_callback, wl_compositor, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm,
-        wl_shm_pool, wl_surface,
+        wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry,
+        wl_seat, wl_shm, wl_shm_pool, wl_surface,
     },
     Connection, Dispatch, QueueHandle, WEnum,
 };
@@ -58,6 +59,7 @@ struct State {
     output_seen: usize,
     seat: Option<wl_seat::WlSeat>,
     pointer: Option<wl_pointer::WlPointer>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
     layer_shell: Option<ZwlrLayerShellV1>,
 
     surface: Option<wl_surface::WlSurface>,
@@ -75,6 +77,7 @@ struct State {
     width: u32,
     height: u32,
     exclusive_zone: i32,
+    keyboard_exclusive: bool,
     dismiss_on_click: bool,
 
     configured: bool,
@@ -86,6 +89,9 @@ struct State {
     motion_count: u32,
     button_press_count: u32,
     button_release_count: u32,
+    key_press_count: u32,
+    key_release_count: u32,
+    last_key: Option<u32>,
     last_button: Option<u32>,
     last_pointer: Option<(f64, f64)>,
     /// 左ボタン押下で layer surface を破棄したか。
@@ -141,6 +147,9 @@ impl State {
         let dismiss_on_click = std::env::var("FAKE_LAYER_DISMISS_ON_CLICK")
             .map(|value| value.trim() == "1" || value.trim().eq_ignore_ascii_case("true"))
             .unwrap_or(false);
+        let keyboard_exclusive = std::env::var("FAKE_LAYER_KEYBOARD_EXCLUSIVE")
+            .map(|value| value.trim() == "1" || value.trim().eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
         Self {
             compositor: None,
             shm: None,
@@ -152,6 +161,7 @@ impl State {
             output_seen: 0,
             seat: None,
             pointer: None,
+            keyboard: None,
             layer_shell: None,
             surface: None,
             layer_surface: None,
@@ -169,6 +179,7 @@ impl State {
                 .ok()
                 .and_then(|value| value.trim().parse::<i32>().ok())
                 .unwrap_or(0),
+            keyboard_exclusive,
             dismiss_on_click,
             configured: false,
             configured_width: 0,
@@ -178,6 +189,9 @@ impl State {
             motion_count: 0,
             button_press_count: 0,
             button_release_count: 0,
+            key_press_count: 0,
+            key_release_count: 0,
+            last_key: None,
             last_button: None,
             last_pointer: None,
             unmapped: false,
@@ -209,7 +223,11 @@ impl State {
         );
         layer_surface.set_anchor(self.anchor);
         layer_surface.set_size(self.width, self.height);
-        layer_surface.set_keyboard_interactivity(KeyboardInteractivity::None);
+        layer_surface.set_keyboard_interactivity(if self.keyboard_exclusive {
+            KeyboardInteractivity::Exclusive
+        } else {
+            KeyboardInteractivity::None
+        });
         layer_surface.set_exclusive_zone(self.exclusive_zone);
         // Configure なしで commit して role を確定する。
         surface.commit();
@@ -224,6 +242,9 @@ impl State {
         };
         if self.pointer.is_none() {
             self.pointer = Some(seat.get_pointer(qh, ()));
+        }
+        if self.keyboard.is_none() {
+            self.keyboard = Some(seat.get_keyboard(qh, ()));
         }
     }
 
@@ -283,6 +304,9 @@ impl State {
             "motion_count": self.motion_count,
             "button_press_count": self.button_press_count,
             "button_release_count": self.button_release_count,
+            "key_press_count": self.key_press_count,
+            "key_release_count": self.key_release_count,
+            "last_key": self.last_key,
             "last_button": self.last_button,
             "last_pointer": self.last_pointer,
             "unmapped": self.unmapped,
@@ -436,6 +460,36 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
             _ => {}
         }
         state.write_state();
+    }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_keyboard::Event::Key {
+            key,
+            state: WEnum::Value(key_state),
+            ..
+        } = event
+        {
+            state.last_key = Some(key);
+            match key_state {
+                wl_keyboard::KeyState::Pressed => {
+                    state.key_press_count = state.key_press_count.saturating_add(1);
+                }
+                wl_keyboard::KeyState::Released => {
+                    state.key_release_count = state.key_release_count.saturating_add(1);
+                }
+                _ => {}
+            }
+            state.write_state();
+        }
     }
 }
 

@@ -993,7 +993,8 @@ WLC_LOG=$(mktemp /tmp/misty-wlc-XXXXXX.log)
 WLC_STATE=$(mktemp /tmp/misty-wlc-state-XXXXXX.json)
 WLC_STATE2=$(mktemp /tmp/misty-wlc-state2-XXXXXX.json)
 WLC_STATE3=$(mktemp /tmp/misty-wlc-state3-XXXXXX.json)
-rm -f "$WLC_STATE" "$WLC_STATE2" "$WLC_STATE3" \
+WLC_STATE4=$(mktemp /tmp/misty-wlc-state4-XXXXXX.json)
+rm -f "$WLC_STATE" "$WLC_STATE2" "$WLC_STATE3" "$WLC_STATE4" \
     "$RUNTIME_DIR/$WLC_SOCK" "$RUNTIME_DIR/$WLC_SOCK.lock" "$WLC_BRIDGE_SOCK"
 wlclient_get() {
     command curl -sf --max-time 3 -H "X-Misty-Token: $TOKEN" "$1" 2>/dev/null
@@ -1239,13 +1240,54 @@ else
     fail "layer-shell exclusive zone: destroy restores usable/layout (outputs=$wlc_outputs window=$wlc_win)"
 fi
 
+# Launcher-style layer surface with keyboard_interactivity=exclusive must get
+# keyboard focus as soon as it is mapped, without a pointer click.
+WAYLAND_DISPLAY="$WLC_SOCK" \
+    FAKE_LAYER_STATE="$WLC_STATE4" \
+    FAKE_LAYER_ANCHOR="top,right" FAKE_LAYER_WIDTH=400 FAKE_LAYER_HEIGHT=100 \
+    FAKE_LAYER_LAYER=overlay FAKE_LAYER_NAMESPACE="keyboard-exclusive" \
+    FAKE_LAYER_KEYBOARD_EXCLUSIVE=1 FAKE_LAYER_TIMEOUT_SECONDS=30 \
+    "$FAKE_LAYER_CLIENT_BIN" >"$WLC_LOG.client4" 2>&1 &
+WLC_CLIENT_PID=$!
+for _ in $(seq 1 80); do
+    wlc_state=$(cat "$WLC_STATE4" 2>/dev/null || true)
+    if echo "$wlc_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("ready") else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+wlclient_post -d '{"type":"key","code":9,"pressed":true,"forward":true}' "$WLC_BASE/api/input" >/dev/null
+wlclient_post -d '{"type":"key","code":9,"pressed":false,"forward":true}' "$WLC_BASE/api/input" >/dev/null
+for _ in $(seq 1 60); do
+    wlc_state=$(cat "$WLC_STATE4" 2>/dev/null || true)
+    if echo "$wlc_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("key_press_count",0)>=1 and d.get("key_release_count",0)>=1 else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if echo "$wlc_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=(d.get("key_press_count",0)>=1 and d.get("key_release_count",0)>=1 and not d.get("error")); sys.exit(0 if ok else 1)' 2>/dev/null; then
+    pass "layer-shell keyboard exclusive: mapped surface receives keys without a pointer click"
+else
+    fail "layer-shell keyboard exclusive: key delivery without click ($wlc_state)"
+fi
+stop_pid "$WLC_CLIENT_PID"
+WLC_CLIENT_PID=""
+for _ in $(seq 1 60); do
+    wlc_layers=$(wlclient_get "$WLC_BASE/api/layers")
+    if echo "$wlc_layers" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if not any(x.get("namespace")=="keyboard-exclusive" for x in d) else 1)' 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+
 stop_pid "$WLC_PID"
 WLC_PID=""
 if [ -s "$WLC_LOG" ]; then
     cp "$WLC_LOG" /tmp/misty-wlc-last.log
 fi
 rm -f "$RUNTIME_DIR/$WLC_SOCK" "$RUNTIME_DIR/$WLC_SOCK.lock" "$WLC_BRIDGE_SOCK" \
-    "$WLC_LOG" "$WLC_STATE" "$WLC_STATE2" "$WLC_STATE3" "$WLC_LOG.client1" "$WLC_LOG.client2" "$WLC_LOG.client3"
+    "$WLC_LOG" "$WLC_STATE" "$WLC_STATE2" "$WLC_STATE3" "$WLC_STATE4" \
+    "$WLC_LOG.client1" "$WLC_LOG.client2" "$WLC_LOG.client3" "$WLC_LOG.client4"
 sleep 1
 
 echo "== XDG popup parent/child menu (headless) =="

@@ -2312,7 +2312,7 @@ pub(crate) fn set_keyboard_focus_only(state: &mut MistyState, focus: Option<WlSu
 }
 
 /// キーボードフォーカスを変更し、data-device / primary-selection のフォーカスも追従させる。
-fn set_keyboard_focus(state: &mut MistyState, focus: Option<WlSurface>) {
+pub(crate) fn set_keyboard_focus(state: &mut MistyState, focus: Option<WlSurface>) {
     // lock中も通常windowへfocusを奪わせない。lock surfaceだけがkeyboard focusを持てる。
     if state.session_lock.active() && !session_lock::is_lock_surface(state, focus.as_ref()) {
         return;

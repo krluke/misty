@@ -1558,9 +1558,13 @@ layer-shell クライアントをそのまま起動できる。JS API は不要�
   subsurface）へ正規化します。window間・layer間・popup間のz-orderは維持し、
   closing windowは破棄時のslotを保持します。
 - 入力: Overlay/Top は通常窓より優先。クリックした面が
-  `keyboard_interactivity` を要求していればキーボードフォーカスを移す
+  `keyboard_interactivity` を要求していればキーボードフォーカスを移す。
+  `keyboard_interactivity=exclusive` の面 (wofi/fuzzel 等のランチャー) は
+  map 時 (buffer commit 後) にポインタクリックなしでキーボードフォーカスを取得し、
+  破棄時はアクティブ窓 (または残っている exclusive 面) へフォーカスを戻す
 - `exclusive_zone` は Smithay の `LayerMap` が処理し、レイヤー面の
-  anchor/size/margin 変更はコミット時に再配置される
+  anchor/size/margin 変更はコミット時に再配置される。usable area が変化すると
+  `/api/outputs` / `Misty.output().usable` と通常窓のレイアウトが自動更新される
 - fractional-scale時はlayer-shellのgeometryとrender位置がSmithay 0.7.0の
   `LayerMap` (scale→round→transform) と`Space` (transform→scale→ceil) の
   丸め順差で最大1pxずれる既知制限があります。privateな`LayerMap` geometryを

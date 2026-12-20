@@ -13,12 +13,15 @@ use smithay::{
         layer_map_for_output, LayerMap, LayerSurface, PopupKind, PopupManager, WindowSurfaceType,
     },
     output::Output,
-    reexports::wayland_server::protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+    reexports::wayland_server::{
+        protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+        Resource,
+    },
     utils::{IsAlive, Logical, Point, Rectangle, Scale},
     wayland::shell::{
         wlr_layer::{
-            Anchor, Layer, LayerSurface as WlrLayerSurface, LayerSurfaceConfigure,
-            WlrLayerShellHandler, WlrLayerShellState,
+            Anchor, KeyboardInteractivity, Layer, LayerSurface as WlrLayerSurface,
+            LayerSurfaceConfigure, WlrLayerShellHandler, WlrLayerShellState,
         },
         xdg::PopupSurface,
     },
@@ -55,6 +58,12 @@ impl WlrLayerShellHandler for MistyState {
     }
 
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
+        let surface_id = surface.wl_surface().id();
+        let was_keyboard_focus = self
+            .seat
+            .get_keyboard()
+            .and_then(|keyboard| keyboard.current_focus())
+            .is_some_and(|focused| focused.id() == surface_id);
         crate::pointer::on_target_unavailable(self, surface.wl_surface());
         let targets = self
             .space
@@ -79,6 +88,36 @@ impl WlrLayerShellHandler for MistyState {
                 }
             }
             sync_usable_change(self, &output, before);
+        }
+        if was_keyboard_focus {
+            // Launchers (wofi/fuzzel) own keyboard focus while their exclusive
+            // layer is open; return focus to the active window (or the next
+            // exclusive layer) when it disappears.
+            let next_window = self
+                .active_window
+                .as_ref()
+                .filter(|window| window.alive())
+                .and_then(crate::windows::window_wl_surface);
+            let next_layer = if next_window.is_some() {
+                None
+            } else {
+                self.space.outputs().find_map(|output| {
+                    let map = layer_map_for_output(output);
+                    [Layer::Overlay, Layer::Top].into_iter().find_map(|layer| {
+                        map.layers_on(layer)
+                            .rev()
+                            .find(|candidate| {
+                                candidate.alive()
+                                    && matches!(
+                                        candidate.cached_state().keyboard_interactivity,
+                                        KeyboardInteractivity::Exclusive
+                                    )
+                            })
+                            .map(|candidate| candidate.wl_surface().clone())
+                    })
+                })
+            };
+            crate::set_keyboard_focus(self, next_window.or(next_layer));
         }
         self.redraw_dirty = true;
     }
@@ -236,7 +275,7 @@ pub fn on_commit(state: &mut MistyState, surface: &WlSurface) {
     };
     state.redraw_dirty = true;
     let before = usable_area(&output);
-    {
+    let exclusive_keyboard = {
         let mut map = layer_map_for_output(&output);
         map.arrange();
         // 初期configureはspecに従いinitial commitへの応答として送る。
@@ -244,6 +283,26 @@ pub fn on_commit(state: &mut MistyState, surface: &WlSurface) {
         // 2回目以降は保留変更がある場合だけ送信される。
         if let Some(layer) = map.layer_for_surface(surface, WindowSurfaceType::TOPLEVEL) {
             layer.layer_surface().send_pending_configure();
+            matches!(
+                layer.cached_state().keyboard_interactivity,
+                KeyboardInteractivity::Exclusive
+            )
+        } else {
+            false
+        }
+    };
+    if exclusive_keyboard && crate::pointer::committed_surface_size(surface).is_some() {
+        // wlr-layer-shell keyboard_interactivity=exclusive (wofi/fuzzel 等) is
+        // expected to receive keys as soon as the surface is mapped, without a
+        // pointer click. Cached state can change after the initial commit, so
+        // re-evaluate on each commit.
+        let focused = state
+            .seat
+            .get_keyboard()
+            .and_then(|keyboard| keyboard.current_focus())
+            .map(|focused| focused.id());
+        if focused != Some(surface.id()) {
+            crate::set_keyboard_focus(state, Some(surface.clone()));
         }
     }
     sync_usable_change(state, &output, before);
