@@ -531,34 +531,71 @@ sys.exit(0 if ok else 1)
     else
         fail "mako: notifications layer surface visible ($layers)"
     fi
-    outs="$(api "$BASE/api/outputs")"
-    local click_xy
-    click_xy="$(LAYERS="$layers" OUTS="$outs" python3 -c '
+    local first_height second_height
+    first_height="$(LAYERS="$layers" python3 -c '
 import json, os, sys
+ls = [x for x in json.loads(os.environ["LAYERS"]) if x.get("namespace") == "notifications"]
+print(ls[0].get("h", 0) if ls else 0)
+' 2>/dev/null)"
+    dbus-send --session --print-reply --dest=org.freedesktop.Notifications \
+        --type=method_call /org/freedesktop/Notifications \
+        org.freedesktop.Notifications.Notify \
+        string:misty-compat uint32:0 string: string:"Misty compat 2" \
+        string:"second notification" array:string: dict:string:variant: int32:0 \
+        >/dev/null 2>&1 || true
+    layers=""
+    for _ in $(seq 1 50); do
+        layers="$(api "$BASE/api/layers" || true)"
+        second_height="$(LAYERS="$layers" python3 -c '
+import json, os, sys
+ls = [x for x in json.loads(os.environ["LAYERS"]) if x.get("namespace") == "notifications"]
+print(ls[0].get("h", 0) if ls else 0)
+' 2>/dev/null)"
+        if [ "${second_height:-0}" -gt "${first_height:-0}" ] 2>/dev/null; then
+            break
+        fi
+        sleep 0.1
+    done
+    if [ "${second_height:-0}" -gt "${first_height:-0}" ] 2>/dev/null; then
+        pass "mako: second notification stacks in the notifications surface (h $first_height -> $second_height)"
+    else
+        fail "mako: second notification stacking (h $first_height -> ${second_height:-?})"
+    fi
+    # Dismiss each stacked notification with forwarded clicks.
+    dismissed=0
+    for _ in $(seq 1 4); do
+        if ! has_layer_ns notifications; then
+            dismissed=1
+            break
+        fi
+        layers="$(api "$BASE/api/layers" || true)"
+        outs="$(api "$BASE/api/outputs")"
+        click_xy="$(LAYERS="$layers" OUTS="$outs" python3 -c '
+import json, os
 layers = [x for x in json.loads(os.environ["LAYERS"]) if x.get("namespace") == "notifications"]
 outs = {o.get("name"): o for o in json.loads(os.environ["OUTS"])}
 for l in layers:
     o = outs.get(l.get("output"))
     if o:
         print(int(o.get("x", 0) + l.get("x", 0) + l.get("w", 0) // 2),
-              int(o.get("y", 0) + l.get("y", 0) + l.get("h", 0) // 2))
+              int(o.get("y", 0) + l.get("y", 0) + l.get("h", 0) // 4))
         break
 ' 2>/dev/null)"
-    if [ -n "$click_xy" ]; then
+        [ -n "$click_xy" ] || break
         set -- $click_xy
         post "{\"type\":\"pointer-motion\",\"x\":$1,\"y\":$2,\"forward\":true}" "$BASE/api/input" >/dev/null
         post "{\"type\":\"pointer-motion\",\"x\":$1,\"y\":$2,\"forward\":true}" "$BASE/api/input" >/dev/null
         post "{\"type\":\"pointer-button\",\"button\":272,\"pressed\":true,\"x\":$1,\"y\":$2,\"forward\":true}" "$BASE/api/input" >/dev/null
         post "{\"type\":\"pointer-button\",\"button\":272,\"pressed\":false,\"x\":$1,\"y\":$2,\"forward\":true}" "$BASE/api/input" >/dev/null
-    fi
-    ok=0
+        sleep 0.6
+    done
     if wait_layer_absent notifications; then
-        ok=1
+        dismissed=1
     fi
-    if [ "$ok" = 1 ]; then
-        pass "mako: forwarded click dismisses notification layer"
+    if [ "$dismissed" = 1 ]; then
+        pass "mako: forwarded clicks dismiss stacked notifications"
     else
-        fail "mako: forwarded click dismisses notification layer"
+        fail "mako: forwarded clicks dismiss stacked notifications"
     fi
     stop_pid "$wp"
 }
@@ -636,6 +673,13 @@ sys.exit(0 if any(x.get("namespace") == "wofi" and x.get("layer") == "top" and x
     else
         fail "wofi: layer-shell launcher maps ($layers log=$(tail -3 "$log" 2>/dev/null | tr '\n' ' '))"
     fi
+    post '{"type":"key","code":9,"pressed":true,"forward":true}' "$BASE/api/input" >/dev/null
+    post '{"type":"key","code":9,"pressed":false,"forward":true}' "$BASE/api/input" >/dev/null
+    if wait_layer_absent wofi; then
+        pass "wofi: Escape key closes launcher without a pointer click"
+    else
+        fail "wofi: Escape key closes launcher"
+    fi
     stop_pid "$wp"
     if wait_layer_absent wofi; then
         pass "wofi: layer disappears when the launcher exits"
@@ -682,6 +726,13 @@ sys.exit(0 if any(x.get("namespace") == "launcher" and x.get("layer") == "overla
         pass "fuzzel: layer-shell launcher maps (namespace=launcher)"
     else
         fail "fuzzel: layer-shell launcher maps ($layers log=$(tail -3 "$log" 2>/dev/null | tr '\n' ' '))"
+    fi
+    post '{"type":"key","code":9,"pressed":true,"forward":true}' "$BASE/api/input" >/dev/null
+    post '{"type":"key","code":9,"pressed":false,"forward":true}' "$BASE/api/input" >/dev/null
+    if wait_layer_absent launcher; then
+        pass "fuzzel: Escape key closes launcher without a pointer click"
+    else
+        fail "fuzzel: Escape key closes launcher"
     fi
     stop_pid "$wp"
     if wait_layer_absent launcher; then

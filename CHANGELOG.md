@@ -26,7 +26,7 @@
   非破壊互換性チェックを追加 (Waybar / mako / foot / kitty / wofi / fuzzel / swaybg /
   swayidle / grim / wl-clipboard / Xwayland)。未導入バイナリと対話操作
   (swaylock / slurp / Firefox / fcitx5) は SKIP。実機 headless 新 binary で
-  **PASS=19 / FAIL=0 / SKIP=6** を確認。
+  **PASS=22 / FAIL=0 / SKIP=6** を確認 (mako 複数通知、wofi/fuzzel Esc を含む)。
 - [docs/client-compatibility.md](docs/client-compatibility.md): 外部クライアント互換性
   マトリクスを追加。mako (**PASS=3/0**)、foot、wofi、Firefox + host (**PASS=10/0**)、
   fcitx5 (overlay, **PASS=6/0**)、Waybar v0.15.0 (両画面 `top`/`1920x32` layer surface と
@@ -103,6 +103,12 @@
 
 ### Fixed
 
+- wlr-layer-shell の `keyboard_interactivity=exclusive` 面 (wofi/fuzzel 等の
+  ランチャー) が map 時にポインタクリックなしでキーボードフォーカスを取得しない
+  問題を修正した。exclusive 面が最初のバッファを commit した時点でフォーカスを
+  付与し、破棄時はアクティブ窓または次の exclusive 面へフォーカスを戻す。
+  `fake-layer-shell` の keyboard exclusive モードと headless E2E 回帰を追加し、
+  ローカル E2E は **458 passed / 0 failed**。実機では wofi/fuzzel の Esc 終了を確認。
 - wlr-layer-shell の exclusive zone が Waybar 等の起動・停止・ack_configure で
   `/api/outputs` / `Misty.output().usable` / レイアウトに反映されない問題を修正した。
   layer surface の commit / ack_configure / destroy で usable area の前後を比較し、

@@ -171,13 +171,17 @@ ssh luke@192.168.3.3 'cd ~/Compositor && nix develop .#runtime --command bash -c
 
 - `scripts/device-verify/client-compat-check.sh` を追加。インストール済みバイナリだけを
   検査し、未導入・対話操作は SKIP する非破壊チェック。
-- 実機の新 release DRM build を 2 出力 1920x1080 の headless セッションで起動し、
-  system profile / system の実クライアントを接続して実行:
-  **PASS=19 / FAIL=0 / SKIP=6** (grim / swaybg は headless 描画なしのため SKIP、
+- 実機の新 release DRM build (`795ac34`) を 2 出力 1920x1080 の headless セッションで
+  起動し、system profile / system の実クライアントを接続して実行:
+  **PASS=22 / FAIL=0 / SKIP=6** (grim / swaybg は headless 描画なしのため SKIP、
   swaylock/slurp/Firefox/fcitx5 は自動化対象外で SKIP)。Waybar 5 項目 (exclusive zone・
-  local usable・`Misty.output()` 一致・click・停止復帰)、mako 3 項目、foot / kitty の
-  起動・終了、wofi / fuzzel の layer 起動・終了、swayidle 常駐、wl-clipboard
-  round-trip、Xwayland capability を確認。
+  local usable・`Misty.output()` 一致・click・停止復帰)、mako 4 項目 (通知受理・layer・
+  2 通知のスタック `h 76 -> 152`・stacked click dismiss)、foot / kitty の起動・終了、
+  wofi / fuzzel の layer 起動・Esc 終了、swayidle 常駐、wl-clipboard round-trip、
+  Xwayland capability を確認。
+- この検証で wofi/fuzzel の `keyboard_interactivity=exclusive` layer が map 時に
+  自動でキーボードフォーカスを取得しない互換性バグを発見し、`795ac34` で修正・
+  回帰テスト化した (headless E2E 458 passed / 0 failed)。
 - 稼働中の実機 DRM セッション (旧 Nix service binary) でも実行し、Waybar の旧 binary に
   よる既知 2 失敗を除き、grim 2 出力 screencopy・swaybg wallpaper layer・
   fuzzel/wofi layer・foot/kitty・mako・Xwayland capability が PASS することを確認した。

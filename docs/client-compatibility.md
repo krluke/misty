@@ -15,11 +15,11 @@ Misty は外部ソフトウェアを同梱・転載・submodule 化しない。�
 | クライアント | 種別 / 主なプロトコル | 状態 | 実測・備考 |
 |---|---|---|---|
 | Waybar 0.15.0 | バー / wlr-layer-shell, xdg-output, GTK | **PASS (実機 9/0)** | 両画面に `top` / `1920x32` / `exclusive_zone=32` の layer surface を生成し描画。commit で `/api/outputs` と `Misty.output().usable` が即時更新され、2画面とも local 座標 (`usableX=0, usableY=32, usableW=1920, usableH=1048`) になる。`__misty_on_layout` の第2引数 `output.usable*` を使って foot が y=8 → y=40 へ再配置され、Waybar 停止で y=8 に復帰。`forward:true` click で custom module の `on-click` が発火 (`/api/errors` 0)。popup/tooltip/context menu、出力別設定/margin、workspaces module (`ext-workspace-v1`) は未検証 |
-| mako | 通知 / D-Bus `org.freedesktop.Notifications`, wlr-layer-shell | **PASS (3/0)** | D-Bus 通知受理、eDP に `namespace=notifications`, `layer=top`, `320x64`, anchor top+right の layer surface、`/api/input` forwarded click で dismiss (`/api/layers=[]`) |
+| mako | 通知 / D-Bus `org.freedesktop.Notifications`, wlr-layer-shell | **PASS (3/0 + 複数通知)** | D-Bus 通知受理、eDP に `namespace=notifications`, `layer=top`, `320x64`, anchor top+right の layer surface、`/api/input` forwarded click で dismiss (`/api/layers=[]`)。`client-compat-check.sh` で 2 通知が同一 layer surface に積み上がり (`h 76 -> 152`)、forwarded click で順に dismiss されることを確認 |
 | foot 1.28.0 | 端末 / xdg-shell | **PASS** | Atlas の terminal tile (1904x1064, eDP) と standard セッションの soak で多数回生成・タイル配置・削除。CLI (`make` 等) は端末内で通常実行可能 (foundation: 端末自体は Wayland client `foot`) |
 | kitty | 端末 / xdg-shell | **PASS (起動/終了)** | `client-compat-check.sh` で 2 出力 1920x1080 の Misty 上に xdg-shell 窓を map し、プロセス終了で窓が消えることを確認。端末内 CLI の対話操作は未検証 |
-| wofi 1.5.3 | ランチャー / wlr-layer-shell | **PASS (起動/終了)** | `Super+A` で起動、`namespace=wofi`, `layer=top`, `960x432`, `keyboard=exclusive`。Atlas の `MISTY_LAUNCHER` 差し替え経由で起動。Esc/click による選択・終了は未検証 |
-| fuzzel | ランチャー / wlr-layer-shell | **PASS (起動/終了)** | `client-compat-check.sh` で `namespace=launcher`, `layer=overlay`, `keyboard=exclusive` の layer surface を確認し、終了で消えることを確認。Esc/click は未検証 |
+| wofi 1.5.3 | ランチャー / wlr-layer-shell | **PASS (起動/Esc/終了)** | `Super+A` で起動、`namespace=wofi`, `layer=top`, `960x432`, `keyboard=exclusive`。クリックなしでキーボードフォーカスを取得する修正 (`795ac34`) 後、`client-compat-check.sh` の forwarded Escape key で layer を閉じられることを確認。Atlas の `MISTY_LAUNCHER` 差し替え経由でも起動。候補選択によるアプリ起動は未検証 |
+| fuzzel | ランチャー / wlr-layer-shell | **PASS (起動/Esc/終了)** | `client-compat-check.sh` で `namespace=launcher`, `layer=overlay`, `keyboard=exclusive` の layer surface を確認。forwarded Escape key で layer を閉じ、終了で消えることを確認。候補選択によるアプリ起動は未検証 |
 | Firefox | ブラウザ / xdg-shell, Wayland | **PASS (host 検証 10/0)** | misty-web host から dashboard URL を起動。HDMI 出力固定、fullscreen、Ctrl+W 消費、閉じた後の自動再起動、host 終了時の child 停止を確認。dashboard の bridge 接続とテーマ変更 API は外部ページ側 JS |
 | fcitx5 5.1.23 + mozc | IME / text-input-v3, input-method-v2, virtual-keyboard | **PASS (6/0, overlay)** | `MISTY_IME_CLIENTS` に実体 binary を指定。overlay `<input>` focus で `overlayIme.active=true`, `server.activeTextInput=overlay`, `keyboard_grabbed=true`、English tap 1 文字、mozc Japanese tap +3 UTF-8 bytes。kitty/Firefox/GTK の通常テキスト入力欄は未検証 |
 | swaybg | 壁紙 / wlr-layer-shell background | **PASS (起動/終了)** | 実機 2 出力で `namespace=wallpaper`, `layer=background`, 1920x1080 の surface を確認し、終了で除去されることを確認。`client-compat-check.sh` の一時 PNG 経路は grim 必須 |
@@ -55,6 +55,6 @@ Misty は外部ソフトウェアを同梱・転載・submodule 化しない。�
 3. `/api/layers`、`/api/outputs` (`usable*`)、`/api/windows`、`/api/errors`、`grim -o`、
    クライアント側のクリック/入力結果を記録する。
 4. 結果をこの表に追記する。PASS / FAIL / SKIP と、実機・ビルド・日時・制限を明記する。
-   2026-12-20 の検証: 実機 headless 2 出力の新 binary + 実クライアントで
-   **PASS=19 / FAIL=0 / SKIP=6** (grim/swaybg は headless のため SKIP)。実機 DRM
+   2026-12-20 の検証: 実機 headless 2 出力の新 binary (`795ac34`) + 実クライアントで
+   **PASS=22 / FAIL=0 / SKIP=6** (grim/swaybg は headless のため SKIP)。実機 DRM
    セッションでは grim/swaybg を含む PASS を確認した。
