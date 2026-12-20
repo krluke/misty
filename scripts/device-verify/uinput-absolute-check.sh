@@ -38,9 +38,11 @@ FAIL=0
 
 NAME1="misty-uinput-abs-1-$$"
 NAME2="misty-uinput-abs-2-$$"
-python3 "$HELPER" --name "$NAME1" --x 0.25 --y 0.25 --hold 8 &
+python3 "$HELPER" --name "$NAME1" --x 0.25 --y 0.25 --hold 8 \
+    --wait-api-url "$BASE" --wait-api-token "$TOKEN" &
 PID1=$!
-python3 "$HELPER" --name "$NAME2" --x 0.75 --y 0.5 --hold 8 &
+python3 "$HELPER" --name "$NAME2" --x 0.75 --y 0.5 --hold 8 \
+    --wait-api-url "$BASE" --wait-api-token "$TOKEN" &
 PID2=$!
 cleanup() {
     kill "$PID1" "$PID2" 2>/dev/null || true

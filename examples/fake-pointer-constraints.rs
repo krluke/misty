@@ -17,8 +17,8 @@ use std::{
 use wayland_client::{
     delegate_noop,
     protocol::{
-        wl_buffer, wl_compositor, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
-        wl_surface,
+        wl_buffer, wl_compositor, wl_output, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm,
+        wl_shm_pool, wl_surface,
     },
     Connection, Dispatch, QueueHandle, WEnum,
 };
@@ -59,6 +59,8 @@ struct State {
     confined_pointer: Option<ZwpConfinedPointerV1>,
     /// `confined` modeではconfine_pointerを、defaultではlock_pointerを要求する。
     confined_mode: bool,
+    /// 任意: constraint に渡す領域 (x,y,w,h)。省略時は surface 全体。
+    region_rect: Option<(i32, i32, i32, i32)>,
     /// confined modeで完了判定まで待つrelative delta。
     expected_relative: Option<(f64, f64)>,
     /// locked後にsurfaceをunmapし、motionが送られないことを検証する。
@@ -104,6 +106,15 @@ impl State {
         let confined_mode = std::env::var("FAKE_POINTER_CONSTRAINTS_MODE")
             .map(|value| value.trim().eq_ignore_ascii_case("confined"))
             .unwrap_or(false);
+        let region_rect = std::env::var("FAKE_POINTER_CONSTRAINTS_REGION")
+            .ok()
+            .and_then(|value| {
+                let values: Vec<i32> = value
+                    .split(',')
+                    .map(|part| part.trim().parse().ok())
+                    .collect::<Option<Vec<_>>>()?;
+                (values.len() == 4).then(|| (values[0], values[1], values[2], values[3]))
+            });
         let expected_relative = std::env::var("FAKE_POINTER_CONSTRAINTS_EXPECTED_RELATIVE")
             .ok()
             .and_then(|value| {
@@ -128,6 +139,7 @@ impl State {
             locked_pointer: None,
             confined_pointer: None,
             confined_mode,
+            region_rect,
             expected_relative,
             unmap_mode,
             shm_file: None,
@@ -226,11 +238,20 @@ impl State {
         ) else {
             return;
         };
+        let region = self.region_rect.map(|(x, y, width, height)| {
+            let region = self
+                .compositor
+                .as_ref()
+                .expect("compositor bound when layer exists")
+                .create_region(qh, ());
+            region.add(x, y, width.max(1), height.max(1));
+            region
+        });
         if self.confined_mode {
             let confined = constraints.confine_pointer(
                 surface,
                 pointer,
-                None,
+                region.as_ref(),
                 zwp_pointer_constraints_v1::Lifetime::Persistent,
                 qh,
                 (),
@@ -240,12 +261,15 @@ impl State {
             let locked = constraints.lock_pointer(
                 surface,
                 pointer,
-                None,
+                region.as_ref(),
                 zwp_pointer_constraints_v1::Lifetime::Persistent,
                 qh,
                 (),
             );
             self.locked_pointer = Some(locked);
+        }
+        if let Some(region) = region {
+            region.destroy();
         }
         self.constraint_requested = true;
         self.write_state();
@@ -675,6 +699,7 @@ delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(State: ignore wl_buffer::WlBuffer);
 delegate_noop!(State: ignore wl_output::WlOutput);
 delegate_noop!(State: ignore wl_surface::WlSurface);
+delegate_noop!(State: ignore wl_region::WlRegion);
 delegate_noop!(State: ignore ZwlrLayerShellV1);
 delegate_noop!(State: ignore ZwpPointerConstraintsV1);
 delegate_noop!(State: ignore ZwpRelativePointerManagerV1);
