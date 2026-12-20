@@ -348,36 +348,88 @@ fn window_geometry_for_current_display(
     )
 }
 
+/// 通常窓を表示サイズへスケールすべきか (光学ズームまたはズームアニメーション中)。
+///
+/// 通常の configure で表示サイズと canvas が一致している場合は、クライアントが
+/// CSD の影マージンや端末セル境界の都合で commit した surface/geometry サイズを
+/// そのまま等倍描画する。surface 全体のサイズを基準に表示矩形へ引き伸ばすと、
+/// CSD マージンの非対称さやクライアント側のサイズ丸めが縦横別の非一様スケールに
+/// なって内容のアスペクト比が崩れる。
+fn should_scale_window_to_display(
+    canvas: Option<(i32, i32)>,
+    target_display: Option<(i32, i32)>,
+    display_size: (f64, f64),
+) -> bool {
+    let optical_zoom = matches!(
+        (canvas, target_display),
+        (Some(canvas), Some(target)) if canvas != target
+    );
+    let animating = target_display.is_some_and(|(w, h)| {
+        (display_size.0 - w as f64).abs() > 0.5 || (display_size.1 - h as f64).abs() > 0.5
+    });
+    optical_zoom || animating
+}
+
+/// window geometry (CSD の影を除く内容矩形) と表示矩形から座標変換を作る。
+fn constraint_geometry_for_window(
+    window_geometry: Rectangle<i32, Logical>,
+    surface_size: (i32, i32),
+    display_origin: Point<f64, Logical>,
+    display_size: (f64, f64),
+    scale_to_display: bool,
+) -> Option<ConstraintGeometry> {
+    if display_size.0 <= 0.0 || display_size.1 <= 0.0 {
+        return None;
+    }
+    let content_size = if window_geometry.size.w > 0 && window_geometry.size.h > 0 {
+        (window_geometry.size.w as f64, window_geometry.size.h as f64)
+    } else if surface_size.0 > 0 && surface_size.1 > 0 {
+        (surface_size.0 as f64, surface_size.1 as f64)
+    } else {
+        return None;
+    };
+    let geometry_offset = window_geometry.loc.to_f64();
+    let effective_display_size = if scale_to_display {
+        display_size
+    } else {
+        content_size
+    };
+    Some(ConstraintGeometry {
+        origin: display_origin - geometry_offset,
+        display_origin,
+        size: content_size,
+        display_size: effective_display_size,
+        scale: (
+            content_size.0 / effective_display_size.0,
+            content_size.1 / effective_display_size.1,
+        ),
+    })
+}
+
 /// 通常窓の座標変換を、任意のdisplay origin/sizeで構築する。
 ///
 /// rendererのアニメーション中座標にも同じ式を使うため、publicSurfaceの
 /// originとsizeだけを 引数化し、global/local変換を一箇所に集約する。
 pub(crate) fn window_geometry_for_display(
-    _state: &MistyState,
+    state: &MistyState,
     win: &Window,
     surface: &WlSurface,
     display_origin: Point<f64, Logical>,
     display_size: (f64, f64),
 ) -> Option<ConstraintGeometry> {
-    if display_size.0 <= 0.0 || display_size.1 <= 0.0 {
-        return None;
-    }
     let surface_size = committed_surface_size(surface)?;
-    if surface_size.0 <= 0 || surface_size.1 <= 0 {
-        return None;
-    }
-    let window_geometry = win.geometry();
-    let geometry_offset = window_geometry.loc.to_f64();
-    Some(ConstraintGeometry {
-        origin: display_origin - geometry_offset,
-        display_origin,
-        size: (surface_size.0 as f64, surface_size.1 as f64),
+    let scale_to_display = should_scale_window_to_display(
+        state.windows.window_sizes.get(surface).copied(),
+        state.windows.window_display.get(surface).copied(),
         display_size,
-        scale: (
-            surface_size.0 as f64 / display_size.0,
-            surface_size.1 as f64 / display_size.1,
-        ),
-    })
+    );
+    constraint_geometry_for_window(
+        win.geometry(),
+        surface_size,
+        display_origin,
+        display_size,
+        scale_to_display,
+    )
 }
 
 /// カーソル位置にある通常窓を返す。光学ズーム中は「表示矩形」で判定し、
@@ -1187,9 +1239,10 @@ pub(crate) fn update_hit_scene(state: &MistyState) {
 #[cfg(test)]
 mod pointer_tests {
     use super::{
-        constraint_activation_allowed, constraint_motion_decision, inverse_scaled,
-        should_unset_grab_after_focus_clear, window_surface_local_point, window_surface_origin,
-        zoom_scroll_steps, ConstraintGeometry, ConstraintKind, ConstraintMotionDecision,
+        constraint_activation_allowed, constraint_geometry_for_window, constraint_motion_decision,
+        inverse_scaled, should_scale_window_to_display, should_unset_grab_after_focus_clear,
+        window_surface_local_point, window_surface_origin, zoom_scroll_steps, ConstraintGeometry,
+        ConstraintKind, ConstraintMotionDecision,
     };
     use smithay::utils::{Logical, Point, Rectangle, Size};
 
@@ -1387,6 +1440,93 @@ mod pointer_tests {
         let pointer_local = geometry.global_to_local(global);
         assert_eq!(renderer_local, p(112.0, 108.0));
         assert_eq!(pointer_local, Point::from((112, 108)));
+    }
+
+    #[test]
+    fn csd_shadow_margins_do_not_stretch_window_content() {
+        // Firefox: root surface 1952x1112 (CSD shadow margins), content geometry
+        // (24,21,1904x1064), requested display size 1904x1064.
+        let content = Rectangle::new(
+            Point::<i32, Logical>::from((24, 21)),
+            Size::from((1904_i32, 1064_i32)),
+        );
+        let geometry = constraint_geometry_for_window(
+            content,
+            (1952, 1112),
+            p(8.0, 8.0),
+            (1904.0, 1064.0),
+            false,
+        )
+        .expect("window geometry");
+        assert_eq!(geometry.render_scale(), (1.0, 1.0));
+        assert_eq!(geometry.display_size, (1904.0, 1064.0));
+        assert_eq!(geometry.render_origin(), p(-16.0, -13.0));
+        // Display content origin maps to root-surface local (24,21); the content
+        // subsurface at (24,21) then maps to local (0,0).
+        assert_eq!(geometry.global_to_local(p(8.0, 8.0)), Point::from((24, 21)));
+    }
+
+    #[test]
+    fn client_rounded_content_size_is_drawn_native_without_stretch() {
+        // A normal window whose committed content is slightly smaller than the
+        // configured display rect must stay 1:1 instead of being stretched.
+        let content = Rectangle::new(
+            Point::<i32, Logical>::from((0, 0)),
+            Size::from((1902_i32, 1050_i32)),
+        );
+        let geometry = constraint_geometry_for_window(
+            content,
+            (1902, 1050),
+            p(8.0, 8.0),
+            (1904.0, 1064.0),
+            false,
+        )
+        .expect("window geometry");
+        assert_eq!(geometry.render_scale(), (1.0, 1.0));
+        assert_eq!(geometry.display_size, (1902.0, 1050.0));
+        assert_eq!(geometry.scale(), (1.0, 1.0));
+        assert_eq!(geometry.render_origin(), p(8.0, 8.0));
+    }
+
+    #[test]
+    fn optical_zoom_detection_distinguishes_canvas_and_display() {
+        // Normal window: canvas == display target, no animation.
+        assert!(!should_scale_window_to_display(
+            Some((1904, 1064)),
+            Some((1904, 1064)),
+            (1904.008, 1064.2),
+        ));
+        // Optical zoom: canvas differs from display target.
+        assert!(should_scale_window_to_display(
+            Some((1600, 1200)),
+            Some((800, 600)),
+            (800.0, 600.0),
+        ));
+        // Mid-animation display size differs from the target.
+        assert!(should_scale_window_to_display(
+            Some((1200, 900)),
+            Some((1200, 900)),
+            (1000.0, 750.0),
+        ));
+    }
+
+    #[test]
+    fn optical_zoom_uses_content_size_not_shadow_margins() {
+        let content = Rectangle::new(
+            Point::<i32, Logical>::from((24, 21)),
+            Size::from((1904_i32, 1064_i32)),
+        );
+        let geometry = constraint_geometry_for_window(
+            content,
+            (1952, 1112),
+            p(8.0, 8.0),
+            (952.0, 532.0),
+            true,
+        )
+        .expect("window geometry");
+        assert_eq!(geometry.render_scale(), (0.5, 0.5));
+        assert_eq!(geometry.scale(), (2.0, 2.0));
+        assert_eq!(geometry.render_origin(), p(-4.0, -2.5));
     }
 
     #[test]
