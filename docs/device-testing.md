@@ -169,7 +169,22 @@ ssh luke@192.168.3.3 'cd ~/Compositor && nix develop .#runtime --command bash -c
 - 実機 DRM の `scripts/drm-smoke.sh` / `scripts/headless-smoke.sh` / `tests/e2e.sh` は
   3.1〜3.3 の手順で実行し、結果は [roadmap.md](roadmap.md) に記録する。
 
-## 4. 実機検証結果 (最新: 2026-12-20, `88b3696`)
+## 4. 実機検証結果 (最新: 2026-12-20, `876894c`)
+
+### 2026-12-20: 再起動後の Ly Standard / CSD 修正・crane 反映確認 (`876894c`)
+
+- 実機 `/etc/nixos/flake.lock` は `misty` を `876894c` (crane による依存キャッシュ
+  分割を含む) に更新済み。Ly から `Misty (standard)` を起動し、新 store の
+  `/nix/store/3plywnlnjc65xnnxlqhfiy6awq1siq01-misty-compositor-0.1.0/bin/misty-compositor --template standard`
+  が動作していることを確認した。
+- 実機 DRM セッションで `GET /api/version` は `compositor:"0.1.0"` /
+  `apiVersion:"1.0.0"`、`GET /api/templates` は `active:"standard"`、
+  `GET /api/outputs` は eDP 1920x1080 (`scale:1.0`)、`GET /api/errors` は
+  `count:0`、`/api/windows` の foot 窓は `x:8,y:8,w:1904,h:1064` を返した。
+- ユーザーが再起動後に目視確認し、Terminal / Firefox の縦横比と Firefox の右・下の
+  黒余白が解消していることを確認した。
+- この時点では Ly 起動の一時回避策 (`MISTY_LAUNCHER` を `misty-launcher` の
+  store path にする設定) が `/etc/nixos/configuration.nix` に残っていた。
 
 ### 2026-12-20: CSD 影マージンによる Firefox の非一様スケール修正 (`88b3696`)
 
