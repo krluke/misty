@@ -75,6 +75,10 @@
   HDMI hotplug、2画面 30 分 soak (**1801.54s / PASS**, failures 0) を確認し、
   [docs/device-testing.md](docs/device-testing.md) / [docs/roadmap.md](docs/roadmap.md)
   に記録した。
+- `Misty-Ecosystem` flagship シナリオ実機検証: Atlas での `foot` terminal tile /
+  `wofi` launcher / fcitx5 IME (**PASS=6/0**)、`misty-web` host + Firefox dashboard
+  (**PASS=10/0**)、`mako` 通知 (**PASS=3/0**)。外部側の dashboard port 3939/`?base=`、
+  旧 `/api/notify` 依存除去、テンプレートの端末/ランチャー環境変数対応も実施。
 
 ### Changed
 

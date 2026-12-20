@@ -242,8 +242,10 @@ daily driver」** に集中する。コアは Wayland サーバの内側でし�
 [Third-Party Notices](THIRD_PARTY_NOTICES.md)、実機 uinput による IV-1/IV-2/IV-3 検証
 (`uinput-absolute-check` 2/0、`uinput-constraint-check` 4/0)、NixOS module の実ログイン
 起動・自動再起動、physical HDMI hotplug、2画面 30 分 soak (**PASS**) まで実施済み。
-分離プロジェクトはローカルで `Misty-Ecosystem` へ改名し `misty-ui` E2E 73/0 を確認済み。
-残る外部条件は分離プロジェクトの flagship シナリオ検証と `v0.2.0` / `v1.0.0` の
+分離プロジェクトはローカルで `Misty-Ecosystem` へ改名し、Atlas セッションでの
+`foot` タイル・`wofi` launcher・fcitx5 IME、`misty-web` host + Firefox dashboard
+(**PASS=10/0**)、`mako` (**PASS=3/0**) の flagship シナリオまで実機確認済み。
+残る外部条件は `Misty-Ecosystem` の Git リポジトリ化/公開と `v0.2.0` / `v1.0.0` の
 リリースタグ付け。
 
 ### 8.1 コアが提供するもの / 借りるもの

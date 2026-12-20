@@ -158,9 +158,12 @@ runtime library path 修正も実施。**追記 (2026-12-20)**: NixOS module の
 (eDP scene 維持・HDMI 新 scene 再作成・overlay source 保持・エラー 0)、2画面 30 分 soak
 (1801.54s, **PASS**、16 windows rotate、1120 pointer moves、5 分ごとの両出力キャプチャ、
 failures 0) を実機で確認。分離プロジェクトはローカルで `Misty-Ecosystem` へ改名し
-`misty-ui` E2E 73/0 を確認済み (Git リポジトリ化は未実施)。残 (外部依存): 分離プロジェクトの
-flagship シナリオ実機検証、`v1.0.0` タグ付け。卒業条件 1 は緑、2 は満たし、3 は外部
-プロジェクトの実機検証待ち、4 は notice/手順整備済みでタグ付け待ち。
+`misty-ui` E2E 73/0 を確認済み (Git リポジトリ化は未実施)。**追記 (2026-12-20, flagship)**:
+Atlas セッションで `foot` タイル・`wofi` launcher・fcitx5 IME (English/Japanese) を実機確認し、
+`misty-web` host + Firefox dashboard **PASS=10/0**、`mako` **PASS=3/0**、fcitx5 **PASS=6/0**。
+外部プロジェクトの現行 core 契約への追従 (dashboard port 3939/`?base=`、旧 `/api/notify` 削除) と
+端末/ランチャー差し替え env を適用。卒業条件 1〜3 は満たし、残るは
+`Misty-Ecosystem` の Git リポジトリ化/公開と `v0.2.0`/`v1.0.0` タグ付け。
 
 **Stage 2 でやらないこと**: 通知 API の復活、UX テンプレートの同梱、plugin ABI、blur/3D、
 multi-seat、tablet protocol、ext-workspace、portal 実装、generic な shell 機能の追加。
@@ -286,8 +289,10 @@ Core 1.0 は次の 4 条件をすべて満たした時点で「十分な段階�
 
 - IV-1/IV-2/IV-3 の実機 uinput 検証、NixOS module の実ログイン起動/自動再起動、
   physical HDMI hotplug、2画面 30 分 soak は 2026-12-20 に完了。
-- 残る外部条件: 分離プロジェクト `Misty-Ecosystem` の flagship シナリオ実機検証、
-  `v0.2.0` / `v1.0.0` のタグ付け。`grim -o` は 2026-12-19 再検証で PNG/PPM とも成功。
+- 分離プロジェクト `Misty-Ecosystem` の flagship シナリオ実機検証は 2026-12-20 に完了
+  (Atlas / foot / wofi / fcitx5 / misty-web / mako)。残る外部条件は同プロジェクトの
+  Git リポジトリ化/公開と `v0.2.0` / `v1.0.0` のタグ付け。`grim -o` は 2026-12-19 再検証で
+  PNG/PPM とも成功。
 - 基本機能 (D-1〜D-8、E-1〜E-5、E-8、A-1〜A-5、Q-4/Q-6、R-1/R-6) は実装・実機検証済み。
 - 未着手・保留: R-3 explicit-sync、R-4 direct scanout、R-5 GPU テキスト、R-2 GPU migration
   (CPU 性能が十分なため保留)、汎用 protocol 拡張 (ext-workspace 等)、portal / multi-seat /
@@ -634,8 +639,8 @@ watchdog 発火を検証) と `tests/e2e.sh` の `sigterm: exits within 20s` |
 
 ### 10.5 残課題
 
-- 分離プロジェクト `Misty-Ecosystem` の flagship シナリオ実機検証と Git リポジトリ化
-  (改名自体は 2026-12-20 にローカル実施、`misty-ui` E2E 73/0)。
+- 分離プロジェクト `Misty-Ecosystem` の Git リポジトリ化/公開 (改名・flagship 実機検証は
+  2026-12-20 完了、ローカルに `.git` なし)。
 - `v0.2.0` / `v1.0.0` の版番号更新とタグ付け。
 - Q-3 の本格 cargo-fuzz harness/CI job (optional)。
 - Q-2 の self-hosted / privileged DRM CI 化。
@@ -669,6 +674,24 @@ watchdog 発火を検証) と `tests/e2e.sh` の `sigterm: exits within 20s` |
   キャプチャ各 5 回、`frames_total` 712→69864、`overlay_renders` 1229→138389、
   `last_frame_ms` 最大 28.37ms (両出力フルアニメーション負荷)、FD 83〜93、
   service 再起動なし。終了後は一時オーバーレイ・ウィンドウを片付け、errors 0。
+
+### 10.8 追記 — 2026-12-20 Misty-Ecosystem flagship シナリオ実機検証
+
+- Atlas テンプレートを NixOS systemd セッションで起動 (`MISTY_SUPER=1`, `foot`/`wofi` 借用導入):
+  eDP/HDMI 2 画面 1920x1080、menu Marks、`/api/errors` 0、両画面キャプチャ成功。
+  `Super+Enter` で workspace 入室→`foot` terminal tile (1904x1064)、`Super+Q` で削除、
+  `Super+A` で `wofi` layer-surface launcher (960x432, keyboard exclusive)、
+  `Super+grave` で menu 復帰を確認。
+- fcitx5 IME: 実体 binary を `MISTY_IME_CLIENTS` に指定し、overlay input focus で
+  `keyboard_grabbed=true`、English tap 1 文字、mozc Japanese tap +3 UTF-8 bytes を確認
+  (**PASS=6 / FAIL=0**)。
+- `misty-web` host + Firefox dashboard: 現行契約 (port 3939/`?base=`、`/api/notify` 除去) へ
+  追従し、出力固定 (HDMI)・fullscreen・Ctrl+W 消費・自動再起動・SIGTERM cleanup を確認
+  (**PASS=10 / FAIL=0**)。
+- mako: D-Bus 通知、eDP `notifications` layer surface、forwarded click dismiss を確認
+  (**PASS=3 / FAIL=0**)。
+- 結果: Stage 2 卒業条件 3 (外部 flagship シナリオ) を満たした。残るは外部 Git リポジトリ化と
+  `v0.2.0`/`v1.0.0` タグ付け。詳細は [device-testing.md](device-testing.md)。
 
 ---
 

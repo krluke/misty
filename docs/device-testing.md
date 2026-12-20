@@ -218,6 +218,43 @@ ssh luke@192.168.3.3 'cd ~/Compositor && nix develop .#runtime --command bash -c
   - 終了後は一時オーバーレイ解除 (`overlaySources` 空)、ウィンドウ 0、
     最終キャプチャ両出力 1920x1080、`/api/errors` 0 件を確認。
 
+### 2026-12-20: Misty-Ecosystem flagship シナリオ (Atlas / misty-web / mako / fcitx5)
+
+- 外部テンプレート/クライアントを現行 core 契約へ同期:
+  - `misty-web`: dashboard の bridge 既定 port を 3939 (`?base=` 上書き可) に変更し、
+    削除済み `/api/notify` ボタン/呼び出しを除去。host の既定 base も 3939。
+    `misty-web-host-check.sh` は既存 systemd セッション向けに
+    `MISTY_SKIP_COMPOSITOR_RESTART=1`、token file 自動読取、`?base=` 渡しに対応。
+  - `misty-ui`: 端末/ランチャーを外部クライアント実体へ差し替えられる
+    `MISTY_TERMINAL` / `MISTY_TILE_TERM` / `MISTY_LAUNCHER` を追加。
+- `misty-web` host + Firefox dashboard (実機 Atlas セッション上, HDMI 出力):
+  **PASS=10 / FAIL=0** — dashboard 配信、Firefox 窓の出現、出力固定 (`misty-drm-HDMIA-1`)、
+  fullscreen、Ctrl+W 消費、窓クローズ後の自動再起動、host 生存、SIGTERM 終了、
+  host 終了後の Firefox 停止、`DELETE /api/rules` 解除を確認。
+- 標準 notifier `mako`: **PASS=3 / FAIL=0** — D-Bus 通知受理、eDP の
+  `notifications` layer surface (`top`, `320x64`, anchor top+right)、
+  forwarded click による dismiss (`/api/layers=[]`) を確認。
+- Atlas / 外部クライアント flagship セッション (NixOS systemd `--template atlas`,
+  `MISTY_SUPER=1`, `foot` / `wofi` を system profile へ導入):
+  - service active (MainPID 1133, `NRestarts=0`)、eDP/HDMI 1920x1080 (sceneId 1/2)、
+    `/api/templates.active=atlas`、Atlas menu Marks (`menu:ws:0`, `menu:new`)、
+    `/api/errors` 0 件、両出力 `grim -o` キャプチャ成功。
+  - `Super+Enter`: menu → workspace 入室。workspace で `Super+Enter` により
+    `foot` terminal tile を起動 (window id 1, 1904x1064, appId foot, eDP) し、
+    `tile:0` Mark (白枠) を確認。`Super+Q` で tile/window を削除。
+  - `Super+A`: 外部 `wofi --show drun` を起動し、`/api/layers` に
+    `namespace=wofi`, `layer=top`, `960x432`, `keyboard=exclusive` の layer surface を確認。
+  - `Super+grave`: workspace → menu 復帰と menu Marks の再描画を確認。
+  - fcitx5 IME: allowlist に実体 binary
+    `...-fcitx5-5.1.23/bin/fcitx5` を指定。eDP 専用 overlay の `<input>` を focus し、
+    `/api/state.overlayIme` が `active=true`, `server.activeTextInput=overlay`,
+    `/api/ime.keyboard_grabbed=true` になることを確認。English tap `0 -> 1` 文字、
+    mozc Japanese tap `1 -> 4` UTF-8 bytes (+3, 「あ」) を確認 (**PASS=6 / FAIL=0**)。
+  - 終了後クリーンアップ: 一時 per-output overlay 解除 (`perOutput=[]`)、
+    windows/layers 0、Atlas menu 復帰、`/api/errors` 0、service active 維持。
+- 残る外部側の実務: `Misty-Ecosystem` の Git repository 化/公開、`v0.2.0`/`v1.0.0`
+  タグ付け。ローカル `Misty-Ecosystem` はまだ `.git` を持たない。
+
 ### 2026-12-19: コア検証 (`4c9a663` / release DRM build)
 
 - `git bundle` 同期: `deployed` を fast-forward。実機の未追跡
