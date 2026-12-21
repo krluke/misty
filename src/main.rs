@@ -2758,6 +2758,12 @@ pub(crate) struct CoreLoop {
     last_snapshot_at: std::time::Instant,
     last_snapshot_seq: u64,
     last_session_save: std::time::Instant,
+    /// `state-changed` 通知の差分検出用 (前回通知したスナップショット)。
+    state_baseline: bool,
+    last_windows_sig: String,
+    last_outputs_sig: String,
+    last_workspace: u32,
+    last_state_event_at: std::time::Instant,
     /// `Misty.onFrame` へ渡す単調時刻の基準。
     frame_base: std::time::Instant,
 }
@@ -2777,6 +2783,11 @@ impl CoreLoop {
             last_snapshot_at: now - Duration::from_secs(1),
             last_snapshot_seq: 0,
             last_session_save: now,
+            state_baseline: false,
+            last_windows_sig: String::new(),
+            last_outputs_sig: String::new(),
+            last_workspace: 0,
+            last_state_event_at: now - Duration::from_secs(1),
             frame_base: now,
         }
     }
@@ -2903,6 +2914,42 @@ impl CoreLoop {
             js::set_accessibility_status(state.ui_scenes.accessibility_snapshot_json());
             js::set_layers_status(layer_shell::status_json(state));
             js::set_tiles_snapshot(js::tile_specs_json(state));
+
+            // 外部 UI 向けの低頻度な変更通知。スナップショットは再取得してもらう。
+            // アニメーション中などの連続変化は最大10Hzに coalesce する。
+            let windows_sig = js::snapshot_windows_json();
+            let outputs_sig = js::outputs_json();
+            let workspace = state.wm.active_workspace;
+            if !self.state_baseline {
+                self.state_baseline = true;
+                self.last_windows_sig = windows_sig;
+                self.last_outputs_sig = outputs_sig;
+                self.last_workspace = workspace;
+            } else if (windows_sig != self.last_windows_sig
+                || outputs_sig != self.last_outputs_sig
+                || workspace != self.last_workspace)
+                && self.last_state_event_at.elapsed() >= Duration::from_millis(100)
+            {
+                let mut domains: Vec<&str> = Vec::new();
+                if windows_sig != self.last_windows_sig {
+                    domains.push("windows");
+                }
+                if outputs_sig != self.last_outputs_sig {
+                    domains.push("outputs");
+                }
+                if workspace != self.last_workspace {
+                    domains.push("workspace");
+                }
+                js::emit(serde_json::json!({
+                    "type": "state-changed",
+                    "appliedSeq": state.applied_seq,
+                    "domains": domains,
+                }));
+                self.last_windows_sig = windows_sig;
+                self.last_outputs_sig = outputs_sig;
+                self.last_workspace = workspace;
+                self.last_state_event_at = std::time::Instant::now();
+            }
         }
 
         let windows_now = state.space.elements().count();
@@ -3512,6 +3559,12 @@ fn pump_js(state: &mut MistyState, js: &mut js::MistyJs) -> bool {
                     }
                     state.redraw_dirty = true;
                 }
+                js::JsRequest::TemplateState(json) => match js::publish_template_state(json) {
+                    Ok(revision) => {
+                        tracing::debug!("template state published revision={revision}");
+                    }
+                    Err(e) => tracing::warn!("template state rejected: {e}"),
+                },
                 js::JsRequest::ReloadConfig => {}
                 js::JsRequest::Inspect(on) => {
                     state.inspect = on;

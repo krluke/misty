@@ -726,6 +726,17 @@ fn respond<W: Write>(stream: &mut W, status: &str, content_type: &str, body: &[u
     respond_with_cors(stream, status, content_type, body, None);
 }
 
+/// `/ui/*` の静的成果物。テンプレート再ビルド後に古い asset を掴まないよう
+/// no-cache とし、MIME 推測を抑止する。
+fn respond_ui<W: Write>(stream: &mut W, status: &str, content_type: &str, body: &[u8]) {
+    let header = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(body);
+}
+
 fn respond_json<W: Write>(stream: &mut W, cors: Option<&str>, body: String) {
     respond_with_cors(stream, "200 OK", "application/json", body.as_bytes(), cors);
 }
@@ -779,18 +790,49 @@ fn body_json(body: &[u8]) -> serde_json::Value {
 }
 
 fn mime_for(path: &str) -> &'static str {
-    if path.ends_with(".html") {
+    let path = path.to_ascii_lowercase();
+    if path.ends_with(".html") || path.ends_with(".htm") {
         "text/html; charset=utf-8"
     } else if path.ends_with(".css") {
         "text/css; charset=utf-8"
-    } else if path.ends_with(".js") {
+    } else if path.ends_with(".js") || path.ends_with(".mjs") {
         "text/javascript; charset=utf-8"
-    } else if path.ends_with(".json") {
+    } else if path.ends_with(".json") || path.ends_with(".map") {
         "application/json"
+    } else if path.ends_with(".wasm") {
+        "application/wasm"
+    } else if path.ends_with(".txt") {
+        "text/plain; charset=utf-8"
     } else if path.ends_with(".svg") {
         "image/svg+xml"
     } else if path.ends_with(".png") {
         "image/png"
+    } else if path.ends_with(".jpg") || path.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if path.ends_with(".gif") {
+        "image/gif"
+    } else if path.ends_with(".webp") {
+        "image/webp"
+    } else if path.ends_with(".avif") {
+        "image/avif"
+    } else if path.ends_with(".ico") {
+        "image/x-icon"
+    } else if path.ends_with(".woff2") {
+        "font/woff2"
+    } else if path.ends_with(".woff") {
+        "font/woff"
+    } else if path.ends_with(".ttf") {
+        "font/ttf"
+    } else if path.ends_with(".otf") {
+        "font/otf"
+    } else if path.ends_with(".mp4") {
+        "video/mp4"
+    } else if path.ends_with(".webm") {
+        "video/webm"
+    } else if path.ends_with(".mp3") {
+        "audio/mpeg"
+    } else if path.ends_with(".ogg") {
+        "audio/ogg"
     } else {
         "application/octet-stream"
     }
@@ -849,7 +891,7 @@ fn serve_ui<W: Write>(stream: &mut W, path: &str) {
             continue;
         }
         if let Ok(data) = std::fs::read(&canonical) {
-            respond(stream, "200 OK", mime_for(&rel), &data);
+            respond_ui(stream, "200 OK", mime_for(&rel), &data);
             return;
         }
     }
@@ -1044,6 +1086,9 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
         ("GET", "/api/ime") => respond_json(stream, cors, js::ime_json()),
         ("GET", "/api/accessibility") => respond_json(stream, cors, js::accessibility_json()),
         ("GET", "/api/templates") => respond_json(stream, cors, js::templates_json()),
+        ("GET", "/api/template/state") => {
+            respond_json(stream, cors, js::template_state_snapshot_json())
+        }
         ("GET", "/api/layers") => respond_json(stream, cors, js::layers_json()),
         ("GET", "/api/apps") => respond_json(stream, cors, js::apps_json()),
         ("GET", "/api/theme") => respond_json(stream, cors, js::theme_json()),
@@ -1179,6 +1224,50 @@ fn serve<W: Write>(stream: &mut W, req: &Request, cors: Option<&str>) {
                 }
                 _ => err_json(stream, cors),
             }
+        }
+        ("POST", "/api/template/event") => {
+            // 汎用 Template 制御チャネル。Template の `Misty.on("template-event")`
+            // へ配送し、SSE でも同じイベントを觀測できる。
+            if !js::js_runtime_ok() {
+                respond_with_cors(
+                    stream,
+                    "503 Service Unavailable",
+                    "application/json",
+                    br#"{"ok":false,"error":"JS runtime disabled"}"#,
+                    cors,
+                );
+                return;
+            }
+            let body = body_json(&req.body);
+            let Some(name) = body
+                .get("name")
+                .and_then(|v| v.as_str())
+                .filter(|n| !n.is_empty() && n.len() <= 128)
+            else {
+                bad_request_json(
+                    stream,
+                    cors,
+                    &serde_json::json!({"ok": false, "error": "name must be 1..=128 bytes"}),
+                );
+                return;
+            };
+            let payload = body
+                .get("payload")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            let payload_len = serde_json::to_string(&payload)
+                .map(|s| s.len())
+                .unwrap_or(usize::MAX);
+            if payload_len > 256 * 1024 {
+                bad_request_json(
+                    stream,
+                    cors,
+                    &serde_json::json!({"ok": false, "error": "template payload too large"}),
+                );
+                return;
+            }
+            js::emit_template_event(name, payload);
+            ok_json(stream, cors);
         }
         ("POST", "/api/input") => {
             // 疑似入力 (テスト・自動化用)。JSの `__misty_on_input` と最小WM挙動へ流す。
@@ -1486,6 +1575,28 @@ mod tests {
         assert!(!super::origin_allowed(&req_with_origin(Some(
             "https://evil.example.com"
         ))));
+    }
+
+    #[test]
+    fn ui_static_assets_have_web_mime_types_and_no_cache_headers() {
+        assert_eq!(super::mime_for("app.mjs"), "text/javascript; charset=utf-8");
+        assert_eq!(super::mime_for("app.WASM"), "application/wasm");
+        assert_eq!(super::mime_for("font.woff2"), "font/woff2");
+        assert_eq!(super::mime_for("image.webp"), "image/webp");
+        assert_eq!(super::mime_for("image.jpg"), "image/jpeg");
+        let mut out = Vec::new();
+        super::respond_ui(
+            &mut out,
+            "200 OK",
+            super::mime_for("app.mjs"),
+            b"export {};",
+        );
+        let response = String::from_utf8(out).expect("utf8 response");
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(response.contains("Content-Type: text/javascript; charset=utf-8\r\n"));
+        assert!(response.contains("Cache-Control: no-cache\r\n"));
+        assert!(response.contains("X-Content-Type-Options: nosniff\r\n"));
+        assert!(response.ends_with("\r\n\r\nexport {};"));
     }
 
     #[test]

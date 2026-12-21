@@ -186,6 +186,31 @@ misty-compositor --new-template my-theme
 - **ホットリロードは import 先も監視**します。メインの `config.js` を触らなくても
   `lib/*.js` を保存すれば再読み込みされます (変更検出は全依存ファイルの内容ハッシュ)。
 
+## 外部 UI との Template 制御チャネル
+
+Template 固有の状態 (レイアウトモード、ギャップ、UI 設定など) を外部 WebDesk host / UI と
+同期するための汎用 API があります。詳細は [`js-api.md`](js-api.md) と
+[`bridge-api.md`](bridge-api.md) を参照してください。
+
+```js
+// config.js / lib/*.js
+Misty.on("template-event", (e) => {
+  if (e.name === "layout.set") {
+    // e.payload を検証し、状態を更新して再レイアウト
+    Misty.publishTemplateState({ layout: { mode: "columns", gap: 12 } });
+    Misty.relayout();
+  }
+});
+```
+
+- 外部からは `POST /api/template/event` `{"name","payload"}` でイベントを送る
+- Template は `Misty.publishTemplateState(state)` で最新状態を公開する
+- 状態は `GET /api/template/state` と SSE `template-state` で観測できる
+- 設定リロード時は状態をリセットして `template-reloaded` を通知する
+
+WebDesk の `config.js` はウィンドウ配置の正本を保ち、Web UI は高レベルなイベントだけを送る
+構成にします。`/api/emit` は experimental なテスト用 API なので、この経路には使いません。
+
 ## 検証する (`--check-template`)
 
 Compositor を起動せずに、テンプレート/設定 JS を検証できます。

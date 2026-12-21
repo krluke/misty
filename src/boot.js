@@ -407,6 +407,11 @@
         return null;
       }
     },
+    // Template 固有の状態を外部 UI / WebDesk host へ公開する。
+    // 最新値は GET /api/template/state と SSE `template-state` で観測できる。
+    publishTemplateState(state) {
+      return immediate(ops.op_misty_template_state_publish(JSON.stringify(state ?? null)));
+    },
     // -- 18. レイアウトヘルパ (`__misty_on_layout` のボイラープレート削減) --
     // 使い方:
     //   globalThis.__misty_on_layout = (w, out) => Misty.layout.columns(w, out, { gap: 8 });

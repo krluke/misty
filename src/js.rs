@@ -97,6 +97,8 @@ pub enum JsRequest {
     Close(u32),
     /// 開発用インスペクタ HUD の表示切替 (`Misty.setInspect`)
     Inspect(bool),
+    /// `Misty.publishTemplateState(state)` のJSON (Template 状態の公開)
+    TemplateState(String),
 }
 
 /// JSに公開するウィンドウの幾何情報スナップショット1件。
@@ -277,6 +279,10 @@ struct JsBridge {
     config_json: String,
     /// `/api/xwayland` が返すXWayland状態JSON (compositorが更新)
     xwayland_json: String,
+    /// `Misty.publishTemplateState` が公開した最新の Template 状態。
+    template_state: Option<Value>,
+    /// Template 状態の revision (テンプレート読み込みごとに 0 から増加)。
+    template_revision: u64,
 }
 
 /// JSランタイムが起動済みか (HTTPブリッジからeval可否を判断するため)。
@@ -567,7 +573,7 @@ fn op_misty_blur() -> bool {
 /// `apiVersion` で細かい機能差を判定する。同一メジャー内の変更は追加・修正のみで、
 /// 既存フィールドの削除・意味変更はメジャーを上げる。
 /// 詳細は [docs/bridge-api.md](../../docs/bridge-api.md) を参照。
-pub(crate) const API_VERSION: &str = "1.0.0";
+pub(crate) const API_VERSION: &str = "1.1.0";
 
 /// 互換境界 (メジャー)。`api` フィールドは従来通りこの文字列を返す。
 pub(crate) const API_MAJOR: &str = "1";
@@ -649,6 +655,8 @@ pub(crate) fn capabilities_json() -> String {
         "keybind-conditions",
         "backend-winit",
         "fractional-scale",
+        "template-events",
+        "template-state",
     ];
     if cfg!(feature = "drm") {
         caps.push("backend-drm");
@@ -1355,6 +1363,15 @@ fn op_misty_state_load() -> String {
         .unwrap_or_default()
 }
 
+/// `Misty.publishTemplateState(state)` — Template 状態を公開する。
+///
+/// 実体の更新・revision 更新・SSE 通知はメインループ側で行う。
+#[op2(fast)]
+fn op_misty_template_state_publish(#[string] json: String) -> bool {
+    bridge().requests.push(JsRequest::TemplateState(json));
+    true
+}
+
 /// `Misty.hitTest(x, y)`。直近レイアウトのシーンから最前面の窓と
 /// 最前面の名前付きMarkを返す (同期)。座標は論理px。
 #[op2]
@@ -1540,6 +1557,7 @@ extension!(
         op_misty_set_inspect,
         op_misty_state_save,
         op_misty_state_load,
+        op_misty_template_state_publish,
         op_misty_version,
         op_misty_capabilities,
         op_misty_apps,
@@ -1616,6 +1634,83 @@ pub fn templates_json() -> String {
     let items = list_templates_detailed();
     let active = active_template().map(|t| t.name);
     serde_json::json!({ "templates": list, "active": active, "items": items }).to_string()
+}
+
+/// Template 状態のスナップショット (`GET /api/template/state`)。
+pub fn template_state_snapshot_json() -> String {
+    let (revision, state) = {
+        let b = bridge();
+        (b.template_revision, b.template_state.clone())
+    };
+    serde_json::json!({
+        "template": active_template().map(|t| t.name),
+        "revision": revision,
+        "state": state,
+    })
+    .to_string()
+}
+
+/// Template から公開された状態を保存し、revision を進めて SSE と JS へ通知する。
+pub fn publish_template_state(json: String) -> Result<u64, String> {
+    const MAX_TEMPLATE_STATE: usize = 512 * 1024;
+    if json.len() > MAX_TEMPLATE_STATE {
+        return Err(format!(
+            "template state too large ({} bytes, max {MAX_TEMPLATE_STATE})",
+            json.len()
+        ));
+    }
+    let value: Value =
+        serde_json::from_str(&json).map_err(|e| format!("invalid template state JSON: {e}"))?;
+    let canonical =
+        serde_json::to_string(&value).map_err(|e| format!("template state encode: {e}"))?;
+    if canonical.len() > MAX_TEMPLATE_STATE {
+        return Err(format!(
+            "template state too large ({} bytes, max {MAX_TEMPLATE_STATE})",
+            canonical.len()
+        ));
+    }
+    let (revision, template) = {
+        let mut b = bridge();
+        b.template_revision = b.template_revision.wrapping_add(1);
+        b.template_state = Some(value.clone());
+        (b.template_revision, active_template().map(|t| t.name))
+    };
+    emit(json!({
+        "type": "template-state",
+        "template": template,
+        "revision": revision,
+        "state": value,
+    }));
+    Ok(revision)
+}
+
+/// 設定リロード時に Template 状態を破棄し、`template-reloaded` を通知する。
+fn reset_template_state_for_reload() {
+    {
+        let mut b = bridge();
+        b.template_state = None;
+        b.template_revision = 0;
+    }
+    emit(json!({
+        "type": "template-reloaded",
+        "template": active_template().map(|t| t.name),
+    }));
+}
+
+/// 新しい JS ランタイム開始時に前回の Template 状態を消す (通知なし)。
+fn clear_template_state() {
+    let mut b = bridge();
+    b.template_state = None;
+    b.template_revision = 0;
+}
+
+/// HTTP から Template へ汎用イベントを配送する (`POST /api/template/event`)。
+pub fn emit_template_event(name: &str, payload: Value) {
+    emit(json!({
+        "type": "template-event",
+        "name": name,
+        "payload": payload,
+    }));
 }
 
 /// 直近のlayer-shell面一覧を更新する。
@@ -2868,6 +2963,7 @@ const KNOWN_MISTY_MEMBERS: &[&str] = &[
     "setInspect",
     "saveState",
     "loadState",
+    "publishTemplateState",
     "layout",
     "apps",
     "theme",
@@ -3069,6 +3165,7 @@ impl MistyJs {
         // `--config`) によらず解決する。テンプレートの `ui/` はアセット
         // 探索ルートとして使われるため。
         resolve_active_template();
+        clear_template_state();
         let disabled = Self {
             runtime: None,
             tokio_rt: None,
@@ -3206,6 +3303,9 @@ impl MistyJs {
 
     pub fn reload_config(&mut self) {
         tracing::info!("reloading JS config");
+        // 新設定は Template 状態を再公開する。ホストが古い状態を保持しないよう
+        // リロード境界をイベントで知らせる。
+        reset_template_state_for_reload();
         self.load_config_file();
     }
 
@@ -3549,6 +3649,50 @@ mod tests {
         assert!(super::current_error_messages().is_empty());
         assert!(super::error_messages().iter().any(|m| m.contains("boom")));
         super::clear_errors();
+    }
+
+    /// Template 状態の publish は revision を進め、スナップショットと
+    /// `template-state` イベントの両方へ反映される。不正・過大な状態は拒否する。
+    #[test]
+    fn template_state_publish_updates_snapshot_and_event() {
+        let _guard = ERROR_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        super::clear_template_state();
+        let initial: serde_json::Value =
+            serde_json::from_str(&super::template_state_snapshot_json()).expect("snapshot json");
+        assert_eq!(initial.get("revision").and_then(|v| v.as_u64()), Some(0));
+        assert!(initial.get("state").is_some_and(|v| v.is_null()));
+        super::bridge().events.clear();
+
+        let revision = super::publish_template_state(r#"{"mode":"columns","gap":12}"#.into())
+            .expect("publish state");
+        assert_eq!(revision, 1);
+        let snapshot: serde_json::Value =
+            serde_json::from_str(&super::template_state_snapshot_json()).expect("snapshot json");
+        assert_eq!(snapshot.get("revision").and_then(|v| v.as_u64()), Some(1));
+        assert_eq!(
+            snapshot
+                .get("state")
+                .and_then(|s| s.get("mode"))
+                .and_then(|v| v.as_str()),
+            Some("columns")
+        );
+        let events = std::mem::take(&mut super::bridge().events);
+        assert!(events.iter().any(|e| {
+            e.get("type").and_then(|v| v.as_str()) == Some("template-state")
+                && e.get("revision").and_then(|v| v.as_u64()) == Some(1)
+        }));
+
+        assert!(super::publish_template_state("{".into()).is_err());
+        let oversized = format!("\"{}\"", "x".repeat(512 * 1024 + 1));
+        assert!(super::publish_template_state(oversized).is_err());
+        let after: serde_json::Value =
+            serde_json::from_str(&super::template_state_snapshot_json()).expect("snapshot json");
+        assert_eq!(
+            after.get("revision").and_then(|v| v.as_u64()),
+            Some(1),
+            "rejected publishes do not advance revision"
+        );
+        super::clear_template_state();
     }
 
     #[test]

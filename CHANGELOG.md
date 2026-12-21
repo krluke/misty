@@ -22,6 +22,16 @@
 
 ### Added
 
+- WebDesk Phase 1 向けの汎用 Core primitive を追加 (API `1.1.0`):
+  `POST /api/template/event` / `Misty.on("template-event")` による Template 制御、
+  `Misty.publishTemplateState(state)` / `GET /api/template/state` / SSE `template-state` /
+  `template-reloaded` による状態公開、`state-changed` (windows/outputs/workspace の
+  coalesce 通知) を追加した。Template 状態は 512 KiB 上限・reload 時リセット。
+  `/ui/*` は `.mjs` / `.wasm` / フォント / 画像等の Web MIME と
+  `Cache-Control: no-cache` / `X-Content-Type-Options: nosniff` を返す。
+  layer-shell の `keyboard_interactivity` が `none` へ変わった既存サーフェスから
+  アクティブウィンドウ (または次の exclusive layer) へフォーカスを戻す。unit test と
+  NixOS 上のネストした Misty + WebKitGTK host で動作を確認した。
 - `ext-workspace-v1` (staging) を追加し、Waybar の `ext/workspaces` モジュール向けに
   workspace group / workspace handle を公開するようにした。固定 index 0..9 と使用中・
   active index を通知し、group へクライアントの `wl_output` を紐付け、workspace handle の

@@ -597,6 +597,35 @@ Misty.saveState({ workspaces, curWs, camera: { cx: cam.cx, cy: cam.cy, z: cam.z 
 - `saveState` は同期で `true`/`false` を返す (原子的に書き込み)。
 - `loadState` は未保存/壊れている場合 `null` を返す。
 
+## Misty.publishTemplateState(state)
+
+Template の現在状態 (レイアウトモード、設定値、UI が表示に使う値など) を外部 UI と
+WebDesk host へ公開します。保存 (`saveState`) とは独立した実行時スナップショットです。
+
+```js
+Misty.publishTemplateState({ layout: { mode: "columns", gap: 12 } });
+
+Misty.on("template-event", (e) => {
+  if (e.name === "layout.set") {
+    // e.payload を検証して状態を更新する
+    Misty.publishTemplateState({ layout: { mode: "columns", gap: 12 } });
+  }
+});
+```
+
+- 最新状態は `GET /api/template/state` で
+  `{ template, revision, state }` として取得できます。
+- 公開のたびに `revision` が単調増加し、SSE `/events` と `Misty.on("template-state", ...)`
+  へ `{type:"template-state",template,revision,state}` が配送されます。
+- 外部からの操作は `POST /api/template/event` (`{"name","payload"}`) で送り、
+  `Misty.on("template-event", e => ...)` で受け取ります。`/api/emit` は experimental な
+  キー疑似発火用であり、Template 制御の本番経路には使用しません。
+- 設定再読み込み時は状態を破棄して `revision` を 0 に戻し、
+  `template-reloaded` イベントを通知します。永続化が必要な値は `saveState` /
+  `loadState` を使ってください。
+- 状態 JSON は 512 KiB 以下に制限されます。不正または過大な状態は拒否され、
+  直前の状態と `revision` が維持されます。
+
 ## Misty.configure({grid})
 
 方眼グリッド表示 (Atlasのズーム・全体表示用)。
@@ -1934,8 +1963,10 @@ semver で、クライアントは `api` だけで互換性を判定する。
 | GET | `/api/stats/frame` | フレーム統計 `{frames_total,frames_skipped,last_frame_ms,fps,textures,windows,commits,session_locked,session_lock_confirmed,session_lock_fallback_outputs,layer_surfaces,damage_full,damage_rects,damage_area,scene_cache_hits,scene_cache_misses}` |
 | GET | `/api/ime` | IME状態 `{available,protocols,keyboard_grabbed,popups,focused_window}` |
 | GET | `/api/layers` | layer-shell面 `[{namespace,layer,x,y,w,h,exclusive_zone,anchor,margin,keyboard}]` |
-| GET | `/events` | SSEで `window-opened/closed/updated` を生配信 |
-| GET | `/ui/<path>` | アクティブテンプレートの `ui/` と `_shared/` の静的配信 |
+| GET | `/events` | SSEで `window-opened/closed/updated` 等の emit イベント、`template-state` / `template-reloaded` / `state-changed` を配信 |
+| GET | `/ui/<path>` | アクティブテンプレートの `ui/` と `_shared/` の静的配信 (Web 向け MIME、`Cache-Control: no-cache`、`X-Content-Type-Options: nosniff`) |
+| GET | `/api/template/state` | Template 状態スナップショット `{template,revision,state}` |
+| POST | `/api/template/event` `{"name","payload"}` | Template へ汎用イベントを配送 (`Misty.on("template-event")`、認証済み mutation) |
 | POST | `/api/spawn` `{"cmd"}` | 起動 |
 | POST | `/api/focus` `{"id"}` | フォーカス |
 | POST | `/api/close` `{}` / `{"id"}` | 操作対象 / 指定IDを閉じる |

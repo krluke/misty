@@ -104,7 +104,19 @@ if (v.deprecated.includes("/api/notify")) {
 | `mark` | `name` | Mark ホットスポット押下時 |
 | `timeline-done` | `id` | `Misty.timeline` の完了時 |
 | `theme-changed` | `scope,theme` | テーマ patch 適用時 (`scope` は `"global"` または出力名) |
+| `template-event` | `name,payload` | `POST /api/template/event` で Template へ配送されたイベント |
+| `template-state` | `template,revision,state` | `Misty.publishTemplateState` による状態公開時 |
+| `template-reloaded` | `template` | 設定再読み込み開始時 (Template 状態はリセットされる) |
+| `state-changed` | `appliedSeq,domains` | 外部 UI 向けの低頻度通知。ウィンドウ・出力・workspace の変化を coalesce して送る。クライアントは通知を受けてスナップショットを再取得する |
 | `bridge-ready` | `{}` | 外部 bridge クライアントの接続完了を JS クライアント側で通知するローカルイベント (compositor からは送らない) |
+
+`template-event` / `template-state` / `template-reloaded` は Template と外部 UI を結ぶ
+汎用制御チャネル。`GET /api/template/state` が最新状態
+`{template,revision,state}` を返す。`POST /api/template/event` は認証済み mutation で、
+body は `{name,payload}`。Template は `Misty.on("template-event", e => ...)` で受信し、
+`Misty.publishTemplateState(state)` で状態を公開する。`state-changed` は通知のみで
+状態本体を含まないため、クライアントは `/api/windows` / `/api/outputs` / `/api/state`
+を再取得する。初期状態は従来どおり取得してから購読する。
 
 イベントの `type` 名と既存フィールドの意味は stable 契約。イベントの追加と
 フィールド追加はマイナー。ハンドラが例外を投げても compositor は継続し、エラーは
@@ -157,7 +169,9 @@ UI 診断の詳細は [js-api.md](js-api.md) の `/api/state` 節を参照。
 現行の契約テスト:
 
 - unit: `src/js.rs` の `version_json_exposes_a_stable_compatibility_contract` /
-  `check_template_validates_a_fixture_config` / `check_template_validates_requires_contract`、
+  `check_template_validates_a_fixture_config` / `check_template_validates_requires_contract` /
+  `template_state_publish_updates_snapshot_and_event`、`src/bridge.rs` の
+  `ui_static_assets_have_web_mime_types_and_no_cache_headers`、
   `src/config.rs` の schema parity テスト、`src/layout.rs` の `layout_output_v1_and_v2`。
 - headless E2E: `tests/e2e.sh` の `stage1 api` (`/api/version` の
   `api`/`apiVersion`/`deprecated`、`/api/capabilities`、`/api/state` の監視フィールド、

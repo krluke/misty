@@ -275,7 +275,7 @@ pub fn on_commit(state: &mut MistyState, surface: &WlSurface) {
     };
     state.redraw_dirty = true;
     let before = usable_area(&output);
-    let exclusive_keyboard = {
+    let (exclusive_keyboard, can_receive_focus) = {
         let mut map = layer_map_for_output(&output);
         map.arrange();
         // 初期configureはspecに従いinitial commitへの応答として送る。
@@ -283,29 +283,69 @@ pub fn on_commit(state: &mut MistyState, surface: &WlSurface) {
         // 2回目以降は保留変更がある場合だけ送信される。
         if let Some(layer) = map.layer_for_surface(surface, WindowSurfaceType::TOPLEVEL) {
             layer.layer_surface().send_pending_configure();
-            matches!(
-                layer.cached_state().keyboard_interactivity,
-                KeyboardInteractivity::Exclusive
+            (
+                matches!(
+                    layer.cached_state().keyboard_interactivity,
+                    KeyboardInteractivity::Exclusive
+                ),
+                layer.can_receive_keyboard_focus(),
             )
         } else {
-            false
+            (false, false)
         }
     };
-    if exclusive_keyboard && crate::pointer::committed_surface_size(surface).is_some() {
+    let focused = state
+        .seat
+        .get_keyboard()
+        .and_then(|keyboard| keyboard.current_focus())
+        .map(|focused| focused.id());
+    if exclusive_keyboard
+        && can_receive_focus
+        && crate::pointer::committed_surface_size(surface).is_some()
+    {
         // wlr-layer-shell keyboard_interactivity=exclusive (wofi/fuzzel 等) is
         // expected to receive keys as soon as the surface is mapped, without a
         // pointer click. Cached state can change after the initial commit, so
         // re-evaluate on each commit.
-        let focused = state
-            .seat
-            .get_keyboard()
-            .and_then(|keyboard| keyboard.current_focus())
-            .map(|focused| focused.id());
         if focused != Some(surface.id()) {
             crate::set_keyboard_focus(state, Some(surface.clone()));
         }
+    } else if !can_receive_focus && focused == Some(surface.id()) {
+        // A persistent panel/overlay can switch keyboard_interactivity to none
+        // without being destroyed. Release focus so the active window (or the
+        // next exclusive layer) regains the keyboard.
+        crate::set_keyboard_focus(state, next_focus_after_layer_release(state, surface));
     }
     sync_usable_change(state, &output, before);
+}
+
+/// A layer surface stopped accepting keyboard focus or was destroyed.
+/// Prefer the active window, otherwise the topmost remaining exclusive layer.
+fn next_focus_after_layer_release(state: &MistyState, released: &WlSurface) -> Option<WlSurface> {
+    let next_window = state
+        .active_window
+        .as_ref()
+        .filter(|window| window.alive())
+        .and_then(crate::windows::window_wl_surface);
+    if next_window.is_some() {
+        return next_window;
+    }
+    state.space.outputs().find_map(|output| {
+        let map = layer_map_for_output(output);
+        [Layer::Overlay, Layer::Top].into_iter().find_map(|layer| {
+            map.layers_on(layer)
+                .rev()
+                .find(|candidate| {
+                    candidate.alive()
+                        && candidate.wl_surface().id() != released.id()
+                        && matches!(
+                            candidate.cached_state().keyboard_interactivity,
+                            KeyboardInteractivity::Exclusive
+                        )
+                })
+                .map(|candidate| candidate.wl_surface().clone())
+        })
+    })
 }
 
 /// 指定レイヤーの描画要素を出力座標で返す。
