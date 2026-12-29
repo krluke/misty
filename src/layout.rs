@@ -492,9 +492,25 @@ pub(crate) fn refresh_snapshot(state: &mut MistyState) {
 }
 
 /// ネイティブ指定で隠した窓のうち、現在のWSで表示可能なものをspaceへ戻す。
+/// WS上で非表示にすべきmapped窓は先に外す (レイアウト入力に旧WSの窓を残さない)。
 /// 実際の配置はこの後のレイアウトで決まる。
 pub(crate) fn restore_wm_visible(state: &mut MistyState) {
     let ws = state.wm.active_workspace;
+    let to_hide: Vec<u32> = state
+        .space
+        .elements()
+        .filter_map(|win| {
+            let surface = window_wl_surface(win)?;
+            let id = *state.windows.window_ids.get(&surface)?;
+            (!state.wm.get(id).visible_in(ws)).then_some(id)
+        })
+        .collect();
+    for id in to_hide {
+        if state.windows.hidden_windows.contains_key(&id) {
+            continue;
+        }
+        hide_window(state, id, true);
+    }
     let ids: Vec<u32> = state
         .windows
         .hidden_by_wm

@@ -2944,6 +2944,7 @@ impl CoreLoop {
                     "type": "state-changed",
                     "appliedSeq": state.applied_seq,
                     "domains": domains,
+                    "workspace": workspace,
                 }));
                 self.last_windows_sig = windows_sig;
                 self.last_outputs_sig = outputs_sig;

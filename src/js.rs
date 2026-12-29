@@ -504,6 +504,16 @@ fn op_misty_windows() -> String {
     serde_json::to_string(&geoms).unwrap_or_else(|_| "[]".into())
 }
 
+/// `Misty.workspace()` — 現在のアクティブワークスペース index。
+#[op2(fast)]
+fn op_misty_workspace() -> u32 {
+    let s = snapshot_state_json();
+    serde_json::from_str::<serde_json::Value>(&s)
+        .ok()
+        .and_then(|v| v.get("workspace").and_then(serde_json::Value::as_u64))
+        .unwrap_or(0) as u32
+}
+
 #[op2]
 #[string]
 fn op_misty_keyboard() -> String {
@@ -1524,6 +1534,7 @@ extension!(
         op_misty_env,
         op_misty_spawn,
         op_misty_windows,
+        op_misty_workspace,
         op_misty_keyboard,
         op_misty_output,
         op_misty_outputs,
