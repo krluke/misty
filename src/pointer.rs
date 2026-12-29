@@ -447,6 +447,16 @@ fn window_target(state: &MistyState, pos: Point<f64, Logical>) -> Option<Pointer
         if state.is_closing(win) {
             continue;
         }
+        if let Some(id) = state.windows.window_ids.get(&root_surface).copied() {
+            if state.windows.noninteractive_windows.contains(&id) {
+                continue;
+            }
+            if let Some(clip) = state.windows.window_clips.get(&id) {
+                if !clip.contains(pos.x, pos.y) {
+                    continue;
+                }
+            }
+        }
         let Some(root_geometry) = window_geometry_for_current_display(state, win, &root_surface)
         else {
             continue;
