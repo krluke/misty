@@ -39,6 +39,10 @@ pub(crate) fn reset_applied_state(state: &mut MistyState) {
     js::set_hit_scene(String::new());
     state.windows.window_styles.clear();
     state.windows.window_decorations.clear();
+    state.windows.window_clips.clear();
+    state.windows.noninteractive_windows.clear();
+    state.windows.close_transitions.clear();
+    state.windows.pending_configures.clear();
     state.style_dirty = true;
     state.decoration_dirty = true;
     state.anim_config = anim::AnimConfig::default();

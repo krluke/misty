@@ -2,9 +2,9 @@
 //!
 //! 方針 (前回合意のハイブリッド設計):
 //! - JSは「指示」(期間・easing・ON/OFF)のみ。60fps補間・合成はRust側
-//! - 位置スライド + フェード (alpha) を扱う。サイズはconfigure即時反映
-//!   (アニメ中のconfigure連打はクライアント負荷になるため)
-//! - close後のフェードアウト・完全なdamage追跡は将来拡張
+//! - 位置・サイズ補間 + フェード (alpha) を扱う。
+//! - ズーム時のconfigureは既定で即時、`resize: "defer"` で完了後へ遅延できる
+//! - close時のフェード期間・easingもwindow単位で上書き可能
 
 use std::{collections::HashMap, time::Instant};
 
@@ -12,7 +12,7 @@ use std::{collections::HashMap, time::Instant};
 ///
 /// JS側 (`Misty.ease`) と同じ曲線を使う。未指定・未知の指定は `cubic-out`。
 /// 一括管理のため、全体の既定は `AnimConfig.easing` で指定する。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub enum Easing {
     Linear,
     CubicIn,
@@ -27,10 +27,42 @@ pub enum Easing {
     SineInOut,
     BackIn,
     BackOut,
+    /// CSS `cubic-bezier(x1, y1, x2, y2)`。x1/x2 は [0,1]。
+    CubicBezier(f32, f32, f32, f32),
+}
+
+fn parse_cubic_bezier(s: &str) -> Option<Easing> {
+    let lower = s.trim().to_ascii_lowercase();
+    let inner = lower.strip_prefix("cubic-bezier(")?;
+    let inner = inner.strip_suffix(')')?;
+    let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+    if parts.len() != 4 {
+        return None;
+    }
+    let v: Vec<f32> = parts
+        .iter()
+        .map(|part| part.parse::<f32>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    if v.iter().any(|n| !n.is_finite()) {
+        return None;
+    }
+    let (x1, y1, x2, y2) = (v[0], v[1], v[2], v[3]);
+    if !(0.0..=1.0).contains(&x1) || !(0.0..=1.0).contains(&x2) {
+        return None;
+    }
+    Some(Easing::CubicBezier(x1, y1, x2, y2))
+}
+
+fn cubic_bezier_coord(t: f32, a1: f32, a2: f32) -> f32 {
+    let u = 1.0 - t;
+    3.0 * u * u * t * a1 + 3.0 * u * t * t * a2 + t * t * t
 }
 
 impl Easing {
     pub fn parse(s: &str) -> Self {
+        if let Some(bezier) = parse_cubic_bezier(s) {
+            return bezier;
+        }
         match s.trim().to_ascii_lowercase().as_str() {
             "linear" => Self::Linear,
             "cubic-in" | "ease-in" => Self::CubicIn,
@@ -63,6 +95,7 @@ impl Easing {
             Self::SineInOut => "sine-in-out",
             Self::BackIn => "back-in",
             Self::BackOut => "back-out",
+            Self::CubicBezier(..) => "cubic-bezier",
         }
     }
 
@@ -105,6 +138,51 @@ impl Easing {
                 const C3: f32 = C1 + 1.0;
                 let u = t - 1.0;
                 1.0 + C3 * u * u * u + C1 * u * u
+            }
+            Self::CubicBezier(x1, y1, x2, y2) => {
+                if t <= 0.0 {
+                    return 0.0;
+                }
+                if t >= 1.0 {
+                    return 1.0;
+                }
+                // CSSのprogress xから媒介変数tを求める。Newton法→二分法。
+                let x1 = *x1;
+                let y1 = *y1;
+                let x2 = *x2;
+                let y2 = *y2;
+                let mut guess = t;
+                for _ in 0..8 {
+                    let x = cubic_bezier_coord(guess, x1, x2) - t;
+                    if x.abs() < 1e-6 {
+                        break;
+                    }
+                    let u = 1.0 - guess;
+                    let dx = 3.0 * u * u * x1
+                        + 6.0 * u * guess * (x2 - x1)
+                        + 3.0 * guess * guess * (1.0 - x2);
+                    if dx.abs() < 1e-6 {
+                        break;
+                    }
+                    guess = (guess - x / dx).clamp(0.0, 1.0);
+                }
+                if (cubic_bezier_coord(guess, x1, x2) - t).abs() > 1e-4 {
+                    let mut lo = 0.0f32;
+                    let mut hi = 1.0f32;
+                    for _ in 0..32 {
+                        guess = 0.5 * (lo + hi);
+                        let x = cubic_bezier_coord(guess, x1, x2);
+                        if (x - t).abs() < 1e-5 {
+                            break;
+                        }
+                        if x < t {
+                            lo = guess;
+                        } else {
+                            hi = guess;
+                        }
+                    }
+                }
+                cubic_bezier_coord(guess, y1, y2)
             }
         }
     }
@@ -177,6 +255,39 @@ pub struct AnimConfig {
     pub marks: MarkQuality,
     /// 1フレームのアニメーション更新予算 (ms)。超過分は次回フレームへ回す。
     pub frame_budget_ms: u64,
+    /// `__misty_on_transition` の `from` 上書き (出力ローカル論理px)。
+    pub from_rect: Option<TransitionRect>,
+    /// サイズ変化時のconfigureタイミング。
+    pub resize_mode: ResizeMode,
+}
+
+/// トランジション開始矩形 (出力ローカル論理px)。
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+pub struct TransitionRect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// ズーム時のクライアント再configureポリシー。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ResizeMode {
+    /// 現行どおり即時configure。
+    #[default]
+    Immediate,
+    /// アニメーション完了までconfigureを遅延し、旧バッファをスケール表示。
+    Defer,
+}
+
+impl ResizeMode {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "immediate" | "now" => Some(Self::Immediate),
+            "defer" | "deferred" | "after" | "end" => Some(Self::Defer),
+            _ => None,
+        }
+    }
 }
 
 impl Default for AnimConfig {
@@ -191,6 +302,8 @@ impl Default for AnimConfig {
             zoom: ZoomAnim::default(),
             marks: MarkQuality::default(),
             frame_budget_ms: DEFAULT_FRAME_BUDGET_MS,
+            from_rect: None,
+            resize_mode: ResizeMode::Immediate,
         }
     }
 }
@@ -236,6 +349,10 @@ pub struct TransitionSpec {
     pub easing: Option<String>,
     pub fade: Option<bool>,
     pub slide: Option<bool>,
+    /// 開始矩形 (出力ローカル論理px)。未指定なら従来どおり。
+    pub from: Option<TransitionRect>,
+    /// `"immediate"` | `"defer"`。ズーム時のconfigureタイミング。
+    pub resize: Option<String>,
 }
 
 impl AnimConfig {
@@ -253,6 +370,18 @@ impl AnimConfig {
         }
         if let Some(v) = spec.slide {
             out.slide = v;
+        }
+        if let Some(from) = spec.from {
+            if from.w.is_finite() && from.h.is_finite() && from.w > 0.0 && from.h > 0.0 {
+                out.from_rect = Some(from);
+            }
+        }
+        if let Some(resize) = &spec.resize {
+            if let Some(mode) = ResizeMode::parse(resize) {
+                out.resize_mode = mode;
+            } else {
+                tracing::warn!("transition: unknown resize mode '{resize}', ignored");
+            }
         }
         out
     }
@@ -327,6 +456,34 @@ pub enum TransitionKind {
     Move,
     /// サイズ変化を伴う (拡大縮小・リサイズ)
     Zoom,
+}
+
+impl TransitionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Move => "move",
+            Self::Zoom => "zoom",
+        }
+    }
+}
+
+/// `__misty_on_transition("close", win)` の解決結果をキャッシュする。
+#[derive(Debug, Clone, Copy)]
+pub struct CloseSpec {
+    pub duration_ms: u64,
+    pub easing: Easing,
+    pub fade: bool,
+}
+
+impl CloseSpec {
+    pub fn from_config(cfg: &AnimConfig) -> Self {
+        Self {
+            duration_ms: cfg.duration_ms,
+            easing: cfg.easing,
+            fade: cfg.fade,
+        }
+    }
 }
 
 /// 画面上の整数矩形 (Marksの位置・サイズ補間用)。
@@ -503,12 +660,14 @@ struct Transition {
     start: Instant,
     duration_ms: u64,
     easing: Easing,
+    kind: TransitionKind,
 }
 
 /// ウィンドウID毎の進行中トランジション管理。
 #[derive(Debug, Default)]
 pub struct AnimManager {
     active: HashMap<u32, Transition>,
+    completed: Vec<(u32, TransitionKind)>,
 }
 
 impl AnimManager {
@@ -563,6 +722,7 @@ impl AnimManager {
                 start: now,
                 duration_ms: cfg.duration_ms,
                 easing: cfg.easing,
+                kind,
             },
         );
         kind
@@ -582,7 +742,9 @@ impl AnimManager {
         let h = t.from_h + (t.to_h - t.from_h) * f;
         let alpha = if t.fade_in { p.clamp(0.0, 1.0) } else { 1.0 };
         if elapsed >= total {
+            let kind = t.kind;
             self.active.remove(&id);
+            self.completed.push((id, kind));
             return None;
         }
         Some((x, y, w, h, alpha))
@@ -591,6 +753,32 @@ impl AnimManager {
     /// 破棄されたウィンドウの残骸掃除。
     pub fn remove(&mut self, id: u32) {
         self.active.remove(&id);
+        self.completed.retain(|(wid, _)| *wid != id);
+    }
+
+    pub fn is_active(&self, id: u32) -> bool {
+        self.active.contains_key(&id)
+    }
+
+    /// 期限到来したトランジションを取り除き、(window id, kind) を返す。
+    /// `sample` と異なり見た目のサンプルは行わないため、CoreStepから
+    /// configure遅延の確定や `window-transition-done` 通知に使える。
+    pub fn take_finished(&mut self, now: Instant) -> Vec<(u32, TransitionKind)> {
+        let mut out = std::mem::take(&mut self.completed);
+        let finished: Vec<u32> = self
+            .active
+            .iter()
+            .filter_map(|(id, t)| {
+                let elapsed = now.saturating_duration_since(t.start).as_millis();
+                (elapsed >= t.duration_ms.max(1) as u128).then_some(*id)
+            })
+            .collect();
+        for id in finished {
+            if let Some(t) = self.active.remove(&id) {
+                out.push((id, t.kind));
+            }
+        }
+        out
     }
 
     pub fn has_active(&self) -> bool {
@@ -902,5 +1090,56 @@ mod tests {
             t0,
         );
         assert!(!m.has_active());
+    }
+    #[test]
+    fn cubic_bezier_parses_and_interpolates() {
+        let e = Easing::parse("cubic-bezier(0.22, 0.8, 0.26, 1)");
+        assert!(matches!(e, Easing::CubicBezier(..)));
+        assert!((e.apply(0.0) - 0.0).abs() < 1e-6);
+        assert!((e.apply(1.0) - 1.0).abs() < 1e-6);
+        let mid = e.apply(0.5);
+        assert!(mid > 0.5 && mid < 1.0, "mid={mid}");
+        // 不正なx範囲・構文は既定へフォールバック
+        assert_eq!(
+            Easing::parse("cubic-bezier(1.5, 0, 0, 1)"),
+            Easing::CubicOut
+        );
+        assert_eq!(Easing::parse("cubic-bezier(nope)"), Easing::CubicOut);
+    }
+
+    #[test]
+    fn transition_spec_parses_from_and_defer_resize() {
+        let cfg = AnimConfig::default();
+        let spec: super::TransitionSpec = serde_json::from_str(
+            r#"{"duration":380,"easing":"cubic-bezier(0.22,0.8,0.26,1)","fade":false,"from":{"x":1145,"y":11,"w":717,"h":403},"resize":"defer"}"#,
+        )
+        .expect("parse");
+        let eff = cfg.with_override(&spec);
+        assert_eq!(eff.duration_ms, 380);
+        assert!(matches!(eff.easing, Easing::CubicBezier(..)));
+        assert!(!eff.fade);
+        assert_eq!(
+            eff.from_rect,
+            Some(super::TransitionRect {
+                x: 1145.0,
+                y: 11.0,
+                w: 717.0,
+                h: 403.0
+            })
+        );
+        assert_eq!(eff.resize_mode, super::ResizeMode::Defer);
+    }
+
+    #[test]
+    fn take_finished_reports_kind_and_removes() {
+        let mut m = AnimManager::new();
+        let cfg = AnimConfig::default();
+        let t0 = Instant::now();
+        m.start(3, (0, 0, 10, 10), (50, 0, 10, 10), false, &cfg, t0);
+        assert!(m.is_active(3));
+        assert!(m.take_finished(t0 + Duration::from_millis(10)).is_empty());
+        let done = m.take_finished(t0 + Duration::from_millis(cfg.duration_ms + 1));
+        assert_eq!(done, vec![(3, super::TransitionKind::Move)]);
+        assert!(!m.is_active(3));
     }
 }

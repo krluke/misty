@@ -307,11 +307,20 @@ where
 pub(crate) struct ClosingFade {
     start: std::time::Instant,
     duration_ms: u64,
+    easing: crate::anim::Easing,
 }
 
 impl ClosingFade {
-    pub(crate) fn new(start: std::time::Instant, duration_ms: u64) -> Self {
-        Self { start, duration_ms }
+    pub(crate) fn new_eased(
+        start: std::time::Instant,
+        duration_ms: u64,
+        easing: crate::anim::Easing,
+    ) -> Self {
+        Self {
+            start,
+            duration_ms,
+            easing,
+        }
     }
 
     /// 期限が到来したか。描画backendから独立したcore loopから使う。
@@ -323,7 +332,8 @@ impl ClosingFade {
     pub(crate) fn alpha(self, base_alpha: f32, now: std::time::Instant) -> f32 {
         let elapsed = now.saturating_duration_since(self.start).as_millis() as f32;
         let total = self.duration_ms.max(1) as f32;
-        base_alpha * (1.0 - elapsed / total).clamp(0.0, 1.0)
+        let progress = self.easing.apply((elapsed / total).clamp(0.0, 1.0));
+        base_alpha * (1.0 - progress).clamp(0.0, 1.0)
     }
 }
 
@@ -344,6 +354,24 @@ impl DecorationSpec {
     /// 装飾として有効か (HTML が空でない)。
     pub(crate) fn enabled(&self) -> bool {
         !self.html.trim().is_empty()
+    }
+}
+
+/// ウィンドウに適用するクリップ矩形 (グローバル論理px)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ClipRect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl ClipRect {
+    pub(crate) fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.x as f64
+            && y >= self.y as f64
+            && x < (self.x + self.w.max(1)) as f64
+            && y < (self.y + self.h.max(1)) as f64
     }
 }
 
@@ -372,6 +400,14 @@ pub(crate) struct WindowRegistry {
     pub(crate) consume_close_keys: std::collections::HashSet<u32>,
     /// 窓ごとの装飾 scene 定義 (`__misty_on_decoration` の解決結果)。
     pub(crate) window_decorations: HashMap<u32, DecorationSpec>,
+    /// 窓ごとのクリップ矩形 (グローバル論理px)。未登録はクリップなし。
+    pub(crate) window_clips: HashMap<u32, ClipRect>,
+    /// 表示専用 (ポインタ非interactive) の窓ID。
+    pub(crate) noninteractive_windows: std::collections::HashSet<u32>,
+    /// ズームアニメーション完了まで遅延した configure サイズ (surface→(w,h))。
+    pub(crate) pending_configures: HashMap<WlSurface, (i32, i32)>,
+    /// `__misty_on_transition("close", win)` の解決結果。
+    pub(crate) close_transitions: HashMap<u32, crate::anim::CloseSpec>,
     pub(crate) closing: Vec<ClosingWindow>,
     pub(crate) window_states: HashMap<WlSurface, (bool, bool)>,
     /// 次に採番するSpace stack serial。
@@ -882,7 +918,7 @@ mod tests {
     #[test]
     fn closing_deadline_is_global_and_independent_of_rendering() {
         let start = std::time::Instant::now();
-        let fade = ClosingFade::new(start, 100);
+        let fade = ClosingFade::new_eased(start, 100, crate::anim::Easing::Linear);
         assert!(!fade.expired(start + std::time::Duration::from_millis(99)));
         assert!(fade.expired(start + std::time::Duration::from_millis(100)));
     }
@@ -890,7 +926,7 @@ mod tests {
     #[test]
     fn closing_alpha_continues_from_the_mid_animation_snapshot() {
         let start = std::time::Instant::now();
-        let fade = ClosingFade::new(start, 1000);
+        let fade = ClosingFade::new_eased(start, 1000, crate::anim::Easing::Linear);
         let early = fade.alpha(0.4, start + std::time::Duration::from_millis(100));
         let late = fade.alpha(0.4, start + std::time::Duration::from_millis(200));
         assert!(early < 0.4);
@@ -907,6 +943,34 @@ mod tests {
         assert_eq!(registry.allocate_id(), 1);
         assert_eq!(registry.allocate_id(), 2);
         assert_eq!(registry.next_window_id, 3);
+    }
+
+    #[test]
+    fn clip_rect_contains_uses_half_open_bounds() {
+        let clip = crate::windows::ClipRect {
+            x: 10,
+            y: 20,
+            w: 100,
+            h: 50,
+        };
+        assert!(clip.contains(10.0, 20.0));
+        assert!(clip.contains(109.9, 69.9));
+        assert!(!clip.contains(110.0, 20.0));
+        assert!(!clip.contains(10.0, 70.0));
+    }
+
+    #[test]
+    fn closing_fade_supports_easing_and_delayed_configure_flush() {
+        let start = std::time::Instant::now();
+        let fade = ClosingFade::new_eased(
+            start,
+            100,
+            crate::anim::Easing::parse("cubic-bezier(0.22,0.8,0.26,1)"),
+        );
+        let quarter = fade.alpha(1.0, start + std::time::Duration::from_millis(25));
+        let half = fade.alpha(1.0, start + std::time::Duration::from_millis(50));
+        assert!(quarter < 1.0 && half < quarter);
+        assert!(fade.alpha(1.0, start + std::time::Duration::from_millis(100)) <= 1e-4);
     }
 
     #[test]

@@ -2855,6 +2855,7 @@ impl CoreLoop {
         // アニメーションtimeline: 予算付きでstyle更新を適用する。
         // (完了したtimelineはJSへ `timeline-done` イベントで通知する)
         let completed = state.tick_timeline(std::time::Instant::now());
+        state.sync_window_transitions(std::time::Instant::now());
         state.timeline_done.extend(completed);
         let timeline_done = std::mem::take(&mut state.timeline_done);
         for id in timeline_done {

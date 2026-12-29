@@ -234,6 +234,9 @@ fn placement(id: u32, output: &str, x: i32, y: i32, w: i32, h: i32) -> js::Place
         min_h: None,
         max_w: None,
         max_h: None,
+        park: None,
+        clip: None,
+        interactive: None,
     }
 }
 
@@ -524,8 +527,16 @@ pub(crate) fn restore_wm_visible(state: &mut MistyState) {
 }
 
 /// 窓をspaceから外して復帰用に保持する (既に除外中なら何もしない)。
-fn hide_window(state: &mut MistyState, id: u32, by_wm: bool) {
+/// `park` は復帰アニメーションの開始位置 (global論理px)。既にhiddenなら
+/// 保存座標だけを更新する。
+fn hide_window(state: &mut MistyState, id: u32, by_wm: bool, park: Option<(i32, i32)>) {
     if state.windows.hidden_windows.contains_key(&id) {
+        if let Some((px, py)) = park {
+            if let Some((_, hx, hy)) = state.windows.hidden_windows.get_mut(&id) {
+                *hx = px;
+                *hy = py;
+            }
+        }
         return;
     }
     if by_wm {
@@ -533,22 +544,74 @@ fn hide_window(state: &mut MistyState, id: u32, by_wm: bool) {
     } else {
         state.windows.hidden_by_wm.remove(&id);
     }
-    let Some((win, _)) = window_by_id(state, id) else {
+    let Some((win, surface)) = window_by_id(state, id) else {
         return;
     };
     let loc = state.space.element_location(&win).unwrap_or((0, 0).into());
+    let (hx, hy) = park.unwrap_or((loc.x, loc.y));
     let was_active = state.active_window.as_ref() == Some(&win);
     if let Some(surface) = window_wl_surface(&win) {
         crate::pointer::on_target_unavailable(state, &surface);
     }
     state.unmap_window(&win);
-    state.windows.hidden_windows.insert(id, (win, loc.x, loc.y));
+    state.windows.window_clips.remove(&id);
+    state.windows.pending_configures.remove(&surface);
+    state.windows.hidden_windows.insert(id, (win, hx, hy));
     state.anim.remove(id);
     if was_active {
         state.active_window = None;
         set_keyboard_focus(state, None);
     }
     tracing::info!("wm: window id={id} hidden");
+}
+
+/// placementの出力を解決する (明示output > pinned output > active出力)。
+fn resolve_placement_output(state: &MistyState, p: &js::Placement) -> Option<Output> {
+    match &p.output {
+        Some(name) => state
+            .space
+            .outputs()
+            .find(|o| &o.name() == name)
+            .cloned()
+            .or_else(|| {
+                tracing::warn!("layout: unknown output '{}', using active", name);
+                active_output(state)
+            }),
+        None => state
+            .windows
+            .pinned_outputs
+            .get(&p.id)
+            .and_then(|name| state.space.outputs().find(|o| o.name() == *name).cloned())
+            .or_else(|| active_output(state)),
+    }
+}
+
+/// 対象windowへ指定canvasサイズを即時configureする。
+pub(crate) fn send_window_configure(
+    state: &mut MistyState,
+    win: &Window,
+    surface: &WlSurface,
+    buf: (i32, i32),
+) {
+    if state.windows.window_sizes.get(surface).copied() == Some(buf) {
+        return;
+    }
+    if let Some(tl) = win.toplevel() {
+        tl.with_pending_state(|s| {
+            s.size = Some(buf.into());
+        });
+        tl.send_configure();
+    } else if let Some(x11) = win.x11_surface() {
+        let loc = state
+            .space
+            .element_location(win)
+            .unwrap_or_else(|| (0, 0).into());
+        let rect = Rectangle::new(Point::from((loc.x, loc.y)), Size::from(buf));
+        if let Err(e) = x11.configure(rect) {
+            tracing::warn!("layout: x11 configure failed: {e:?}");
+        }
+    }
+    state.windows.window_sizes.insert(surface.clone(), buf);
 }
 
 /// 配置を適用する: 移動 + サイズconfigure + 除外/重ね順 + スナップショット更新。
@@ -566,12 +629,20 @@ fn apply_placements(
         let flags = state.wm.get(p.id);
         // ネイティブ指定 (最小化/別WS) はレイアウトより優先する
         if !flags.visible_in(state.wm.active_workspace) {
-            hide_window(state, p.id, true);
+            hide_window(state, p.id, true, None);
             continue;
         }
         // 除外指定: spaceから外して保持する (id対応は維持)
         if p.hidden {
-            hide_window(state, p.id, false);
+            let park = p.park.map(|pt| {
+                let (ox, oy) = resolve_placement_output(state, &p)
+                    .as_ref()
+                    .and_then(|o| state.space.output_geometry(o))
+                    .map(|g| (g.loc.x, g.loc.y))
+                    .unwrap_or((0, 0));
+                (pt.x + ox, pt.y + oy)
+            });
+            hide_window(state, p.id, false, park);
             continue;
         }
         // 復帰: 除外ストアにあれば戻す
@@ -617,23 +688,7 @@ fn apply_placements(
         // placement座標はoutput-localなのでglobal位置へ変換する。
         // placementにoutput指定が無くても、window rule が固定した
         // 出力があればそれを優先する。
-        let target_output = match &p.output {
-            Some(name) => state
-                .space
-                .outputs()
-                .find(|o| &o.name() == name)
-                .cloned()
-                .or_else(|| {
-                    tracing::warn!("layout: unknown output '{}', using active", name);
-                    active_output(state)
-                }),
-            None => state
-                .windows
-                .pinned_outputs
-                .get(&p.id)
-                .and_then(|name| state.space.outputs().find(|o| o.name() == *name).cloned())
-                .or_else(|| active_output(state)),
-        };
+        let target_output = resolve_placement_output(state, &p);
         let (ox, oy) = target_output
             .as_ref()
             .and_then(|output| state.space.output_geometry(output))
@@ -677,30 +732,6 @@ fn apply_placements(
         // 直前の表示サイズ (ズーム=サイズ変化の判定とトランジションの起点に使う)
         let prev_disp = state.windows.window_display.get(&surface).copied();
         let size_changed_display = prev_disp.map(|d| d != (dw, dh)).unwrap_or(false);
-        let from = if is_new {
-            // 新規窓は仮配置(100,100)ではなく画面中心から現れる
-            let (cx, cy) = active_output(state)
-                .and_then(|o| state.space.output_geometry(&o))
-                .map(|g| (g.loc.x + g.size.w / 2, g.loc.y + g.size.h / 2))
-                .unwrap_or((x, y));
-            (cx - dw / 2, cy - dh / 2, dw, dh)
-        } else {
-            let (pw, ph) = prev_disp.unwrap_or((dw, dh));
-            state
-                .space
-                .element_location(&win)
-                .map(|l| (l.x, l.y, pw, ph))
-                .unwrap_or((x, y, dw, dh))
-        };
-        if state.space.element_location(&win) != Some(loc)
-            && !state.map_window(win.clone(), loc, false)
-        {
-            tracing::warn!("layout: window id={} could not be moved", p.id);
-            continue;
-        }
-        // 個別トランジション指定 (__misty_on_transition)。無ければ全体設定。
-        // サイズが変わったレイアウト (ズーム・リサイズ) は "zoom" として扱い、
-        // animations.zoom の期間・easing を既定にする。
         let kind = if is_new {
             "open"
         } else if size_changed_display {
@@ -729,10 +760,92 @@ fn apply_placements(
             },
             None => base_cfg,
         };
+        // close時のフェード設定をキャッシュ (toplevel破棄時にJSを呼べないため)。
+        if let Some(s) = js.request_transition("close", &win_json) {
+            match serde_json::from_str::<anim::TransitionSpec>(&s) {
+                Ok(spec) => {
+                    let mut close = anim::CloseSpec::from_config(&state.anim_config);
+                    if let Some(duration) = spec.duration_ms {
+                        close.duration_ms = duration.min(2000);
+                    }
+                    if let Some(easing) = spec.easing.as_deref() {
+                        close.easing = anim::Easing::parse(easing);
+                    }
+                    if let Some(fade) = spec.fade {
+                        close.fade = fade;
+                    }
+                    state.windows.close_transitions.insert(p.id, close);
+                }
+                Err(e) => {
+                    tracing::warn!("transition close: invalid JSON: {e}");
+                }
+            }
+        } else {
+            state.windows.close_transitions.remove(&p.id);
+        }
         let now = std::time::Instant::now();
+        // 既存トランジションがあれば現在の補間値を起点にする (連続操作でjumpしない)。
+        let current_sample = state.anim.sample(p.id, now);
+        let from = if let Some(rect) = eff_cfg.from_rect {
+            (
+                ox + rect.x.round() as i32,
+                oy + rect.y.round() as i32,
+                rect.w.round().max(1.0) as i32,
+                rect.h.round().max(1.0) as i32,
+            )
+        } else if let Some((sx, sy, sw, sh, _)) = current_sample {
+            (
+                sx.round() as i32,
+                sy.round() as i32,
+                sw.round().max(1.0) as i32,
+                sh.round().max(1.0) as i32,
+            )
+        } else if is_new {
+            // 新規窓は仮配置(100,100)ではなく画面中心から現れる
+            let (cx, cy) = active_output(state)
+                .and_then(|o| state.space.output_geometry(&o))
+                .map(|g| (g.loc.x + g.size.w / 2, g.loc.y + g.size.h / 2))
+                .unwrap_or((x, y));
+            (cx - dw / 2, cy - dh / 2, dw, dh)
+        } else {
+            let (pw, ph) = prev_disp.unwrap_or((dw, dh));
+            state
+                .space
+                .element_location(&win)
+                .map(|l| (l.x, l.y, pw, ph))
+                .unwrap_or((x, y, dw, dh))
+        };
+        if state.space.element_location(&win) != Some(loc)
+            && !state.map_window(win.clone(), loc, false)
+        {
+            tracing::warn!("layout: window id={} could not be moved", p.id);
+            continue;
+        }
         state
             .anim
             .start(p.id, from, (x, y, dw, dh), is_new, &eff_cfg, now);
+        let animating = state.anim.is_active(p.id);
+        // clip / interactive は出力原点を足した global 座標で保持する。
+        if let Some(clip) = p.clip.filter(|c| c.w >= 1 && c.h >= 1) {
+            state.windows.window_clips.insert(
+                p.id,
+                crate::windows::ClipRect {
+                    x: clip.x + ox,
+                    y: clip.y + oy,
+                    w: clip.w,
+                    h: clip.h,
+                },
+            );
+        } else {
+            state.windows.window_clips.remove(&p.id);
+        }
+        if let Some(interactive) = p.interactive {
+            if interactive {
+                state.windows.noninteractive_windows.remove(&p.id);
+            } else {
+                state.windows.noninteractive_windows.insert(p.id);
+            }
+        }
         // canvas追従: bufW/bufH指定時はそちらをconfigureし、表示はGPUスケール
         // (光学ズーム。省略時は表示サイズ=canvasで従来通り)。
         // 変化時のみ送る (毎レイアウト送信はクライアント負荷になる)。
@@ -746,18 +859,18 @@ fn apply_placements(
         };
         let size_changed = state.windows.window_sizes.get(&surface).copied() != Some(buf);
         if size_changed {
-            if let Some(tl) = win.toplevel() {
-                tl.with_pending_state(|s| {
-                    s.size = Some(buf.into());
-                });
-                tl.send_configure();
-            } else if let Some(x11) = win.x11_surface() {
-                let rect = Rectangle::new(Point::from((x, y)), Size::from((buf.0, buf.1)));
-                if let Err(e) = x11.configure(rect) {
-                    tracing::warn!("layout: x11 configure id={} failed: {e:?}", p.id);
-                }
+            if animating && eff_cfg.resize_mode == anim::ResizeMode::Defer {
+                // ズーム完了まで旧バッファをスケール表示し、configureを遅延する。
+                state
+                    .windows
+                    .pending_configures
+                    .insert(surface.clone(), buf);
+            } else {
+                state.windows.pending_configures.remove(&surface);
+                send_window_configure(state, &win, &surface, buf);
             }
-            state.windows.window_sizes.insert(surface.clone(), buf);
+        } else {
+            state.windows.pending_configures.remove(&surface);
         }
         state
             .windows
@@ -780,7 +893,17 @@ fn apply_placements(
     }
     // レイアウト契約v2: 明示削除 (JS側のhide相当)。
     for id in remove {
-        hide_window(state, id, false);
+        hide_window(state, id, false, None);
+    }
+    // 表示専用になったウィンドウがフォーカス中なら解除する。
+    if let Some(active) = state.active_window.clone() {
+        if let Some(surface) = window_wl_surface(&active) {
+            if let Some(id) = state.windows.window_ids.get(&surface).copied() {
+                if state.windows.noninteractive_windows.contains(&id) {
+                    deactivate_all(state);
+                }
+            }
+        }
     }
     // 重ね順: z昇順に前面化する (指定がある場合のみ。フォーカスは変えない)
     if !zorder.is_empty() {

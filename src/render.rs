@@ -1371,23 +1371,42 @@ fn prepare_scene(
                     }
                 }
             }
+            let clip_phys = wid
+                .and_then(|id| state.windows.window_clips.get(&id).copied())
+                .map(|clip| {
+                    let local = crate::outputs::local_point(
+                        Point::<f64, Logical>::from((clip.x as f64, clip.y as f64)),
+                        output_origin,
+                    );
+                    let pos: Point<i32, Physical> = local.to_physical_precise_round(scale);
+                    let size = Size::<i32, Physical>::from((
+                        ((clip.w as f64) * scale.x).round().max(0.0) as i32,
+                        ((clip.h as f64) * scale.y).round().max(0.0) as i32,
+                    ));
+                    Rectangle::new(pos, size)
+                });
+            let wrap_clipped = |elem: MistyRenderElement| match clip_phys {
+                Some(clip) if clip.size.w > 0 && clip.size.h > 0 => {
+                    MistyRenderElement::Clipped(Box::new(elem), clip)
+                }
+                _ => elem,
+            };
             if scaled {
                 // 光学ズーム: 各要素をunderlying surface原点基準で表示サイズへ
                 // スケールする。
                 for elem in render_window_tree(renderer, window, surface_phys, scale, alpha) {
-                    elements.push(MistyRenderElement::ScaledSurface(
+                    let elem = wrap_clipped(MistyRenderElement::ScaledSurface(
                         elem,
                         surface_phys,
                         fx,
                         fy,
                     ));
+                    elements.push(elem);
                 }
             } else {
-                elements.extend(
-                    render_window_tree(renderer, window, surface_phys, scale, alpha)
-                        .into_iter()
-                        .map(MistyRenderElement::Surface),
-                );
+                for elem in render_window_tree(renderer, window, surface_phys, scale, alpha) {
+                    elements.push(wrap_clipped(MistyRenderElement::Surface(elem)));
+                }
             }
             // ディム (非アクティブ窓の前面)
             if !has_decoration && wcfg.effects.dim_active() && !is_active && gw > 0 && gh > 0 {
@@ -1949,6 +1968,35 @@ fn collect_surface_damage(
                 out.push(scale_rect_about(*origin, el.geometry(scale), *fx, *fy));
                 commits.insert(id, cur);
             }
+            MistyRenderElement::Clipped(inner, clip) => match inner.as_ref() {
+                MistyRenderElement::Surface(el) => {
+                    let id = el.id().clone();
+                    let last = commits.get(&id).copied();
+                    let cur = el.current_commit();
+                    let loc = el.geometry(scale).loc;
+                    for mut d in el.damage_since(scale, last) {
+                        d.loc += loc;
+                        d.loc.x -= 1;
+                        d.loc.y -= 1;
+                        d.size.w += 2;
+                        d.size.h += 2;
+                        if let Some(clipped) = intersect_physical(d, *clip) {
+                            out.push(clipped);
+                        }
+                    }
+                    commits.insert(id, cur);
+                }
+                MistyRenderElement::ScaledSurface(el, origin, fx, fy) => {
+                    let id = el.id().clone();
+                    let cur = el.current_commit();
+                    let geom = scale_rect_about(*origin, el.geometry(scale), *fx, *fy);
+                    if let Some(clipped) = intersect_physical(geom, *clip) {
+                        out.push(clipped);
+                    }
+                    commits.insert(id, cur);
+                }
+                _ => {}
+            },
             MistyRenderElement::Cursor(_)
             | MistyRenderElement::CursorSurface(_)
             | MistyRenderElement::Texture(_)
@@ -2825,6 +2873,8 @@ pub(crate) enum MistyRenderElement {
     Texture(TextureRenderElement<GlesTexture>),
     /// メモリ裏付けの要素 (名前付きカーソル)。HWカーソル面へコピー可能。
     Memory(MemoryRenderBufferRenderElement<GlesRenderer>),
+    /// 描画・入力判定を矩形 (出力ローカル物理px) へクリップするラッパ。
+    Clipped(Box<MistyRenderElement>, Rectangle<i32, Physical>),
 }
 
 /// 原点基準で矩形をスケールする (光学ズーム用)。
@@ -2843,6 +2893,24 @@ fn scale_rect_about(
         ((rect.size.h as f64 * fy).round() as i32).max(1),
     ));
     Rectangle::new(loc, size)
+}
+
+fn intersect_physical(
+    a: Rectangle<i32, Physical>,
+    b: Rectangle<i32, Physical>,
+) -> Option<Rectangle<i32, Physical>> {
+    let x0 = a.loc.x.max(b.loc.x);
+    let y0 = a.loc.y.max(b.loc.y);
+    let x1 = (a.loc.x + a.size.w).min(b.loc.x + b.size.w);
+    let y1 = (a.loc.y + a.size.h).min(b.loc.y + b.size.h);
+    if x1 <= x0 || y1 <= y0 {
+        None
+    } else {
+        Some(Rectangle::new(
+            Point::from((x0, y0)),
+            Size::from((x1 - x0, y1 - y0)),
+        ))
+    }
 }
 
 impl MistyRenderElement {
@@ -2885,6 +2953,17 @@ impl MistyRenderElement {
                 let rel = dest_relative_damage(damage, geom);
                 <_ as RenderElement<GlesRenderer>>::draw(e, frame, e.src(), geom, &rel, &[])
             }
+            Self::Clipped(inner, clip) => {
+                let clipped: Vec<Rectangle<i32, Physical>> = damage
+                    .iter()
+                    .filter_map(|rect| intersect_physical(*rect, *clip))
+                    .collect();
+                if clipped.is_empty() {
+                    Ok(())
+                } else {
+                    inner.draw(frame, &clipped, scale)
+                }
+            }
         }
     }
 }
@@ -2898,6 +2977,7 @@ impl Element for MistyRenderElement {
             Self::ScaledSurface(e, ..) => e.id(),
             Self::Cursor(e) | Self::Texture(e) => e.id(),
             Self::Memory(e) => e.id(),
+            Self::Clipped(inner, _) => inner.id(),
         }
     }
 
@@ -2907,6 +2987,7 @@ impl Element for MistyRenderElement {
             Self::ScaledSurface(e, ..) => e.current_commit(),
             Self::Cursor(e) | Self::Texture(e) => e.current_commit(),
             Self::Memory(e) => e.current_commit(),
+            Self::Clipped(inner, _) => inner.current_commit(),
         }
     }
 
@@ -2916,6 +2997,7 @@ impl Element for MistyRenderElement {
             Self::ScaledSurface(e, ..) => e.src(),
             Self::Cursor(e) | Self::Texture(e) => e.src(),
             Self::Memory(e) => e.src(),
+            Self::Clipped(inner, _) => inner.src(),
         }
     }
 
@@ -2925,6 +3007,7 @@ impl Element for MistyRenderElement {
             Self::ScaledSurface(e, ..) => e.transform(),
             Self::Cursor(e) | Self::Texture(e) => e.transform(),
             Self::Memory(e) => e.transform(),
+            Self::Clipped(inner, _) => inner.transform(),
         }
     }
 
@@ -2936,6 +3019,10 @@ impl Element for MistyRenderElement {
             }
             Self::Cursor(e) | Self::Texture(e) => e.geometry(scale),
             Self::Memory(e) => e.geometry(scale),
+            Self::Clipped(inner, clip) => intersect_physical(inner.geometry(scale), *clip)
+                .unwrap_or_else(|| {
+                    Rectangle::new(Point::from((clip.loc.x, clip.loc.y)), Size::from((0, 0)))
+                }),
         }
     }
 
@@ -2949,6 +3036,7 @@ impl Element for MistyRenderElement {
             Self::ScaledSurface(e, ..) => e.damage_since(scale, commit),
             Self::Cursor(e) | Self::Texture(e) => e.damage_since(scale, commit),
             Self::Memory(e) => e.damage_since(scale, commit),
+            Self::Clipped(inner, _) => inner.damage_since(scale, commit),
         }
     }
 
@@ -2958,6 +3046,7 @@ impl Element for MistyRenderElement {
             Self::ScaledSurface(e, ..) => e.opaque_regions(scale),
             Self::Cursor(e) | Self::Texture(e) => e.opaque_regions(scale),
             Self::Memory(e) => e.opaque_regions(scale),
+            Self::Clipped(_, _) => OpaqueRegions::default(),
         }
     }
 
@@ -2967,6 +3056,7 @@ impl Element for MistyRenderElement {
             Self::ScaledSurface(e, ..) => e.alpha(),
             Self::Cursor(e) | Self::Texture(e) => e.alpha(),
             Self::Memory(e) => e.alpha(),
+            Self::Clipped(inner, _) => inner.alpha(),
         }
     }
 
@@ -2975,6 +3065,7 @@ impl Element for MistyRenderElement {
             Self::Surface(_) | Self::ScaledSurface(..) => Kind::default(),
             Self::Cursor(e) | Self::Texture(e) => e.kind(),
             Self::Memory(e) => e.kind(),
+            Self::Clipped(inner, _) => inner.kind(),
             Self::CursorSurface(_) => Kind::Cursor,
         }
     }
@@ -3005,6 +3096,20 @@ impl RenderElement<GlesRenderer> for MistyRenderElement {
             Self::Memory(e) => {
                 RenderElement::<GlesRenderer>::draw(e, frame, src, dst, damage, opaque_regions)
             }
+            Self::Clipped(inner, clip) => {
+                let clipped: Vec<Rectangle<i32, Physical>> = damage
+                    .iter()
+                    .filter_map(|rect| intersect_physical(*rect, *clip))
+                    .collect();
+                RenderElement::<GlesRenderer>::draw(
+                    inner.as_ref(),
+                    frame,
+                    src,
+                    dst,
+                    &clipped,
+                    opaque_regions,
+                )
+            }
         }
     }
 
@@ -3017,6 +3122,8 @@ impl RenderElement<GlesRenderer> for MistyRenderElement {
             Self::Cursor(_) | Self::Texture(_) => None,
             // メモリ裏付け要素 (名前付きカーソル)。HWカーソル面へコピー可能。
             Self::Memory(e) => e.underlying_storage(renderer),
+            // クリップ付き要素は直接scanoutさせない。
+            Self::Clipped(_, _) => None,
         }
     }
 }
@@ -3065,6 +3172,21 @@ mod element_tests {
         blend_premul_over(&mut dst, &src);
         assert_eq!(&dst[0..4], &[128, 0, 0, 128], "half red over transparent");
         assert_eq!(&dst[4..8], &[0, 0, 255, 255], "opaque blue over black");
+    }
+
+    #[test]
+    fn clipped_element_geometry_and_damage_intersect_the_clip() {
+        let clip = Rectangle::<i32, Physical>::new(Point::from((100, 50)), Size::from((200, 100)));
+        let inside = Rectangle::new(Point::from((150, 40)), Size::from((100, 40)));
+        assert_eq!(
+            intersect_physical(inside, clip),
+            Some(Rectangle::new(
+                Point::from((150, 50)),
+                Size::from((100, 30))
+            ))
+        );
+        let outside = Rectangle::new(Point::from((0, 0)), Size::from((50, 50)));
+        assert_eq!(intersect_physical(outside, clip), None);
     }
 
     #[test]

@@ -10,8 +10,18 @@
   });
 
   globalThis.__misty_on_transition = (kind, win) => {
-    // 新規はゆっくりフェードイン
-    if (kind === "open") return { duration: 350, fade: true, slide: true };
+    // 新規はゆっくりフェードイン。開始矩形と遅延configureも指定できる。
+    if (kind === "open") {
+      return {
+        duration: 350,
+        easing: "cubic-bezier(0.22,0.8,0.26,1)",
+        fade: true,
+        slide: true,
+        from: { x: 0, y: 0, w: 640, h: 360 },
+        resize: "defer",
+      };
+    }
+    if (kind === "close") return { duration: 180, fade: true };
     // ターミナル系の移動は速くフェードなし (ちらつき防止)
     const app = `${win.appId || ""} ${win.title || ""}`;
     if (/foot|alacritty|terminal/i.test(app)) return { duration: 120, fade: false };

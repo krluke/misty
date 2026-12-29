@@ -97,6 +97,7 @@ if (v.deprecated.includes("/api/notify")) {
 | `window-updated` | `id,title,appId,maximized,fullscreen` | タイトル/app_id/状態の変化時 |
 | `window-closed` | `id` | toplevel 破棄時 |
 | `window-focused` | `id` | キーボードフォーカス変更時 |
+| `window-transition-done` | `id,kind` | ウィンドウの `open`/`move`/`zoom` トランジション完了時 |
 | `window-tagged` | `id,tag` | `xdg-toplevel-tag` タグ設定時 |
 | `window-described` | `id,description` | `xdg-toplevel-tag` 説明設定時 |
 | `window-drag-drop` | `id,x,y` | Ctrl+Alt+左ドラッグ終了時 (global logical 座標) |

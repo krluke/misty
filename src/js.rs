@@ -150,12 +150,31 @@ pub struct WindowGeom {
     pub hidden_by: Option<String>,
 }
 
+/// レイアウト配置の退避座標 (出力ローカル論理px)。
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct PlacementPoint {
+    pub x: i32,
+    pub y: i32,
+}
+
+/// レイアウト配置のクリップ矩形 (出力ローカル論理px)。
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct PlacementClip {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
 /// JSがレイアウト応答で返す配置1件。
 /// `hidden`/`z`/`output`は省略可 (未指定時は現状維持・既定順・主出力)。
 /// `bufW`/`bufH`は backing canvas サイズ (光学ズーム用)。
 /// 省略時は表示サイズと同値扱い (従来通りconfigureし直す)。
 /// 指定時はconfigureがcanvasに追従し、表示はGPUスケールされる
 /// (ズームアウトしても内容は縮小表示され、再流動しない)。
+/// `clip`: 描画・入力判定を矩形へクリップする (タイル内スライド用)。
+/// `interactive`: falseならポインタ入力とクリックフォーカスから除外する。
+/// `park`: hidden時、再度unhideする際の開始位置 (未指定は現在位置)。
 #[derive(Debug, Clone, Deserialize)]
 pub struct Placement {
     pub id: u32,
@@ -182,6 +201,12 @@ pub struct Placement {
     pub max_w: Option<i32>,
     #[serde(rename = "maxH", default)]
     pub max_h: Option<i32>,
+    #[serde(default)]
+    pub park: Option<PlacementPoint>,
+    #[serde(default)]
+    pub clip: Option<PlacementClip>,
+    #[serde(default)]
+    pub interactive: Option<bool>,
 }
 
 /// JSに公開する出力情報1件。
@@ -1960,6 +1985,16 @@ pub fn emit_window_described(id: u32, description: &str) {
 /// グローバル論理座標。JS側で最寄りセル/タイルへスナップする。
 pub fn emit_window_drag_drop(id: u32, x: f64, y: f64) {
     emit(json!({ "type": "window-drag-drop", "id": id, "x": x, "y": y }));
+}
+
+/// ウィンドウの配置トランジション完了を配送
+/// (`Misty.on("window-transition-done", e => ...)` / WebDeskの `windows.transitionDone`)。
+pub fn emit_window_transition_done(id: u32, kind: &str) {
+    emit(json!({
+        "type": "window-transition-done",
+        "id": id,
+        "kind": kind,
+    }));
 }
 
 // ---------------------------------------------------------------------------
