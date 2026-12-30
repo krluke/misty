@@ -7,6 +7,9 @@
 
 use super::*;
 
+use smithay::reexports::calloop::generic::Generic;
+use smithay::reexports::calloop::{Interest, Mode, PostAction};
+use std::os::fd::AsFd;
 use std::time::Instant;
 
 /// 1フレーム描画した結果。`queued` が true のとき実際にpresentされた。
@@ -255,6 +258,15 @@ pub(crate) trait Backend {
         true
     }
 
+    /// クライアントの新規commitを、次回のframe deadlineを待たずに即描画して
+    /// よいか。DRMでは前フレームのpage flip (vblank acknowledgement) が完了
+    /// していれば即commit可能。未完了のままqueueすると次vblankまで描画が
+    /// 遅延し、WebKit等のframe callback駆動アニメーションが20fps程度に
+    /// 落ちるため、vblank完了直後のcommitは立即描画する。
+    fn ready_for_immediate_client_commit(&self) -> bool {
+        false
+    }
+
     /// scene document準備前に、backend固有の出力集合を同期する。
     ///
     /// DRM/headlessのhotplug・resizeをここで確定し、共通loopがscene registryを
@@ -369,6 +381,22 @@ pub(crate) fn run_loop<B: Backend>(
     let mut consecutive_render_errors: u32 = 0;
     let mut render_suspended_until = Instant::now();
     let mut last_render_error_log = Instant::now() - Duration::from_secs(2);
+
+    // Waylandクライアントからのcommit/requestでcalloopを即時起床させる。
+    // displayのevent-loop fdを監視しないと、クライアントcommitが次の
+    // dispatch timeout (最大50ms) まで処理されず、frame callback駆動の
+    // アニメーションが20fps程度に制限される。
+    let wayland_poll_fd = display
+        .as_fd()
+        .try_clone_to_owned()
+        .map_err(|e| anyhow::anyhow!("wayland display fd clone: {e}"))?;
+    event_loop
+        .handle()
+        .insert_source(
+            Generic::new(wayland_poll_fd, Interest::READ, Mode::Level),
+            |_, _, _| Ok(PostAction::Continue),
+        )
+        .map_err(|e| anyhow::anyhow!("wayland display event source: {e}"))?;
 
     crate::load_template_ui(state);
 
@@ -499,9 +527,21 @@ pub(crate) fn run_loop<B: Backend>(
 
         let now = Instant::now();
         let mut rendered = false;
-        if needs_redraw && can_render && now >= render_suspended_until && now >= next_frame_deadline
+        let immediate_client_commit =
+            commits_changed && backend.ready_for_immediate_client_commit();
+        if needs_redraw
+            && can_render
+            && now >= render_suspended_until
+            && (now >= next_frame_deadline || immediate_client_commit)
         {
-            next_frame_deadline = advance_frame_deadline(next_frame_deadline, now, frame_interval);
+            if now >= next_frame_deadline {
+                next_frame_deadline =
+                    advance_frame_deadline(next_frame_deadline, now, frame_interval);
+            } else {
+                // deadlineより早くクライアントcommitへ応答した場合も、次の
+                // Misty主導アニメーションの基準は今からinterval後に置く。
+                next_frame_deadline = now + frame_interval;
+            }
             let frame_started = Instant::now();
             match backend.render(state, structural, pointer_moved, last_pointer_seen) {
                 Ok(out) => {
@@ -558,6 +598,10 @@ pub(crate) fn run_loop<B: Backend>(
             last_pointer_seen = state.pointer_pos;
             last_windows_seen = core.windows_now;
         }
+        // DRM vblank acknowledgement等でpost_dispatchが完了させたframe callbackや
+        // その他の送信イベントを、次のdispatch timeoutを待たずにクライアントへ
+        // 送り出す。これが遅れるとWebKitの次フレーム描画開始が丸ごと遅れる。
+        display.flush_clients()?;
     }
 
     session::save(state);

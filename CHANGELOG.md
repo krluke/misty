@@ -133,6 +133,15 @@
 
 ### Changed
 
+- DRMバックエンドで、クライアントの新規commitがフレームdeadlineより前に
+  到着した場合も、前フレームのvblank acknowledgement完了後は次deadlineまで
+  待たずに即描画するようにした。さらに共通メインループで、Wayland displayの
+  event-loop fdをcalloopの監視対象に追加し、クライアントcommitで即時起床する
+  ようにした。またDPMS/描画後の`flush_clients`を毎周回の末尾で行い、DRM vblank
+  acknowledgementで完了したframe callbackを次のdispatch timeoutまで抱え込まない
+  ようにした。これによりframe callback駆動のクライアント (WebKitGTKのCSS
+  アニメーション等) がcommit/flush待ちで20fps程度に落ちる問題を改善する。
+  pending frame中は従来どおり次vblankを待つ。
 - Nix パッケージのビルドを `crane` に移行し、依存クレートを
   `misty-compositor-deps` として別 derivation にキャッシュするようにした。
   `src/` だけを変更した場合は依存クレートを再ビルドせず、Misty 本体とローカル
