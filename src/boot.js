@@ -143,6 +143,9 @@
     windows() {
       return JSON.parse(ops.op_misty_windows());
     },
+    workspace() {
+      return Number(ops.op_misty_workspace()) || 0;
+    },
     output() {
       return JSON.parse(ops.op_misty_output());
     },

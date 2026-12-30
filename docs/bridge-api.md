@@ -108,7 +108,7 @@ if (v.deprecated.includes("/api/notify")) {
 | `template-event` | `name,payload` | `POST /api/template/event` で Template へ配送されたイベント |
 | `template-state` | `template,revision,state` | `Misty.publishTemplateState` による状態公開時 |
 | `template-reloaded` | `template` | 設定再読み込み開始時 (Template 状態はリセットされる) |
-| `state-changed` | `appliedSeq,domains` | 外部 UI 向けの低頻度通知。ウィンドウ・出力・workspace の変化を coalesce して送る。クライアントは通知を受けてスナップショットを再取得する |
+| `state-changed` | `appliedSeq,domains,workspace` | 外部 UI 向けの低頻度通知。ウィンドウ・出力・workspace の変化を coalesce して送る。クライアントは通知を受けてスナップショットを再取得する (`workspace` は追加フィールド) |
 | `bridge-ready` | `{}` | 外部 bridge クライアントの接続完了を JS クライアント側で通知するローカルイベント (compositor からは送らない) |
 
 `template-event` / `template-state` / `template-reloaded` は Template と外部 UI を結ぶ

@@ -36,6 +36,7 @@ level が `error`/`warn`/`info`/`debug` のいずれでもない場合は
 
 ```js
 Misty.windows();             // [{id,x,y,w,h,active,title,appId,pid,cmd,maximized,fullscreen,hidden,hiddenBy?,output,minimized,alwaysOnTop,workspace,floating}] (同期)
+Misty.workspace();           // 現在のアクティブワークスペース index (同期)
 Misty.output();              // {w,h,usable:{x,y,w,h}} (主出力。同期)
 Misty.outputs();             // [{name,x,y,w,h,active,scale,usableX,usableY,usableW,usableH,sceneId}] (同期)
 Misty.modifiers();           // {ctrl,alt,shift,logo,caps,num,altgr} (同期)
