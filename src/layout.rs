@@ -512,7 +512,7 @@ pub(crate) fn restore_wm_visible(state: &mut MistyState) {
         if state.windows.hidden_windows.contains_key(&id) {
             continue;
         }
-        hide_window(state, id, true);
+        hide_window(state, id, true, None);
     }
     let ids: Vec<u32> = state
         .windows
