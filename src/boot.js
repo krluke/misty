@@ -19,11 +19,53 @@
   const immediate = (v) => Promise.resolve().then(() => v);
 
   // イージング関数を解決する (名前 または 関数)。0..1 を受けて 0..1 を返す。
+  function cubicBezierEase(x1, y1, x2, y2) {
+    const coord = (t, a1, a2) => {
+      const u = 1 - t;
+      return 3 * u * u * t * a1 + 3 * u * t * t * a2 + t * t * t;
+    };
+    return (t) => {
+      if (t <= 0) return 0;
+      if (t >= 1) return 1;
+      let guess = t;
+      for (let i = 0; i < 8; i++) {
+        const x = coord(guess, x1, x2) - t;
+        if (Math.abs(x) < 1e-6) break;
+        const u = 1 - guess;
+        const dx = 3 * u * u * x1 + 6 * u * guess * (x2 - x1) + 3 * guess * guess * (1 - x2);
+        if (Math.abs(dx) < 1e-6) break;
+        guess = Math.min(1, Math.max(0, guess - x / dx));
+      }
+      if (Math.abs(coord(guess, x1, x2) - t) > 1e-4) {
+        let lo = 0;
+        let hi = 1;
+        for (let i = 0; i < 32; i++) {
+          guess = (lo + hi) / 2;
+          const x = coord(guess, x1, x2);
+          if (Math.abs(x - t) < 1e-5) break;
+          if (x < t) lo = guess;
+          else hi = guess;
+        }
+      }
+      return coord(guess, y1, y2);
+    };
+  }
   function easeFn(name) {
     if (typeof name === "function") return name;
-    const k = String(name ?? "linear")
-      .toLowerCase()
-      .replace(/[^a-z]/g, "");
+    const raw = String(name ?? "linear").trim().toLowerCase();
+    const bezier = /^cubic-bezier\(([^)]+)\)$/.exec(raw);
+    if (bezier) {
+      const parts = bezier[1].split(",").map((part) => Number(part.trim()));
+      if (
+        parts.length === 4 &&
+        parts.every((n) => Number.isFinite(n)) &&
+        parts[0] >= 0 && parts[0] <= 1 &&
+        parts[2] >= 0 && parts[2] <= 1
+      ) {
+        return cubicBezierEase(parts[0], parts[1], parts[2], parts[3]);
+      }
+    }
+    const k = raw.replace(/[^a-z]/g, "");
     const inout = (t) => (t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t));
     const cubicInOut = (t) =>
       t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;

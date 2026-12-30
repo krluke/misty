@@ -210,6 +210,7 @@ contentはunderlying `wl_surface`から取得するため、clientがsurfaceも�
 | `key` | `{name}` | キーバインド `emit:<name>` 発火時 |
 | `mark` | `{name}` | Marksホットスポット押下時 |
 | `window-focused` | `{id}` | キーボードフォーカス変更時 |
+| `window-transition-done` | `{id,kind}` | ウィンドウの `open`/`move`/`zoom` トランジション完了時 |
 | `timeline-done` | `{id}` | `Misty.timeline()` のtimelineが完了したとき |
 | `bridge-ready` | `{}` | HTTPブリッジ初回スナップショット到着時 (ブラウザ用) |
 
@@ -253,7 +254,8 @@ off();
 
 イージング関数を返す。名前: `linear` / `in` / `out` / `inOut` /
 `easeIn` / `easeOut` / `easeInOut` / `quad*` / `cubic*` / `sine*` /
-`backIn` / `backOut`。関数を渡した場合はそのまま返す。
+`backIn` / `backOut`、および CSS 形式の `cubic-bezier(x1,y1,x2,y2)`。
+関数を渡した場合はそのまま返す。
 
 ## Misty.tween(from, to, ms, opts?) -> Promise<number>
 
@@ -1246,18 +1248,36 @@ globalThis.__misty_on_layout = (windows, output) => ({
 
 含まれない窓には触らない (除外と同等扱いではない。明示除外は`hidden:true`)。
 
-## __misty_on_transition(kind, win) -> {duration?,easing?,fade?,slide?} | null
+## __misty_on_transition(kind, win) -> {duration?,easing?,fade?,slide?,from?,resize?} | null
 
-個別トランジション指定。`kind`は`"open"`|`"move"`|`"zoom"`、`win`は
+個別トランジション指定。`kind`は`"open"`|`"move"`|`"zoom"`|`"close"`、`win`は
 `{id,x,y,w,h,title,appId}` (目標値)。表示サイズが変化するレイアウト
 (ズーム・リサイズ) は`"zoom"`で渡され、既定は`animations.zoom`が使われる。
+`"close"` はウィンドウ破棄時のフェード設定で、結果はレイアウト時にキャッシュされる。
 返値の省略項目は全体設定 (`Misty.configure({animations})`) にフォールバック。
 未定義・null・例外時は全体設定を使う。
 
+- `easing`: 名前付きカーブに加え CSS 形式 `"cubic-bezier(x1,y1,x2,y2)"` を受ける
+  (`x1`/`x2` は `0..1`)。
+- `from`: `{x,y,w,h}` (出力ローカル論理px)。指定時は現在位置ではなくこの矩形から補間する
+  (例: アプリ追加時に左からスライドイン)。
+- `resize`: `"immediate"` (既定) | `"defer"`。`"defer"` ではズーム完了までクライアントの
+  configureを遅延し、旧バッファをスケール表示してから最終サイズを通知する。
+- `close` の `fade:false` または `duration:0` はフェードなしで即時除去する。
+
 ```js
 globalThis.__misty_on_transition = (kind, win) => {
-  if (kind === "open") return { duration: 350, easing: "cubic-out", fade: true };
-  if (kind === "zoom") return {}; // animations.zoom に任せる
+  if (kind === "open") {
+    return {
+      duration: 380,
+      easing: "cubic-bezier(0.22,0.8,0.26,1)",
+      fade: false,
+      from: { x: 1145, y: 224, w: 717, h: 403 },
+      resize: "defer",
+    };
+  }
+  if (kind === "zoom") return { resize: "defer" };
+  if (kind === "close") return { duration: 180, easing: "cubic-bezier(0.22,0.8,0.26,1)" };
   if (/firefox/i.test(win.appId || "")) return { duration: 120, fade: false };
   return null;
 };

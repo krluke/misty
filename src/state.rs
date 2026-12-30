@@ -76,6 +76,32 @@ impl MistyState {
         completed
     }
 
+    /// 完了したウィンドウトランジションを回収し、遅延configureを確定する。
+    pub(crate) fn sync_window_transitions(&mut self, now: std::time::Instant) {
+        let finished = self.anim.take_finished(now);
+        for (id, kind) in finished {
+            let surface = self
+                .windows
+                .window_ids
+                .iter()
+                .find_map(|(surface, wid)| (*wid == id).then(|| surface.clone()));
+            if let Some(surface) = surface {
+                if let Some(buf) = self.windows.pending_configures.remove(&surface) {
+                    let win = self
+                        .space
+                        .elements()
+                        .find(|w| window_wl_surface(w).as_ref() == Some(&surface))
+                        .cloned();
+                    if let Some(win) = win {
+                        crate::layout::send_window_configure(self, &win, &surface, buf);
+                        self.redraw_dirty = true;
+                    }
+                }
+            }
+            js::emit_window_transition_done(id, kind.as_str());
+        }
+    }
+
     /// アニメーション統計 (観測用JSON)。
     pub(crate) fn animation_stats_json(&self) -> serde_json::Value {
         self.timeline.stats_json(
@@ -274,6 +300,9 @@ impl MistyState {
             self.windows.consume_close_keys.remove(&id);
             // 閉じた窓の装飾 scene (DOM / texture / focus / hover) は破棄する。
             self.windows.window_decorations.remove(&id);
+            self.windows.window_clips.remove(&id);
+            self.windows.noninteractive_windows.remove(&id);
+            self.windows.close_transitions.remove(&id);
             self.ui_scenes.detach_window_decorations(id);
             if self.hovered_window == Some(id) {
                 self.hovered_window = None;
@@ -294,6 +323,7 @@ impl MistyState {
         self.windows.window_procs.remove(&surface);
         self.windows.window_argv.remove(&surface);
         self.windows.window_states.remove(&surface);
+        self.windows.pending_configures.remove(&surface);
         if self.active_window.as_ref() == Some(&win) {
             self.active_window = None;
             set_keyboard_focus(self, None);

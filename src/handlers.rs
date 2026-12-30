@@ -599,11 +599,6 @@ impl XdgShellHandler for MistyState {
         // 破棄フェードアウト: アニメ有効時はclosing snapshotを作り、dead roleは
         // Spaceから直ちに外す。Space::refreshまで残すと、同じdispatch内の
         // xdg_activationでdead windowを再focusできてしまう。
-        let fade_ms = if self.anim_config.animations_enabled() {
-            self.anim_config.duration_ms
-        } else {
-            0
-        };
         let now = std::time::Instant::now();
         let mut lost_active = false;
         for window in &gone {
@@ -611,6 +606,18 @@ impl XdgShellHandler for MistyState {
             let wid = owns_metadata
                 .then(|| self.windows.window_ids.get(&dead).copied())
                 .flatten();
+            let close_spec = wid.and_then(|id| self.windows.close_transitions.get(&id).copied());
+            let (fade_ms, fade_easing) = if self.anim_config.animations_enabled() {
+                match close_spec {
+                    Some(spec) if spec.fade && spec.duration_ms > 0 => {
+                        (spec.duration_ms, spec.easing)
+                    }
+                    Some(_) => (0, crate::anim::Easing::Linear),
+                    None => (self.anim_config.duration_ms, crate::anim::Easing::Linear),
+                }
+            } else {
+                (0, crate::anim::Easing::Linear)
+            };
             // 既存アニメーションの現在位置・サイズ・alphaを先にsampleする。
             // close開始時にtargetへ戻すと、位置/サイズ/不透明度がjumpする。
             let animation = wid.and_then(|id| self.anim.sample(id, now));
@@ -650,7 +657,7 @@ impl XdgShellHandler for MistyState {
                     self.windows.push_closing(ClosingWindow {
                         window: (*window).clone(),
                         surface: dead.clone(),
-                        fade: ClosingFade::new(now, fade_ms),
+                        fade: ClosingFade::new_eased(now, fade_ms, fade_easing),
                         stack_key,
                         display_origin,
                         display_size,
@@ -691,6 +698,9 @@ impl XdgShellHandler for MistyState {
                 self.windows.consume_close_keys.remove(&wid);
                 // 閉じた窓の装飾 scene (DOM / texture / focus / hover) は破棄する。
                 self.windows.window_decorations.remove(&wid);
+                self.windows.window_clips.remove(&wid);
+                self.windows.noninteractive_windows.remove(&wid);
+                self.windows.close_transitions.remove(&wid);
                 self.ui_scenes.detach_window_decorations(wid);
                 if self.hovered_window == Some(wid) {
                     self.hovered_window = None;
@@ -715,6 +725,7 @@ impl XdgShellHandler for MistyState {
             self.windows.window_procs.remove(&dead);
             self.windows.window_argv.remove(&dead);
             self.windows.window_states.remove(&dead);
+            self.windows.pending_configures.remove(&dead);
             self.session_dirty = true;
         }
         // ドラッグ/リサイズ中のWindowが破棄されたなら中断する。surfaceだけで
