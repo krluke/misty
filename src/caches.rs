@@ -32,6 +32,16 @@ pub(crate) struct SceneKey {
     pub(crate) origin_y: f64,
 }
 
+/// 前回描画時のウィンドウの描画境界と不透明度。
+///
+/// アニメーションで位置・サイズ・フェードが変わったとき、旧新両方の
+/// 矩形を部分damageへ出すために使う。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WindowDrawState {
+    pub(crate) bounds: Rectangle<i32, Physical>,
+    pub(crate) alpha_bits: u32,
+}
+
 /// ポインタ移動だけのフレームで要素構築を省略するためのキャッシュ。
 #[derive(Default)]
 pub(crate) struct SceneCache {
@@ -39,6 +49,8 @@ pub(crate) struct SceneCache {
     pub(crate) key: Option<SceneKey>,
     /// 直近に安定状態で構築した描画要素
     pub(crate) elements: Vec<MistyRenderElement>,
+    /// 前回描画時のウィンドウごとの描画境界 (ID → bounds/alpha)。
+    pub(crate) window_draw: HashMap<u32, WindowDrawState>,
     /// キャッシュ再利用回数 (診断用)
     pub(crate) hits: u64,
     /// 再構築回数 (診断用)

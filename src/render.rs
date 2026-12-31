@@ -746,6 +746,61 @@ fn render_tile_textures(
     (textures, damage)
 }
 
+/// ウィンドウに属する描画要素の可視境界 (物理px)。
+pub(crate) fn union_element_bounds(
+    elements: &[MistyRenderElement],
+    scale: Scale<f64>,
+) -> Option<Rectangle<i32, Physical>> {
+    let mut union: Option<Rectangle<i32, Physical>> = None;
+    for element in elements {
+        let bounds = element.geometry(scale);
+        if bounds.size.w <= 0 || bounds.size.h <= 0 {
+            continue;
+        }
+        union = Some(match union {
+            None => bounds,
+            Some(current) => {
+                let x0 = current.loc.x.min(bounds.loc.x);
+                let y0 = current.loc.y.min(bounds.loc.y);
+                let x1 = (current.loc.x + current.size.w).max(bounds.loc.x + bounds.size.w);
+                let y1 = (current.loc.y + current.size.h).max(bounds.loc.y + bounds.size.h);
+                Rectangle::new((x0, y0).into(), ((x1 - x0).max(1), (y1 - y0).max(1)).into())
+            }
+        });
+    }
+    union
+}
+
+/// 前回との差分から、ウィンドウアニメーションの旧新矩形を集める。
+pub(crate) fn window_animation_damage(
+    previous: &HashMap<u32, caches::WindowDrawState>,
+    current: &HashMap<u32, caches::WindowDrawState>,
+) -> Vec<Rectangle<i32, Physical>> {
+    let mut damage = Vec::new();
+    let mut push = |rect: Rectangle<i32, Physical>| {
+        if rect.size.w > 0 && rect.size.h > 0 {
+            damage.push(rect);
+        }
+    };
+    for (id, now) in current {
+        match previous.get(id) {
+            Some(before) if before.bounds != now.bounds => {
+                push(before.bounds);
+                push(now.bounds);
+            }
+            Some(before) if before.alpha_bits != now.alpha_bits => push(now.bounds),
+            Some(_) => {}
+            None => push(now.bounds),
+        }
+    }
+    for (id, before) in previous {
+        if !current.contains_key(id) {
+            push(before.bounds);
+        }
+    }
+    damage
+}
+
 /// 1フレームぶんの描画データ (フレームバッファに依存しない)。
 /// winit と DRM の両バックエンドが `draw_main_scene` で共有する。
 struct Prepared {
@@ -769,6 +824,9 @@ struct Prepared {
     /// Localized damage for the main HTML overlay and layer textures (R-1).
     #[allow(dead_code)]
     overlay_damage: Vec<Rectangle<i32, Physical>>,
+    /// Old/new bounds of windows whose geometry or alpha changed this frame.
+    #[allow(dead_code)]
+    animation_damage: Vec<Rectangle<i32, Physical>>,
     /// Top/OverlayレイヤーとIME候補 (カーソルの背面)。
     cursor_elements: Vec<MistyRenderElement>,
     /// カーソル要素 (最前面)。DRMではHWカーソル面へ渡す。
@@ -1056,6 +1114,8 @@ fn prepare_scene(
 
     // 窓装飾テクスチャの再importで書き換わる矩形 (出力local物理px)。
     let mut decoration_damage: Vec<Rectangle<i32, Physical>> = Vec::new();
+    // ウィンドウアニメーションの旧新描画矩形 (部分damage)。
+    let mut animation_damage: Vec<Rectangle<i32, Physical>> = Vec::new();
 
     // 先にエレメントを集める (rendererの可変借用が必要なためrender()の前に行う)
     // Phase 4: 進行中トランジションがあれば補間位置・alphaで描画する
@@ -1103,6 +1163,8 @@ fn prepare_scene(
                     .is_some_and(|active| active == *window)
             })
             .and_then(crate::windows::window_wl_surface);
+        let previous_window_draw = scene_cache.window_draw.clone();
+        let mut window_draw: HashMap<u32, caches::WindowDrawState> = HashMap::new();
         let mut elements: Vec<MistyRenderElement> = Vec::new();
         // live/closingを同じstack keyで統合する。closingは破棄時のslotを保持し、
         // その間にmap/raiseされたlive windowだけがclosingより前へ出る。
@@ -1240,6 +1302,7 @@ fn prepare_scene(
             let Some(loc) = state.space.element_location(window) else {
                 continue;
             };
+            let window_elem_start = elements.len();
             let surface_opt = crate::windows::window_wl_surface(window);
             let wid = surface_opt
                 .as_ref()
@@ -1495,7 +1558,20 @@ fn prepare_scene(
                     ));
                 }
             }
+            if let Some(id) = wid {
+                if let Some(bounds) = union_element_bounds(&elements[window_elem_start..], scale) {
+                    window_draw.insert(
+                        id,
+                        caches::WindowDrawState {
+                            bounds,
+                            alpha_bits: alpha.to_bits(),
+                        },
+                    );
+                }
+            }
         }
+        animation_damage = window_animation_damage(&previous_window_draw, &window_draw);
+        scene_cache.window_draw = window_draw;
 
         // R-6: skip drawing elements completely covered by opaque upper elements.
         let geometries: Vec<Rectangle<i32, Physical>> = elements
@@ -1868,6 +1944,7 @@ fn prepare_scene(
         mark_draws,
         decoration_damage,
         overlay_damage,
+        animation_damage,
         cursor_elements,
         cursor,
         needs_capture,
@@ -2440,6 +2517,9 @@ pub(crate) fn render_drm_frame(
     if !prepared.overlay_changed {
         extend_damage(&mut damage, &prepared.overlay_damage);
     }
+    // ウィンドウの位置・サイズ・フェード変化は commit 差分を持たないため、
+    // 旧新描画矩形を明示して部分更新でも残像なく描き直す。
+    extend_damage(&mut damage, &prepared.animation_damage);
     // 窓装飾テクスチャの再importは commit 差分を持たないため、要素単位の
     // damage収集では検出できない。書き換わる矩形を明示して再描画する。
     extend_damage(&mut damage, &prepared.decoration_damage);
@@ -2794,6 +2874,52 @@ mod callback_tests {
 
 #[cfg(all(test, feature = "drm"))]
 mod damage_tests {
+    use super::{caches::WindowDrawState, window_animation_damage, HashMap, Physical, Rectangle};
+
+    fn state(x: i32, y: i32, w: i32, h: i32, alpha: f32) -> WindowDrawState {
+        WindowDrawState {
+            bounds: rect(x, y, w, h),
+            alpha_bits: alpha.to_bits(),
+        }
+    }
+
+    #[test]
+    fn window_animation_damage_covers_old_and_new_bounds() {
+        let mut before = HashMap::new();
+        before.insert(1, state(10, 10, 100, 100, 1.0));
+        before.insert(2, state(200, 10, 100, 100, 1.0));
+        let mut after = HashMap::new();
+        after.insert(1, state(50, 30, 100, 100, 1.0));
+        after.insert(2, state(200, 10, 100, 100, 1.0));
+
+        let damage = window_animation_damage(&before, &after);
+        assert_eq!(damage, vec![rect(10, 10, 100, 100), rect(50, 30, 100, 100)]);
+    }
+
+    #[test]
+    fn window_animation_damage_handles_fade_and_add_remove() {
+        let mut before = HashMap::new();
+        before.insert(1, state(10, 10, 100, 100, 1.0));
+        before.insert(2, state(200, 10, 100, 100, 1.0));
+        let mut after = HashMap::new();
+        after.insert(1, state(10, 10, 100, 100, 0.5));
+        after.insert(3, state(300, 10, 50, 50, 1.0));
+
+        let damage = window_animation_damage(&before, &after);
+        assert_eq!(damage.len(), 3);
+        assert!(damage.contains(&rect(10, 10, 100, 100)));
+        assert!(damage.contains(&rect(200, 10, 100, 100)));
+        assert!(damage.contains(&rect(300, 10, 50, 50)));
+    }
+
+    #[test]
+    fn window_animation_damage_is_empty_for_static_windows() {
+        let mut before = HashMap::new();
+        before.insert(1, state(10, 10, 100, 100, 1.0));
+        let after = before.clone();
+        assert!(window_animation_damage(&before, &after).is_empty());
+    }
+
     use super::*;
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Physical> {

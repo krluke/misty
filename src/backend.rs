@@ -376,7 +376,8 @@ pub(crate) fn run_loop<B: Backend>(
     let mut last_pointer_seen = Point::<f64, Logical>::from((0.0, 0.0));
     let mut last_windows_seen = 0usize;
     let mut idle_frames: u32 = 0;
-    let mut was_busy = true;
+    let mut was_structural_busy = true;
+    let mut was_time_busy = true;
     let mut next_frame_deadline = Instant::now();
     let mut consecutive_render_errors: u32 = 0;
     let mut render_suspended_until = Instant::now();
@@ -511,9 +512,12 @@ pub(crate) fn run_loop<B: Backend>(
         let pointer_moved = state.pointer_pos != last_pointer_seen;
         let structural = state.redraw_dirty
             || core.windows_now != last_windows_seen
-            || core.time_busy
-            || was_busy;
-        let mut needs_redraw = structural || commits_changed || pointer_moved;
+            || core.structural_busy
+            || was_structural_busy;
+        // 窓アニメーション終了直後の最終配置も1フレーム描く (部分damageは
+        // render側が前回との旧新矩形差分で出す)。全画面damageは要求しない。
+        let mut needs_redraw =
+            structural || core.time_busy || was_time_busy || commits_changed || pointer_moved;
         if !backend.renders() {
             // headless等: 描画しないのでdirtyを消費してアイドルへ落とす。
             state.redraw_dirty = false;
@@ -591,7 +595,8 @@ pub(crate) fn run_loop<B: Backend>(
             state.stats.frames_skipped = state.stats.frames_skipped.saturating_add(1);
             js::set_frame_stats(state.frame_stats_json());
         }
-        was_busy = core.time_busy;
+        was_structural_busy = core.structural_busy;
+        was_time_busy = core.time_busy;
         // frame pacingで描画を見送った場合は「見た」ことにしない。
         if rendered || !needs_redraw {
             last_commits_seen = state.stats.commits;
