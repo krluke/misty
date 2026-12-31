@@ -418,11 +418,13 @@ pub(crate) fn window_geometry_for_display(
     display_size: (f64, f64),
 ) -> Option<ConstraintGeometry> {
     let surface_size = committed_surface_size(surface)?;
-    let scale_to_display = should_scale_window_to_display(
-        state.windows.window_sizes.get(surface).copied(),
-        state.windows.window_display.get(surface).copied(),
-        display_size,
-    );
+    let resize_pending = state.windows.pending_canvas_resize.contains_key(surface);
+    let scale_to_display = resize_pending
+        || should_scale_window_to_display(
+            state.windows.window_sizes.get(surface).copied(),
+            state.windows.window_display.get(surface).copied(),
+            display_size,
+        );
     constraint_geometry_for_window(
         win.geometry(),
         surface_size,

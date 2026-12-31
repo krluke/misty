@@ -406,6 +406,9 @@ pub(crate) struct WindowRegistry {
     pub(crate) noninteractive_windows: std::collections::HashSet<u32>,
     /// ズームアニメーション完了まで遅延した configure サイズ (surface→(w,h))。
     pub(crate) pending_configures: HashMap<WlSurface, (i32, i32)>,
+    /// resize configure 送信後、クライアントが新しいバッファをcommitするまでの
+    /// 旧バッファサイズ。一時的に表示矩形へスケールして描画するために使う。
+    pub(crate) pending_canvas_resize: HashMap<WlSurface, Option<(i32, i32)>>,
     /// `__misty_on_transition("close", win)` の解決結果。
     pub(crate) close_transitions: HashMap<u32, crate::anim::CloseSpec>,
     pub(crate) closing: Vec<ClosingWindow>,

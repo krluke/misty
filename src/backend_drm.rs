@@ -1432,6 +1432,12 @@ impl crate::backend::Backend for DrmBackend {
         self.refresh_hz
     }
 
+    /// 全出力で直前のframeがvblank acknowledgement済みなら、client commitを
+    /// 待たずに即描画する。pending中は次vblankでackされてから描画する。
+    fn ready_for_immediate_client_commit(&self) -> bool {
+        !self.outputs.iter().any(|o| o.frame_pending)
+    }
+
     /// 出力のenable/disableを物理的に適用する (D-2)。
     fn apply_output_toggle(
         &mut self,

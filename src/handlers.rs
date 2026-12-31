@@ -386,6 +386,18 @@ impl CompositorHandler for MistyState {
         // 必須: バッファをRendererSurfaceStateに取り込まないと
         // render_elementsが表面を黙ってスキップし続ける (真っ暗の原因)。
         smithay::backend::renderer::utils::on_commit_buffer_handler::<MistyState>(surface);
+        if let Some(previous) = self.windows.pending_canvas_resize.get(surface).copied() {
+            let current = pointer::committed_surface_size(surface);
+            let target = self.windows.window_sizes.get(surface).copied();
+            let resized = match (previous, current) {
+                (Some(old), Some(new)) => old != new,
+                (None, Some(_)) => true,
+                _ => false,
+            };
+            if resized || (current.is_some() && current == target) {
+                self.windows.pending_canvas_resize.remove(surface);
+            }
+        }
         self.protocols.popups.commit(surface);
         // IME候補ウィンドウの再描画と、消えた候補の掃除。
         if self.protocols.input_popups.contains_key(surface) {
@@ -726,6 +738,7 @@ impl XdgShellHandler for MistyState {
             self.windows.window_argv.remove(&dead);
             self.windows.window_states.remove(&dead);
             self.windows.pending_configures.remove(&dead);
+            self.windows.pending_canvas_resize.remove(&dead);
             self.session_dirty = true;
         }
         // ドラッグ/リサイズ中のWindowが破棄されたなら中断する。surfaceだけで

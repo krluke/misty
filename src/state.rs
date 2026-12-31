@@ -324,6 +324,7 @@ impl MistyState {
         self.windows.window_argv.remove(&surface);
         self.windows.window_states.remove(&surface);
         self.windows.pending_configures.remove(&surface);
+        self.windows.pending_canvas_resize.remove(&surface);
         if self.active_window.as_ref() == Some(&win) {
             self.active_window = None;
             set_keyboard_focus(self, None);

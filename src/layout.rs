@@ -627,6 +627,17 @@ pub(crate) fn send_window_configure(
             tracing::warn!("layout: x11 configure failed: {e:?}");
         }
     }
+    let previous = state.windows.window_sizes.get(surface).copied();
+    if previous.is_some_and(|old| old != buf) {
+        // クライアントが新サイズをcommitするまで、旧バッファを表示矩形へ
+        // スケールして描画する (configure直後に等倍の旧バッファが一瞬
+        // 左寄せで露出するのを防ぐ)。
+        let actual = crate::pointer::committed_surface_size(surface);
+        state
+            .windows
+            .pending_canvas_resize
+            .insert(surface.clone(), actual);
+    }
     state.windows.window_sizes.insert(surface.clone(), buf);
 }
 

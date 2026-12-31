@@ -2744,6 +2744,11 @@ pub(crate) struct CoreStep {
     pub(crate) synthetic_input: bool,
     /// アニメ/破棄フェード/長押しrepeat中で時間依存の描画が必要か。
     pub(crate) time_busy: bool,
+    /// 全画面damageが必要な時間依存描画があるか。
+    ///
+    /// ウィンドウの位置/サイズ/透明度アニメーションは描画側が旧新矩形の
+    /// 差分を部分damageへ出すため、ここには含めない。
+    pub(crate) structural_busy: bool,
     /// 現在のウィンドウ数。
     pub(crate) windows_now: usize,
 }
@@ -2956,13 +2961,13 @@ impl CoreLoop {
 
         let windows_now = state.space.elements().count();
         state.mark_anim.tick(std::time::Instant::now());
-        let time_busy = frame_busy
+        let structural_busy = frame_busy
             || state.ui_scenes.any_animating()
-            || state.anim.has_active()
             || state.mark_anim.has_active()
             || state.timeline.has_active()
             || !state.windows.closing.is_empty()
             || state.held_hotkey.is_some();
+        let time_busy = structural_busy || state.anim.has_active();
 
         // 窓の増減・フラグ変更をデバウンスして保存する (クラッシュ耐性)。
         if state.session_dirty && self.last_session_save.elapsed() >= Duration::from_secs(1) {
@@ -2974,6 +2979,7 @@ impl CoreLoop {
         CoreStep {
             synthetic_input,
             time_busy,
+            structural_busy,
             windows_now,
         }
     }
