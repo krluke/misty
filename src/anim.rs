@@ -854,8 +854,10 @@ mod tests {
     #[test]
     fn peek_reports_the_same_transform_without_completing_it() {
         let mut m = AnimManager::new();
-        let mut cfg = AnimConfig::default();
-        cfg.easing = Easing::Linear;
+        let cfg = AnimConfig {
+            easing: Easing::Linear,
+            ..Default::default()
+        };
         let t0 = Instant::now();
         m.start(3, (0, 0, 100, 100), (100, 50, 200, 200), false, &cfg, t0);
         let mid = t0 + Duration::from_millis(cfg.duration_ms / 2);
