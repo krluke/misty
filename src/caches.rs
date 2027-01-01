@@ -39,6 +39,10 @@ pub(crate) struct SceneKey {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct WindowDrawState {
     pub(crate) bounds: Rectangle<i32, Physical>,
+    /// 実際に描画したクライアントsurface領域 (装飾・影を含まない)。
+    /// 装飾の外接矩形が同じでも、クライアントのバッファサイズや光学スケールが
+    /// 変われば旧領域を消すdamageが必要になる。
+    pub(crate) surface_bounds: Rectangle<i32, Physical>,
     pub(crate) alpha_bits: u32,
 }
 

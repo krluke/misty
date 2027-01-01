@@ -2641,6 +2641,20 @@ where
         self.swapchain.reset_buffers();
     }
 
+    /// まだvblank完了していない確定済みframeがあるか。
+    ///
+    /// `queue_frame` はpending frameがある間も1つだけqueued frameを保持
+    /// できる。保持中のqueued frameがある状態でさらにrender/queueすると
+    /// 前のqueued frameのdamageが失われるため、backendはこの間描画を待つ。
+    pub fn has_pending_frame(&self) -> bool {
+        self.pending_frame.is_some() || self.queued_frame.is_some()
+    }
+
+    /// 未submittedのqueued frameが既に存在するか。
+    pub fn has_queued_frame(&self) -> bool {
+        self.queued_frame.is_some()
+    }
+
     /// Reset the age for all buffers.
     ///
     /// This can be used to efficiently clear the damage history without having to

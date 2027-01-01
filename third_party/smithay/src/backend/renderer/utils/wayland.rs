@@ -197,17 +197,31 @@ impl RendererSurfaceState {
 
         // if we received a new buffer also process the attached damage
         if new_buffer {
-            let buffer_damage = attrs.damage.drain(..).flat_map(|dmg| {
-                match dmg {
-                    Damage::Buffer(rect) => rect,
-                    Damage::Surface(rect) => surface_view.rect_to_local(rect).to_i32_up().to_buffer(
-                        self.buffer_scale,
-                        self.buffer_transform,
-                        &surface_size,
-                    ),
-                }
-                .intersection(Rectangle::from_size(buffer_dimensions))
-            });
+            let mut buffer_damage: Vec<_> = attrs
+                .damage
+                .drain(..)
+                .flat_map(|dmg| {
+                    match dmg {
+                        Damage::Buffer(rect) => rect,
+                        Damage::Surface(rect) => surface_view
+                            .rect_to_local(rect)
+                            .to_i32_up()
+                            .to_buffer(
+                                self.buffer_scale,
+                                self.buffer_transform,
+                                &surface_size,
+                            ),
+                    }
+                    .intersection(Rectangle::from_size(buffer_dimensions))
+                })
+                .collect();
+            // Waylandクライアントが新しいバッファをattachしてdamageを明示
+            // しなかった場合でも、表示内容はバッファ全体へ変わり得る。
+            // 空damageをそのまま捨てるとcommit counterも進まず、部分更新の
+            // compositorが新しい内容を永久に描画しないため、全体damageとして扱う。
+            if buffer_damage.is_empty() {
+                buffer_damage.push(Rectangle::from_size(buffer_dimensions));
+            }
             self.damage.add(buffer_damage);
         }
 

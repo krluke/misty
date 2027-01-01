@@ -510,7 +510,7 @@ pub(crate) fn run_loop<B: Backend>(
 
         let commits_changed = state.stats.commits != last_commits_seen;
         let pointer_moved = state.pointer_pos != last_pointer_seen;
-        let structural = state.redraw_dirty
+        let mut structural = state.redraw_dirty
             || core.windows_now != last_windows_seen
             || core.structural_busy
             || was_structural_busy;
@@ -524,10 +524,14 @@ pub(crate) fn run_loop<B: Backend>(
             needs_redraw = false;
         }
 
-        backend.note_estimated_damage(state, structural || commits_changed, pointer_moved);
-
         // DPMS等の状態更新は描画の有無に関わらず毎周行う。
         let can_render = backend.update(state, had_input, needs_redraw);
+        // DPMS復帰など update が全画面再描画を要求した場合、同周で描く。
+        if state.redraw_dirty && backend.renders() {
+            structural = true;
+            needs_redraw = true;
+        }
+        backend.note_estimated_damage(state, structural || commits_changed, pointer_moved);
 
         let now = Instant::now();
         let mut rendered = false;

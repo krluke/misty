@@ -788,6 +788,10 @@ pub(crate) fn window_animation_damage(
                 push(before.bounds);
                 push(now.bounds);
             }
+            Some(before) if before.surface_bounds != now.surface_bounds => {
+                push(before.bounds);
+                push(now.bounds);
+            }
             Some(before) if before.alpha_bits != now.alpha_bits => push(now.bounds),
             Some(_) => {}
             None => push(now.bounds),
@@ -1379,6 +1383,27 @@ fn prepare_scene(
             // 無効化する (shadow は従来どおり server-side が残す)。
             let decoration = wid.and_then(|id| state.windows.window_decorations.get(&id).cloned());
             let has_decoration = decoration.as_ref().is_some_and(|spec| spec.enabled());
+            let clip_phys = wid
+                .and_then(|id| state.windows.window_clips.get(&id).copied())
+                .map(|clip| {
+                    let local = crate::outputs::local_point(
+                        Point::<f64, Logical>::from((clip.x as f64, clip.y as f64)),
+                        output_origin,
+                    );
+                    let pos: Point<i32, Physical> = local.to_physical_precise_round(scale);
+                    let size = Size::<i32, Physical>::from((
+                        ((clip.w as f64) * scale.x).round().max(0.0) as i32,
+                        ((clip.h as f64) * scale.y).round().max(0.0) as i32,
+                    ));
+                    Rectangle::new(pos, size)
+                });
+            let wrap_clipped = |elem: MistyRenderElement| match clip_phys {
+                Some(clip) if clip.size.w > 0 && clip.size.h > 0 => {
+                    MistyRenderElement::Clipped(Box::new(elem), clip)
+                }
+                _ => elem,
+            };
+            let mut surface_bounds: Option<Rectangle<i32, Physical>> = None;
             // シャドウ (窓の背後。色・ブラー・オフセットはJS設定可)
             //
             // 動的品質: アニメーション中はshadowを簡略化する (描画負荷を
@@ -1434,41 +1459,36 @@ fn prepare_scene(
                     }
                 }
             }
-            let clip_phys = wid
-                .and_then(|id| state.windows.window_clips.get(&id).copied())
-                .map(|clip| {
-                    let local = crate::outputs::local_point(
-                        Point::<f64, Logical>::from((clip.x as f64, clip.y as f64)),
-                        output_origin,
-                    );
-                    let pos: Point<i32, Physical> = local.to_physical_precise_round(scale);
-                    let size = Size::<i32, Physical>::from((
-                        ((clip.w as f64) * scale.x).round().max(0.0) as i32,
-                        ((clip.h as f64) * scale.y).round().max(0.0) as i32,
-                    ));
-                    Rectangle::new(pos, size)
-                });
-            let wrap_clipped = |elem: MistyRenderElement| match clip_phys {
-                Some(clip) if clip.size.w > 0 && clip.size.h > 0 => {
-                    MistyRenderElement::Clipped(Box::new(elem), clip)
-                }
-                _ => elem,
-            };
             if scaled {
                 // 光学ズーム: 各要素をunderlying surface原点基準で表示サイズへ
                 // スケールする。
                 for elem in render_window_tree(renderer, window, surface_phys, scale, alpha) {
-                    let elem = wrap_clipped(MistyRenderElement::ScaledSurface(
+                    let wrapped = wrap_clipped(MistyRenderElement::ScaledSurface(
                         elem,
                         surface_phys,
                         fx,
                         fy,
                     ));
-                    elements.push(elem);
+                    let geom = wrapped.geometry(scale);
+                    if geom.size.w > 0 && geom.size.h > 0 {
+                        surface_bounds = Some(match surface_bounds {
+                            Some(cur) => union_physical_rect(cur, geom),
+                            None => geom,
+                        });
+                    }
+                    elements.push(wrapped);
                 }
             } else {
                 for elem in render_window_tree(renderer, window, surface_phys, scale, alpha) {
-                    elements.push(wrap_clipped(MistyRenderElement::Surface(elem)));
+                    let wrapped = wrap_clipped(MistyRenderElement::Surface(elem));
+                    let geom = wrapped.geometry(scale);
+                    if geom.size.w > 0 && geom.size.h > 0 {
+                        surface_bounds = Some(match surface_bounds {
+                            Some(cur) => union_physical_rect(cur, geom),
+                            None => geom,
+                        });
+                    }
+                    elements.push(wrapped);
                 }
             }
             // ディム (非アクティブ窓の前面)
@@ -1558,12 +1578,22 @@ fn prepare_scene(
                     ));
                 }
             }
+            // 影・装飾・窓本体・dim・タイトル・縁を同じクリップで包む。
+            // 装飾だけクリップ外に残ると、画面端へ抜けるアニメーションや
+            // workspace切替で枠線の切れ端が残る。
+            if clip_phys.is_some_and(|clip| clip.size.w > 0 && clip.size.h > 0) {
+                let raw: Vec<MistyRenderElement> = elements.drain(window_elem_start..).collect();
+                elements.extend(raw.into_iter().map(wrap_clipped));
+            }
             if let Some(id) = wid {
                 if let Some(bounds) = union_element_bounds(&elements[window_elem_start..], scale) {
+                    let surface_bounds = surface_bounds
+                        .unwrap_or_else(|| Rectangle::new(Point::from((0, 0)), Size::from((0, 0))));
                     window_draw.insert(
                         id,
                         caches::WindowDrawState {
                             bounds,
+                            surface_bounds,
                             alpha_bits: alpha.to_bits(),
                         },
                     );
@@ -1954,6 +1984,18 @@ fn prepare_scene(
     }
 }
 
+/// 2つの物理矩形の外接矩形を返す。
+fn union_physical_rect(
+    a: Rectangle<i32, Physical>,
+    b: Rectangle<i32, Physical>,
+) -> Rectangle<i32, Physical> {
+    let x0 = a.loc.x.min(b.loc.x);
+    let y0 = a.loc.y.min(b.loc.y);
+    let x1 = (a.loc.x + a.size.w).max(b.loc.x + b.size.w);
+    let y1 = (a.loc.y + a.size.h).max(b.loc.y + b.size.h);
+    Rectangle::new((x0, y0).into(), ((x1 - x0).max(1), (y1 - y0).max(1)).into())
+}
+
 /// 2つの矩形の外接矩形を返す。
 #[cfg(all(test, feature = "drm"))]
 fn union_rect(
@@ -2018,69 +2060,67 @@ fn collect_surface_damage(
     scale: Scale<f64>,
     commits: &mut SurfaceCommitMap,
 ) -> Vec<Rectangle<i32, Physical>> {
-    use smithay::backend::renderer::element::Element;
     let mut out: Vec<Rectangle<i32, Physical>> = Vec::new();
     for e in elements {
-        match e {
-            MistyRenderElement::Surface(el) => {
-                let id = el.id().clone();
-                let last = commits.get(&id).copied();
-                let cur = el.current_commit();
-                let loc = el.geometry(scale).loc;
-                for mut d in el.damage_since(scale, last) {
-                    // 端の丸め差で1px残らないよう左右上下を1px広げる。
-                    d.loc += loc;
-                    d.loc.x -= 1;
-                    d.loc.y -= 1;
-                    d.size.w += 2;
-                    d.size.h += 2;
-                    out.push(d);
-                }
-                commits.insert(id, cur);
-            }
-            MistyRenderElement::ScaledSurface(el, origin, fx, fy) => {
-                let id = el.id().clone();
-                let cur = el.current_commit();
-                // アニメ中 (構造的全画面) 以外では現れない。安全側で窓全体を返す。
-                out.push(scale_rect_about(*origin, el.geometry(scale), *fx, *fy));
-                commits.insert(id, cur);
-            }
-            MistyRenderElement::Clipped(inner, clip) => match inner.as_ref() {
-                MistyRenderElement::Surface(el) => {
-                    let id = el.id().clone();
-                    let last = commits.get(&id).copied();
-                    let cur = el.current_commit();
-                    let loc = el.geometry(scale).loc;
-                    for mut d in el.damage_since(scale, last) {
-                        d.loc += loc;
-                        d.loc.x -= 1;
-                        d.loc.y -= 1;
-                        d.size.w += 2;
-                        d.size.h += 2;
-                        if let Some(clipped) = intersect_physical(d, *clip) {
-                            out.push(clipped);
-                        }
-                    }
-                    commits.insert(id, cur);
-                }
-                MistyRenderElement::ScaledSurface(el, origin, fx, fy) => {
-                    let id = el.id().clone();
-                    let cur = el.current_commit();
-                    let geom = scale_rect_about(*origin, el.geometry(scale), *fx, *fy);
-                    if let Some(clipped) = intersect_physical(geom, *clip) {
-                        out.push(clipped);
-                    }
-                    commits.insert(id, cur);
-                }
-                _ => {}
-            },
-            MistyRenderElement::Cursor(_)
-            | MistyRenderElement::CursorSurface(_)
-            | MistyRenderElement::Texture(_)
-            | MistyRenderElement::Memory(_) => {}
-        }
+        collect_element_surface_damage(e, scale, commits, &mut out);
     }
     out
+}
+
+/// 1要素分のサーフェスcommit damageを集める。
+///
+/// `Clipped` の内側に `ScaledSurface` がある場合も必ず内側を処理する。
+/// 以前は clip 付き scaled surface を `_ => {}` で落としていたため、
+/// Focus のクリップ内で一時的に光学スケール表示されている間の
+/// クライアントcommit damageが丸ごと欠落していた。
+#[cfg(feature = "drm")]
+#[allow(clippy::mutable_key_type)]
+fn collect_element_surface_damage(
+    element: &MistyRenderElement,
+    scale: Scale<f64>,
+    commits: &mut SurfaceCommitMap,
+    out: &mut Vec<Rectangle<i32, Physical>>,
+) {
+    use smithay::backend::renderer::element::Element;
+    match element {
+        MistyRenderElement::Surface(el) => {
+            let id = el.id().clone();
+            let last = commits.get(&id).copied();
+            let cur = el.current_commit();
+            let loc = el.geometry(scale).loc;
+            for mut d in el.damage_since(scale, last) {
+                // 端の丸め差で1px残らないよう左右上下を1px広げる。
+                d.loc += loc;
+                d.loc.x -= 1;
+                d.loc.y -= 1;
+                d.size.w += 2;
+                d.size.h += 2;
+                out.push(d);
+            }
+            commits.insert(id, cur);
+        }
+        MistyRenderElement::ScaledSurface(el, origin, fx, fy) => {
+            let id = el.id().clone();
+            let cur = el.current_commit();
+            // 光学スケール中は旧バッファ表示なので、commit差分が無くても
+            // 窓全体を安全側で再描画する。
+            out.push(scale_rect_about(*origin, el.geometry(scale), *fx, *fy));
+            commits.insert(id, cur);
+        }
+        MistyRenderElement::Clipped(inner, clip) => {
+            let mut inner_damage = Vec::new();
+            collect_element_surface_damage(inner, scale, commits, &mut inner_damage);
+            for d in inner_damage {
+                if let Some(clipped) = intersect_physical(d, *clip) {
+                    out.push(clipped);
+                }
+            }
+        }
+        MistyRenderElement::Cursor(_)
+        | MistyRenderElement::CursorSurface(_)
+        | MistyRenderElement::Texture(_)
+        | MistyRenderElement::Memory(_) => {}
+    }
 }
 
 /// damage 矩形へ、要素差分から検出できない更新領域を追加する。
@@ -2297,6 +2337,11 @@ impl PendingFrameCallbacks {
 
     pub(crate) fn set_presentation_seq(&mut self, seq: u64) {
         self.presentation_seq = Some(seq);
+    }
+
+    /// このフレームでクライアントへ返すべきcallbackが残っているか。
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.frame_callbacks.items.is_empty() || !self.presentation_feedbacks.items.is_empty()
     }
 
     /// vblank acknowledgement後のcallback完了処理。
@@ -2540,6 +2585,15 @@ pub(crate) fn render_drm_frame(
     }
 
     let mut prepared = prepare_scene(state, renderer, output, size);
+    // frame callbackとpresentation feedbackはqueue_frame後のvblank完了まで
+    // 保留する。callbackをこの時点で送ると、queue失敗やまだpresentしていない
+    // frameをclientへ完了扱いとして通知してしまう。
+    // damage判定より先に取り出すのは、見た目のdamageが0でもcallback待ちの
+    // clientへ次vblankを返すため。
+    let callbacks = PendingFrameCallbacks::capture(
+        &prepared.frame_windows,
+        &layer_shell::frame_surfaces(output),
+    );
 
     // サーフェス内容の変化 (commit) を要素単位で集める。
     let mut content_damage =
@@ -2576,6 +2630,14 @@ pub(crate) fn render_drm_frame(
         None => false,
     });
     merge_overlapping_damage(&mut damage);
+    // 画面に変化が無くてもframe callback待ちのclientは次vblankで起こす。
+    // 1pxだけ再描画扱いにしてqueue_frameを成立させる (内容は同じに戻る)。
+    if damage.is_empty() && callbacks.has_pending() && full.size.w > 0 && full.size.h > 0 {
+        damage.push(Rectangle::new(
+            Point::from((full.loc.x, full.loc.y)),
+            Size::from((1, 1)),
+        ));
+    }
 
     if !damage.is_empty() {
         let scene_elements = &prepared.scene_cache.elements;
@@ -2616,14 +2678,6 @@ pub(crate) fn render_drm_frame(
             let _ = screencopy::capture_pending(state, renderer, &target, &output.name());
         }
     }
-
-    // frame callbackとpresentation feedbackはqueue_frame後のvblank完了まで
-    // 保留する。callbackをこの時点で送ると、queue失敗やまだpresentしていない
-    // frameをclientへ完了扱いとして通知してしまう。
-    let callbacks = PendingFrameCallbacks::capture(
-        &prepared.frame_windows,
-        &layer_shell::frame_surfaces(output),
-    );
 
     // 回転出力ではカーソルをsceneへ焼いたので、HW cursor planeには渡さない
     // (二重描画になる)。
@@ -2925,8 +2979,29 @@ mod damage_tests {
     fn state(x: i32, y: i32, w: i32, h: i32, alpha: f32) -> WindowDrawState {
         WindowDrawState {
             bounds: rect(x, y, w, h),
+            surface_bounds: rect(x, y, w, h),
             alpha_bits: alpha.to_bits(),
         }
+    }
+
+    #[test]
+    fn window_animation_damage_covers_surface_geometry_change_inside_same_bounds() {
+        let before = WindowDrawState {
+            bounds: rect(0, 0, 200, 200),
+            surface_bounds: rect(10, 10, 180, 180),
+            alpha_bits: 1.0f32.to_bits(),
+        };
+        let after = WindowDrawState {
+            bounds: rect(0, 0, 200, 200),
+            surface_bounds: rect(10, 10, 170, 180),
+            alpha_bits: 1.0f32.to_bits(),
+        };
+        let mut old = HashMap::new();
+        old.insert(7, before);
+        let mut new = HashMap::new();
+        new.insert(7, after);
+        let damage = window_animation_damage(&old, &new);
+        assert!(damage.contains(&rect(0, 0, 200, 200)));
     }
 
     #[test]
@@ -3215,7 +3290,27 @@ impl Element for MistyRenderElement {
     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
         match self {
             Self::Surface(e) | Self::CursorSurface(e) => e.opaque_regions(scale),
-            Self::ScaledSurface(e, ..) => e.opaque_regions(scale),
+            Self::ScaledSurface(e, _origin, fx, fy) => e
+                .opaque_regions(scale)
+                .into_iter()
+                .map(|region| {
+                    let loc = Point::<f64, Physical>::from((
+                        region.loc.x as f64 * fx,
+                        region.loc.y as f64 * fy,
+                    ));
+                    let size = Size::<f64, Physical>::from((
+                        region.size.w as f64 * fx,
+                        region.size.h as f64 * fy,
+                    ));
+                    Rectangle::new(
+                        Point::from((loc.x.round() as i32, loc.y.round() as i32)),
+                        Size::from((
+                            size.w.round().max(1.0) as i32,
+                            size.h.round().max(1.0) as i32,
+                        )),
+                    )
+                })
+                .collect(),
             Self::Cursor(e) | Self::Texture(e) => e.opaque_regions(scale),
             Self::Memory(e) => e.opaque_regions(scale),
             Self::Clipped(_, _) => OpaqueRegions::default(),

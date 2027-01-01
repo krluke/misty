@@ -1587,7 +1587,9 @@ impl crate::backend::Backend for DrmBackend {
             if let Some(o) = self.outputs.iter_mut().find(|o| o.crtc == crtc) {
                 match o.compositor.frame_submitted() {
                     Ok(Some(tag)) => {
-                        o.frame_pending = false;
+                        // queued frame が内部で pending へ繰り上がる場合がある。
+                        // 実際に未完了frameが残っているかで待機状態を更新する。
+                        o.frame_pending = o.compositor.has_pending_frame();
                         let DrmFrameTag {
                             present_tag,
                             queued_at,
@@ -1647,6 +1649,13 @@ impl crate::backend::Backend for DrmBackend {
             self.last_input = Instant::now();
             if self.dpms_off {
                 self.dpms_off = false;
+                for output in &mut self.outputs {
+                    output.compositor.reset_buffers();
+                    let _ = output.compositor.reset_state();
+                }
+                // DPMS off中に届いたkey入力等でも、復帰直後の最初のframeを
+                // 必ず全画面再描画して物理画面へ出す。
+                state.redraw_dirty = true;
                 tracing::info!("DRM: display on (input)");
             }
         }
@@ -1700,12 +1709,20 @@ impl crate::backend::Backend for DrmBackend {
         let mut mode_set_commits: Vec<(String, bool)> = Vec::new();
         // 出力transform変更のcommit結果 (D-3)。D-1と同じ扱い。
         let mut transform_commits: Vec<(String, bool)> = Vec::new();
+        let mut skipped_for_queued = false;
 
         for o in &mut self.outputs {
             // disable済み出力 (D-2) は描画しない。connectorを停止した
             // 出力を描画するとatomic commitでconnectorが再接続され、
             // disableが解除されてしまうため。
             if o.disabling || state.disabled_outputs.contains(&o.output.downgrade()) {
+                continue;
+            }
+            // DrmCompositor は pending frame 中に1つだけ queued frame を
+            // 保持できる。既に queued frame があるときにさらに描画すると
+            // 前のframeのdamageが上書きで失われるため、vblankで捌けるまで待つ。
+            if o.compositor.has_queued_frame() {
+                skipped_for_queued = true;
                 continue;
             }
             let (damage, cursor, mut callbacks) = match render::render_drm_frame(
@@ -1718,6 +1735,8 @@ impl crate::backend::Backend for DrmBackend {
             ) {
                 Ok(v) => v,
                 Err(e) => {
+                    o.compositor.invalidate_damage();
+                    state.redraw_dirty = true;
                     first_err.get_or_insert(e);
                     continue;
                 }
@@ -1744,6 +1763,12 @@ impl crate::backend::Backend for DrmBackend {
                 Ok(result) => {
                     let queued = !result.is_empty;
                     drop(result);
+                    if !queued && !damage.is_empty() {
+                        // シーンdamageがあるのに描画不要と判定された場合、
+                        // trackerの状態を無効化して次frameで必ず全体を再描画する。
+                        o.compositor.invalidate_damage();
+                        state.redraw_dirty = true;
+                    }
                     if queued {
                         let queued_at = Instant::now();
                         let presentation_seq = state.stats.presentation_seq;
@@ -1774,6 +1799,8 @@ impl crate::backend::Backend for DrmBackend {
                                 }
                             }
                             Err(e) => {
+                                o.compositor.invalidate_damage();
+                                state.redraw_dirty = true;
                                 first_err.get_or_insert_with(|| {
                                     RenderError::Other(anyhow::anyhow!(
                                         "DRM queue_frame ({}): {e:?}",
@@ -1791,6 +1818,8 @@ impl crate::backend::Backend for DrmBackend {
                     }
                 }
                 Err(e) => {
+                    o.compositor.invalidate_damage();
+                    state.redraw_dirty = true;
                     first_err.get_or_insert_with(|| {
                         RenderError::Other(anyhow::anyhow!(
                             "DRM render_frame ({}): {e:?}",
@@ -1813,7 +1842,14 @@ impl crate::backend::Backend for DrmBackend {
 
         match first_err {
             Some(e) => Err(e),
-            None => Ok(outcome),
+            None => {
+                if skipped_for_queued {
+                    // 一部出力を待機させたframeは未完了扱いにして、次周で
+                    // redraw_dirty / commitsを落とさず再試行する。
+                    outcome.queued = false;
+                }
+                Ok(outcome)
+            }
         }
     }
 }
