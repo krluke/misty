@@ -750,6 +750,25 @@ impl AnimManager {
         Some((x, y, w, h, alpha))
     }
 
+    /// 現在の補間位置・サイズ・不透明度を、状態を変更せずに参照する。
+    /// 完了済み (elapsed >= duration) は None を返す。
+    pub fn peek(&self, id: u32, now: Instant) -> Option<(f64, f64, f64, f64, f32)> {
+        let t = self.active.get(&id)?;
+        let elapsed = now.saturating_duration_since(t.start).as_millis() as f64;
+        let total = t.duration_ms.max(1) as f64;
+        if elapsed >= total {
+            return None;
+        }
+        let p = t.easing.apply((elapsed / total) as f32);
+        let f = p as f64;
+        let x = t.from_x + (t.to_x - t.from_x) * f;
+        let y = t.from_y + (t.to_y - t.from_y) * f;
+        let w = t.from_w + (t.to_w - t.from_w) * f;
+        let h = t.from_h + (t.to_h - t.from_h) * f;
+        let alpha = if t.fade_in { p.clamp(0.0, 1.0) } else { 1.0 };
+        Some((x, y, w, h, alpha))
+    }
+
     /// 破棄されたウィンドウの残骸掃除。
     pub fn remove(&mut self, id: u32) {
         self.active.remove(&id);
@@ -830,6 +849,23 @@ mod tests {
         let end = t0 + Duration::from_millis(cfg.duration_ms + 50);
         assert!(m.sample(1, end).is_none());
         assert_eq!(m.len(), 0);
+    }
+
+    #[test]
+    fn peek_reports_the_same_transform_without_completing_it() {
+        let mut m = AnimManager::new();
+        let mut cfg = AnimConfig::default();
+        cfg.easing = Easing::Linear;
+        let t0 = Instant::now();
+        m.start(3, (0, 0, 100, 100), (100, 50, 200, 200), false, &cfg, t0);
+        let mid = t0 + Duration::from_millis(cfg.duration_ms / 2);
+        let peeked = m.peek(3, mid).expect("active");
+        assert_eq!(m.len(), 1);
+        let sampled = m.sample(3, mid).expect("active");
+        assert_eq!(peeked, sampled);
+        let end = t0 + Duration::from_millis(cfg.duration_ms + 10);
+        assert!(m.peek(3, end).is_none());
+        assert_eq!(m.len(), 1);
     }
 
     #[test]

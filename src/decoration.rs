@@ -104,11 +104,12 @@ fn resolve_decorations(state: &mut MistyState, js: &mut MistyJs) {
 }
 
 /// 出力上の窓 1件の描画に必要な情報 (id / 位置 / サイズ)。
-type DecorationWindow = (u32, Point<i32, Logical>, (i32, i32));
+type DecorationWindow = (u32, Point<f64, Logical>, (i32, i32));
 
 /// 出力ごとに装飾 scene の document / viewport を窓矩形へ合わせる。
 fn sync_decoration_scenes(state: &mut MistyState) {
     let outputs: Vec<smithay::output::Output> = state.space.outputs().cloned().collect();
+    let now = std::time::Instant::now();
     for output in &outputs {
         let scale = crate::outputs::scale(output);
         let output_origin = crate::outputs::origin(state, output);
@@ -122,14 +123,24 @@ fn sync_decoration_scenes(state: &mut MistyState) {
             .filter_map(|window| {
                 let surface = window_wl_surface(window)?;
                 let id = *state.windows.window_ids.get(&surface)?;
-                let loc = state.space.element_location(window)?;
-                let size = state
+                let base_loc = state.space.element_location(window)?;
+                let base_size = state
                     .windows
                     .window_display
                     .get(&surface)
                     .copied()
                     .or_else(|| state.windows.window_sizes.get(&surface).copied())
                     .unwrap_or((0, 0));
+                // ウィンドウの位置・サイズアニメーション中は、装飾枠も
+                // 補間後の矩形へ追従させる (クライアント面だけが動いて
+                // 枠が取り残されたり、旧サイズのまま伸縮して見えるのを防ぐ)。
+                let (loc, size) = match state.anim.peek(id, now) {
+                    Some((fx, fy, fw, fh, _)) => (
+                        Point::<f64, Logical>::from((fx, fy)),
+                        ((fw.round() as i32).max(1), (fh.round() as i32).max(1)),
+                    ),
+                    None => (base_loc.to_f64(), base_size),
+                };
                 Some((id, loc, size))
             })
             .collect();
@@ -145,9 +156,9 @@ fn sync_decoration_scenes(state: &mut MistyState) {
                 continue;
             }
             wanted.insert(id);
-            let rect = decoration_rect(loc.to_f64(), output_origin, (w, h), spec.inset, scale);
+            let rect = decoration_rect(loc, output_origin, (w, h), spec.inset, scale);
             // client が所有する領域 = 窓本体 (装飾のinset部分だけ input を受ける)。
-            let inner = window_rect(loc.to_f64(), output_origin, (w, h), scale);
+            let inner = window_rect(loc, output_origin, (w, h), scale);
             state.ui_scenes.ensure_decoration_document(
                 output,
                 id,
