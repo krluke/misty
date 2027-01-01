@@ -2100,6 +2100,51 @@ fn extend_damage(damage: &mut Vec<Rectangle<i32, Physical>>, extra: &[Rectangle<
     }
 }
 
+/// 重なり合う damage 矩形を1つに統合する。
+///
+/// 描画は damage 矩形ごとに要素を再描画するため、矩形が重なっていると
+/// 半透明ウィンドウが同じフレーム内で複数回 alpha 合成され、本来より
+/// 不透明になる (例: 移動アニメーションの旧矩形と新矩形、ScaledSurface の
+/// 全窓 damage)。統合後の矩形同士は重ならないので、各画素は高々1回だけ
+/// 描画される。
+#[cfg_attr(not(feature = "drm"), allow(dead_code))]
+fn merge_overlapping_damage(damage: &mut Vec<Rectangle<i32, Physical>>) {
+    let mut i = 0;
+    while i < damage.len() {
+        if damage[i].size.w <= 0 || damage[i].size.h <= 0 {
+            damage.swap_remove(i);
+            continue;
+        }
+        let mut j = i + 1;
+        while j < damage.len() {
+            let a = damage[i];
+            let b = damage[j];
+            if b.size.w <= 0 || b.size.h <= 0 {
+                damage.swap_remove(j);
+                continue;
+            }
+            // 境界が接する場合も含めて統合する (余分な結合は描画回数を
+            // 増やさないが、矩形数の削減と重なり除去を単純化する)。
+            let overlaps = a.loc.x <= b.loc.x + b.size.w
+                && b.loc.x <= a.loc.x + a.size.w
+                && a.loc.y <= b.loc.y + b.size.h
+                && b.loc.y <= a.loc.y + a.size.h;
+            if overlaps {
+                let x0 = a.loc.x.min(b.loc.x);
+                let y0 = a.loc.y.min(b.loc.y);
+                let x1 = (a.loc.x + a.size.w).max(b.loc.x + b.size.w);
+                let y1 = (a.loc.y + a.size.h).max(b.loc.y + b.size.h);
+                damage[i] = Rectangle::new(Point::from((x0, y0)), Size::from((x1 - x0, y1 - y0)));
+                damage.swap_remove(j);
+                j = i + 1;
+            } else {
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+}
+
 /// pending callback batchの解決状態。
 #[cfg(feature = "drm")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2530,6 +2575,7 @@ pub(crate) fn render_drm_frame(
         }
         None => false,
     });
+    merge_overlapping_damage(&mut damage);
 
     if !damage.is_empty() {
         let scene_elements = &prepared.scene_cache.elements;
@@ -3607,5 +3653,38 @@ mod element_tests {
         // 180度は寸法不変。
         let rotated180 = texture_at_dest(size, (0, 0), Scale::from(1.0), Transform::_180);
         assert_eq!(rotated180.size, Size::from((1920, 1080)));
+    }
+}
+
+#[cfg(test)]
+mod damage_merge_tests {
+    use super::*;
+
+    fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Physical> {
+        Rectangle::new(Point::from((x, y)), Size::from((w, h)))
+    }
+
+    #[test]
+    fn merges_overlapping_and_touching_damage() {
+        let mut damage = vec![
+            rect(0, 0, 100, 100),
+            rect(50, 50, 100, 100),
+            rect(300, 0, 10, 10),
+        ];
+        merge_overlapping_damage(&mut damage);
+        assert_eq!(damage.len(), 2);
+        assert!(damage.contains(&rect(0, 0, 150, 150)));
+        assert!(damage.contains(&rect(300, 0, 10, 10)));
+
+        let mut touching = vec![rect(0, 0, 10, 10), rect(10, 0, 10, 10)];
+        merge_overlapping_damage(&mut touching);
+        assert_eq!(touching, vec![rect(0, 0, 20, 10)]);
+    }
+
+    #[test]
+    fn merging_iterates_until_bounding_boxes_are_disjoint() {
+        let mut damage = vec![rect(0, 0, 10, 10), rect(20, 0, 10, 10), rect(5, 0, 20, 10)];
+        merge_overlapping_damage(&mut damage);
+        assert_eq!(damage, vec![rect(0, 0, 30, 10)]);
     }
 }
